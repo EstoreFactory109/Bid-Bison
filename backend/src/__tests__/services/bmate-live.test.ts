@@ -46,3 +46,30 @@ describe('cardLabel', () => {
     expect(cardLabel({ keyword: 'close-match', match_type: 'TARGETING_EXPRESSION_PREDEFINED' }, '2')).toBe('"close-match"');
   });
 });
+
+describe('reading a change back from Amazon', async () => {
+  const { compareWithAmazon, expectedAfter } = await import('../../services/bmate-tools.service.js');
+
+  it('expects only what Amazon accepted, at the value really sent', () => {
+    const args = { updates: [{ keyword_id: '1', bid: 0.8 }, { keyword_id: '2', bid: 0.5 }, { keyword_id: '3', bid: 0.9 }] };
+    const result = { actions: [
+      { entity_id: '1', status: 'success', new_value: 0.8 },
+      { entity_id: '2', status: 'failed', error: 'INVALID_ARGUMENT' },
+      { entity_id: '3', status: 'success', new_value: 0.25 }, // held at the account max
+    ] };
+    expect(expectedAfter('change_keyword_bids', args, result)).toEqual([{ id: '1', bid: 0.8 }, { id: '3', bid: 0.25 }]);
+    expect(expectedAfter('pause_or_enable_keywords', { updates: [{ keyword_id: '1', state: 'PAUSED' }] }, { actions: [] })).toEqual([{ id: '1', state: 'PAUSED' }]);
+  });
+
+  it('says which values show on Amazon, which do not, and which could not be read', () => {
+    const live = new Map([
+      ['1', { bid: 0.8, state: 'ENABLED' }],
+      ['2', { bid: 1, state: 'ENABLED' }],
+      ['4', { bid: 1, state: 'paused' }],
+    ]);
+    const r = compareWithAmazon([{ id: '1', bid: 0.8 }, { id: '2', bid: 0.8 }, { id: '3', bid: 0.5 }, { id: '4', state: 'PAUSED' }], live);
+    expect(r.matched).toEqual(['1', '4']);
+    expect(r.differ).toEqual([{ id: '2', want: '0.80', got: '1.00' }]);
+    expect(r.unread).toEqual(['3']);
+  });
+});

@@ -2709,7 +2709,99 @@ export function outcomeLine(result: unknown): { ok: boolean; text: string } {
   const firstErr = (r.actions ?? []).find((x) => x.status === 'failed')?.error;
   if (failed && !done) return { ok: false, text: `Amazon did not accept it${firstErr ? `: ${firstErr}` : '.'}` };
   if (failed) return { ok: true, text: `${done} done, ${failed} not accepted by Amazon${firstErr ? ` (${firstErr})` : ''}.` };
-  return { ok: true, text: `Done. ${done} change(s) applied on Amazon.` };
+  // "Accepted": Amazon said yes. Whether the value now shows is checked separately (verifyOnAmazon).
+  return { ok: true, text: `Done. Amazon accepted ${done} change(s).` };
+}
+
+// ─── checking a change on Amazon after it ran ────────────────────────────────
+
+/** Changes B Mate reads back from Amazon before it says they are done. */
+export const VERIFIED_TOOLS = new Set(['change_keyword_bids', 'pause_or_enable_keywords']);
+
+/** What a keyword/target should show now. */
+export interface ExpectedValue { id: string; bid?: number; state?: string }
+
+/**
+ * Which changes Amazon now shows. A bid matches to the cent; a state matches ignoring case.
+ * Pure, for the tests.
+ */
+export function compareWithAmazon(
+  expected: ExpectedValue[],
+  live: Map<string, { bid: number | null; state: string }>,
+): { matched: string[]; differ: Array<{ id: string; want: string; got: string }>; unread: string[] } {
+  const out = { matched: [] as string[], differ: [] as Array<{ id: string; want: string; got: string }>, unread: [] as string[] };
+  for (const e of expected) {
+    const l = live.get(e.id);
+    if (!l) { out.unread.push(e.id); continue; }
+    if (e.bid != null) {
+      if (l.bid != null && Math.abs(l.bid - e.bid) < 0.005) out.matched.push(e.id);
+      else out.differ.push({ id: e.id, want: e.bid.toFixed(2), got: l.bid == null ? 'no bid' : l.bid.toFixed(2) });
+    } else if (e.state) {
+      if (l.state.toUpperCase() === e.state.toUpperCase()) out.matched.push(e.id);
+      else out.differ.push({ id: e.id, want: e.state.toLowerCase(), got: l.state.toLowerCase() });
+    }
+  }
+  return out;
+}
+
+/** The expected values of a finished keyword change: only what Amazon accepted, as it was sent. Pure, for the tests. */
+export function expectedAfter(tool: string, args: Record<string, unknown>, result: unknown): ExpectedValue[] {
+  const ups = ((args['updates'] as Array<Record<string, unknown>>) ?? []);
+  const actions = ((result as { actions?: Array<{ entity_id?: unknown; status?: string; new_value?: unknown }> })?.actions ?? []);
+  const sent = new Map(actions.filter((a) => a.status !== 'failed' && a.entity_id != null).map((a) => [String(a.entity_id), a]));
+  const refused = new Set(actions.filter((a) => a.status === 'failed').map((a) => String(a.entity_id)));
+  return ups
+    .filter((u) => !refused.has(String(u['keyword_id'])))
+    .map((u) => {
+      const id = String(u['keyword_id']);
+      if (tool === 'pause_or_enable_keywords') return { id, state: String(u['state']) };
+      // new_value is what was really sent (a bid held at the account max, for example).
+      const nv = Number(sent.get(id)?.new_value);
+      return { id, bid: Number.isFinite(nv) && nv > 0 ? nv : Number(u['bid']) };
+    });
+}
+
+/** Amazon can take a few seconds to show a change it has accepted. */
+const READ_BACK_WAIT_MS = 4000;
+
+/**
+ * Reads a finished keyword change back from Amazon and says what it saw, in one line. Ran
+ * after Vitalura (28 Oct): B Mate said "6 changes applied" from Amazon's yes alone, and the
+ * seller could not tell from the console which had landed. Values that do not show yet are
+ * read once more after a short wait. Never throws: on a failed read it says so.
+ */
+export async function verifyOnAmazon(ctx: ToolContext, tool: string, args: Record<string, unknown>, result: unknown): Promise<{ text: string; allShown: boolean }> {
+  const expected = expectedAfter(tool, args, result);
+  if (!expected.length) return { text: '', allShown: true };
+  const ups = ((args['updates'] as Array<Record<string, unknown>>) ?? []);
+  const typeOf = new Map(ups.map((u) => {
+    const t = String(u['campaign_type'] ?? '').toUpperCase();
+    return [String(u['keyword_id']), (t.includes('BRAND') ? 'SB' : t.includes('DISPLAY') ? 'SD' : 'SP') as LiveAdType];
+  }));
+  const read = async (ids: string[]) => liveTargetsByIds(ctx.dbName, ctx.marketplaceId, ids.map((id) => ({ id, adType: typeOf.get(id) ?? 'SP' })))
+    .catch(() => new Map<string, LiveTarget>());
+
+  let live = await read(expected.map((e) => e.id));
+  let cmp = compareWithAmazon(expected, live);
+  if (cmp.differ.length || cmp.unread.length) {
+    await new Promise((r) => setTimeout(r, READ_BACK_WAIT_MS));
+    const again = await read([...cmp.differ.map((d) => d.id), ...cmp.unread]);
+    live = new Map([...live, ...again]);
+    cmp = compareWithAmazon(expected, live);
+  }
+
+  const meta = await targetMeta(ctx, expected.map((e) => e.id)).catch(() => new Map<string, RowDataPacket>());
+  const name = (id: string) => cardLabel(meta.get(id), id);
+  const what = tool === 'pause_or_enable_keywords' ? 'state' : 'bid';
+  const n = expected.length;
+  if (cmp.matched.length === n) return { text: `Checked on Amazon: all ${n} now show the new ${what}.`, allShown: true };
+  const parts = [`Checked on Amazon: ${cmp.matched.length} of ${n} show the new ${what}.`];
+  if (cmp.differ.length) {
+    const money = (v: string) => (/^\d/.test(v) ? `${currencySymbolFor(ctx.marketplaceId)}${v}` : v);
+    parts.push(`Not showing yet: ${cmp.differ.slice(0, 5).map((d) => `${name(d.id)} (Amazon shows ${money(d.got)}, expected ${money(d.want)})`).join('; ')}${cmp.differ.length > 5 ? ` and ${cmp.differ.length - 5} more` : ''}. Check again in a few minutes.`);
+  }
+  if (cmp.unread.length) parts.push(`${cmp.unread.length} could not be read back from Amazon just now.`);
+  return { text: parts.join(' '), allShown: false };
 }
 
 

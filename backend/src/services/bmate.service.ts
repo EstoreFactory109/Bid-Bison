@@ -23,6 +23,7 @@ import { logger } from '../utils/logger.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import {
   BMATE_TOOLS, bmateReadTools, bmateWriteTools, cleanQuestion, normalizeCampaignArgs, outcomeLine, toolKind, ToolRefused, type ToolContext,
+  VERIFIED_TOOLS, verifyOnAmazon,
 } from './bmate-tools.service.js';
 
 const MAX_STEPS = 8;
@@ -653,6 +654,13 @@ async function runAction(
     const o = outcomeLine(result);
     status = o.ok ? 'done' : 'failed';
     text = o.text;
+    // Amazon's yes is not the same as the value showing: read keyword changes back first,
+    // and say what Amazon shows.
+    if (o.ok && VERIFIED_TOOLS.has(tool)) {
+      const v = await verifyOnAmazon(ctx, tool, args, result).catch(() => null);
+      if (v?.text) text = `${text} ${v.text}`;
+      else if (!v) text = `${text} It could not be read back from Amazon just now.`;
+    }
   } catch (err) {
     text = `It could not be done: ${(err as Error).message}`;
     result = { error: (err as Error).message };
