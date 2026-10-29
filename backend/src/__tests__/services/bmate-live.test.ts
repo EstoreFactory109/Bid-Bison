@@ -40,10 +40,25 @@ describe('filterLive', () => {
   });
 });
 
+describe('targetText with several clauses', () => {
+  it('keeps the refinements of a category target (they used to be dropped)', () => {
+    expect(targetText([{ type: 'ASIN_CATEGORY_SAME_AS', value: '26907192031' }, { type: 'ASIN_REVIEW_RATING_BETWEEN', value: '0-4' }, { type: 'ASIN_PRICE_LESS_THAN', value: '20' }]))
+      .toBe('category="26907192031" rating="0-4" price<"20"');
+  });
+});
+
 describe('cardLabel', () => {
   it('shows the match type, so EXACT and BROAD of one text can be told apart', () => {
     expect(cardLabel({ keyword: 'vitalura labs', match_type: 'BROAD' }, '1')).toBe('"vitalura labs" broad');
-    expect(cardLabel({ keyword: 'close-match', match_type: 'TARGETING_EXPRESSION_PREDEFINED' }, '2')).toBe('"close-match"');
+    expect(cardLabel({ keyword: 'close-match', match_type: 'TARGETING_EXPRESSION_PREDEFINED' }, '2')).toBe('Close match (auto group)');
+  });
+
+  // A real card on account 192 read `""rating=0.000000-4.000000 category="Jeep Soft Tops""`.
+  it('describes a target in plain words instead of quoting the raw expression', () => {
+    expect(cardLabel({ targeting: 'rating=0.000000-4.000000 category="Jeep Soft Tops"', match_type: 'TARGETING_EXPRESSION' }, '3')).toBe('Category "Jeep Soft Tops", rating 0 to 4 stars');
+    expect(cardLabel({ targeting: 'asin="B000FPY59W"', match_type: 'TARGETING_EXPRESSION' }, '4')).toBe('Product B000FPY59W');
+    // A keyword that happens to look like a target keeps its text, because its match type says keyword.
+    expect(cardLabel({ keyword: 'asin="x"', match_type: 'EXACT' }, '5')).toBe('"asin="x"" exact');
   });
 });
 

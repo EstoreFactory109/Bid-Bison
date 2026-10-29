@@ -40,6 +40,7 @@ import { attributionOf, combineCoverage, coverageOf, pageInfo, spWindowOf, type 
 import { spCols } from '../utils/attribution-window.util.js';
 import { normalizedSql } from '../repositories/keyword-entity.repository.js';
 import { searchTermTargeting } from './search-term-targeting.service.js';
+import { looksLikeTarget, targetLabel } from '../utils/target-label.util.js';
 
 export interface ToolContext {
   userId: string;
@@ -951,8 +952,13 @@ export function bidView(m: RowDataPacket | Record<string, unknown> | undefined, 
   return { current_bid: bid, avg_cpc: avgCpc, ...(fromAdGroup ? { bid_note: 'no bid of its own, uses the ad group default bid' } : {}) };
 }
 
-const labelOf = (m: RowDataPacket | undefined, id: string): string =>
-  String(m?.['keyword'] || m?.['targeting'] || id);
+const KEYWORD_MATCH = ['EXACT', 'PHRASE', 'BROAD'];
+/** A keyword's text exactly as typed; a target or auto group in plain words (targetLabel). */
+const labelOf = (m: RowDataPacket | undefined, id: string): string => {
+  const raw = String(m?.['keyword'] || m?.['targeting'] || id);
+  const mt = String(m?.['match_type'] ?? '').toUpperCase();
+  return !KEYWORD_MATCH.includes(mt) && looksLikeTarget(raw) ? targetLabel(raw) : raw;
+};
 
 /**
  * A keyword on a change card, with its match type: the same text often exists as EXACT and
@@ -961,7 +967,10 @@ const labelOf = (m: RowDataPacket | undefined, id: string): string =>
  */
 export const cardLabel = (m: RowDataPacket | Record<string, unknown> | undefined, id: string): string => {
   const mt = String(m?.['match_type'] ?? '').toUpperCase();
-  return `"${labelOf(m as RowDataPacket, id)}"${['EXACT', 'PHRASE', 'BROAD'].includes(mt) ? ` ${mt.toLowerCase()}` : ''}`;
+  const raw = String(m?.['keyword'] || m?.['targeting'] || id);
+  // A target is described, not quoted: `""rating=0.000000-4.000000 category="Jeep Soft Tops""` was on a real card.
+  if (!KEYWORD_MATCH.includes(mt) && looksLikeTarget(raw)) return targetLabel(raw);
+  return `"${raw}"${KEYWORD_MATCH.includes(mt) ? ` ${mt.toLowerCase()}` : ''}`;
 };
 
 /** The whole previous calendar month, all campaigns together. */
@@ -1163,7 +1172,9 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     const totals = totalsOf((tot as RowDataPacket[])[0]);
     let result: Record<string, unknown> = { ...pageInfo(offset, out.length, totals.rows) };
     if (textFilter) {
-      const hits = out.filter((k) => k.text.toLowerCase().includes(textFilter.toLowerCase()));
+      // Matches the plain-words name and Amazon's own text ("close-match", asin="B0..").
+      const raw = (id: string) => String(meta.get(id)?.['keyword'] || meta.get(id)?.['targeting'] || '').toLowerCase();
+      const hits = out.filter((k) => k.text.toLowerCase().includes(textFilter.toLowerCase()) || raw(k.keyword_id).includes(textFilter.toLowerCase()));
       out = hits.slice(offset, offset + limit);
       // Only the TEXT_SCAN highest rows were searched by text: say when that was not all of them.
       result = { ...pageInfo(offset, out.length, hits.length), ...(totals.rows > TEXT_SCAN ? { complete: false, note: `The text was searched in the top ${TEXT_SCAN} of ${totals.rows} rows by ${by}; matches beyond those are not listed.` } : {}) };
@@ -1193,7 +1204,7 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
       ...(enabled ? { enabled_campaigns_now: enabled.size } : {}),
       total_matching: hits.length,
       keywords: hits.slice(0, limit).map((r) => ({
-        keyword_id: r.id, kind: r.kind, text: r.text, match_type: r.match_type, state: r.state,
+        keyword_id: r.id, kind: r.kind, text: r.kind === 'target' ? targetLabel(r.text) : r.text, match_type: r.match_type, state: r.state,
         current_bid: r.bid, ...(r.bid_from_ad_group ? { bid_note: 'no bid of its own, uses the ad group default bid' } : {}),
         campaign: names.get(r.campaign_id) ?? null, campaign_id: r.campaign_id, ad_group_id: r.ad_group_id,
       })),
@@ -1568,10 +1579,12 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     const pool = getTenantPool(ctx.dbName);
     // Only order and item facts: buyer names, addresses and contact details are never read.
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT amazon_order_id, MAX(purchase_date_n) AS day, MAX(order_status) AS status, MAX(fulfillment_channel) AS channel, MAX(ship_country) AS country,
+      // `day` is formatted by MySQL: a Date read back with toISOString() on a server not on UTC
+      // lands on the wrong day. `ts` keeps the sort exact.
+      `SELECT amazon_order_id, MAX(purchase_date_n) AS ts, DATE_FORMAT(MAX(purchase_date_n), '%Y-%m-%d') AS day, MAX(order_status) AS status, MAX(fulfillment_channel) AS channel, MAX(ship_country) AS country,
               sku, MAX(asin) AS asin, MAX(quantity) AS qty, MAX(item_price) AS price, MAX(currency) AS currency
          FROM order_report_data WHERE ${where.join(' AND ')}
-        GROUP BY amazon_order_id, sku ORDER BY day DESC, amazon_order_id LIMIT 500`,
+        GROUP BY amazon_order_id, sku ORDER BY ts DESC, amazon_order_id LIMIT 500`,
       params,
     );
     const [counts] = await pool.query<RowDataPacket[]>(
@@ -1579,7 +1592,7 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
         WHERE marketplace_id = ? AND purchase_date_n >= ? GROUP BY order_status`,
       [ctx.marketplaceId, daysAgo(days)],
     );
-    const [fresh] = await pool.query<RowDataPacket[]>('SELECT MAX(purchase_date_n) AS d FROM order_report_data WHERE marketplace_id = ?', [ctx.marketplaceId]);
+    const [fresh] = await pool.query<RowDataPacket[]>(`SELECT DATE_FORMAT(MAX(purchase_date_n), '%Y-%m-%d') AS d FROM order_report_data WHERE marketplace_id = ?`, [ctx.marketplaceId]);
     const orders = groupOrders(rows as Array<Record<string, unknown>>).slice(0, clampInt(a['limit'], 1, 50, 20));
     const latest = (fresh as RowDataPacket[])[0]?.['d'];
     // From the per-status totals (not the listed rows, which are capped), filtered like the list.

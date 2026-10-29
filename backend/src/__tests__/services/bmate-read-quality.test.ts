@@ -153,3 +153,16 @@ describe('list_campaigns', () => {
     expect(out.totals_all_matching).toBeDefined();
   });
 });
+
+// mysql2 returns dates as local midnight; read back with toISOString() on a server not on UTC
+// they land a day early. Order dates are formatted by MySQL; the sort stays on the timestamp.
+describe('list_orders dates', () => {
+  it('formats the order day and the newest day in SQL, and sorts on the full timestamp', async () => {
+    await bmateReadTools['list_orders']!(ctx(), { days: 7 });
+    const list = calls.find((c) => c.sql.includes('FROM order_report_data') && c.sql.includes('GROUP BY amazon_order_id'))!;
+    expect(list.sql).toMatch(/DATE_FORMAT\(MAX\(purchase_date_n\), '%Y-%m-%d'\) AS day/);
+    expect(list.sql).toMatch(/ORDER BY ts DESC/);
+    const fresh = calls.find((c) => c.sql.includes('AS d FROM order_report_data'))!;
+    expect(fresh.sql).toMatch(/DATE_FORMAT\(MAX\(purchase_date_n\), '%Y-%m-%d'\) AS d/);
+  });
+});

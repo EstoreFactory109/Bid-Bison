@@ -35,6 +35,8 @@ const MAX_PAGES = 200;
 
 /** Auto targeting groups and expressions, named as the Amazon console names them. Pure, for the tests. */
 export function targetText(expr: unknown): string {
+  // Every clause: a category target carries its refinements (rating, price, brand) as more clauses.
+  if (Array.isArray(expr) && expr.length > 1) return expr.map((c) => targetText([c])).filter(Boolean).join(' ');
   const e = Array.isArray(expr) ? (expr[0] as Record<string, unknown> | undefined) : undefined;
   if (!e) return '';
   const type = String(e['type'] ?? '');
@@ -47,6 +49,13 @@ export function targetText(expr: unknown): string {
   const t = type.toUpperCase();
   if (t === 'ASIN_SAME_AS' || t === 'ASINSAMEAS') return `asin="${String(value)}"`;
   if (t === 'ASIN_CATEGORY_SAME_AS' || t === 'ASINCATEGORYSAMEAS') return `category="${String(value)}"`;
+  // Refinements and other single clauses, in the report's own words (targetLabel reads both).
+  const named: Record<string, string> = {
+    ASIN_BRAND_SAME_AS: 'brand=', ASIN_EXPANDED_FROM: 'asin-expanded=', ASIN_PRICE_BETWEEN: 'price=', ASIN_PRICE_GREATER_THAN: 'price>',
+    ASIN_PRICE_LESS_THAN: 'price<', ASIN_REVIEW_RATING_BETWEEN: 'rating=', ASIN_REVIEW_RATING_GREATER_THAN: 'rating>',
+    ASIN_REVIEW_RATING_LESS_THAN: 'rating<', ASIN_IS_PRIME_SHIPPING_ELIGIBLE: 'prime-shipping-eligible=',
+  };
+  if (named[t] && value != null && !Array.isArray(value)) return `${named[t]}"${String(value)}"`;
   if (Array.isArray(value)) return `${type}=(${value.map((v) => targetText([v])).join(' ')})`;
   return value == null || value === '' ? type : `${type}="${String(value)}"`;
 }
