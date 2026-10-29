@@ -26,6 +26,7 @@ import { bmateTaskService, registerComputeStep, TaskRefused, type StepRow } from
 import { logger } from '../utils/logger.js';
 import type { Coverage } from '../utils/bmate-data-quality.util.js';
 import { normalizeKeywordText } from '../repositories/keyword-entity.repository.js';
+import { asinFromSearchTerm } from '../repositories/product-target-entity.repository.js';
 
 export const ANALYSIS_INTENT = 'performance_analysis';
 /** A keyword is suggested for pausing only with this many clicks and no sale in the period. */
@@ -75,7 +76,7 @@ export interface Analysis {
   zero_sale_campaigns: Array<{ name: string; spend: number }>;
   wasted_keywords: { count: number; spend: number; listed: number; top: Array<{ text: string; campaign: string; spend: number; clicks: number }> };
   wasted_terms: { count: number; spend: number; listed: number; top: Array<{ term: string; spend: number; clicks: number }> };
-  top_keywords: Array<{ text: string; sales: number; acos: number | null }>;
+  top_keywords: Array<{ text: string; campaign: string; sales: number; acos: number | null }>;
   converting_terms: { checked: number; already_targeted: number; not_found: number; unknown: number; blocked: number; suggest: Array<{ term: string; sales: number; orders: number; acos: number | null; spend: number; clicks: number }>; unknown_reason: string | null } | null;
   pause_candidates: string[];
   pause_withheld: string | null;
@@ -177,7 +178,7 @@ export function buildAnalysis(i: AnalysisInput): Analysis {
     zero_sale_campaigns: zero.slice(0, 5),
     wasted_keywords: { count: wkCount, spend: r2(wkSpend), listed: wk.length, top: wk.slice(0, 5).map((k) => ({ text: String(k['text'] ?? k['keyword_id']), campaign: String(k['campaign'] ?? ''), spend: r2(n(k['spend'])), clicks: n(k['clicks']) })) },
     wasted_terms: { count: wtCount, spend: r2(wtSpend), listed: wt.length, top: wt.slice(0, 5).map((t) => ({ term: String(t['term']), spend: r2(n(t['spend'])), clicks: n(t['clicks']) })) },
-    top_keywords: i.topKeywords.filter((k) => n(k['sales']) > 0).slice(0, 5).map((k) => ({ text: String(k['text'] ?? k['keyword_id']), sales: r2(n(k['sales'])), acos: k['acos'] == null ? null : n(k['acos']) })),
+    top_keywords: i.topKeywords.filter((k) => n(k['sales']) > 0).slice(0, 5).map((k) => ({ text: String(k['text'] ?? k['keyword_id']), campaign: String(k['campaign'] ?? ''), sales: r2(n(k['sales'])), acos: k['acos'] == null ? null : n(k['acos']) })),
     converting_terms: converting,
     pause_candidates: pause,
     pause_withheld: pause.length || !wk.some((k) => n(k['clicks']) >= PAUSE_MIN_CLICKS) ? null : pauseWithheld,
@@ -195,10 +196,28 @@ export function buildAnalysis(i: AnalysisInput): Analysis {
     const blockable = wt.filter((t) => n(t['clicks']) >= PAUSE_MIN_CLICKS);
     if (blockable.length) out.recommendations.push(`Consider blocking ${blockable.length} of the listed search terms that took ${PAUSE_MIN_CLICKS}+ clicks with no sale (${m(blockable.reduce((t, x) => t + n(x['spend']), 0))}), for example ${blockable.slice(0, 3).map((t) => `"${String(t['term'])}" (${n(t['clicks'])} clicks, ${m(n(t['spend']))})`).join(', ')}. Ask me to add them as negatives in the campaigns they ran in.`);
     if (converting?.suggest.length) {
-      out.recommendations.push(`Consider adding ${converting.suggest.length} converting search term(s) as keywords: no keyword with that text exists yet, each has ${SUGGEST_MIN_ORDERS}+ orders and an ACoS at or below the account's ${accountAcos}%: ${converting.suggest.slice(0, 3).map((t) => `"${t.term}" (${t.orders} orders, ${m(t.sales)} sales, ${m(t.spend)} spend, ${t.clicks} clicks${t.acos != null ? `, ACoS ${t.acos}%` : ''})`).join(', ')}. Ask me to add them; nothing is added without your Confirm.`);
+      // An ASIN-shaped term is a product page the ad showed on: it becomes a product target, never
+      // a keyword ("b07pp4md45" was suggested "as a keyword" on a real account).
+      const facts = (t: { orders: number; sales: number; spend: number; clicks: number; acos: number | null }) =>
+        `${t.orders} orders, ${m(t.sales)} sales, ${m(t.spend)} spend, ${t.clicks} clicks${t.acos != null ? `, ACoS ${t.acos}%` : ''}`;
+      const rule = `each has ${SUGGEST_MIN_ORDERS}+ orders and an ACoS at or below the account's ${accountAcos}%`;
+      const words = converting.suggest.filter((t) => !asinFromSearchTerm(t.term));
+      const products = converting.suggest.filter((t) => asinFromSearchTerm(t.term));
+      if (words.length) out.recommendations.push(`Consider adding ${words.length} converting search term(s) as keywords: no keyword with that text exists yet, ${rule}: ${words.slice(0, 3).map((t) => `"${t.term}" (${facts(t)})`).join(', ')}. Ask me to add them; nothing is added without your Confirm.`);
+      if (products.length) out.recommendations.push(`Consider adding ${products.length} product page(s) shoppers bought from as product targets: no product target exists for them yet, ${rule}: ${products.slice(0, 3).map((t) => `${asinFromSearchTerm(t.term)} (${facts(t)})`).join(', ')}. Ask me to add them; nothing is added without your Confirm.`);
     }
     if (converting?.blocked) out.recommendations.push(`${converting.blocked} converting search term(s) are blocked by a negative in a campaign they ran in. Check those negatives before adding anything.`);
-    if (out.top_keywords.length) out.recommendations.push(`Keep your best sellers well funded: ${out.top_keywords.slice(0, 3).map((k) => `"${k.text}" (${m(k.sales)} sales${k.acos != null ? `, ACoS ${k.acos}%` : ''})`).join(', ')}.`);
+    if (out.top_keywords.length) {
+      // Targets and auto groups are already described in words; keywords are quoted. The same
+      // name twice ("Loose match (auto group)" in two campaigns) gets its campaign.
+      const shown = out.top_keywords.slice(0, 3);
+      const described = /^(Category |Products? |Theme |(Close|Loose) match \(auto group\)|Substitutes \(auto group\)|Complements \(auto group\))/;
+      const name = (k: { text: string; campaign: string }) => {
+        const base = described.test(k.text) ? k.text : `"${k.text}"`;
+        return shown.filter((x) => x.text === k.text).length > 1 && k.campaign ? `${base} in ${k.campaign}` : base;
+      };
+      out.recommendations.push(`Keep your best sellers well funded: ${shown.map((k) => `${name(k)} (${m(k.sales)} sales${k.acos != null ? `, ACoS ${k.acos}%` : ''})`).join(', ')}.`);
+    }
     if (!out.recommendations.length) out.recommendations.push('Nothing stands out as wasted in this period.');
   }
 

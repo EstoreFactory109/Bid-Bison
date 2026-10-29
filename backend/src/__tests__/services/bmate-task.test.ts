@@ -630,6 +630,29 @@ describe('analysis quality', () => {
     expect(queueAdd).not.toHaveBeenCalled();
   });
 
+  // Found on a real chat (account 192): "b07pp4md45" was suggested "as a keyword", and two
+  // different auto groups both read "Loose match (auto group)".
+  it('suggests an ASIN term as a product target, and names same-named best sellers by campaign', () => {
+    const a = buildAnalysis(baseInput({
+      campaignTotals: { spend: 100, sales: 400, campaigns: 1 },
+      convertingTerms: [term('jeep soft top tj', 'not_found'), term('b07pp4md45', 'not_found')],
+      topKeywords: [
+        { text: 'Loose match (auto group)', campaign: 'Auto A', sales: 900, acos: 8 },
+        { text: 'wrangler soft top', campaign: 'Manual', sales: 500, acos: 5 },
+        { text: 'Loose match (auto group)', campaign: 'Auto B', sales: 300, acos: 14 },
+      ],
+    }));
+    const kw = a.recommendations.find((r) => /as keywords/.test(r))!;
+    const pt = a.recommendations.find((r) => /as product targets/.test(r))!;
+    expect(kw).toMatch(/1 converting search term\(s\) as keywords.*"jeep soft top tj"/);
+    expect(kw).not.toMatch(/b07pp4md45/i);
+    expect(pt).toMatch(/1 product page\(s\) shoppers bought from as product targets.*B07PP4MD45 \(3 orders/);
+    const best = a.recommendations.find((r) => /best sellers/.test(r))!;
+    expect(best).toMatch(/Loose match \(auto group\) in Auto A \(£900\.00 sales/);
+    expect(best).toMatch(/"wrangler soft top" \(£500\.00/);
+    expect(best).toMatch(/Loose match \(auto group\) in Auto B/);
+  });
+
   it('without an account ACoS no converting term is suggested', () => {
     const a = buildAnalysis(baseInput({ campaigns: [{ name: 'A', spend: 100, sales: 0 }], campaignTotals: { spend: 100, sales: 0, campaigns: 1 }, convertingTerms: [term('red shoes', 'not_found')] }));
     expect(a.converting_terms!.suggest).toEqual([]);
