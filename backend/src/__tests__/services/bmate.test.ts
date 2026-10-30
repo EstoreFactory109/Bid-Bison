@@ -37,7 +37,7 @@ describe('B Mate tools', () => {
 
 describe('outcomeLine', () => {
   it('reports what Amazon accepted, not what was attempted', () => {
-    expect(outcomeLine({ affected_count: 3, failed_count: 0, actions: [] })).toEqual({ ok: true, text: 'Done. 3 change(s) applied on Amazon.' });
+    expect(outcomeLine({ affected_count: 3, failed_count: 0, actions: [] })).toEqual({ ok: true, text: 'Done. Amazon accepted 3 change(s).' });
     expect(outcomeLine({ affected_count: 0, failed_count: 2, actions: [{ status: 'failed', error: 'INVALID_ARGUMENT' }] }))
       .toEqual({ ok: false, text: 'Amazon did not accept it: INVALID_ARGUMENT' });
     expect(outcomeLine({ affected_count: 2, failed_count: 1, actions: [{ status: 'failed', error: 'X' }] }).text).toMatch(/2 done, 1 not accepted/);

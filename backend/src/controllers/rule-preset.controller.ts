@@ -73,7 +73,7 @@ export const rulePresetController = {
   async listActive(req: Request, res: Response): Promise<void> {
     try {
       const { marketplace_id } = req.query as { marketplace_id?: string };
-      const data = await rulePresetService.listActiveStrategies(req.user!.id, marketplace_id ?? 'ALL');
+      const data = await rulePresetService.listActiveStrategies(req.user!.id, marketplace_id ?? 'ALL', { hideReplaced: true });
       res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';

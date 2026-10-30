@@ -26,6 +26,7 @@ import { jitterDay, jitterMinute } from './scheduler.service.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { nextAiCheckAt } from '../utils/ai-check.util.js';
 import { lastScheduledCheckAt } from './ai-check.service.js';
+import { isBreakerPause } from '../utils/autopilot-guard.util.js';
 import type { AutopilotSettings } from '../types/autopilot.types.js';
 
 const DAY = 86_400;
@@ -83,8 +84,10 @@ export function statusOf(i: StatusInput): AutopilotStatus {
   };
   // Two schedules, named apart: the weekly strategy review, and the AI bid check every 48
   // hours. Both used to be called "check", next to an AI check badge with another date.
-  const next = (i.nextCheckAt ? ` Next strategy review ${fmtDate(i.nextCheckAt)}.` : '')
-    + (i.nextAiCheckAt ? ` Bids are checked every 48 hours, next on ${fmtDate(i.nextAiCheckAt)}.` : '');
+  // The bid check comes first: it is the one the AI Check Report below is about. The weekly
+  // review is said in full, since "Next strategy review 4 Nov" alone read as the next check.
+  const next = (i.nextAiCheckAt ? ` Bids are checked every 48 hours, next on ${fmtDate(i.nextAiCheckAt)}.` : '')
+    + (i.nextCheckAt ? ` Which strategy each campaign runs is reviewed once a week, next on ${fmtDate(i.nextCheckAt)}.` : '');
 
   if (!i.platformEnabled) {
     return { ...base, state: 'not_available', tone: 'grey', title: 'Autopilot is not available on your account yet.', detail: null };
@@ -97,7 +100,10 @@ export function statusOf(i: StatusInput): AutopilotStatus {
     return {
       ...base, state: 'paused', tone: 'grey',
       title: `Autopilot is paused since ${fmtDate(s.paused_at)}.`,
-      detail: s.paused_reason && s.paused_reason !== 'Paused by user' ? s.paused_reason : 'Press Resume to start it again.',
+      detail: isBreakerPause(s.paused_reason)
+        // Said plainly, so a seller does not read the pause as Autopilot switching itself off for good.
+        ? `Autopilot paused itself to protect your budget. ${String(s.paused_reason).replace(/^(Day-parting )?circuit breaker:\s*/i, '')} It checks every day and starts again by itself once spend and ACoS are back within limits. Your other strategies and rules keep running. Press Resume to start it now.`
+        : s.paused_reason && s.paused_reason !== 'Paused by user' ? s.paused_reason : 'Press Resume to start it again.',
     };
   }
   const p = i.latestPlan;

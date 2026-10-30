@@ -36,7 +36,7 @@ import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
 import { lifecycleActivationService } from './lifecycle-activation.service.js';
 import { daypartingAutopilotService } from './dayparting-autopilot.service.js';
-import { BREAKER_GRACE_AFTER_RESUME_DAYS, BREAKER_MIN_CAMPAIGN_AGE_DAYS, autopilotAdminStatus } from '../utils/autopilot-guard.util.js';
+import { BREAKER_AUTO_RESUME_AFTER_DAYS, BREAKER_GRACE_AFTER_RESUME_DAYS, BREAKER_MIN_CAMPAIGN_AGE_DAYS, autopilotAdminStatus, isBreakerPause } from '../utils/autopilot-guard.util.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { KpiSnapshot } from '../types/advertising.types.js';
 import type {
@@ -1596,12 +1596,13 @@ export const autopilotService = {
   },
 
   /** Clears the pause. Strategies are NOT auto-reactivated — the next plan decides. */
-  async resume(userId: string, marketplaceId: string): Promise<void> {
+  async resume(userId: string, marketplaceId: string, message = 'You resumed Autopilot.'): Promise<void> {
     const { dbName } = await requireDb(userId);
     await autopilotRepository.resumeAutopilot(dbName, marketplaceId);
     void this.syncAdminFlag(userId, dbName);
-    logger.info(`autopilot: resumed userId=${userId} mkt=${marketplaceId}`);
-    await autopilotRepository.addEvent(dbName, { marketplace_id: marketplaceId, kind: 'resumed', message: 'You resumed Autopilot.' });
+    logger.info(`autopilot: resumed userId=${userId} mkt=${marketplaceId} - ${message}`);
+    // kind 'resumed' either way: it also starts the breaker's grace week.
+    await autopilotRepository.addEvent(dbName, { marketplace_id: marketplaceId, kind: 'resumed', message });
     // Pausing switched its strategies off, and nothing else turns them back on. Plan now when
     // there is no recent plan, so "Resume" visibly does something today, not next week.
     const s = await autopilotRepository.getSettings(dbName, marketplaceId);
@@ -1610,6 +1611,30 @@ export const autopilotService = {
     }
     // Lifecycle emails: automation may have completed "card on file + automation on".
     void lifecycleActivationService.activationChanged(userId);
+  },
+
+  /**
+   * Daily, for a pause the circuit breaker made: when the last 7 days no longer trip it
+   * (established campaigns only, like the breaker itself), Autopilot starts again by itself.
+   * A pause stays a pause while the numbers still trip it, and a seller's own pause is never
+   * touched. Returns what happened, for the log.
+   */
+  async autoResumeIfSettled(userId: string, dbName: string, marketplaceId: string): Promise<'not_paused' | 'seller_pause' | 'too_soon' | 'still_tripping' | 'resumed'> {
+    const s = await autopilotRepository.getSettings(dbName, marketplaceId);
+    if (!s || s.mode === 'off' || s.paused_at == null) return 'not_paused';
+    if (!isBreakerPause(s.paused_reason)) return 'seller_pause';
+    const now = nowSec();
+    if (now - s.paused_at < BREAKER_AUTO_RESUME_AFTER_DAYS * SECONDS_PER_DAY) return 'too_soon';
+    assertRunnable(s);
+    const { recent7, prior7 } = await this.buildSnapshot(userId, marketplaceId, s, now);
+    const breaker = shouldTripCircuitBreaker(recent7, prior7);
+    if (breaker.trip) {
+      logger.info(`autopilot: breaker pause kept, still tripping userId=${userId} mkt=${marketplaceId} - ${breaker.reason}`);
+      return 'still_tripping';
+    }
+    await this.resume(userId, marketplaceId,
+      'Autopilot started again by itself: spend and ACoS are back within limits since it paused.');
+    return 'resumed';
   },
 
   async listPlans(

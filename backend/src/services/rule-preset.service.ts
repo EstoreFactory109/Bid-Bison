@@ -333,17 +333,27 @@ export const rulePresetService = {
 
   /** List the active/inactive AI strategies for a marketplace (preset masters only).
    * Pass marketplaceId='ALL' or omit to return strategies across all marketplaces. */
-  async listActiveStrategies(userId: string, marketplaceId?: string) {
+  /**
+   * `hideReplaced` (the AI Strategies page): leaves out switched-off strategies that a later
+   * Autopilot plan replaced. Autopilot itself and B Mate read the full list.
+   */
+  async listActiveStrategies(userId: string, marketplaceId?: string, opts: { hideReplaced?: boolean } = {}) {
     const { dbName } = await requireDb(userId);
     const mktFilter = marketplaceId && marketplaceId !== 'ALL' ? marketplaceId : undefined;
-    const rows = await advertisingRepository.listMasterRules(
-      dbName,
-      { marketplace_id: mktFilter, rule_mode: STRATEGY_RULE_MODE },
-      500,
-      0,
-    );
+    const [rows, replaced] = await Promise.all([
+      advertisingRepository.listMasterRules(
+        dbName,
+        { marketplace_id: mktFilter, rule_mode: STRATEGY_RULE_MODE },
+        500,
+        0,
+      ),
+      opts.hideReplaced
+        ? autopilotRepository.replacedMasterIds(dbName).catch(() => new Set<number>())
+        : Promise.resolve(new Set<number>()),
+    ]);
 
     const records = (rows.rows as Record<string, unknown>[])
+      .filter((r) => !(replaced.has(Number(r['id'])) && String(r['rule_status'] ?? '') !== 'ACTIVE'))
       .map((r) => {
         let meta: Partial<StrategyMeta> = {};
         try { meta = JSON.parse(String(r['description'] ?? '{}')) as Partial<StrategyMeta>; } catch { /* ignore */ }
@@ -366,7 +376,7 @@ export const rulePresetService = {
         };
       });
 
-    return { records, total: rows.total };
+    return { records, total: rows.total - ((rows.rows as unknown[]).length - records.length) };
   },
 
   /** Activate or deactivate a strategy (reuses the existing repository method). */

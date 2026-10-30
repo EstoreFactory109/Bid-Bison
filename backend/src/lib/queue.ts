@@ -30,6 +30,7 @@ export const QUEUE_NAMES = {
   LIFECYCLE_EMAIL:       'lifecycle-email',
   AMS_INGEST:            'ams-ingest',
   SALES_SNAPSHOT:        'sales-snapshot',
+  BMATE_TASK:            'bmate-task',
 } as const;
 
 export type QueueName = typeof QUEUE_NAMES[keyof typeof QUEUE_NAMES];
@@ -98,3 +99,8 @@ export const amsIngestQueue         = makeQueue<AmsIngestJobData>(QUEUE_NAMES.AM
 // the list never queries a tenant DB. Same fixed-backoff reasoning as the sweeps above: a
 // missed run just leaves the previous figures in place until the next one.
 export const salesSnapshotQueue     = makeQueue<Record<string, never>>(QUEUE_NAMES.SALES_SNAPSHOT, 2, 60_000, 'fixed');
+// B Mate background tasks (services/bmate-task.service.ts). The job carries only the task id
+// and the account it belongs to: the task and its steps live in the database, which is the
+// authority. A redelivered or duplicated job is harmless (steps are claimed atomically).
+export interface BmateTaskJobData { taskId: number; userId: number }
+export const bmateTaskQueue         = makeQueue<BmateTaskJobData>(QUEUE_NAMES.BMATE_TASK, 3, 30_000);

@@ -9,6 +9,7 @@
  * its history row could not be written. A failure is logged loudly instead.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Pool } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { logger } from '../utils/logger.js';
@@ -18,7 +19,27 @@ export type ChangeEntityType =
   | 'keyword' | 'target' | 'negative_keyword' | 'negative_target'
   | 'campaign' | 'ad_group' | 'portfolio' | 'product_ad' | 'schedule' | 'strategy';
 export type ChangeField = 'bid' | 'budget' | 'state' | 'created' | 'removed' | 'schedule' | 'strategy' | 'name';
-export type ChangeSource = 'you' | 'rule' | 'autopilot' | 'stock_guard' | 'harvest' | 'dayparting' | 'max_bid' | 'old_record';
+export type ChangeSource = 'you' | 'rule' | 'autopilot' | 'stock_guard' | 'harvest' | 'dayparting' | 'max_bid' | 'old_record' | 'bmate';
+
+/**
+ * Who is behind a change made through the app's own services. B Mate runs the same service
+ * methods the pages use, and those write source 'you', so a B Mate change looked like the
+ * seller's own edit. Inside `withChangeSource` every 'you' row is written as `bmate`, with
+ * the B Mate action id (main-DB `bmate_actions`, admin-only) as source_id. The admin's
+ * identity stays in that table; the seller's History only says "Bid Bison team".
+ */
+const sourceStore = new AsyncLocalStorage<{ source: 'bmate'; sourceId: number }>();
+
+export function withChangeSource<T>(ctx: { source: 'bmate'; sourceId: number }, fn: () => Promise<T>): Promise<T> {
+  return sourceStore.run(ctx, fn);
+}
+
+/** The row as it should be written in the current context. Pure apart from the store, for the tests. */
+export function attributed(e: ChangeEventInput): ChangeEventInput {
+  const ctx = sourceStore.getStore();
+  if (!ctx || e.source !== 'you') return e;
+  return { ...e, source: ctx.source, source_id: ctx.sourceId, source_name: 'B Mate' };
+}
 
 export interface ChangeEventInput {
   marketplace_id: string;
@@ -90,7 +111,7 @@ export const changeEventService = {
    * call get consecutive ids), or null when nothing was written.
    */
   async record(target: Pool | string, events: ChangeEventInput[]): Promise<number | null> {
-    const rows = events.filter(isRealChange);
+    const rows = events.filter(isRealChange).map(attributed);
     if (!rows.length) return null;
     const pool = typeof target === 'string' ? getTenantPool(target) : target;
     const now = Math.floor(Date.now() / 1000);

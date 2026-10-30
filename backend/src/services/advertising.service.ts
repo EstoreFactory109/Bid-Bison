@@ -3697,7 +3697,10 @@ export const advertisingService = {
             campaignId: before.get(String(u.keyword_id))?.campaign_id ?? undefined,
           }))));
         if (sbKeywords.length)
-          track(sbKeywords.map(u => String(u.keyword_id)), await client.bulkUpdateSbKeywordStates(sbKeywords.map(u => ({ keywordId: u.keyword_id, state: u.state }))));
+          track(sbKeywords.map(u => String(u.keyword_id)), await client.bulkUpdateSbKeywordStates(sbKeywords.map(u => ({
+            keywordId: u.keyword_id, state: u.state,
+            adGroupId: String((u as { ad_group_id?: string }).ad_group_id ?? before.get(String(u.keyword_id))?.ad_group_id ?? '') || undefined,
+          }))));
         if (sdTargets.length)
           track(sdTargets.map(u => String(u.keyword_id)), await client.bulkUpdateSdTargetStates(sdTargets.map(u => ({ targetId: u.keyword_id, state: u.state }))));
 

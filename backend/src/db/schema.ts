@@ -490,11 +490,71 @@ export const bmateActions = mysqlTable('bmate_actions', {
   args:            text('args').notNull(),
   // What will happen, in plain words, shown on the confirm card.
   summary:         text('summary').notNull(),
-  // 'pending' | 'done' | 'failed' | 'cancelled'
+  // 'pending' | 'running' | 'done' | 'failed' | 'uncertain' | 'cancelled' (and 'question' /
+  // 'answered' for ask_admin and pick_products). 'uncertain': Amazon gave no clear answer or
+  // the run was interrupted; it is never run again on its own.
   status:          varchar('status', { length: 16 }).notNull(),
   result:          text('result'),
   created_at:      bigint('created_at', { mode: 'number' }).notNull(),
   decided_at:      bigint('decided_at', { mode: 'number' }),
 }, (t) => [
   index('idx-bmate_actions-conversation').on(t.conversation_id),
+]);
+
+/**
+ * A B Mate task: a job of several ordered steps that is persisted before anything runs, so it
+ * outlives one HTTP request and a restart (services/bmate-task.service.ts). One task is about
+ * ONE seller account and marketplace, started by one admin from one chat.
+ *
+ * status: 'planned' | 'running' | 'waiting' (a step needs the admin) | 'done' | 'failed' |
+ * 'cancelled'.
+ */
+export const bmateTasks = mysqlTable('bmate_tasks', {
+  id:              int('id').primaryKey().autoincrement(),
+  conversation_id: int('conversation_id').notNull(),
+  admin_id:        int('admin_id').notNull(),
+  user_id:         int('user_id').notNull(),
+  marketplace_id:  varchar('marketplace_id', { length: 50 }).notNull(),
+  intent:          varchar('intent', { length: 64 }).notNull(),
+  title:           varchar('title', { length: 255 }),
+  status:          varchar('status', { length: 16 }).notNull(),
+  steps_total:     int('steps_total').notNull().default(0),
+  steps_done:      int('steps_done').notNull().default(0),
+  summary:         text('summary'),
+  error:           text('error'),
+  created_at:      bigint('created_at', { mode: 'number' }).notNull(),
+  updated_at:      bigint('updated_at', { mode: 'number' }).notNull(),
+  finished_at:     bigint('finished_at', { mode: 'number' }),
+}, (t) => [
+  index('idx-bmate_tasks-user').on(t.user_id, t.status),
+  index('idx-bmate_tasks-conversation').on(t.conversation_id),
+]);
+
+/**
+ * One step of a task, run in `seq` order. A 'read' step calls a B Mate read tool. An 'action'
+ * step points at a bmate_actions card (`action_id`): it runs only after the admin confirmed
+ * that card, through the same runAction as Confirm, so a task never bypasses approval.
+ *
+ * status: 'pending' | 'running' | 'done' | 'failed' | 'uncertain' (a change that may have
+ * reached Amazon; never re-run on its own) | 'skipped' | 'cancelled'.
+ * failure: 'retryable' | 'permanent' | 'ambiguous'.
+ */
+export const bmateTaskSteps = mysqlTable('bmate_task_steps', {
+  id:          int('id').primaryKey().autoincrement(),
+  task_id:     int('task_id').notNull(),
+  seq:         int('seq').notNull(),
+  kind:        varchar('kind', { length: 16 }).notNull(),
+  tool:        varchar('tool', { length: 64 }).notNull(),
+  args:        text('args'),
+  action_id:   int('action_id'),
+  status:      varchar('status', { length: 16 }).notNull(),
+  attempts:    int('attempts').notNull().default(0),
+  failure:     varchar('failure', { length: 16 }),
+  result:      text('result'),
+  started_at:  bigint('started_at', { mode: 'number' }),
+  finished_at: bigint('finished_at', { mode: 'number' }),
+  // A read that failed for a passing reason may run again only from this time (backoff).
+  not_before:  bigint('not_before', { mode: 'number' }),
+}, (t) => [
+  uniqueIndex('udx-bmate_task_steps-task-seq').on(t.task_id, t.seq),
 ]);

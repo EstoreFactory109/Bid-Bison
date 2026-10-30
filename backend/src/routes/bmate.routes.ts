@@ -20,6 +20,8 @@ router.get('/bmate/conversations/:id',      ...guard, (req, res) => bmateControl
 router.delete('/bmate/conversations/:id',   ...guard, (req, res) => bmateController.deleteConversation(req, res));
 router.post('/bmate/chat',                  ...guard, (req, res) => bmateController.chat(req, res));
 router.post('/bmate/chat/stream',           ...guard, (req, res) => bmateController.chatStream(req, res));
+router.post('/bmate/tasks',                 ...guard, (req, res) => bmateController.startTask(req, res));
+router.get('/bmate/tasks/:id',              ...guard, (req, res) => bmateController.task(req, res));
 router.post('/bmate/actions/:id/confirm',   ...guard, (req, res) => bmateController.decide(req, res));
 router.post('/bmate/actions/:id/cancel',    ...guard, (req, res) => bmateController.decide(req, res));
 

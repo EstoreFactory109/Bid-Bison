@@ -90,6 +90,36 @@ export async function loadStockByAsin(
       stock.set(asin, { qty: Number(r['stock']), source: 'FBA inventory report', asOf: ymdOf(r['as_of']) ?? null });
     }
 
+    // 1b. The FBA "all inventory" report (MYI), the latest row per SKU. Also Amazon's own
+    //     count, where 0 means 0. Read before the listings, whose FBA 0 cannot be trusted:
+    //     That Mouse's AFN report was saved without SKUs or quantities, so every product
+    //     fell through to the listings and its sold-out products were never paused.
+    const afnMissing = batch.filter(a => !stock.has(a));
+    if (afnMissing.length) {
+      const [myiRows] = await pool.query<RowDataPacket[]>(
+        `SELECT i.asin AS asin, SUM(i.afn_fulfillable_quantity) AS stock,
+                DATE(FROM_UNIXTIME(MIN(i.created_at))) AS as_of
+         FROM get_fba_myi_all_inventory_data i
+         JOIN (
+           SELECT sku, MAX(id) AS max_id
+           FROM get_fba_myi_all_inventory_data
+           WHERE marketplace_id = ? AND sku IS NOT NULL AND sku <> ''
+           GROUP BY sku
+         ) latest ON latest.max_id = i.id
+         WHERE i.marketplace_id = ? AND i.asin IN (${afnMissing.map(() => '?').join(',')})
+         GROUP BY i.asin`,
+        [marketplaceId, marketplaceId, ...afnMissing],
+      ).catch((err) => {
+        logger.warn(`rule-eval: inventory guard stock query (get_fba_myi_all_inventory_data) failed: ${err instanceof Error ? err.message : String(err)}`);
+        return [[] as RowDataPacket[], null];
+      });
+      for (const r of myiRows as RowDataPacket[]) {
+        const asin = String(r['asin'] ?? '').toUpperCase();
+        if (!asin || r['stock'] === null || r['stock'] === undefined) continue;
+        stock.set(asin, { qty: Number(r['stock']), source: 'FBA inventory report', asOf: ymdOf(r['as_of']) ?? null });
+      }
+    }
+
     // 2. Whatever is left: the listings table, one row per SKU, with the channel
     //    so an untrustworthy FBA zero can be told from a real merchant zero.
     const missing = batch.filter(a => !stock.has(a));
@@ -425,9 +455,21 @@ export async function loadOutOfStockDates(
       return [[] as RowDataPacket[], null];
     });
 
-    for (const r of rows as RowDataPacket[]) {
+    // The same from the MYI report, one snapshot per download day (it has no snapshot_date).
+    const [myi] = await pool.query<RowDataPacket[]>(
+      `SELECT asin, DATE(FROM_UNIXTIME(created_at)) AS d, MAX(afn_fulfillable_quantity) AS qty
+       FROM get_fba_myi_all_inventory_data
+       WHERE marketplace_id = ? AND created_at IS NOT NULL
+         AND DATE(FROM_UNIXTIME(created_at)) BETWEEN ? AND ?
+         AND asin IN (${batch.map(() => '?').join(',')})
+       GROUP BY asin, DATE(FROM_UNIXTIME(created_at))
+       HAVING MAX(afn_fulfillable_quantity) <= 0`,
+      [marketplaceId, start, end, ...batch],
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    for (const r of [...(rows as RowDataPacket[]), ...(myi as RowDataPacket[])]) {
       const asin = String(r['asin'] ?? '').toUpperCase();
-      const date = String(r['d'] ?? '');
+      const date = ymdOf(r['d']) ?? '';
       if (!asin || !date) continue;
       const set = out.get(asin);
       if (set) set.add(date); else out.set(asin, new Set([date]));
@@ -484,11 +526,14 @@ export async function stockDataWarning(pool: Pool, marketplaceId: string, today 
     const [rows] = await pool.query<RowDataPacket[]>(sql, [marketplaceId]).catch(() => [[] as RowDataPacket[], null]);
     return ymdOf((rows as RowDataPacket[])[0]?.['d']) ?? null;
   };
-  const [st, orders, stock] = await Promise.all([
+  const [st, orders, afn, myi] = await Promise.all([
     one(`SELECT MAX(date) AS d FROM fba_sales_and_traffic_report WHERE marketplace_id = ?`),
     one(`SELECT MAX(purchase_date_n) AS d FROM order_report_data WHERE marketplace_id = ?`),
     one(`SELECT MAX(LEFT(snapshot_date, 10)) AS d FROM fba_fulfilled_inventory WHERE marketplace_id = ?`),
+    one(`SELECT DATE(FROM_UNIXTIME(MAX(created_at))) AS d FROM get_fba_myi_all_inventory_data WHERE marketplace_id = ?`),
   ]);
+  // Either FBA report counts: the stock reader takes whichever has the product.
+  const stock = [afn, myi].filter((d): d is string => !!d).sort().pop() ?? null;
   const age = (d: string | null) => (d ? Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${d}T00:00:00Z`)) / 86_400_000) : null);
   const salesAge = Math.min(...[age(st), age(orders)].filter((a): a is number => a !== null), Infinity);
   const stockAge = age(stock);

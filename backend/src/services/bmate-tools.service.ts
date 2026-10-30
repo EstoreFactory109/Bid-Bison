@@ -34,11 +34,26 @@ import { computeDaysOfStock } from '../utils/inventory-guard.util.js';
 import { loadDailyUnitsByAsin, loadOutOfStockDates, loadStockByAsin } from '../repositories/inventory.repository.js';
 import { describeForTool } from './bmate-describe.js';
 import { sdAudienceItems } from '../utils/campaign-create.util.js';
+import { filterLive, liveCampaignsByIds, liveEnabledCampaigns, liveTargets, liveTargetsByIds, type LiveAdType, type LiveCampaign, type LiveTarget } from './bmate-live.service.js';
+import { UNKNOWN_OUTCOME_PREFIX } from '../utils/amazon-retry.util.js';
+import { attributionOf, combineCoverage, coverageOf, pageInfo, spWindowOf, type Coverage } from '../utils/bmate-data-quality.util.js';
+import { spCols } from '../utils/attribution-window.util.js';
+import { normalizedSql } from '../repositories/keyword-entity.repository.js';
+import { searchTermTargeting } from './search-term-targeting.service.js';
+import { looksLikeTarget, targetLabel } from '../utils/target-label.util.js';
 
 export interface ToolContext {
   userId: string;
   dbName: string;
   marketplaceId: string;
+  /** Set by the chat loop: the admin and the conversation, for tools that start a task. */
+  adminId?: number;
+  conversationId?: number;
+  /**
+   * Set by the chat loop: a task started during the turn is handed back here and queued only
+   * after the turn's reply is stored, so its result always lands BELOW that reply.
+   */
+  onTaskStarted?: (taskId: number, userId: number) => void;
 }
 
 export interface ToolDef {
@@ -89,28 +104,77 @@ export function periodOf(a: Record<string, unknown>, today: Date = new Date()): 
   return { from, to: y, label: `${from} to ${y}` };
 }
 
-const earliestCache = new Map<string, { at: number; date: string | null }>();
+const boundsCache = new Map<string, { at: number; first: string | null; last: string | null }>();
+const asDay = (d: unknown): string | null => (d == null ? null : d instanceof Date ? ymd(d) : String(d).slice(0, 10));
+/** One page of a ranked list holds at most this many rows; `offset` pages further, up to MAX_OFFSET. */
+const PAGE_MAX = 50;
+const MAX_OFFSET = 5000;
+
 /**
- * When a period starts before the account's first report day, say so, so "no data" is not
- * read as "no sales". Cached for an hour per table.
+ * Coverage of one report table for a period: first and newest report day stored (cached ten
+ * minutes per table) and how many days of the period have rows. Read from the table itself,
+ * no extra API call. A table that cannot be read gives "unknown", never "no data".
+ * `countDays` is off for sources where a day without rows is normal (orders).
  */
-async function coverage(ctx: ToolContext, table: string, from: string, dateCol = 'report_date'): Promise<Record<string, unknown>> {
+async function sourceCoverage(ctx: ToolContext, table: string, per: { from: string; to: string }, o: { dateCol?: string; label?: string; countDays?: boolean } = {}): Promise<Coverage> {
+  const col = o.dateCol ?? 'report_date';
+  const label = o.label ?? table;
   const key = `${ctx.dbName}|${ctx.marketplaceId}|${table}`;
-  let hit = earliestCache.get(key);
-  if (!hit || Date.now() - hit.at > 3_600_000) {
-    const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
-      `SELECT MIN(${dateCol}) AS d FROM \`${table}\` WHERE marketplace_id = ?`, [ctx.marketplaceId],
-    ).catch(() => [[] as RowDataPacket[], null] as const);
-    const d = (rows as RowDataPacket[])[0]?.['d'];
-    hit = { at: Date.now(), date: d == null ? null : (d instanceof Date ? ymd(d) : String(d).slice(0, 10)) };
-    earliestCache.set(key, hit);
+  let hit = boundsCache.get(key);
+  if (!hit || Date.now() - hit.at > 600_000) {
+    // Formatted by MySQL: mysql2 returns a DATE as local midnight, so reading it back with
+    // toISOString() on a server not on UTC lands on the day before.
+    const res = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+      `SELECT DATE_FORMAT(MIN(${col}), '%Y-%m-%d') AS f, DATE_FORMAT(MAX(${col}), '%Y-%m-%d') AS l FROM \`${table}\` WHERE marketplace_id = ?`, [ctx.marketplaceId],
+    ).catch(() => null);
+    if (!res) {
+      return {
+        source: label, requested: { from: per.from, to: per.to, days: Math.round((Date.parse(per.to) - Date.parse(per.from)) / DAY) + 1 },
+        available: null, days_with_data: null, missing_days: null, gap_days: null, complete: false, data_through: null, stale: null,
+        note: `The ${label} data could not be read, so its coverage and freshness are unknown.`,
+      };
+    }
+    const r0 = (res[0] as RowDataPacket[])[0];
+    hit = { at: Date.now(), first: asDay(r0?.['f']), last: asDay(r0?.['l']) };
+    boundsCache.set(key, hit);
   }
-  if (!hit.date) return { data_note: 'This account has no data of this kind yet.' };
-  return hit.date > from ? { data_available_from: hit.date, data_note: `Data starts on ${hit.date}; nothing exists before that, which is not the same as no sales.` } : {};
+  let days: number | null = null;
+  if (o.countDays !== false && hit.first) {
+    const res = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+      `SELECT COUNT(DISTINCT DATE(${col})) AS d FROM \`${table}\` WHERE marketplace_id = ? AND ${col} >= ? AND ${col} < DATE_ADD(?, INTERVAL 1 DAY)`,
+      [ctx.marketplaceId, per.from, per.to],
+    ).catch(() => null);
+    days = res ? Number((res[0] as RowDataPacket[])[0]?.['d'] ?? 0) : null;
+  }
+  return coverageOf(label, per, hit.first, hit.last, days, new Date(), o.countDays !== false);
 }
+
+/** The old coverage fields (data_available_from / data_note) plus the full `coverage` block. */
+function coverageFields(c: Coverage, per: { from: string }): Record<string, unknown> {
+  const legacy = !c.available ? { data_note: c.note ?? 'This account has no data of this kind yet.' }
+    : c.available.from > per.from ? { data_available_from: c.available.from, data_note: `Data starts on ${c.available.from}; nothing exists before that, which is not the same as no sales.` }
+      : {};
+  return { ...legacy, coverage: c };
+}
+
+async function coverage(ctx: ToolContext, table: string, per: { from: string; to: string }, dateCol = 'report_date'): Promise<Record<string, unknown>> {
+  return coverageFields(await sourceCoverage(ctx, table, per, { dateCol, countDays: dateCol === 'report_date' }), per);
+}
+
+/** A row's sales: null when the report carried no figure at all (not the same as 0). */
+const salesOf = (v: unknown): number | null => (v == null ? null : r2(Number(v)));
+const acosOrNull = (spend: number, sales: number | null): number | null => (sales == null ? null : acos(spend, sales));
+
+/** Sums of every matching row (not just the page), so totals stay account-wide. */
+const totalsOf = (r: RowDataPacket | undefined) => ({
+  rows: Number(r?.['n'] ?? 0), spend: r2(Number(r?.['spend'] ?? 0)),
+  sales: r?.['sales'] == null ? null : r2(Number(r['sales'])), orders: Number(r?.['orders'] ?? 0), clicks: Number(r?.['clicks'] ?? 0),
+  rows_without_sales_figure: Number(r?.['no_sales'] ?? 0),
+});
 
 /** Where each ad type keeps its keyword and target numbers. */
 const KEYWORD_REPORTS: Record<string, { table: string; id: string; sales: string; orders: string; label: string; type: string }> = {
+  // SP sales/orders are swapped for the requested attribution window (spCols) at query time.
   SP: { table: 'sp_targeting_report', id: 'keyword_id', sales: 'sales7d', orders: 'purchases7d', label: 'NULL', type: 'SPONSORED_PRODUCTS' },
   SB: {
     table: 'sb_targeting_report', id: "COALESCE(NULLIF(keyword_id, ''), NULLIF(targeting_id, ''))", sales: 'sales', orders: 'purchases',
@@ -144,6 +208,8 @@ export const EXPORTS: Record<string, { slug: string; table: string; label: strin
 const daysParam = { type: 'integer', minimum: 1, maximum: 730, description: 'How many days back, ending yesterday. Default 30. Ignored when start_date or end_date is given.' };
 const startDateParam = { type: 'string', description: 'YYYY-MM-DD. Use with end_date for an exact range (e.g. a calendar month).' };
 const endDateParam = { type: 'string', description: 'YYYY-MM-DD, at most yesterday. Defaults to yesterday.' };
+const attributionParam = { type: 'string', enum: ['7d', '14d'], description: 'Sponsored Products sales/orders window. Default 7d (the Ads console for sellers). Sponsored Brands is always 14-day; Sponsored Display has one figure.' };
+const offsetParam = { type: 'integer', minimum: 0, maximum: 5000, description: 'Skip this many rows (paging). The result says total_matching and next_offset.' };
 
 export const BMATE_TOOLS: ToolDef[] = [
   {
@@ -199,6 +265,7 @@ export const BMATE_TOOLS: ToolDef[] = [
         ad_type: { type: 'string', enum: ['SP', 'SB', 'SD'] },
         state: { type: 'string', enum: ['ENABLED', 'PAUSED'] },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
+        offset: offsetParam,
       },
       additionalProperties: false,
     },
@@ -217,21 +284,55 @@ export const BMATE_TOOLS: ToolDef[] = [
         sort_by: { type: 'string', enum: ['spend', 'sales', 'acos', 'orders', 'clicks'] },
         order: { type: 'string', enum: ['desc', 'asc'] },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
+        offset: offsetParam,
+        attribution: attributionParam,
       },
       additionalProperties: false,
     },
   },
   {
+    kind: 'read', name: 'live_keywords',
+    description: 'Keywords and targets read LIVE from Amazon right now: every one (auto targeting groups close-match / loose-match / substitutes / complements included, even with no clicks), with its current on/off state and bid. Use it for anything about current bids or states: "bids above X", "all auto groups", "every enabled keyword in campaign Y", and before proposing bid or on/off changes. bid_above is strictly greater (25p is not above 25p). Without campaign_id it reads the whole account for that ad type.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ad_type: { type: 'string', enum: ['SP', 'SB', 'SD'], description: 'Default SP.' },
+        campaign_id: { type: 'string' },
+        state: { type: 'string', enum: ['ENABLED', 'PAUSED', 'ALL'], description: 'Default ALL.' },
+        bid_above: { type: 'number', description: 'Only bids strictly greater than this.' },
+        bid_below: { type: 'number', description: 'Only bids strictly lower than this.' },
+        only_enabled_campaigns: { type: 'boolean', description: 'Only in campaigns that are enabled on Amazon right now.' },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'start_performance_analysis',
+    description: 'Start a background analysis of this account\'s advertising over a period: spend and sales, campaigns spending with no sales, wasted keywords and search terms, best sellers, and recommendations, plus one pause card for keywords with 10+ clicks and no sale (it waits for Confirm). Use it when the admin asks to analyse performance over a period and recommend actions. It returns at once with a task id; the result arrives later as a message in this chat. Changes nothing.',
+    parameters: {
+      type: 'object',
+      properties: { days: daysParam, start_date: startDateParam, end_date: endDateParam },
+      additionalProperties: false,
+    },
+  },
+  {
     kind: 'read', name: 'list_search_terms',
-    description: 'What shoppers actually searched, with spend and sales, for Sponsored Products (default) or Sponsored Brands (Sponsored Display has no search terms). Use only_no_sales for wasted spend.',
+    description: 'What shoppers actually searched, with spend and sales, for Sponsored Products (default) or Sponsored Brands (Sponsored Display has no search terms). Use only_no_sales for wasted spend. Use only_converting with sort_by sales to find terms that sell; each converting term then says whether a keyword with that text already exists (targeting.status: already_targeted, not_found, or unknown when the keyword list cannot prove it). Never call a term untargeted unless its status is not_found.',
     parameters: {
       type: 'object',
       properties: {
         ad_type: { type: 'string', enum: ['SP', 'SB'], description: 'Default SP.' },
         days: daysParam, start_date: startDateParam, end_date: endDateParam,
         only_no_sales: { type: 'boolean' },
+        only_converting: { type: 'boolean', description: 'Only terms with at least one order.' },
+        check_targeting: { type: 'boolean', description: 'Say whether a keyword with the text exists. Default true with only_converting.' },
+        sort_by: { type: 'string', enum: ['spend', 'sales', 'orders', 'clicks', 'acos'], description: 'Default spend.' },
+        order: { type: 'string', enum: ['desc', 'asc'] },
         campaign_id: { type: 'string' },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
+        offset: offsetParam,
+        attribution: attributionParam,
       },
       additionalProperties: false,
     },
@@ -241,7 +342,7 @@ export const BMATE_TOOLS: ToolDef[] = [
     description: 'Advertised products (ASIN, name, SKU) with ad spend and ad sales. Use to pick products for a new campaign.',
     parameters: {
       type: 'object',
-      properties: { days: daysParam, start_date: startDateParam, end_date: endDateParam, name_contains: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 50 } },
+      properties: { days: daysParam, start_date: startDateParam, end_date: endDateParam, name_contains: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 50 }, attribution: attributionParam },
       additionalProperties: false,
     },
   },
@@ -809,6 +910,15 @@ async function targetMeta(ctx: ToolContext, ids: string[]): Promise<Map<string, 
   return out;
 }
 
+/** Live bid and state for synced keywords/targets (best-effort; missing = could not read). */
+async function liveFor(ctx: ToolContext, meta: Map<string, RowDataPacket>): Promise<Map<string, LiveTarget>> {
+  const items = [...meta.entries()].map(([id, m]) => {
+    const t = String(m['campaign_type'] ?? '').toUpperCase();
+    return { id, adType: (t.includes('BRAND') ? 'SB' : t.includes('DISPLAY') ? 'SD' : 'SP') as LiveAdType };
+  });
+  return liveTargetsByIds(ctx.dbName, ctx.marketplaceId, items).catch(() => new Map<string, LiveTarget>());
+}
+
 /**
  * The bid B Mate is shown for a keyword or target. The saved copy is not always right: a
  * target with no bid of its own falls back to the ad group default, and that default can be
@@ -842,8 +952,26 @@ export function bidView(m: RowDataPacket | Record<string, unknown> | undefined, 
   return { current_bid: bid, avg_cpc: avgCpc, ...(fromAdGroup ? { bid_note: 'no bid of its own, uses the ad group default bid' } : {}) };
 }
 
-const labelOf = (m: RowDataPacket | undefined, id: string): string =>
-  String(m?.['keyword'] || m?.['targeting'] || id);
+const KEYWORD_MATCH = ['EXACT', 'PHRASE', 'BROAD'];
+/** A keyword's text exactly as typed; a target or auto group in plain words (targetLabel). */
+const labelOf = (m: RowDataPacket | undefined, id: string): string => {
+  const raw = String(m?.['keyword'] || m?.['targeting'] || id);
+  const mt = String(m?.['match_type'] ?? '').toUpperCase();
+  return !KEYWORD_MATCH.includes(mt) && looksLikeTarget(raw) ? targetLabel(raw) : raw;
+};
+
+/**
+ * A keyword on a change card, with its match type: the same text often exists as EXACT and
+ * BROAD in one campaign (Vitalura: the card said "vitalura labs" and the console showed the
+ * paused EXACT one while the BROAD one had changed).
+ */
+export const cardLabel = (m: RowDataPacket | Record<string, unknown> | undefined, id: string): string => {
+  const mt = String(m?.['match_type'] ?? '').toUpperCase();
+  const raw = String(m?.['keyword'] || m?.['targeting'] || id);
+  // A target is described, not quoted: `""rating=0.000000-4.000000 category="Jeep Soft Tops""` was on a real card.
+  if (!KEYWORD_MATCH.includes(mt) && looksLikeTarget(raw)) return targetLabel(raw);
+  return `"${raw}"${KEYWORD_MATCH.includes(mt) ? ` ${mt.toLowerCase()}` : ''}`;
+};
 
 /** The whole previous calendar month, all campaigns together. */
 async function lastCalendarMonth(ctx: ToolContext): Promise<Record<string, unknown>> {
@@ -947,6 +1075,8 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
           targeting: m['targeting_settings'] ?? null, daily_budget: m['budget_amount'] == null ? null : Number(m['budget_amount']),
           spend, sales, orders: Math.round(k?.orders ?? 0), clicks: Math.round(k?.clicks ?? 0),
           acos: acos(spend, sales), roas: spend > 0 ? r2(sales / spend) : null,
+          // No report rows in the period: it did not serve (or its report is missing); not a measured result.
+          ...(k ? {} : { no_report_rows: true }),
         };
       });
     const nc = String(a['name_contains'] ?? '').toLowerCase();
@@ -955,81 +1085,222 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     if (a['state']) rows = rows.filter((r) => r.state === a['state']);
     const by = String(a['sort_by'] ?? 'spend') as 'spend' | 'sales' | 'acos' | 'orders' | 'roas';
     const dir = a['order'] === 'asc' ? 1 : -1;
-    rows.sort((x, y) => ((x[by] ?? (dir > 0 ? Infinity : -Infinity)) as number) > ((y[by] ?? (dir > 0 ? Infinity : -Infinity)) as number) ? dir : -dir);
-    return { period: per.label, ...(await coverage(ctx, 'sp_campaigns_report', per.from)), currency: currencySymbolFor(ctx.marketplaceId), total_matching: rows.length, campaigns: rows.slice(0, clampInt(a['limit'], 1, 50, 15)) };
+    // Deterministic: ties by campaign id, rows without a value (ACoS with no sales) last.
+    rows.sort((x, y) => {
+      const p = x[by] as number | null, q = y[by] as number | null;
+      if (p === q || (p == null && q == null)) return x.campaign_id.localeCompare(y.campaign_id);
+      if (p == null) return 1;
+      if (q == null) return -1;
+      return (p - q) * dir;
+    });
+    // Campaign states and budgets are the last daily sync, not this minute: say when that was.
+    const [synced] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+      `SELECT MAX(updated_at) AS at FROM all_campaign_list WHERE marketplace_id = ?`, [ctx.marketplaceId],
+    ).catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
+    const at = Number(synced[0]?.['at']) || 0;
+    const statesAsOf = at ? `${new Date((at > 1e12 ? at : at * 1000)).toISOString().slice(0, 16).replace('T', ' ')} UTC (last sync; campaigns made since then are not counted)` : 'last sync';
+    // The numbers come from sp_targeting_report (SP) and the SB/SD campaign reports.
+    const covs = await Promise.all([
+      sourceCoverage(ctx, 'sp_targeting_report', per, { label: 'Sponsored Products' }),
+      sourceCoverage(ctx, 'sb_campaigns_report', per, { label: 'Sponsored Brands' }),
+      sourceCoverage(ctx, 'sd_campaigns_report', per, { label: 'Sponsored Display' }),
+    ]);
+    const present = covs.filter((c) => c.available);
+    const cov = combineCoverage(present.length ? present : covs.slice(0, 1))!;
+    const offset = clampInt(a['offset'], 0, MAX_OFFSET, 0);
+    const page = rows.slice(offset, offset + clampInt(a['limit'], 1, PAGE_MAX, 15));
+    const sum = (f: 'spend' | 'sales' | 'orders' | 'clicks') => r2(rows.reduce((t, r) => t + (r[f] as number), 0));
+    return {
+      period: per.label, ...coverageFields(cov, per), attribution: attributionOf('MIXED', null, per),
+      currency: currencySymbolFor(ctx.marketplaceId), states_as_of: statesAsOf,
+      total_matching: rows.length, result: pageInfo(offset, page.length, rows.length),
+      totals_all_matching: { campaigns: rows.length, spend: sum('spend'), sales: sum('sales'), orders: sum('orders'), clicks: sum('clicks'), without_report_rows: rows.filter((r) => 'no_report_rows' in r).length },
+      campaigns: page,
+    };
   },
 
   async list_keywords(ctx, a) {
     const per = periodOf(a);
     const adType = ['SB', 'SD'].includes(String(a['ad_type'])) ? String(a['ad_type']) : 'SP';
-    const R = KEYWORD_REPORTS[adType]!;
+    const base = KEYWORD_REPORTS[adType]!;
+    const sp = spCols(spWindowOf(a['attribution']));
+    const R = adType === 'SP' ? { ...base, sales: sp.sales, orders: sp.orders } : base;
     const by = String(a['sort_by'] ?? 'spend');
     const col: Record<string, string> = { spend: 'spend', sales: 'sales', orders: 'orders', clicks: 'clicks', acos: 'acos_v' };
     const where = ['marketplace_id = ?', 'report_date BETWEEN ? AND ?', `${R.id} IS NOT NULL`];
     const params: unknown[] = [ctx.marketplaceId, per.from, per.to];
     if (a['campaign_id']) { where.push('campaign_id = ?'); params.push(String(a['campaign_id'])); }
+    // A NULL sales sum (no figure in the report) is not "no sales": only a real 0 counts.
     const having = a['only_no_sales'] ? 'HAVING spend > 0 AND sales = 0' : '';
     const textFilter = String(a['text_contains'] ?? '').trim();
-    const limit = clampInt(a['limit'], 1, 50, 20);
-    const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
-      `SELECT ${R.id} AS keyword_id, ${R.label} AS label,
+    const limit = clampInt(a['limit'], 1, PAGE_MAX, 20);
+    const offset = clampInt(a['offset'], 0, MAX_OFFSET, 0);
+    const grouped = `SELECT ${R.id} AS keyword_id, ${R.label} AS label,
               SUM(cost) AS spend, SUM(${R.sales}) AS sales, SUM(${R.orders}) AS orders, SUM(clicks) AS clicks,
               CASE WHEN SUM(${R.sales}) > 0 THEN SUM(cost) / SUM(${R.sales}) * 100 ELSE 999999 END AS acos_v
          FROM ${R.table}
         WHERE ${where.join(' AND ')}
-        GROUP BY ${R.id} ${having}
-        ORDER BY ${col[by] ?? 'spend'} ${a['order'] === 'asc' ? 'ASC' : 'DESC'}
-        LIMIT ?`,
-      [...params, textFilter ? 2000 : limit],
-    );
+        GROUP BY ${R.id} ${having}`;
+    // Text is matched after the names are looked up, so a text search scans a bounded set.
+    const TEXT_SCAN = 2000;
+    const pool = getTenantPool(ctx.dbName);
+    const [[rows], [tot]] = await Promise.all([
+      pool.query<RowDataPacket[]>(
+        `${grouped} ORDER BY ${col[by] ?? 'spend'} ${a['order'] === 'asc' ? 'ASC' : 'DESC'}, keyword_id ASC LIMIT ? OFFSET ?`,
+        [...params, textFilter ? TEXT_SCAN : limit, textFilter ? 0 : offset],
+      ),
+      pool.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS n, SUM(spend) AS spend, SUM(sales) AS sales, SUM(orders) AS orders, SUM(clicks) AS clicks, SUM(sales IS NULL) AS no_sales FROM (${grouped}) x`,
+        params,
+      ),
+    ]);
     const ids = (rows as RowDataPacket[]).map((r) => String(r['keyword_id']));
     const meta = await targetMeta(ctx, ids);
     let out = (rows as RowDataPacket[]).map((r) => {
       const id = String(r['keyword_id']);
       const m = meta.get(id);
-      const spend = r2(Number(r['spend'] ?? 0)), sales = r2(Number(r['sales'] ?? 0));
+      const spend = r2(Number(r['spend'] ?? 0)), sales = salesOf(r['sales']);
       return {
         keyword_id: id, ad_type: adType, text: m ? labelOf(m, id) : String(r['label'] ?? id),
         ...bidView(m, Number(r['clicks'] ?? 0) > 0 ? r2(Number(r['spend'] ?? 0) / Number(r['clicks'])) : null, currencySymbolFor(ctx.marketplaceId)),
         state: m?.['ad_keyword_status'] ?? null, campaign: m?.['campaign_name'] ?? null, campaign_id: m?.['campaign_id'] ?? null,
         ad_group_id: m?.['ad_group_id'] ?? null,
-        spend, sales, orders: Number(r['orders'] ?? 0), clicks: Number(r['clicks'] ?? 0), acos: acos(spend, sales),
+        spend, sales, orders: r['orders'] == null ? null : Number(r['orders']), clicks: Number(r['clicks'] ?? 0), acos: acosOrNull(spend, sales),
+        ...(sales == null ? { sales_note: 'The report carried no sales figure for this row: unknown, not zero.' } : {}),
       };
     });
-    if (textFilter) out = out.filter((k) => k.text.toLowerCase().includes(textFilter.toLowerCase())).slice(0, limit);
-    return { period: per.label, ...(await coverage(ctx, R.table, per.from)), currency: currencySymbolFor(ctx.marketplaceId), keywords: out };
+    const totals = totalsOf((tot as RowDataPacket[])[0]);
+    let result: Record<string, unknown> = { ...pageInfo(offset, out.length, totals.rows) };
+    if (textFilter) {
+      // Matches the plain-words name and Amazon's own text ("close-match", asin="B0..").
+      const raw = (id: string) => String(meta.get(id)?.['keyword'] || meta.get(id)?.['targeting'] || '').toLowerCase();
+      const hits = out.filter((k) => k.text.toLowerCase().includes(textFilter.toLowerCase()) || raw(k.keyword_id).includes(textFilter.toLowerCase()));
+      out = hits.slice(offset, offset + limit);
+      // Only the TEXT_SCAN highest rows were searched by text: say when that was not all of them.
+      result = { ...pageInfo(offset, out.length, hits.length), ...(totals.rows > TEXT_SCAN ? { complete: false, note: `The text was searched in the top ${TEXT_SCAN} of ${totals.rows} rows by ${by}; matches beyond those are not listed.` } : {}) };
+    }
+    return {
+      period: per.label, ...(await coverage(ctx, R.table, per)), attribution: attributionOf(adType as 'SP' | 'SB' | 'SD', a['attribution'], per),
+      currency: currencySymbolFor(ctx.marketplaceId), result, totals_all_matching: totals, keywords: out,
+    };
+  },
+
+  async live_keywords(ctx, a) {
+    const adType = (['SB', 'SD'].includes(String(a['ad_type'])) ? String(a['ad_type']) : 'SP') as LiveAdType;
+    const cid = a['campaign_id'] ? String(a['campaign_id']) : '';
+    const asOf = new Date().toISOString();
+    const [rows, enabled, meta] = await Promise.all([
+      liveTargets(ctx.dbName, ctx.marketplaceId, adType, cid ? [cid] : undefined),
+      a['only_enabled_campaigns'] ? liveEnabledCampaigns(ctx.dbName, ctx.marketplaceId, adType) : Promise.resolve(null),
+      advertisingRepository.listAllCampaignsMeta(ctx.dbName, { marketplace_id: ctx.marketplaceId }),
+    ]);
+    const names = new Map(meta.map((m) => [String(m['campaign_id']), String(m['campaign_name'] ?? '')]));
+    const num = (v: unknown): number | null => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+    const hits = filterLive(rows, { state: String(a['state'] ?? 'ALL'), bid_above: num(a['bid_above']), bid_below: num(a['bid_below']), campaigns: enabled });
+    const limit = clampInt(a['limit'], 1, 200, 100);
+    return {
+      source: `live from Amazon, read ${asOf.slice(0, 16).replace('T', ' ')} UTC`,
+      ad_type: adType, currency: currencySymbolFor(ctx.marketplaceId),
+      ...(enabled ? { enabled_campaigns_now: enabled.size } : {}),
+      total_matching: hits.length,
+      keywords: hits.slice(0, limit).map((r) => ({
+        keyword_id: r.id, kind: r.kind, text: r.kind === 'target' ? targetLabel(r.text) : r.text, match_type: r.match_type, state: r.state,
+        current_bid: r.bid, ...(r.bid_from_ad_group ? { bid_note: 'no bid of its own, uses the ad group default bid' } : {}),
+        campaign: names.get(r.campaign_id) ?? null, campaign_id: r.campaign_id, ad_group_id: r.ad_group_id,
+      })),
+      ...(hits.length > limit ? { note: `${hits.length - limit} more not listed; the count above is complete.` } : {}),
+    };
+  },
+
+  async start_performance_analysis(ctx, a) {
+    if (!ctx.adminId || !ctx.conversationId) throw new ToolRefused('A background analysis can only be started from a chat.');
+    const { bmateAnalysisTaskService } = await import('./bmate-analysis-task.service.js');
+    const { TaskRefused } = await import('./bmate-task.service.js');
+    try {
+      const deferred = !!ctx.onTaskStarted;
+      const t = await bmateAnalysisTaskService.start({ conversationId: ctx.conversationId, adminId: ctx.adminId, userId: Number(ctx.userId), marketplaceId: ctx.marketplaceId, days: a['days'], start_date: a['start_date'], end_date: a['end_date'], deferQueue: deferred });
+      if (deferred) ctx.onTaskStarted!(t.task_id, Number(ctx.userId));
+      return {
+        status: deferred ? 'starting' : t.status, task_id: t.task_id, period: `${t.period.from} to ${t.period.to}`,
+        note: 'It starts as soon as your reply is sent, and its full result is posted in this chat right below your reply. Say it has started and which period it covers. Do not say how long it takes, do not promise to wait, and do not make up its results.',
+      };
+    } catch (err) {
+      if (err instanceof TaskRefused) throw new ToolRefused(err.message);
+      throw err;
+    }
   },
 
   async list_search_terms(ctx, a) {
     const per = periodOf(a);
     if (a['ad_type'] === 'SD') throw new ToolRefused('Sponsored Display has no search terms. Use list_keywords with ad_type SD for its targets.');
     const adType = a['ad_type'] === 'SB' ? 'SB' : 'SP';
-    const R = SEARCH_TERM_REPORTS[adType]!;
-    const where = ['marketplace_id = ?', 'report_date BETWEEN ? AND ?'];
+    const base = SEARCH_TERM_REPORTS[adType]!;
+    const sp = spCols(spWindowOf(a['attribution']));
+    const R = adType === 'SP' ? { ...base, sales: sp.sales, orders: sp.orders } : base;
+    const where = ['marketplace_id = ?', 'report_date BETWEEN ? AND ?', 'search_term IS NOT NULL', "search_term <> ''"];
     const params: unknown[] = [ctx.marketplaceId, per.from, per.to];
     if (a['campaign_id']) { where.push('campaign_id = ?'); params.push(String(a['campaign_id'])); }
-    const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
-      `SELECT LOWER(search_term) AS term, SUM(cost) AS spend, SUM(${R.sales}) AS sales, SUM(${R.orders}) AS orders, SUM(clicks) AS clicks,
-              MAX(campaign_id) AS campaign_id, MAX(ad_group_id) AS ad_group_id
+    const having = a['only_no_sales'] ? 'HAVING spend > 0 AND sales = 0' : a['only_converting'] ? 'HAVING orders > 0' : '';
+    const col: Record<string, string> = { spend: 'spend', sales: 'sales', orders: 'orders', clicks: 'clicks', acos: 'acos_v' };
+    const by = col[String(a['sort_by'] ?? 'spend')] ?? 'spend';
+    const limit = clampInt(a['limit'], 1, PAGE_MAX, 20);
+    const offset = clampInt(a['offset'], 0, MAX_OFFSET, 0);
+    // One row per search term (case and spacing ignored), across every campaign it ran in.
+    const term = normalizedSql('search_term');
+    const grouped = `SELECT ${term} AS term, SUM(cost) AS spend, SUM(${R.sales}) AS sales, SUM(${R.orders}) AS orders, SUM(clicks) AS clicks,
+              CASE WHEN SUM(${R.sales}) > 0 THEN SUM(cost) / SUM(${R.sales}) * 100 ELSE 999999 END AS acos_v
          FROM ${R.table}
         WHERE ${where.join(' AND ')}
-        GROUP BY LOWER(search_term) ${a['only_no_sales'] ? 'HAVING spend > 0 AND sales = 0' : ''}
-        ORDER BY spend DESC LIMIT ?`,
-      [...params, clampInt(a['limit'], 1, 50, 20)],
-    );
+        GROUP BY ${term} ${having}`;
+    const pool = getTenantPool(ctx.dbName);
+    const [[rows], [tot]] = await Promise.all([
+      pool.query<RowDataPacket[]>(`${grouped} ORDER BY ${by} ${a['order'] === 'asc' ? 'ASC' : 'DESC'}, term ASC LIMIT ? OFFSET ?`, [...params, limit, offset]),
+      pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS n, SUM(spend) AS spend, SUM(sales) AS sales, SUM(orders) AS orders, SUM(clicks) AS clicks, SUM(sales IS NULL) AS no_sales FROM (${grouped}) x`, params),
+    ]);
+    const list = rows as RowDataPacket[];
+    // Where each term ran (campaign / ad group), one query for the page: the campaign it sold
+    // best in is shown, and the targeting check looks at every one.
+    const sources = new Map<string, Array<{ campaign_id: string; ad_group_id: string; sales: number; spend: number }>>();
+    if (list.length) {
+      const terms = list.map((r) => String(r['term']));
+      const [src] = await pool.query<RowDataPacket[]>(
+        `SELECT ${term} AS term, campaign_id, ad_group_id, SUM(${R.sales}) AS sales, SUM(cost) AS spend
+           FROM ${R.table} WHERE ${where.join(' AND ')} AND ${term} IN (${marks(terms.length)})
+          GROUP BY ${term}, campaign_id, ad_group_id`,
+        [...params, ...terms],
+      );
+      for (const r of src as RowDataPacket[]) {
+        const k = String(r['term']);
+        sources.set(k, [...(sources.get(k) ?? []), { campaign_id: String(r['campaign_id'] ?? ''), ad_group_id: String(r['ad_group_id'] ?? ''), sales: Number(r['sales'] ?? 0), spend: Number(r['spend'] ?? 0) }]);
+      }
+      for (const v of sources.values()) v.sort((x, y) => y.sales - x.sales || y.spend - x.spend || x.campaign_id.localeCompare(y.campaign_id));
+    }
+    const check = a['check_targeting'] ?? a['only_converting'];
+    const targeting = check && list.length
+      ? await searchTermTargeting.check(ctx.dbName, ctx.marketplaceId, adType, list.map((r) => ({ term: String(r['term']), sources: sources.get(String(r['term'])) ?? [] })))
+      : null;
+    const totals = totalsOf((tot as RowDataPacket[])[0]);
     return {
-      period: per.label, ad_type: adType, ...(await coverage(ctx, R.table, per.from)), currency: currencySymbolFor(ctx.marketplaceId),
-      search_terms: (rows as RowDataPacket[]).map((r) => {
-        const spend = r2(Number(r['spend'] ?? 0)), sales = r2(Number(r['sales'] ?? 0));
-        return { term: r['term'], spend, sales, orders: Number(r['orders'] ?? 0), clicks: Number(r['clicks'] ?? 0), acos: acos(spend, sales), campaign_id: r['campaign_id'], ad_group_id: r['ad_group_id'] };
+      period: per.label, ad_type: adType, ...(await coverage(ctx, R.table, per)), attribution: attributionOf(adType, a['attribution'], per),
+      currency: currencySymbolFor(ctx.marketplaceId), result: pageInfo(offset, list.length, totals.rows), totals_all_matching: totals,
+      search_terms: list.map((r) => {
+        const spend = r2(Number(r['spend'] ?? 0)), sales = salesOf(r['sales']);
+        const src = sources.get(String(r['term'])) ?? [];
+        return {
+          term: r['term'], spend, sales, orders: r['orders'] == null ? null : Number(r['orders']), clicks: Number(r['clicks'] ?? 0), acos: acosOrNull(spend, sales),
+          // The campaign / ad group it sold best in (then spent most); `campaigns` = how many it ran in.
+          campaign_id: src[0]?.campaign_id ?? null, ad_group_id: src[0]?.ad_group_id ?? null, campaigns: new Set(src.map((x) => x.campaign_id)).size,
+          ...(targeting ? { targeting: targeting.get(String(r['term'])) ?? null } : {}),
+        };
       }),
     };
   },
 
   async list_products(ctx, a) {
     const per = periodOf(a);
+    const cols = spCols(spWindowOf(a['attribution']));
     const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
-      `SELECT UPPER(advertised_asin) AS asin, MAX(advertised_sku) AS sku, SUM(cost) AS spend, SUM(sales7d) AS sales, SUM(purchases7d) AS orders
+      `SELECT UPPER(advertised_asin) AS asin, MAX(advertised_sku) AS sku, SUM(cost) AS spend, SUM(${cols.sales}) AS sales, SUM(${cols.orders}) AS orders
          FROM sp_advertised_product_report
         WHERE marketplace_id = ? AND report_date BETWEEN ? AND ? AND advertised_asin IS NOT NULL AND advertised_asin <> ''
         GROUP BY UPPER(advertised_asin) ORDER BY sales DESC LIMIT 300`,
@@ -1051,7 +1322,14 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     });
     const nc = String(a['name_contains'] ?? '').toLowerCase();
     if (nc) out = out.filter((p) => (p.name ?? '').toLowerCase().includes(nc) || p.asin.toLowerCase().includes(nc));
-    return { period: per.label, ...(await coverage(ctx, 'sp_advertised_product_report', per.from)), currency: currencySymbolFor(ctx.marketplaceId), products: out.slice(0, clampInt(a['limit'], 1, 50, 20)) };
+    const shown = out.slice(0, clampInt(a['limit'], 1, PAGE_MAX, 20));
+    return {
+      period: per.label, ...(await coverage(ctx, 'sp_advertised_product_report', per)), attribution: attributionOf('SP', a['attribution'], per),
+      currency: currencySymbolFor(ctx.marketplaceId),
+      // Ranked by ad sales from the 300 best-selling products; say when that was not all.
+      result: { ...pageInfo(0, shown.length, out.length), ...(list.length >= 300 ? { complete: false, note: 'Only the 300 products with the most ad sales were looked at.' } : {}) },
+      products: shown,
+    };
   },
 
   async list_ad_groups(ctx, a) {
@@ -1164,7 +1442,7 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     const store = await storeSales(ctx, per.from, per.to, spend);
     return {
       period: per.label, currency: currencySymbolFor(ctx.marketplaceId),
-      ...(await coverage(ctx, 'order_report_data', per.from, 'purchase_date_n')),
+      ...(await coverage(ctx, 'order_report_data', per, 'purchase_date_n')),
       ad_spend: r2(spend), ad_sales: r2(adSales), ad_orders: Math.round(orders), acos: acos(spend, adSales),
       ...store,
       note: 'total_sales is every order (the dashboard Total Sales). TACoS = ad spend / total sales. Ad sales are credited by Amazon up to 7 days after a click, so they can be higher than order sales for short periods.',
@@ -1301,10 +1579,12 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     const pool = getTenantPool(ctx.dbName);
     // Only order and item facts: buyer names, addresses and contact details are never read.
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT amazon_order_id, MAX(purchase_date_n) AS day, MAX(order_status) AS status, MAX(fulfillment_channel) AS channel, MAX(ship_country) AS country,
+      // `day` is formatted by MySQL: a Date read back with toISOString() on a server not on UTC
+      // lands on the wrong day. `ts` keeps the sort exact.
+      `SELECT amazon_order_id, MAX(purchase_date_n) AS ts, DATE_FORMAT(MAX(purchase_date_n), '%Y-%m-%d') AS day, MAX(order_status) AS status, MAX(fulfillment_channel) AS channel, MAX(ship_country) AS country,
               sku, MAX(asin) AS asin, MAX(quantity) AS qty, MAX(item_price) AS price, MAX(currency) AS currency
          FROM order_report_data WHERE ${where.join(' AND ')}
-        GROUP BY amazon_order_id, sku ORDER BY day DESC, amazon_order_id LIMIT 500`,
+        GROUP BY amazon_order_id, sku ORDER BY ts DESC, amazon_order_id LIMIT 500`,
       params,
     );
     const [counts] = await pool.query<RowDataPacket[]>(
@@ -1312,7 +1592,7 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
         WHERE marketplace_id = ? AND purchase_date_n >= ? GROUP BY order_status`,
       [ctx.marketplaceId, daysAgo(days)],
     );
-    const [fresh] = await pool.query<RowDataPacket[]>('SELECT MAX(purchase_date_n) AS d FROM order_report_data WHERE marketplace_id = ?', [ctx.marketplaceId]);
+    const [fresh] = await pool.query<RowDataPacket[]>(`SELECT DATE_FORMAT(MAX(purchase_date_n), '%Y-%m-%d') AS d FROM order_report_data WHERE marketplace_id = ?`, [ctx.marketplaceId]);
     const orders = groupOrders(rows as Array<Record<string, unknown>>).slice(0, clampInt(a['limit'], 1, 50, 20));
     const latest = (fresh as RowDataPacket[])[0]?.['d'];
     // From the per-status totals (not the listed rows, which are capped), filtered like the list.
@@ -1445,6 +1725,7 @@ export const bmateWriteTools: Record<string, {
     async prepare(ctx, a) {
       const ups = (a['updates'] as Array<{ keyword_id: string; new_bid?: number; change_percent?: number }>) ?? [];
       const meta = await targetMeta(ctx, ups.map((u) => String(u.keyword_id)));
+      const live = await liveFor(ctx, meta);
       const maxOf = await maxBidResolver(ctx.dbName, ctx.marketplaceId);
       const lines: string[] = [];
       const clean: Array<Record<string, unknown>> = [];
@@ -1455,7 +1736,9 @@ export const bmateWriteTools: Record<string, {
         const ctype = String(m['campaign_type'] ?? 'SPONSORED_PRODUCTS').toUpperCase();
         // Sponsored Display bid changes have not been checked live: always ask first.
         if (ctype.includes('DISPLAY')) small = false;
-        const old = Number(m['bid_from_ad_group']) === 1 || m['keyword_bid'] == null ? null : Number(m['keyword_bid']);
+        // The bid Amazon has now; the synced copy only when Amazon could not be read.
+        const lv = live.get(String(u.keyword_id));
+        const old = lv ? lv.bid : Number(m['bid_from_ad_group']) === 1 || m['keyword_bid'] == null ? null : Number(m['keyword_bid']);
         const bid = targetBid(old, u, labelOf(m, u.keyword_id));
         if (!(bid >= minBid(ctx))) throw new ToolRefused(`A bid cannot be below ${money(ctx, minBid(ctx))}.`);
         // The account's max bid (account_max_bids): the app would send the max instead, so the
@@ -1468,9 +1751,12 @@ export const bmateWriteTools: Record<string, {
         clean.push({ keyword_id: String(u.keyword_id), bid, ...(ctype.includes('BRAND') && m['ad_group_id'] ? { ad_group_id: String(m['ad_group_id']) } : {}), campaign_type: m['campaign_type'] ?? 'SPONSORED_PRODUCTS', targeting_type: /TARGETING_EXPRESSION/i.test(`${m['match_type'] ?? ''} ${m['targeting_type'] ?? ''}`) ? 'TARGETING_EXPRESSION' : undefined });
         if (!smallMove(old, bid)) small = false;
         const dir = old == null ? '' : bid > old ? ` (up ${Math.round(((bid - old) / old) * 100)}%)` : ` (down ${Math.round(((old - bid) / old) * 100)}%)`;
-        lines.push(`"${labelOf(m, u.keyword_id)}" (${m['campaign_name'] ?? 'campaign'}): ${old == null ? '?' : money(ctx, old)} -> ${money(ctx, bid)}${dir}`);
+        const paused = lv && lv.state !== 'ENABLED' ? ` [${lv.state.toLowerCase()} on Amazon]` : '';
+        lines.push(`${cardLabel(m, u.keyword_id)} (${m['campaign_name'] ?? 'campaign'}): ${old == null ? 'current bid unknown' : money(ctx, old)} -> ${money(ctx, bid)}${dir}${paused}`);
       }
-      return { summary: `Change ${clean.length} bid(s):\n${lines.join('\n')}`, args: { updates: clean }, auto: small };
+      const unread = ups.filter((u) => !live.has(String(u.keyword_id))).length;
+      const note = unread ? `\n(${unread} current bid(s) could not be read from Amazon just now; shown from the last sync.)` : '';
+      return { summary: `Change ${clean.length} bid(s):\n${lines.join('\n')}${note}`, args: { updates: clean }, auto: small && !unread };
     },
     async execute(ctx, a) {
       return advertisingService.updateKeywordBids(ctx.userId, { marketplace_id: ctx.marketplaceId, updates: a['updates'] as never });
@@ -1482,14 +1768,20 @@ export const bmateWriteTools: Record<string, {
       const ids = ((a['keyword_ids'] as string[]) ?? []).map(String);
       const state = a['state'] === 'ENABLED' ? 'ENABLED' : 'PAUSED';
       const meta = await targetMeta(ctx, ids);
+      const live = await liveFor(ctx, meta);
       const lines: string[] = [];
       const clean: Array<Record<string, unknown>> = [];
+      const already: string[] = [];
       for (const id of ids) {
         const m = meta.get(id);
         if (!m) throw new ToolRefused(`Keyword ${id} was not found in this account.`);
+        // Already in that state on Amazon: not a change (the synced copy can be out of date).
+        if (live.get(id)?.state === state) { already.push(labelOf(m, id)); continue; }
         clean.push({ keyword_id: id, state, campaign_type: m['campaign_type'] ?? 'SPONSORED_PRODUCTS', targeting_type: /TARGETING_EXPRESSION/i.test(`${m['match_type'] ?? ''} ${m['targeting_type'] ?? ''}`) ? 'TARGETING_EXPRESSION' : undefined });
-        lines.push(`"${labelOf(m, id)}" (${m['campaign_name'] ?? 'campaign'})`);
+        lines.push(`${cardLabel(m, id)} (${m['campaign_name'] ?? 'campaign'})`);
       }
+      if (!clean.length) throw new ToolRefused(`Nothing to change: on Amazon ${already.length === 1 ? `"${already[0]}" is` : `all ${already.length} are`} already ${state === 'PAUSED' ? 'paused' : 'on'}.`);
+      if (already.length) lines.push(`(Left out, already ${state === 'PAUSED' ? 'paused' : 'on'} on Amazon: ${already.map((t) => `"${t}"`).join(', ')})`);
       // Sponsored Display on/off has not been checked live: ask first.
       const sd = clean.some((c) => String(c['campaign_type'] ?? '').toUpperCase().includes('DISPLAY'));
       return { summary: `${state === 'PAUSED' ? 'Pause' : 'Turn on'} ${clean.length} keyword(s):\n${lines.join('\n')}`, args: { updates: clean }, auto: clean.length <= AUTO_MAX_ITEMS && !sd };
@@ -2617,7 +2909,7 @@ export function presetParams(a: Record<string, unknown>, needsBreakEven: boolean
 }
 
 /** How a finished change went, from the app's own mutation summary, in one line. */
-export function outcomeLine(result: unknown): { ok: boolean; text: string } {
+export function outcomeLine(result: unknown): { ok: boolean; text: string; uncertain?: boolean } {
   const r = (result ?? {}) as { affected_count?: number; failed_count?: number; actions?: Array<{ status?: string; error?: string | null }>; message?: unknown };
   if (r.affected_count == null && r.failed_count == null && !r.actions?.length) {
     return { ok: true, text: typeof r.message === 'string' && r.message ? noEmDash(r.message) ?? 'Done.' : 'Done.' };
@@ -2625,9 +2917,159 @@ export function outcomeLine(result: unknown): { ok: boolean; text: string } {
   const failed = Number(r.failed_count ?? (r.actions ?? []).filter((x) => x.status === 'failed').length);
   const done = Number(r.affected_count ?? (r.actions ?? []).filter((x) => x.status !== 'failed').length);
   const firstErr = (r.actions ?? []).find((x) => x.status === 'failed')?.error;
+  // Amazon gave no clear answer (a 5xx or none at all): the change may have been made.
+  // Never reported as done or as refused, and never sent again on its own.
+  const unknown = (r.actions ?? []).filter((x) => x.status === 'failed' && String(x.error ?? '').startsWith(UNKNOWN_OUTCOME_PREFIX)).length;
+  if (unknown) {
+    return { ok: false, uncertain: true, text: `Amazon gave no clear answer for ${unknown} change(s), so they may or may not have been made${done ? ` (${done} other(s) accepted)` : ''}. Check them on Amazon, or ask me to look them up, before trying again.` };
+  }
   if (failed && !done) return { ok: false, text: `Amazon did not accept it${firstErr ? `: ${firstErr}` : '.'}` };
   if (failed) return { ok: true, text: `${done} done, ${failed} not accepted by Amazon${firstErr ? ` (${firstErr})` : ''}.` };
-  return { ok: true, text: `Done. ${done} change(s) applied on Amazon.` };
+  // "Accepted": Amazon said yes. Whether the value now shows is checked separately (verifyOnAmazon).
+  return { ok: true, text: `Done. Amazon accepted ${done} change(s).` };
+}
+
+// ─── checking a change on Amazon after it ran ────────────────────────────────
+
+/** Changes B Mate reads back from Amazon before it says they are done. */
+export const VERIFIED_TOOLS = new Set(['change_keyword_bids', 'pause_or_enable_keywords', 'change_campaign']);
+
+/** What a keyword, target or campaign should show now. */
+export interface ExpectedValue { id: string; bid?: number; state?: string; budget?: number }
+
+/**
+ * Which changes Amazon now shows. A bid matches to the cent; a state matches ignoring case.
+ * Pure, for the tests.
+ */
+export function compareWithAmazon(
+  expected: ExpectedValue[],
+  live: Map<string, { bid?: number | null; state: string; budget?: number | null }>,
+): { matched: string[]; differ: Array<{ id: string; want: string; got: string }>; unread: string[] } {
+  const out = { matched: [] as string[], differ: [] as Array<{ id: string; want: string; got: string }>, unread: [] as string[] };
+  for (const e of expected) {
+    const l = live.get(e.id);
+    if (!l) { out.unread.push(e.id); continue; }
+    if (e.budget != null) {
+      // A budget Amazon did not return is unknown, not wrong.
+      if (l.budget == null) out.unread.push(e.id);
+      else if (Math.abs(l.budget - e.budget) < 0.005) out.matched.push(e.id);
+      else out.differ.push({ id: e.id, want: e.budget.toFixed(2), got: l.budget.toFixed(2) });
+    } else if (e.bid != null) {
+      if (l.bid != null && Math.abs(l.bid - e.bid) < 0.005) out.matched.push(e.id);
+      else out.differ.push({ id: e.id, want: e.bid.toFixed(2), got: l.bid == null ? 'no bid' : l.bid.toFixed(2) });
+    } else if (e.state) {
+      if (l.state.toUpperCase() === e.state.toUpperCase()) out.matched.push(e.id);
+      else out.differ.push({ id: e.id, want: e.state.toLowerCase(), got: l.state.toLowerCase() });
+    }
+  }
+  return out;
+}
+
+/** The expected values of a finished keyword change: only what Amazon accepted, as it was sent. Pure, for the tests. */
+export function expectedAfter(tool: string, args: Record<string, unknown>, result: unknown): ExpectedValue[] {
+  const ups = ((args['updates'] as Array<Record<string, unknown>>) ?? []);
+  const actions = ((result as { actions?: Array<{ entity_id?: unknown; status?: string; new_value?: unknown }> })?.actions ?? []);
+  const sent = new Map(actions.filter((a) => a.status !== 'failed' && a.entity_id != null).map((a) => [String(a.entity_id), a]));
+  const refused = new Set(actions.filter((a) => a.status === 'failed').map((a) => String(a.entity_id)));
+  if (tool === 'change_campaign') {
+    // One expected value per field changed: a budget and an on/off are checked separately.
+    return ((args['campaigns'] as Array<Record<string, unknown>>) ?? [])
+      .filter((c) => !refused.has(String(c['campaign_id'])))
+      .flatMap((c) => {
+        const id = String(c['campaign_id']);
+        const out: ExpectedValue[] = [];
+        if (c['budget'] != null && Number.isFinite(Number(c['budget']))) out.push({ id, budget: Number(c['budget']) });
+        if (c['state']) out.push({ id, state: String(c['state']) });
+        return out;
+      });
+  }
+  return ups
+    .filter((u) => !refused.has(String(u['keyword_id'])))
+    .map((u) => {
+      const id = String(u['keyword_id']);
+      if (tool === 'pause_or_enable_keywords') return { id, state: String(u['state']) };
+      // new_value is what was really sent (a bid held at the account max, for example).
+      const nv = Number(sent.get(id)?.new_value);
+      return { id, bid: Number.isFinite(nv) && nv > 0 ? nv : Number(u['bid']) };
+    });
+}
+
+/** Amazon can take a few seconds to show a change it has accepted. */
+const READ_BACK_WAIT_MS = 4000;
+
+/**
+ * Reads a finished keyword change back from Amazon and says what it saw, in one line. Ran
+ * after Vitalura (28 Oct): B Mate said "6 changes applied" from Amazon's yes alone, and the
+ * seller could not tell from the console which had landed. Values that do not show yet are
+ * read once more after a short wait. Never throws: on a failed read it says so.
+ */
+export type Verdict = 'verified' | 'not_shown' | 'unread' | 'nothing';
+
+export async function verifyOnAmazon(ctx: ToolContext, tool: string, args: Record<string, unknown>, result: unknown): Promise<{ text: string; allShown: boolean; verdict: Verdict }> {
+  const expected = expectedAfter(tool, args, result);
+  if (!expected.length) return { text: '', allShown: true, verdict: 'nothing' };
+  if (tool === 'change_campaign') return verifyCampaigns(ctx, expected);
+  const ups = ((args['updates'] as Array<Record<string, unknown>>) ?? []);
+  const typeOf = new Map(ups.map((u) => {
+    const t = String(u['campaign_type'] ?? '').toUpperCase();
+    return [String(u['keyword_id']), (t.includes('BRAND') ? 'SB' : t.includes('DISPLAY') ? 'SD' : 'SP') as LiveAdType];
+  }));
+  const read = async (ids: string[]) => liveTargetsByIds(ctx.dbName, ctx.marketplaceId, ids.map((id) => ({ id, adType: typeOf.get(id) ?? 'SP' })))
+    .catch(() => new Map<string, LiveTarget>());
+
+  let live = await read(expected.map((e) => e.id));
+  let cmp = compareWithAmazon(expected, live);
+  if (cmp.differ.length || cmp.unread.length) {
+    await new Promise((r) => setTimeout(r, READ_BACK_WAIT_MS));
+    const again = await read([...cmp.differ.map((d) => d.id), ...cmp.unread]);
+    live = new Map([...live, ...again]);
+    cmp = compareWithAmazon(expected, live);
+  }
+
+  const meta = await targetMeta(ctx, expected.map((e) => e.id)).catch(() => new Map<string, RowDataPacket>());
+  const name = (id: string) => cardLabel(meta.get(id), id);
+  const what = tool === 'pause_or_enable_keywords' ? 'state' : 'bid';
+  const n = expected.length;
+  if (cmp.matched.length === n) return { text: `Checked on Amazon: all ${n} now show the new ${what}.`, allShown: true, verdict: 'verified' };
+  const parts = [`Checked on Amazon: ${cmp.matched.length} of ${n} show the new ${what}.`];
+  if (cmp.differ.length) {
+    const money = (v: string) => (/^\d/.test(v) ? `${currencySymbolFor(ctx.marketplaceId)}${v}` : v);
+    parts.push(`Not showing yet: ${cmp.differ.slice(0, 5).map((d) => `${name(d.id)} (Amazon shows ${money(d.got)}, expected ${money(d.want)})`).join('; ')}${cmp.differ.length > 5 ? ` and ${cmp.differ.length - 5} more` : ''}. Check again in a few minutes.`);
+  }
+  if (cmp.unread.length) parts.push(`${cmp.unread.length} could not be read back from Amazon just now.`);
+  return { text: parts.join(' '), allShown: false, verdict: cmp.differ.length ? 'not_shown' : 'unread' };
+}
+
+/** The campaign part of verifyOnAmazon: budget and on/off, read back the same way. */
+async function verifyCampaigns(ctx: ToolContext, expected: ExpectedValue[]): Promise<{ text: string; allShown: boolean; verdict: Verdict }> {
+  const meta = await advertisingRepository.listAllCampaignsMeta(ctx.dbName, { marketplace_id: ctx.marketplaceId }).catch(() => [] as RowDataPacket[]);
+  const byId = new Map(meta.map((m) => [String(m['campaign_id']), m]));
+  const typeOf = (id: string): LiveAdType => {
+    const t = String(byId.get(id)?.['ad_type'] ?? '').toUpperCase();
+    return t.includes('BRAND') ? 'SB' : t.includes('DISPLAY') ? 'SD' : 'SP';
+  };
+  // Sponsored TV is not read back: there is no reliable read of its budget here.
+  const ids = [...new Set(expected.map((e) => e.id))].filter((id) => !String(byId.get(id)?.['ad_type'] ?? '').toUpperCase().includes('TV'));
+  const read = async (want: string[]) => liveCampaignsByIds(ctx.dbName, ctx.marketplaceId, want.map((id) => ({ id, adType: typeOf(id) })))
+    .catch(() => new Map<string, LiveCampaign>());
+  let live = await read(ids);
+  let cmp = compareWithAmazon(expected, live);
+  if (cmp.differ.length || cmp.unread.length) {
+    await new Promise((r) => setTimeout(r, READ_BACK_WAIT_MS));
+    const again = [...new Set([...cmp.differ.map((d) => d.id), ...cmp.unread])].filter((id) => ids.includes(id));
+    live = new Map([...live, ...(await read(again))]);
+    cmp = compareWithAmazon(expected, live);
+  }
+  const name = (id: string) => `"${String(byId.get(id)?.['campaign_name'] ?? id)}"`;
+  const n = expected.length;
+  if (cmp.matched.length === n) return { text: `Checked on Amazon: the campaign now shows ${n === 1 ? 'the change' : `all ${n} changes`}.`, allShown: true, verdict: 'verified' };
+  const parts = [`Checked on Amazon: ${cmp.matched.length} of ${n} change(s) show.`];
+  if (cmp.differ.length) {
+    const money = (v: string) => (/^\d/.test(v) ? `${currencySymbolFor(ctx.marketplaceId)}${v}` : v);
+    parts.push(`Not showing yet: ${cmp.differ.slice(0, 5).map((d) => `${name(d.id)} (Amazon shows ${money(d.got)}, expected ${money(d.want)})`).join('; ')}. Check again in a few minutes.`);
+  }
+  if (cmp.unread.length) parts.push(`${cmp.unread.length} could not be read back from Amazon just now.`);
+  return { text: parts.join(' '), allShown: false, verdict: cmp.differ.length ? 'not_shown' : 'unread' };
 }
 
 

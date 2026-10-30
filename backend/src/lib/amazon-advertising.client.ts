@@ -4,7 +4,9 @@ import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from './tenant-db.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { logger } from '../utils/logger.js';
+import { AmazonAdsError, amazonRetryClock, retryDecision, UNKNOWN_OUTCOME_PREFIX } from '../utils/amazon-retry.util.js';
 import { capBidsForAmazon } from '../repositories/max-bid.repository.js';
+import { collectPages, type Paged, type PageStop } from '../utils/amazon-listing.util.js';
 import type { MaxBidAdType } from '../utils/max-bid.util.js';
 import type {
   AdCredential,
@@ -43,6 +45,9 @@ const BULK_UPDATE_CHUNK = 100;
 // signal (e.g. Amazon ignoring startIndex/nextToken) to a finite loop instead of an
 // unbounded one; set far above any realistic account size so a correctly-terminating
 // account is never truncated.
+/** Whether a full listing completed (filled in by the list method). */
+export interface ListingStatus { complete: boolean; stop?: PageStop }
+
 const SP_KEYWORDS_MAX_PAGES = 1000; // 500/page → up to 500,000 keywords
 const SB_KEYWORDS_MAX_PAGES = 1000; // 100/page → up to 100,000 keywords
 const SD_TARGETS_MAX_PAGES  = 1000; // 100/page → up to 100,000 targets
@@ -570,100 +575,76 @@ export class AmazonAdvertisingClient {
     return AD_API_BASE[region] ?? AD_API_BASE['na']!;
   }
 
-  async get<T = unknown>(path: string, queryParams?: Record<string, string>, acceptType?: string): Promise<T> {
+  /**
+   * The one way this client talks to Amazon. Keeps the existing behaviour (a 403 refreshes
+   * the token once, 207 Multi-Status counts as an answer, errors read
+   * "Amazon Ads API <status>: <body>") and adds bounded retries: 429 for every call, 5xx and
+   * network errors for reads only (utils/amazon-retry.util.ts). A change that fails with a
+   * 5xx or no answer throws an AmazonAdsError marked `ambiguous`: it may have been applied.
+   */
+  private async send<T>(
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    path: string,
+    o: { query?: Record<string, string>; body?: unknown; contentType?: string; acceptOverride?: string; acceptType?: string; ok207?: boolean } = {},
+  ): Promise<T> {
     const cred = await this.getCredential();
     const url = new URL(path, this.baseUrl(cred.region ?? 'na'));
-    if (queryParams) {
-      for (const [k, v] of Object.entries(queryParams)) url.searchParams.set(k, v);
-    }
-    const hdrs = await this.headers(cred);
-    if (acceptType) hdrs['Accept'] = acceptType;
-    const resp = await fetch(url.toString(), { method: 'GET', headers: hdrs });
-
-    // On 403 the stored token may be revoked/expired on Amazon's side even when
-    // our DB expiry looks valid. Force-refresh once and retry before giving up.
-    if (resp.status === 403) {
-      const freshToken = (await this.resolveToken(cred, true)).trim().replace(/^Bearer\s+/i, '');
-      const retryHdrs = { ...hdrs, Authorization: `Bearer ${freshToken}` };
-      const retry = await fetch(url.toString(), { method: 'GET', headers: retryHdrs });
-      if (!retry.ok) {
-        const text = await retry.text();
-        throw new Error(`Amazon Ads API ${retry.status}: ${text}`);
+    if (o.query) for (const [k, v] of Object.entries(o.query)) url.searchParams.set(k, v);
+    const hdrs = await this.headers(cred, o.contentType, o.acceptOverride);
+    if (o.acceptType) hdrs['Accept'] = o.acceptType;
+    const body = o.body === undefined ? undefined : JSON.stringify(o.body);
+    let refreshed = false;
+    let waited = 0;
+    for (let attempt = 1; ; attempt++) {
+      let resp: Response;
+      try {
+        resp = await fetch(url.toString(), { method, headers: hdrs, ...(body !== undefined ? { body } : {}) });
+      } catch (err) {
+        const d = retryDecision({ method, path: url.pathname, status: null, attempt, waitedMs: waited });
+        if (!d.retry) {
+          throw new AmazonAdsError(`Amazon Ads API request failed: ${(err as Error).message}`, null, d.reason === 'ambiguous');
+        }
+        logger.warn(`ad-client: ${method} ${url.pathname} got no answer (attempt ${attempt}), retrying in ${d.waitMs}ms`);
+        waited += d.waitMs;
+        await amazonRetryClock.sleep(d.waitMs);
+        continue;
       }
-      return retry.json() as Promise<T>;
+      // On 403 the stored token may be revoked/expired on Amazon's side even when our DB
+      // expiry looks valid. Force-refresh once and send again: Amazon refused it, nothing ran.
+      if (resp.status === 403 && !refreshed) {
+        refreshed = true;
+        const fresh = (await this.resolveToken(cred, true)).trim().replace(/^Bearer\s+/i, '');
+        hdrs['Authorization'] = `Bearer ${fresh}`;
+        attempt--;
+        continue;
+      }
+      if (resp.ok || (o.ok207 && resp.status === 207)) return resp.json() as Promise<T>;
+      const d = retryDecision({ method, path: url.pathname, status: resp.status, attempt, retryAfter: resp.headers.get('retry-after'), waitedMs: waited });
+      if (!d.retry) {
+        const text = await resp.text();
+        throw new AmazonAdsError(`Amazon Ads API ${resp.status}: ${text}`, resp.status, d.reason === 'ambiguous');
+      }
+      logger.warn(`ad-client: ${method} ${url.pathname} answered ${resp.status} (attempt ${attempt}, ${d.reason}), retrying in ${d.waitMs}ms`);
+      waited += d.waitMs;
+      await amazonRetryClock.sleep(d.waitMs);
     }
+  }
 
-    if (!resp.ok) {
-      const text = await resp.text();
-      throw new Error(`Amazon Ads API ${resp.status}: ${text}`);
-    }
-    return resp.json() as Promise<T>;
+  async get<T = unknown>(path: string, queryParams?: Record<string, string>, acceptType?: string): Promise<T> {
+    return this.send<T>('GET', path, { query: queryParams, acceptType });
   }
 
   async post<T = unknown>(path: string, body: unknown, contentType?: string, acceptOverride?: string): Promise<T> {
-    const cred = await this.getCredential();
-    const url = new URL(path, this.baseUrl(cred.region ?? 'na'));
-    const hdrs = await this.headers(cred, contentType, acceptOverride);
-    const resp = await fetch(url.toString(), {
-      method: 'POST',
-      headers: hdrs,
-      body: JSON.stringify(body),
-    });
-
-    // Same 403 force-refresh retry as get()
-    if (resp.status === 403) {
-      const freshToken = (await this.resolveToken(cred, true)).trim().replace(/^Bearer\s+/i, '');
-      const retryHdrs = { ...hdrs, Authorization: `Bearer ${freshToken}` };
-      const retry = await fetch(url.toString(), { method: 'POST', headers: retryHdrs, body: JSON.stringify(body) });
-      // v3 create endpoints return 207 Multi-Status on partial success — that is still "ok"
-      if (!retry.ok && retry.status !== 207) {
-        const text = await retry.text();
-        throw new Error(`Amazon Ads API ${retry.status}: ${text}`);
-      }
-      return retry.json() as Promise<T>;
-    }
-
-    if (!resp.ok && resp.status !== 207) {
-      const text = await resp.text();
-      throw new Error(`Amazon Ads API ${resp.status}: ${text}`);
-    }
-    return resp.json() as Promise<T>;
+    // v3 create endpoints return 207 Multi-Status on partial success: that is still "ok".
+    return this.send<T>('POST', path, { body, contentType, acceptOverride, ok207: true });
   }
 
   async put<T = unknown>(path: string, body: unknown, contentType?: string, acceptOverride?: string): Promise<T> {
-    const cred = await this.getCredential();
-    const url = new URL(path, this.baseUrl(cred.region ?? 'na'));
-    const resp = await fetch(url.toString(), {
-      method: 'PUT',
-      headers: await this.headers(cred, contentType, acceptOverride),
-      body: JSON.stringify(body),
-    });
-    // v3 endpoints return 207 Multi-Status on partial success — that is still "ok"
-    if (!resp.ok && resp.status !== 207) {
-      const text = await resp.text();
-      throw new Error(`Amazon Ads API ${resp.status}: ${text}`);
-    }
-    return resp.json() as Promise<T>;
+    return this.send<T>('PUT', path, { body, contentType, acceptOverride, ok207: true });
   }
 
   async del<T = unknown>(path: string, acceptType?: string): Promise<T> {
-    const cred = await this.getCredential();
-    const url = new URL(path, this.baseUrl(cred.region ?? 'na'));
-    const hdrs = await this.headers(cred);
-    if (acceptType) hdrs['Accept'] = acceptType;
-    let resp = await fetch(url.toString(), { method: 'DELETE', headers: hdrs });
-
-    // Same 403 force-refresh retry as get()
-    if (resp.status === 403) {
-      const freshToken = (await this.resolveToken(cred, true)).trim().replace(/^Bearer\s+/i, '');
-      resp = await fetch(url.toString(), { method: 'DELETE', headers: { ...hdrs, Authorization: `Bearer ${freshToken}` } });
-    }
-
-    if (!resp.ok) {
-      const text = await resp.text();
-      throw new Error(`Amazon Ads API ${resp.status}: ${text}`);
-    }
-    return resp.json() as Promise<T>;
+    return this.send<T>('DELETE', path, { acceptType });
   }
 
   // ── Mutation helpers ────────────────────────────────────────────────────────
@@ -1482,7 +1463,11 @@ export class AmazonAdvertisingClient {
       try {
         out.push(...await fn(batch));
       } catch (err) {
-        const reason = err instanceof Error ? err.message : String(err);
+        // A change Amazon may have applied (5xx or no answer) is said so: it must be checked,
+        // not simply sent again.
+        const reason = err instanceof AmazonAdsError && err.ambiguous
+          ? `${UNKNOWN_OUTCOME_PREFIX} ${err.message}`
+          : err instanceof Error ? err.message : String(err);
         logger.warn(
           `ad-client: bulk update batch ${Math.floor(i / BULK_UPDATE_CHUNK)} ` +
           `(${batch.length} items) failed: ${reason}`,
@@ -1603,8 +1588,38 @@ export class AmazonAdvertisingClient {
     VIDEO:              '/sb/v4/ads/video',
     BRAND_VIDEO:        '/sb/v4/ads/brandVideo',
   };
+  /**
+   * Amazon refuses every SB keyword update without its ad group ("Keyword was specified
+   * without an ad group id"). Callers that do not know it (bulk on/off, History undo) get it
+   * from the synced keyword lists. A lookup failure leaves it missing, and Amazon says why.
+   */
+  private async withSbAdGroups<T extends { keywordId: string | number; adGroupId?: string | number }>(rows: T[]): Promise<T[]> {
+    const missing = [...new Set(rows.filter((r) => !r.adGroupId).map((r) => String(r.keywordId)))];
+    if (!missing.length) return rows;
+    const found = new Map<string, string>();
+    try {
+      const pool = getTenantPool(this.dbName);
+      const marks = missing.map(() => '?').join(',');
+      const [a] = await pool.query<RowDataPacket[]>(
+        `SELECT keyword_id, MAX(ad_group_id) AS ad_group_id FROM all_targeting_list
+          WHERE keyword_id IN (${marks}) AND ad_group_id IS NOT NULL AND ad_group_id <> '' GROUP BY keyword_id`, missing);
+      for (const r of a) found.set(String(r['keyword_id']), String(r['ad_group_id']));
+      const rest = missing.filter((id) => !found.has(id));
+      if (rest.length) {
+        const [b] = await pool.query<RowDataPacket[]>(
+          `SELECT keyword_id, MAX(ad_group_id) AS ad_group_id FROM advertising_keyword_targeting
+            WHERE keyword_id IN (${rest.map(() => '?').join(',')}) AND ad_group_id IS NOT NULL AND ad_group_id <> '' GROUP BY keyword_id`, rest)
+          .catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
+        for (const r of b) found.set(String(r['keyword_id']), String(r['ad_group_id']));
+      }
+    } catch (err) {
+      logger.warn(`ad-client: SB keyword ad group lookup failed db=${this.dbName}: ${(err as Error).message}`);
+    }
+    return rows.map((r) => (r.adGroupId ? r : { ...r, adGroupId: found.get(String(r.keywordId)) }));
+  }
+
   async bulkUpdateSbKeywordBids(input: KeywordBidUpdatePayload[]): Promise<AdApiUpdateResponse[]> {
-    const updates = await this.capBids('SB', input, (u) => String(u.keywordId));
+    const updates = await this.withSbAdGroups(await this.capBids('SB', input, (u) => String(u.keywordId)));
     return this.runChunkedUpdate(updates, u => String(u.keywordId),
       // SB requires adGroupId on each keyword ("Keyword was specified without an ad group id").
       async (batch) => this.normalizeUpdateResponse(await this.put(
@@ -1613,9 +1628,13 @@ export class AmazonAdvertisingClient {
         'application/json', AmazonAdvertisingClient.SB_KW_ACCEPT)));
   }
 
-  async bulkUpdateSbKeywordStates(updates: { keywordId: string; state: string }[]): Promise<AdApiUpdateResponse[]> {
+  /** SB keyword on/off. Needs the ad group like bids do, and takes the state in lower case. */
+  async bulkUpdateSbKeywordStates(input: { keywordId: string; state: string; adGroupId?: string }[]): Promise<AdApiUpdateResponse[]> {
+    const updates = await this.withSbAdGroups(input);
     return this.runChunkedUpdate(updates, u => String(u.keywordId),
-      async (batch) => this.normalizeUpdateResponse(await this.put('/sb/keywords', batch.map(u => ({ keywordId: u.keywordId, state: u.state })), 'application/json', AmazonAdvertisingClient.SB_KW_ACCEPT)));
+      async (batch) => this.normalizeUpdateResponse(await this.put('/sb/keywords',
+        batch.map(u => ({ keywordId: u.keywordId, adGroupId: u.adGroupId, state: String(u.state).toLowerCase() })),
+        'application/json', AmazonAdvertisingClient.SB_KW_ACCEPT)));
   }
 
   // ⚠️ SB product/category target bid updates. NO CALLER in the codebase (AI strategies are
@@ -2199,102 +2218,76 @@ export class AmazonAdvertisingClient {
   /**
    * @param entities Optional collector: when given, EVERY listed keyword (bid or not) is
    *   pushed onto it with its text, match type, state and placement. Same API calls.
+   * @param status Optional: set to whether the listing completed. A listing cut short (page
+   *   cap, repeated nextToken) still returns what it read, for bids, but must not replace
+   *   a stored complete copy. Keywords repeated across pages are kept once.
    */
-  async listAllSpKeywords(entities?: KeywordEntity[]): Promise<{ keywordId: string; bid: number }[]> {
-    const all: { keywordId: string; bid: number }[] = [];
-    let nextToken: string | undefined;
-    let page = 0;
-
-    do {
-      const body: Record<string, unknown> = { count: 500 };
-      if (nextToken) body['nextToken'] = nextToken;
-
-      const resp = await this.post<{
-        nextToken?: string;
-        keywords?: Array<{
-          keywordId: string; bid?: number; campaignId?: string; adGroupId?: string;
-          keywordText?: string; matchType?: string; state?: string;
-        }>;
-      }>('/sp/keywords/list', body, 'application/vnd.spKeyword.v3+json');
-
-      const keywords = resp.keywords ?? [];
-      for (const kw of keywords) {
-        if (kw.keywordId && kw.bid != null) {
-          all.push({ keywordId: kw.keywordId, bid: kw.bid });
-        }
-        if (entities && kw.keywordId && kw.keywordText) {
-          entities.push({
-            keywordId: String(kw.keywordId),
-            campaignId: String(kw.campaignId ?? ''),
-            adGroupId: String(kw.adGroupId ?? ''),
-            keywordText: String(kw.keywordText),
-            matchType: String(kw.matchType ?? '').toUpperCase(),
-            state: String(kw.state ?? '').toUpperCase(),
-            bid: kw.bid != null ? Number(kw.bid) : null,
-          });
-        }
-      }
-      nextToken = resp.nextToken;
-      page++;
-    } while (nextToken && page < SP_KEYWORDS_MAX_PAGES);
-
-    if (nextToken) {
-      logger.warn(
-        `ad-client: listAllSpKeywords hit MAX_PAGES=${SP_KEYWORDS_MAX_PAGES} with more pages ` +
-        `remaining (nextToken still present), returning ${all.length} keywords, possibly truncated`,
-      );
-    }
-
-    return all;
+  async listAllSpKeywords(entities?: KeywordEntity[], status?: ListingStatus): Promise<{ keywordId: string; bid: number }[]> {
+    type Kw = { keywordId: string; bid?: number; campaignId?: string; adGroupId?: string; keywordText?: string; matchType?: string; state?: string };
+    const paged = await collectPages<Kw>({
+      maxPages: SP_KEYWORDS_MAX_PAGES,
+      key: (kw) => String(kw.keywordId),
+      fetchPage: async (token) => {
+        const body: Record<string, unknown> = { count: 500 };
+        if (token) body['nextToken'] = token;
+        const resp = await this.post<{ nextToken?: string; keywords?: Kw[] }>('/sp/keywords/list', body, 'application/vnd.spKeyword.v3+json');
+        return { items: (resp?.keywords ?? []).filter((k) => k?.keywordId), next: resp?.nextToken };
+      },
+    });
+    return this.keywordListing('listAllSpKeywords', paged, entities, status);
   }
 
-  /** @param entities Optional collector — see listAllSpKeywords. */
-  async listAllSbKeywords(entities?: KeywordEntity[]): Promise<{ keywordId: string; bid: number }[]> {
-    const all: { keywordId: string; bid: number }[] = [];
+  /** @param entities Optional collector, @param status completeness — see listAllSpKeywords. */
+  async listAllSbKeywords(entities?: KeywordEntity[], status?: ListingStatus): Promise<{ keywordId: string; bid: number }[]> {
     const PAGE = 100;
-    let startIndex = 0;
-    let pageNum = 0;
+    type Kw = { keywordId?: string; bid?: number; state?: string; campaignId?: string | number; adGroupId?: string | number; keywordText?: string; matchType?: string };
+    const paged = await collectPages<Kw>({
+      maxPages: SB_KEYWORDS_MAX_PAGES,
+      key: (kw) => String(kw.keywordId),
+      // startIndex paging, carried as the token: a short page is the last one.
+      fetchPage: async (token) => {
+        const startIndex = Number(token ?? 0);
+        // SB moved off the /v2 namespace: the correct endpoint is GET /sb/keywords with the
+        // sbkeyword.v3 vendor media type. (/v2/sb/keywords returns 404; plain Accept returns 406.)
+        const resp = await this.get<Kw[]>(
+          `/sb/keywords?startIndex=${startIndex}&count=${PAGE}&stateFilter=enabled,paused`,
+          undefined,
+          'application/vnd.sbkeyword.v3+json',
+        );
+        const page = Array.isArray(resp) ? resp : [];
+        return { items: page.filter((k) => k?.keywordId), next: page.length < PAGE ? null : String(startIndex + PAGE) };
+      },
+    });
+    return this.keywordListing('listAllSbKeywords', paged, entities, status);
+  }
 
-    while (pageNum < SB_KEYWORDS_MAX_PAGES) {
-      // SB moved off the /v2 namespace: the correct endpoint is GET /sb/keywords with the
-      // sbkeyword.v3 vendor media type. (/v2/sb/keywords returns 404; plain Accept returns 406.)
-      const resp = await this.get<Array<{
-        keywordId?: string; bid?: number; state?: string; campaignId?: string | number;
-        adGroupId?: string | number; keywordText?: string; matchType?: string;
-      }>>(
-        `/sb/keywords?startIndex=${startIndex}&count=${PAGE}&stateFilter=enabled,paused`,
-        undefined,
-        'application/vnd.sbkeyword.v3+json',
-      );
-      const page = Array.isArray(resp) ? resp : [];
-      for (const kw of page) {
-        if (kw.keywordId && kw.bid != null) {
-          all.push({ keywordId: String(kw.keywordId), bid: Number(kw.bid) });
-        }
-        if (entities && kw.keywordId && kw.keywordText) {
-          entities.push({
-            keywordId: String(kw.keywordId),
-            campaignId: String(kw.campaignId ?? ''),
-            adGroupId: String(kw.adGroupId ?? ''),
-            keywordText: String(kw.keywordText),
-            matchType: String(kw.matchType ?? '').toUpperCase(),
-            state: String(kw.state ?? '').toUpperCase(),
-            bid: kw.bid != null ? Number(kw.bid) : null,
-          });
-        }
+  /** Bids and (optionally) entities from a keyword listing, plus its completeness. */
+  private keywordListing(
+    name: string,
+    paged: Paged<{ keywordId?: string; bid?: number; campaignId?: string | number; adGroupId?: string | number; keywordText?: string; matchType?: string; state?: string }>,
+    entities?: KeywordEntity[],
+    status?: ListingStatus,
+  ): { keywordId: string; bid: number }[] {
+    const all: { keywordId: string; bid: number }[] = [];
+    for (const kw of paged.items) {
+      if (kw.keywordId && kw.bid != null) all.push({ keywordId: String(kw.keywordId), bid: Number(kw.bid) });
+      if (entities && kw.keywordId && kw.keywordText) {
+        entities.push({
+          keywordId: String(kw.keywordId),
+          campaignId: String(kw.campaignId ?? ''),
+          adGroupId: String(kw.adGroupId ?? ''),
+          keywordText: String(kw.keywordText),
+          matchType: String(kw.matchType ?? '').toUpperCase(),
+          state: String(kw.state ?? '').toUpperCase(),
+          bid: kw.bid != null ? Number(kw.bid) : null,
+        });
       }
-      pageNum++;
-      if (page.length < PAGE) break;
-      startIndex += PAGE;
     }
-
-    if (pageNum >= SB_KEYWORDS_MAX_PAGES) {
-      logger.warn(
-        `ad-client: listAllSbKeywords hit MAX_PAGES=${SB_KEYWORDS_MAX_PAGES}, ` +
-        `returning ${all.length} keywords, possibly truncated`,
-      );
+    if (status) { status.complete = paged.complete; status.stop = paged.stop; }
+    if (!paged.complete) {
+      logger.warn(`ad-client: ${name} stopped early (${paged.stop}) after ${paged.pages} pages, returning ${all.length} keywords, possibly truncated`);
     }
-
+    if (paged.duplicates) logger.info(`ad-client: ${name} dropped ${paged.duplicates} keywords repeated across pages`);
     return all;
   }
 

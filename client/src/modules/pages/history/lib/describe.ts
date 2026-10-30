@@ -129,6 +129,8 @@ const capital = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 
 export function whoDidIt(i: Pick<HistoryItem, "source" | "source_name" | "undo_of_id">): { who: string; byYou: boolean } {
   if (i.source === "you") return { who: i.undo_of_id ? "You (undo)" : "You", byYou: true };
+  // Made by the Bid Bison team through B Mate. Which admin is kept on our side only.
+  if (i.source === "bmate") return { who: "Bid Bison team", byYou: false };
   if (i.source === "autopilot") {
     return { who: i.source_name ? `Autopilot (${i.source_name})` : "Autopilot", byYou: false };
   }

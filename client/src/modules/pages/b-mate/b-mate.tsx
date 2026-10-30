@@ -9,6 +9,7 @@ import { isAdminSession } from "../../../core/auth/adminSession";
 import BetaBadge from "../../../component/beta-badge";
 import ProductMultiSelect, { type PickerProduct } from "../../../component/product-multi-select";
 import { DisplayNotification } from "../../../config";
+import { isFinished, progressLine, useTaskPolling, type BmateTask } from "./task-progress";
 
 /**
  * B Mate, the admin-only AI assistant for the seller account being viewed.
@@ -63,6 +64,8 @@ const STATUS_LOOK: Record<string, { color: string; label: string }> = {
   running: { color: "blue", label: "Running" },
   done: { color: "green", label: "Done" },
   failed: { color: "red", label: "Failed" },
+  // Amazon gave no clear answer, or the run was interrupted: it may or may not have happened.
+  uncertain: { color: "gold", label: "Check on Amazon" },
   cancelled: { color: "default", label: "Cancelled" },
 };
 
@@ -230,6 +233,8 @@ function BMateChat() {
   const [actions, setActions] = useState<Action[]>([]);
   const [usage, setUsage] = useState<Usage | null>(null);
   const [summary, setSummary] = useState<Summary | null>(null);
+  // Background tasks of this chat (e.g. a performance analysis), as the server last reported them.
+  const [chatTasks, setChatTasks] = useState<BmateTask[]>([]);
   // What B Mate is doing right now, streamed from the server while it works.
   const [step, setStep] = useState<string | null>(null);
   const [text, setText] = useState("");
@@ -286,6 +291,7 @@ function BMateChat() {
     setMessages(data?.messages ?? []);
     setActions(data?.actions ?? []);
     setUsage(data?.usage ?? null);
+    setChatTasks(data?.tasks ?? []);
   };
 
   const openConversation = async (id: number) => {
@@ -296,6 +302,11 @@ function BMateChat() {
       if (data?.conversation?.marketplace_id) setMarketId(String(data.conversation.marketplace_id));
     }
   };
+
+  // A finished task posts its result (and any card) in the chat: reload it once to show them.
+  const tasks = useTaskPolling(chatTasks, () => { if (convId) void openConversation(convId); });
+  const dayAgo = Date.now() / 1000 - 86_400;
+  const shownTasks = tasks.filter((t) => !isFinished(t.status) || (t.status !== "done" && (t.finished_at ?? 0) > dayAgo));
 
   const send = async (message?: string) => {
     const m = (message ?? text).trim();
@@ -352,7 +363,7 @@ function BMateChat() {
 
   const market = markets.find((m) => m.marketplace_id === marketId);
 
-  const newChat = () => { setConvId(null); setMessages([]); setActions([]); setUsage(null); };
+  const newChat = () => { setConvId(null); setMessages([]); setActions([]); setUsage(null); setChatTasks([]); };
 
   // Removed from the list for everyone; the turns stay on the server for audit, and a change
   // still waiting in the chat is cancelled.
@@ -445,6 +456,7 @@ function BMateChat() {
               busy={sending}
               onDecide={(a, approve) => void decide(a, approve)}
             />
+            {shownTasks.map((t) => <TaskProgressCard key={t.id} task={t} />)}
             <div className="flex-grow-1 pe-2" style={{ minHeight: 0, overflowY: "auto", overflowX: "hidden" }}>
               <div style={{ maxWidth: 1100, margin: "0 auto" }}>
                 {!marketId ? (
@@ -638,6 +650,21 @@ const jumpTo = (id: number) => document.getElementById(`bmate-action-${id}`)?.sc
  * changes with Confirm / Cancel right there, and an open question with a link to it. Clicking
  * the text jumps to the full card. Hidden when nothing is waiting.
  */
+/** One background task: what it is, how far it got, and why it stopped if it did. */
+function TaskProgressCard({ task }: { task: BmateTask }) {
+  const moving = task.status === "planned" || task.status === "running";
+  const tone = task.status === "failed" ? "danger" : task.status === "waiting" ? "warning" : "primary";
+  return (
+    <div className={`d-flex align-items-center gap-3 rounded border border-${tone} bg-light-${tone} px-4 py-2 mb-2 fs-7`} role="status">
+      {moving ? <LoadingOutlined className={`text-${tone}`} /> : <RobotOutlined className={`text-${tone}`} />}
+      <div style={{ minWidth: 0 }}>
+        <div className="fw-semibold text-truncate">{task.title || "Background task"}</div>
+        <div className="text-muted" style={{ overflowWrap: "anywhere" }}>{progressLine(task)}</div>
+      </div>
+    </div>
+  );
+}
+
 function PinnedBar({ actions, deciding, busy, onDecide }: {
   actions: Action[]; deciding: number | null; busy: boolean; onDecide: (a: Action, approve: boolean) => void;
 }) {

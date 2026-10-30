@@ -640,7 +640,7 @@ export async function sendRestore(
       );
     case 'SB_KEYWORD_STATE':
       return client.bulkUpdateSbKeywordStates(
-        batch.map((c) => ({ keywordId: c.entity_id, state: String(c.original_state) })),
+        batch.map((c) => ({ keywordId: c.entity_id, state: String(c.original_state), adGroupId: c.ad_group_id ?? undefined })),
       );
     case 'SD_TARGET_STATE':
       return client.bulkUpdateSdTargetStates(

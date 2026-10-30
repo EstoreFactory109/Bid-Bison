@@ -595,6 +595,39 @@ export const autopilotRepository = {
     return owned;
   },
 
+  /**
+   * Autopilot strategies that a later plan replaced: every master any plan created, minus
+   * the ones in each marketplace's latest applied plan. Every plan switches the previous
+   * plan's strategies off and starts its own, so without this the AI Strategies list fills
+   * up with switched-off copies and reads as "my strategies keep turning off" (That Mouse).
+   */
+  async replacedMasterIds(dbName: string): Promise<Set<number>> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT marketplace_id, status, applied_master_ids, applied_at, id FROM autopilot_plans`,
+    ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+
+    const latest = new Map<string, RowDataPacket>();
+    for (const r of rows as RowDataPacket[]) {
+      if (String(r['status']) !== 'applied') continue;
+      const m = String(r['marketplace_id']);
+      const cur = latest.get(m);
+      const key = (x: RowDataPacket): [number, number] => [Number(x['applied_at'] ?? 0), Number(x['id'])];
+      if (!cur || key(r)[0] > key(cur)[0] || (key(r)[0] === key(cur)[0] && key(r)[1] > key(cur)[1])) latest.set(m, r);
+    }
+    const current = new Set<number>();
+    for (const r of latest.values()) for (const id of safeJsonArray(r['applied_master_ids'])) current.add(Number(id));
+
+    const replaced = new Set<number>();
+    for (const r of rows as RowDataPacket[]) {
+      for (const id of safeJsonArray(r['applied_master_ids'])) {
+        const n = Number(id);
+        if (Number.isFinite(n) && !current.has(n)) replaced.add(n);
+      }
+    }
+    return replaced;
+  },
+
   // ─── autopilot_events: the diary the timeline reads ───────────────────────
 
   /** Best-effort: a missing diary line must never fail the action it describes. */

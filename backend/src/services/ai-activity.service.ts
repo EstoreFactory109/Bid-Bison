@@ -181,8 +181,14 @@ export const aiActivityService = {
            FROM master_rule_data
           WHERE marketplace_id = ? AND rule_mode = 'AI_STRATEGY' AND rule_status = 'ACTIVE' AND deleted_at IS NULL`,
         [marketplaceId]),
+      // The report card shows the last REAL check: a scheduled one, or a manual one that
+      // looked at something. Applying a strategy runs it once on its own campaigns, and for
+      // brand-new campaigns that run sees nothing; it used to replace a full check of
+      // 2,470 keywords on the card with four zeros (That Mouse, 28 Oct).
       pool.query<RowDataPacket[]>(
-        `SELECT * FROM ai_check_runs WHERE marketplace_id = ? AND status = 'done' ORDER BY id DESC LIMIT 1`,
+        `SELECT * FROM ai_check_runs
+          WHERE marketplace_id = ? AND status = 'done' AND (\`trigger\` = 'schedule' OR seen > 0)
+          ORDER BY id DESC LIMIT 1`,
         [marketplaceId]),
       pool.query<RowDataPacket[]>(
         `SELECT COUNT(*) AS n FROM ai_check_runs
