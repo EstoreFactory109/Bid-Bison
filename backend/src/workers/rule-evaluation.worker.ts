@@ -35,6 +35,8 @@ import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { capBid } from '../utils/max-bid.util.js';
 import { maxBidResolver } from '../repositories/max-bid.repository.js';
+import { placementRepository } from '../repositories/placement.repository.js';
+import { holdForPlacements } from '../utils/placement-cpc.util.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger }                       from '../utils/logger.js';
 import { loadDailyUnitsByAsin, loadFirstSeenDates, loadOutOfStockDates, loadStockByAsin } from '../repositories/inventory.repository.js';
@@ -617,6 +619,8 @@ async function executeBidRule(
   sub: Record<string, unknown>,
   start: string,
   end: string,
+  /** An AI strategy (or Autopilot) rule: its bids allow for the campaign's placement adjustments. */
+  aiStrategy = false,
 ): Promise<void> {
   const ruleId       = Number(sub['id']);
   // Currency precision and floor for THIS marketplace. JPY has no minor unit, so its bids
@@ -626,6 +630,14 @@ async function executeBidRule(
   // The seller's max bid per ad type (account_max_bids): a rule never raises past it, and a
   // bid already above it comes down to it when the rule touches the keyword.
   const maxOf = await maxBidResolver(data.dbName, data.marketplaceId);
+  // AI strategies keep the REAL cost per click under their max and the account max: Amazon
+  // charges up to bid x (1 + the highest placement %), so the bid ceiling is the max divided by
+  // that (That Mouse, Oct 2026: Top of search +20% took 25p bids to 30p a click). Placements as
+  // campaign-sync last read them; none read yet = no adjustment known, nothing changes.
+  const placementsByCampaign = aiStrategy
+    ? await placementRepository.placementsOf(data.dbName, data.marketplaceId).catch(() => new Map())
+    : new Map();
+  let heldForPlacements = 0;
   const bidFloor     = minBid ?? 0.02;
   const cur          = currencySymbolFor(data.marketplaceId);
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
@@ -729,7 +741,7 @@ async function executeBidRule(
     // to 2 decimals is not a bid; a yen bid floored at 0.02 then rounded to whole yen is
     // ZERO, which is worse than the bug it replaces. The two go together or neither works.
     const currentBid = Math.max(Number(kw['current_bid'] ?? bidFloor), bidFloor);
-    const newBid     = capBid(computeNewBid(currentBid, {
+    let newBid       = capBid(computeNewBid(currentBid, {
       bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
       bid_value:       Number(sub['bid_value'] ?? 0),
       bid_value_type:  (sub['bid_value_type'] as never) ?? 'FIXED',
@@ -737,6 +749,14 @@ async function executeBidRule(
       max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
     }, bidDecimals), maxOf('SP', String(kw['campaign_id'] ?? '')), bidDecimals);
+    if (aiStrategy) {
+      const held = holdForPlacements(newBid, [
+        sub['max_bid'] != null ? Number(sub['max_bid']) : null,
+        sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : null,
+        maxOf('SP', String(kw['campaign_id'] ?? '')),
+      ], placementsByCampaign.get(String(kw['campaign_id'] ?? '')), bidFloor, bidDecimals);
+      if (held.held) { newBid = held.bid; heldForPlacements++; }
+    }
 
     // Diagnostic: show why a matched keyword does/doesn't change bid.
     logger.info(
@@ -784,7 +804,8 @@ async function executeBidRule(
 
   logger.info(
     `rule-eval: bid rule=${ruleId} evaluated=${evaluated} matched=${matched} ` +
-    `applied=${appliedCount}/${pending.length} mode=${data.mode} userId=${data.userId}`,
+    `applied=${appliedCount}/${pending.length} mode=${data.mode} userId=${data.userId}` +
+    (heldForPlacements ? ` held_for_placements=${heldForPlacements}` : ''),
   );
 }
 
@@ -2995,7 +3016,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
           // Isolate execution: one bad sub-rule must never abort the whole job and
           // starve the remaining rules in this run.
           try {
-            await executeBidRule(pool, data, masterId, normSub, subRange.start, subRange.end);
+            await executeBidRule(pool, data, masterId, normSub, subRange.start, subRange.end, isPreset);
           } catch (err) {
             logger.error(
               `rule-eval: SP bid sub-rule ${sub['id']} master=${masterId} failed: ` +

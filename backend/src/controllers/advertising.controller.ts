@@ -820,10 +820,35 @@ export const advertisingController = {
         return;
       }
       const data = await advertisingService.updateCampaignPlacement(req.user!.id, body);
-      res.status(200).json({ success: true, message: 'Placement updated.', data });
+      const r = data as unknown as { actions?: Array<{ status?: string; error?: string | null; new_value?: { held_at_limit?: boolean; percentage?: number } | null }> };
+      // A change Amazon refused is not "updated": say why (422), like the bid edits.
+      if (r.actions?.[0]?.status === 'failed') {
+        res.status(422).json({ success: false, message: r.actions?.[0]?.error ?? 'Amazon did not take the change.', data });
+        return;
+      }
+      const held = r.actions?.[0]?.new_value?.held_at_limit;
+      res.status(200).json({ success: true, message: held ? `Placement set to ${r.actions?.[0]?.new_value?.percentage}%, your account limit.` : 'Placement updated.', data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
-      res.status(500).json({ success: false, message: msg });
+      // A percentage out of range is the request's fault, not the server's.
+      res.status(/placement adjustment must be/i.test(msg) ? 400 : 500).json({ success: false, message: msg });
+    }
+  },
+
+  async bulkUpdateCampaignPlacements(req: Request, res: Response): Promise<void> {
+    try {
+      const body = (req.body ?? {}) as { marketplace_id?: string; updates?: Array<{ campaign_id: string; placement: string; percentage: number }> };
+      if (!body.marketplace_id || !Array.isArray(body.updates) || !body.updates.length) {
+        res.status(400).json({ success: false, message: 'marketplace_id and updates are required' });
+        return;
+      }
+      const data = await advertisingService.bulkUpdateCampaignPlacements(req.user!.id, { marketplace_id: body.marketplace_id, updates: body.updates });
+      const done = Number(data.affected_count ?? 0), failed = Number(data.failed_count ?? 0), held = Number(data.held_count ?? 0);
+      const message = `${done} campaign(s) updated${failed ? `, ${failed} refused by Amazon` : ''}${held ? `; ${held} held at your account placement limit` : ''}.`;
+      res.status(done ? 200 : 422).json({ success: done > 0, message, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      res.status(/placement|Nothing to change|At most/i.test(msg) ? 400 : 500).json({ success: false, message: msg });
     }
   },
 
