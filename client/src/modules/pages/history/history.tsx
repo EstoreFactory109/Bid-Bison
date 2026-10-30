@@ -43,7 +43,7 @@ import AccountActivity, { type ActivityItem } from "./lib/account-activity";
  * undone, the row says why in a tooltip instead of showing a button that would only fail.
  */
 
-type Who = "all" | "you" | "auto" | "autopilot";
+type Who = "all" | "you" | "auto" | "autopilot" | "outside";
 type When = "today" | "7d" | "30d" | "all" | "pick";
 
 const WHO_OPTIONS = [
@@ -51,6 +51,7 @@ const WHO_OPTIONS = [
   { label: "Me", value: "you" },
   { label: "Bid Bison", value: "auto" },
   { label: "Autopilot", value: "autopilot" },
+  { label: "Outside Bid Bison", value: "outside" },
 ];
 
 const WHEN_OPTIONS = [
@@ -105,7 +106,11 @@ export default function History() {
 
   const [marketplaceList, setMarketplaceList] = useState<any[]>([]);
   const [marketplaceId, setMarketplaceId] = useState<string | null>(null);
-  const [who, setWho] = useState<Who>("all");
+  // ?who=outside (the Keyword Report's "changes made outside Bid Bison" link) opens that filter.
+  const [who, setWho] = useState<Who>(() => {
+    const w = new URLSearchParams(window.location.search).get("who");
+    return (["you", "auto", "autopilot", "outside"] as string[]).includes(String(w)) ? (w as Who) : "all";
+  });
   // Newest first by default; "Oldest first" reads the account's story from the start.
   const [order, setOrder] = useState<"newest" | "oldest">("newest");
   const [when, setWhen] = useState<When>("30d");

@@ -733,11 +733,45 @@ function matchTypeLabel(v: unknown): string {
  * History rows for one campaign whose state and/or budget a seller just changed. Only the
  * fields that were actually sent are recorded; `before` is the synced row read beforehand.
  */
+/**
+ * After Bid Bison changed placements on Amazon: History rows (old value only when a sync has
+ * read the placements) and the stored copy campaign-sync compares against, so Bid Bison's own
+ * placement change is never reported as an outside one. Best-effort.
+ */
+async function recordPlacementChanges(
+  dbName: string, marketplaceId: string, campaignId: string,
+  sent: Array<{ predicate: string; percentage: number }>, source: ChangeSource,
+): Promise<void> {
+  const { placementField } = await import('../utils/outside-change.util.js');
+  const pool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT campaign_name, ad_type, top_of_search_placement, rest_of_search_placement, product_pages_placement, placements_synced_at
+       FROM all_campaign_list WHERE campaign_id = ? AND marketplace_id = ? LIMIT 1`,
+    [campaignId, marketplaceId],
+  ).catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
+  const before = (rows as RowDataPacket[])[0];
+  const known = before?.['placements_synced_at'] != null;
+  const column: Record<string, string> = { placement_top: 'top_of_search_placement', placement_rest: 'rest_of_search_placement', placement_product: 'product_pages_placement' };
+  const events: ChangeEventInput[] = [];
+  for (const p of sent) {
+    const field = placementField(p.predicate);
+    if (!field) continue;
+    events.push({
+      marketplace_id: marketplaceId, ad_type: changeAdTypeOf(before?.['ad_type'] as string | undefined), entity_type: 'campaign', entity_id: campaignId,
+      entity_label: (before?.['campaign_name'] as string | undefined) ?? null, campaign_id: campaignId, campaign_name: (before?.['campaign_name'] as string | undefined) ?? null,
+      field, old_value: known ? Number(before?.[column[field]!] ?? 0) : null, new_value: Number(p.percentage), source,
+    });
+    await pool.query(`UPDATE all_campaign_list SET ${column[field]} = ? WHERE campaign_id = ? AND marketplace_id = ?`, [Number(p.percentage), campaignId, marketplaceId]).catch(() => undefined);
+  }
+  if (events.length) changeEventService.recordInBackground(dbName, events);
+}
+
 function campaignChanges(
   marketplaceId: string,
   campaignId: string,
   sent: { state?: string; budget?: number; name?: string },
   before: { name: string | null; ad_type: string | null; state: string | null; budget: number | null } | undefined,
+  source: ChangeSource = 'you',
 ): ChangeEventInput[] {
   const common = {
     marketplace_id: marketplaceId,
@@ -747,7 +781,7 @@ function campaignChanges(
     entity_label: before?.name ?? null,
     campaign_id: campaignId,
     campaign_name: before?.name ?? null,
-    source: 'you' as const,
+    source,
   };
   const out: ChangeEventInput[] = [];
   if (sent.state !== undefined) out.push({ ...common, field: 'state', old_value: before?.state ?? null, new_value: sent.state });
@@ -2752,7 +2786,7 @@ export const advertisingService = {
     return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
   },
 
-  async updateCampaign(userId: string, body: UpdateCampaignRequest): Promise<MutationResult> {
+  async updateCampaign(userId: string, body: UpdateCampaignRequest, opts: { source?: ChangeSource } = {}): Promise<MutationResult> {
     const { dbName } = await requireDb(userId);
     const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
     const mode = isDryRun ? 'dry_run' : 'live';
@@ -2805,8 +2839,10 @@ export const advertisingService = {
           event.status = 'applied';
           event.new_value = { ...payload, api_result: result };
           changeEventService.recordInBackground(dbName, campaignChanges(
-            body.marketplace_id, body.campaign_id, { state: body.state, budget: body.budget, name: body.campaign_name }, before,
+            body.marketplace_id, body.campaign_id, { state: body.state, budget: body.budget, name: body.campaign_name }, before, opts.source ?? 'you',
           ));
+          const sentPlacements = ((payload.bidding as { adjustments?: Array<{ predicate: string; percentage: number }> } | undefined)?.adjustments) ?? [];
+          if (sentPlacements.length) await recordPlacementChanges(dbName, body.marketplace_id, body.campaign_id, sentPlacements, opts.source ?? 'you');
           if (body.campaign_name) {
             // The list shows the new name straight away instead of after the nightly sync.
             await (await import('../lib/tenant-db.js')).getTenantPool(dbName).query(
@@ -2995,7 +3031,7 @@ export const advertisingService = {
     };
   },
 
-  async updateCampaignPlacement(userId: string, body: UpdatePlacementRequest): Promise<MutationResult> {
+  async updateCampaignPlacement(userId: string, body: UpdatePlacementRequest, opts: { source?: ChangeSource } = {}): Promise<MutationResult> {
     const { dbName } = await requireDb(userId);
     const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
     const mode = isDryRun ? 'dry_run' : 'live';
@@ -3015,6 +3051,7 @@ export const advertisingService = {
           { predicate: body.placement, percentage: body.percentage ?? 0 },
         ]);
         event.status = 'applied';
+        await recordPlacementChanges(dbName, body.marketplace_id, body.campaign_id, [{ predicate: body.placement, percentage: Number(body.percentage ?? 0) }], opts.source ?? 'you');
       } catch (err) {
         event.status = 'failed';
         event.error = err instanceof Error ? err.message : 'Amazon API error';

@@ -36,6 +36,7 @@ import { automationChangeSummary } from '../migration/user_migrations/automation
 import { changeEvents } from '../migration/user_migrations/change_events.js';
 import { accountMaxBids } from '../migration/user_migrations/account_max_bids.js';
 import { allCampaignList } from '../migration/user_migrations/all_campaign_list.js';
+import { allTargetingList } from '../migration/user_migrations/advertising/all_targeting_list.js';
 import { autopilotEvents } from '../migration/user_migrations/autopilot_events.js';
 import { aiCheckRuns, bidDecisions, bidOutcomes } from '../migration/user_migrations/ai_check.js';
 import { autopilotBudgetState } from '../migration/user_migrations/autopilot_budget_state.js';
@@ -924,6 +925,8 @@ export const maxBidSchemaService = {
       await connection.query(`USE ${quoteIdentifier(dbName)}`);
       await applyTable(connection, accountMaxBids as unknown as DrizzleTable);
       await applyTable(connection, allCampaignList as unknown as DrizzleTable);
+      // all_targeting_list.bid_synced_at (outside-change detection, bid-sync).
+      await applyTable(connection, allTargetingList as unknown as DrizzleTable);
     } finally {
       await releaseOnMainDb(connection, mainDb, 'maxBidSchema');
     }

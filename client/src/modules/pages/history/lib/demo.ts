@@ -65,7 +65,8 @@ function answer(req: DemoRequest) {
   const since = Number(req.params?.["since"] ?? 0) || 0;
   const until = Number(req.params?.["until"] ?? 0) || Infinity;
   const items = fresh ? [] : ITEMS.filter((i) =>
-    (who === "all" || (who === "you" ? i.source === "you" : who === "autopilot" ? i.source === "autopilot" : i.source !== "you"))
+    (who === "all" || (who === "you" ? i.source === "you" : who === "autopilot" ? i.source === "autopilot"
+      : who === "outside" ? i.source === "outside" : i.source !== "you" && i.source !== "outside"))
     && Number(i.created_at) >= since && Number(i.created_at) < until);
   return demoOk({ items, has_more: false, page: 1, currency: "$" });
 }

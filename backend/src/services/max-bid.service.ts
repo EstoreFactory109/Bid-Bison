@@ -7,6 +7,8 @@ import { getBidLimits } from '../utils/bid-limits.util.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { capBid, hasAnyMax, MAX_BID_AD_TYPES, maxBidProblem, type MaxBidAdType, type MaxBids } from '../utils/max-bid.util.js';
 import { logger } from '../utils/logger.js';
+import { outsideChangeService } from './outside-change.service.js';
+import type { AccountLimits } from '../utils/outside-change.util.js';
 
 /**
  * The account max bid (Keyword Report > Max bids): read, save, the list of bids above it,
@@ -68,8 +70,15 @@ export const maxBidService = {
     const dbName = await requireDb(userId);
     const limits = await maxBidRepository.get(dbName, marketplaceId);
     const rows = await maxBidRepository.overMax(dbName, marketplaceId, limits);
+    const all = await maxBidRepository.getLimits(dbName, marketplaceId).catch(() => null);
+    const campaignsOver = all ? await maxBidRepository.campaignsOverLimits(dbName, marketplaceId, all, LIST_LIMIT).catch(() => []) : [];
     return {
       limits,
+      // The placement (SP) and daily budget limits, and the campaigns above them now.
+      other_limits: all ? { max_placement_pct: all.max_placement_pct, max_daily_budget: all.max_daily_budget } : null,
+      campaigns_over: campaignsOver,
+      // Changes made on Amazon outside Bid Bison in the last 7 days (History, "Outside Bid Bison").
+      outside: await outsideChangeService.recentSummary(dbName, marketplaceId, 7).catch(() => null),
       currency: currencySymbolFor(marketplaceId),
       min_bid: getBidLimits(marketplaceId).minBid,
       over_total: rows.length,
@@ -82,7 +91,9 @@ export const maxBidService = {
    * Saves the max bids. With `lower_existing`, the bids already above them are lowered now
    * (as the seller's own change in History) and again after every daily bid sync.
    */
-  async save(userId: string, marketplaceId: string, input: Partial<Record<MaxBidAdType, unknown>> & { lower_existing?: unknown }) {
+  async save(userId: string, marketplaceId: string, input: Partial<Record<MaxBidAdType, unknown>> & {
+    lower_existing?: unknown; max_placement_pct?: unknown; max_daily_budget?: Partial<Record<MaxBidAdType, unknown>>;
+  }) {
     const dbName = await requireDb(userId);
     const minBid = getBidLimits(marketplaceId).minBid;
     const value: MaxBids = { SP: null, SB: null, SD: null, lower_existing: input.lower_existing === true || input.lower_existing === 1 || input.lower_existing === '1' || input.lower_existing === 'true' };
@@ -93,13 +104,31 @@ export const maxBidService = {
       const raw = input[t];
       value[t] = raw === null || raw === undefined || raw === '' ? null : Math.round(Number(raw) * 10000) / 10000;
     }
+    // The placement and budget limits: only the ones sent are changed (older pages send none).
+    const current = await maxBidRepository.getLimits(dbName, marketplaceId);
+    const extra: Pick<AccountLimits, 'max_placement_pct' | 'max_daily_budget'> = { max_placement_pct: current.max_placement_pct, max_daily_budget: { ...current.max_daily_budget } };
+    const blank = (v: unknown) => v === null || v === '';
+    if (input.max_placement_pct !== undefined) {
+      const v = input.max_placement_pct;
+      if (!blank(v) && !(Number(v) >= 0 && Number(v) <= 900)) throw new MaxBidInputError('The placement limit must be between 0% and 900%.');
+      extra.max_placement_pct = blank(v) ? null : Math.round(Number(v));
+    }
+    for (const t of MAX_BID_AD_TYPES) {
+      const v = input.max_daily_budget?.[t];
+      if (v === undefined) continue;
+      if (!blank(v) && !(Number(v) >= 1)) throw new MaxBidInputError(`The ${names[t]} daily budget limit must be at least 1.`);
+      extra.max_daily_budget[t] = blank(v) ? null : Math.round(Number(v) * 100) / 100;
+    }
     await maxBidRepository.save(dbName, marketplaceId, value, Number(userId) || null);
+    await maxBidRepository.saveExtraLimits(dbName, marketplaceId, extra, Number(userId) || null);
 
     let lowered: LowerResult | null = null;
     if (value.lower_existing && hasAnyMax(value)) {
       const rows = await maxBidRepository.overMax(dbName, marketplaceId, value, 20000);
       if (rows.length) lowered = await lowerRows(userId, marketplaceId, rows, 'you');
     }
+    // Budgets and placements above the new limits, brought down as the bids are.
+    if (value.lower_existing) await outsideChangeService.enforceCampaignLimits(userId, dbName, marketplaceId);
     return { ...(await this.status(userId, marketplaceId)), lowered };
   },
 

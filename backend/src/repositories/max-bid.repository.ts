@@ -3,6 +3,7 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { capBid, hasAnyMax, MAX_BID_AD_TYPES, maxBidAdType, NO_MAX_BIDS, type MaxBidAdType, type MaxBids } from '../utils/max-bid.util.js';
 import { logger } from '../utils/logger.js';
+import type { AccountLimits } from '../utils/outside-change.util.js';
 
 /**
  * The seller's max bid per ad type (`account_max_bids`), and the guard every bid passes on
@@ -144,6 +145,84 @@ export const maxBidRepository = {
         bid: Math.round(Number(r['keyword_bid']) * 10000) / 10000,
         max_bid: Number(max[t]),
       });
+    }
+    return out;
+  },
+
+  /**
+   * Every account limit: the max bids (as `get`) plus the max placement increase (SP) and max
+   * daily budget per ad type, stored on the same rows. Not cached: read once per sync or page.
+   */
+  async getLimits(dbName: string, marketplaceId: string): Promise<AccountLimits> {
+    const bids = await this.get(dbName, marketplaceId);
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT ad_type, max_placement_pct, max_daily_budget FROM account_max_bids WHERE marketplace_id = ?`,
+      [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null] as const);
+    const limits: AccountLimits = {
+      max_bid: { SP: bids.SP, SB: bids.SB, SD: bids.SD },
+      max_placement_pct: null,
+      max_daily_budget: { SP: null, SB: null, SD: null },
+      lower_existing: bids.lower_existing,
+    };
+    const tidy = (v: unknown) => (v == null || !(Number(v) >= 0) ? null : Math.round(Number(v) * 100) / 100);
+    for (const r of rows as RowDataPacket[]) {
+      const t = maxBidAdType(String(r['ad_type'] ?? ''));
+      if (!t) continue;
+      if (t === 'SP') limits.max_placement_pct = tidy(r['max_placement_pct']);
+      const b = tidy(r['max_daily_budget']);
+      limits.max_daily_budget[t] = b != null && b > 0 ? b : null;
+    }
+    return limits;
+  },
+
+  /** Saves the placement and budget limits (the max bids and the switch are saved by `save`). */
+  async saveExtraLimits(dbName: string, marketplaceId: string, l: Pick<AccountLimits, 'max_placement_pct' | 'max_daily_budget'>, userId: number | null): Promise<void> {
+    await ensureTable(dbName);
+    const pool = getTenantPool(dbName);
+    const now = Math.floor(Date.now() / 1000);
+    for (const t of MAX_BID_AD_TYPES) {
+      await pool.query(
+        `INSERT INTO account_max_bids (marketplace_id, ad_type, max_placement_pct, max_daily_budget, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE max_placement_pct = VALUES(max_placement_pct), max_daily_budget = VALUES(max_daily_budget),
+                                 updated_by = VALUES(updated_by), updated_at = VALUES(updated_at)`,
+        [marketplaceId, t, t === 'SP' ? l.max_placement_pct : null, l.max_daily_budget[t], userId, now],
+      );
+    }
+    cache.delete(key(dbName, marketplaceId));
+  },
+
+  /**
+   * Campaigns whose placement increase (SP, as last read from Amazon) or daily budget is above
+   * the account limits. Placements count only once a sync has read them.
+   */
+  async campaignsOverLimits(dbName: string, marketplaceId: string, l: AccountLimits, limit = 500): Promise<Array<{
+    campaign_id: string; campaign_name: string | null; ad_type: MaxBidAdType; field: 'budget' | 'placement_top' | 'placement_rest' | 'placement_product'; value: number; limit: number;
+  }>> {
+    const anyBudget = MAX_BID_AD_TYPES.some((t) => l.max_daily_budget[t] != null);
+    if (l.max_placement_pct == null && !anyBudget) return [];
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT campaign_id, campaign_name, ad_type, budget_amount, top_of_search_placement, rest_of_search_placement,
+              product_pages_placement, placements_synced_at
+         FROM all_campaign_list
+        WHERE marketplace_id = ? AND UPPER(COALESCE(state, '')) NOT IN ('ARCHIVED', 'DELETED')`,
+      [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null] as const);
+    const out: Array<{ campaign_id: string; campaign_name: string | null; ad_type: MaxBidAdType; field: 'budget' | 'placement_top' | 'placement_rest' | 'placement_product'; value: number; limit: number }> = [];
+    for (const r of rows as RowDataPacket[]) {
+      const t = maxBidAdType(String(r['ad_type'] ?? '')) ?? 'SP';
+      const base = { campaign_id: String(r['campaign_id']), campaign_name: r['campaign_name'] == null ? null : String(r['campaign_name']), ad_type: t };
+      const cap = l.max_daily_budget[t];
+      const budget = r['budget_amount'] == null ? null : Number(r['budget_amount']);
+      if (cap != null && budget != null && budget > cap + 0.005) out.push({ ...base, field: 'budget', value: budget, limit: cap });
+      if (t === 'SP' && l.max_placement_pct != null && r['placements_synced_at'] != null) {
+        for (const [field, col] of [['placement_top', 'top_of_search_placement'], ['placement_rest', 'rest_of_search_placement'], ['placement_product', 'product_pages_placement']] as const) {
+          const v = Number(r[col] ?? 0);
+          if (v > l.max_placement_pct + 0.5) out.push({ ...base, field, value: v, limit: l.max_placement_pct });
+        }
+      }
+      if (out.length >= limit) break;
     }
     return out;
   },

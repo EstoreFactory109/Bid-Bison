@@ -90,3 +90,23 @@ suite("Campaign renames", () => {
     expect(undoQuestion(i, "$").question).toBe('Rename it back to "SP-Manual-Auto-TACTIK"?');
   });
 });
+
+// That Mouse (UK), Oct 2026: bids and placements changed by another tool showed nowhere.
+suite("changes made outside Bid Bison", () => {
+  it("names the source plainly and keeps the before and after", () => {
+    const i = item({ source: "outside", source_name: "Amazon console or another tool", old_value: "0.25", new_value: "0.45" });
+    expect(whoDidIt(i)).toEqual({ who: "Outside Bid Bison (Amazon console or another tool)", byYou: false });
+    expect(describe(i, "£")).toMatchObject({ kind: "up", fromTo: { from: "£0.25", to: "£0.45" } });
+  });
+
+  it("describes a placement change in percent", () => {
+    const d = describe(item({ entity_type: "campaign", entity_label: "[ProductAI] Mice", field: "placement_top", old_value: "0", new_value: "20", source: "outside" }), "£");
+    expect(d.title).toBe('Top of search placement for campaign "[ProductAI] Mice" went up');
+    expect(d.fromTo).toEqual({ from: "0%", to: "20%" });
+    expect(describe(item({ entity_type: "campaign", field: "placement_rest", old_value: "20", new_value: "0" }), "£").kind).toBe("down");
+  });
+
+  it("an account-limit put-back reads as the account limit", () => {
+    expect(whoDidIt(item({ source: "max_bid" })).who).toBe("Bid Bison (your account limit)");
+  });
+});

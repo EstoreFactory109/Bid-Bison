@@ -37,7 +37,8 @@ export interface ChangeEventRow {
   created_at: number;
 }
 
-export type HistoryWho = 'all' | 'you' | 'auto' | 'autopilot';
+/** `outside`: changes found on Amazon that Bid Bison did not make. */
+export type HistoryWho = 'all' | 'you' | 'auto' | 'autopilot' | 'outside';
 
 export interface HistoryListQuery {
   marketplaceId: string;
@@ -136,7 +137,8 @@ function filtersFor(q: HistoryListQuery): { where: string[]; params: unknown[] }
   const where: string[] = ['marketplace_id = ?'];
   const params: unknown[] = [q.marketplaceId];
   if (q.who === 'you') where.push(`source = 'you'`);
-  else if (q.who === 'auto') where.push(`source <> 'you'`);
+  else if (q.who === 'auto') where.push(`source NOT IN ('you', 'outside')`);
+  else if (q.who === 'outside') where.push(`source = 'outside'`);
   else if (q.who === 'autopilot') {
     const ids = q.autopilotRuleIds ?? [];
     where.push(ids.length
@@ -233,7 +235,8 @@ export const changeEventRepository = {
     const where: string[] = ['marketplace_id = ?'];
     const params: unknown[] = [q.marketplaceId];
     if (q.who === 'you') where.push(`source = 'you'`);
-    else if (q.who === 'auto') where.push(`source <> 'you'`);
+    else if (q.who === 'auto') where.push(`source NOT IN ('you', 'outside')`);
+    else if (q.who === 'outside') where.push(`source = 'outside'`);
     else if (q.who === 'autopilot') {
       const ids = q.autopilotRuleIds ?? [];
       where.push(ids.length

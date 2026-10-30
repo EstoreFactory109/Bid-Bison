@@ -33,6 +33,9 @@ export const allCampaignList = mysqlTable(
     top_of_search_placement: float('top_of_search_placement').default(0),
     product_pages_placement: float('product_pages_placement').default(0),
     rest_of_search_placement: float('rest_of_search_placement').default(0),
+    // When campaign-sync last read the three placement percentages from Amazon (SP). The
+    // columns default to 0, so before this is set a 0 means "never read", not 0%.
+    placements_synced_at: bigint('placements_synced_at', { mode: 'number' }),
     bidding_strategy_type: varchar('bidding_strategy_type', { length: 100 }),
     creation_date_time: varchar('creation_date_time', { length: 50 }),
     last_updated_date_time: varchar('last_updated_date_time', { length: 50 }),

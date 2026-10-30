@@ -39,7 +39,8 @@ export function isReadCall(method: string, path: string): boolean {
   if (method === 'GET') return true;
   if (method !== 'POST') return false;
   const p = path.split('?')[0]!.toLowerCase();
-  return /\/list$/.test(p) || /recommendations/.test(p) || /\/bidrecommendations/.test(p);
+  // POST /history only reads Amazon's change history.
+  return /\/list$/.test(p) || /recommendations/.test(p) || /\/bidrecommendations/.test(p) || p === '/history';
 }
 
 /** Retry-After as milliseconds: delta-seconds or an HTTP date. Null when absent or invalid. */
