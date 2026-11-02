@@ -558,3 +558,21 @@ export const bmateTaskSteps = mysqlTable('bmate_task_steps', {
 }, (t) => [
   uniqueIndex('udx-bmate_task_steps-task-seq').on(t.task_id, t.seq),
 ]);
+
+/**
+ * Google Keyword Planner search volume, shared by every account (Google's figures do not
+ * depend on the seller). One row per keyword, country (geo target) and language; refreshed
+ * after 30 days (services/google-keyword.service.ts). `volume` NULL = Google had no figure.
+ */
+export const keywordVolumeCache = mysqlTable('keyword_volume_cache', {
+  id:          int('id').primaryKey().autoincrement(),
+  keyword:     varchar('keyword', { length: 191 }).notNull(),
+  geo:         int('geo').notNull(),
+  lang:        int('lang').notNull(),
+  volume:      int('volume'),
+  trend_pct:   decimal('trend_pct', { precision: 8, scale: 1 }),
+  competition: varchar('competition', { length: 16 }),
+  fetched_at:  bigint('fetched_at', { mode: 'number' }).notNull(),
+}, (t) => [
+  uniqueIndex('udx-keyword_volume_cache-kgl').on(t.geo, t.lang, t.keyword),
+]);

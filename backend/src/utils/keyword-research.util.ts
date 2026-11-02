@@ -36,8 +36,13 @@ export interface Candidate {
   amazon_bids: Partial<Record<MatchType, number | null>>;
   search_term: SearchTermStat | null;
   google: GoogleStat | null;
+  /** Only Google suggested it (a keyword idea): no Amazon rank, no sale here yet. */
+  google_idea?: boolean;
   score: number;
 }
+
+/** Google-only ideas allowed into the shortlist, so they never crowd out Amazon's and proven ones. */
+export const MAX_GOOGLE_IDEAS_IN_SHORTLIST = 40;
 
 export type ExcludeReason = 'already_running' | 'negative' | 'not_for_buyers' | 'wasted_before' | 'asin' | 'too_long';
 
@@ -82,7 +87,10 @@ export function excludeReason(c: Pick<Candidate, 'key' | 'search_term'>, existin
 }
 
 /** One candidate per keyword from every source. */
-export function mergeCandidates(amazon: AmazonRec[], terms: SearchTermStat[], google: Map<string, GoogleStat> = new Map()): Candidate[] {
+export function mergeCandidates(
+  amazon: AmazonRec[], terms: SearchTermStat[], google: Map<string, GoogleStat> = new Map(),
+  ideas: Array<{ keyword: string } & GoogleStat> = [],
+): Candidate[] {
   const out = new Map<string, Candidate>();
   const get = (text: string): Candidate | null => {
     const key = normalizeKeyword(text);
@@ -111,6 +119,15 @@ export function mergeCandidates(amazon: AmazonRec[], terms: SearchTermStat[], go
       ? { term: c.key, clicks: prev.clicks + t.clicks, spend: prev.spend + t.spend, orders: prev.orders + t.orders, sales: prev.sales + t.sales }
       : { ...t, term: c.key };
   }
+  for (const i of ideas) {
+    const key = normalizeKeyword(i.keyword);
+    if (!key) continue;
+    const known = out.get(key);
+    if (known) { known.google ??= { volume: i.volume, trend_pct: i.trend_pct }; continue; }
+    const c = get(key)!;
+    c.google = { volume: i.volume, trend_pct: i.trend_pct };
+    c.google_idea = true;
+  }
   return [...out.values()];
 }
 
@@ -131,6 +148,8 @@ export function scoreCandidate(c: Candidate, titleWords: Set<string>, amazonCoun
   if (c.amazon_rank != null) s += 40 * (1 - Math.min(c.amazon_rank - 1, Math.max(amazonCount, 1)) / Math.max(amazonCount, 1));
   s += 15 * overlap;
   if (!overlap && !(st && st.orders > 0)) s -= 10;
+  // A Google idea has no Amazon or sales evidence: only one clearly about these products counts.
+  if (c.google_idea && overlap < 0.5) s -= 20;
   if (c.google?.volume != null && c.google.volume > 0) s += Math.min(Math.log10(c.google.volume) * 4, 20);
   if (c.google?.trend_pct != null) s += Math.max(-5, Math.min(5, c.google.trend_pct / 10));
   return Math.round(s * 10) / 10;
@@ -150,7 +169,9 @@ export function shortlist(
     kept.push({ ...c, score: scoreCandidate(c, titleWords, amazonCount) });
   }
   kept.sort((a, b) => b.score - a.score || (a.amazon_rank ?? 1e9) - (b.amazon_rank ?? 1e9) || a.key.localeCompare(b.key));
-  return { kept: kept.slice(0, size), excluded, total: candidates.length };
+  let ideas = 0;
+  const capped = kept.filter((c) => !c.google_idea || ++ideas <= MAX_GOOGLE_IDEAS_IN_SHORTLIST);
+  return { kept: capped.slice(0, size), excluded, total: candidates.length };
 }
 
 /** Without the AI: proven terms EXACT, Amazon's top PHRASE, the rest BROAD. */
@@ -178,11 +199,12 @@ export interface KeywordPick {
   keyword: string;
   match_type: MatchType;
   suggested_bid: number;
-  source: 'amazon' | 'your_search_terms' | 'both';
+  source: 'amazon' | 'your_search_terms' | 'both' | 'google';
   amazon_rank: number | null;
   orders: number | null;
   sales: number | null;
   google_volume: number | null;
+  google_trend_pct: number | null;
   why: string;
   /** The bid is more than HIGH_BID_FACTOR x the account's usual cost per click. */
   above_usual?: boolean;
@@ -197,13 +219,16 @@ export function markHighBids(picks: KeywordPick[], usualCpc: number, factor = HI
 }
 
 const sourceOf = (c: Candidate): KeywordPick['source'] =>
-  c.search_term && c.search_term.orders > 0 ? (c.amazon_rank != null ? 'both' : 'your_search_terms') : 'amazon';
+  c.search_term && c.search_term.orders > 0 ? (c.amazon_rank != null ? 'both' : 'your_search_terms')
+    : c.amazon_rank == null && c.google_idea ? 'google' : 'amazon';
 
 function plainWhy(c: Candidate): string {
   const parts: string[] = [];
   if (c.search_term && c.search_term.orders > 0) parts.push(`${c.search_term.orders} order(s) from this search in your campaigns`);
   if (c.amazon_rank != null) parts.push(`Amazon's suggestion #${c.amazon_rank}`);
+  if (c.google_idea && c.amazon_rank == null && !(c.search_term && c.search_term.orders > 0)) parts.push('Idea from Google');
   if (c.google?.volume) parts.push(`about ${c.google.volume.toLocaleString('en-US')} Google searches a month`);
+  if (c.google?.trend_pct != null && c.google.trend_pct >= 20) parts.push('rising on Google');
   return parts.join(', ') || 'Matches the product';
 }
 
@@ -211,7 +236,7 @@ export function toPick(c: Candidate, match: MatchType, bid: number, why?: string
   return {
     keyword: c.keyword, match_type: match, suggested_bid: bid, source: sourceOf(c),
     amazon_rank: c.amazon_rank, orders: c.search_term?.orders ?? null, sales: c.search_term ? Math.round(c.search_term.sales * 100) / 100 : null,
-    google_volume: c.google?.volume ?? null, why: (why ?? '').trim() || plainWhy(c),
+    google_volume: c.google?.volume ?? null, google_trend_pct: c.google?.trend_pct ?? null, why: (why ?? '').trim() || plainWhy(c),
   };
 }
 

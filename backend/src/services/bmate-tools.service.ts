@@ -309,7 +309,7 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'read', name: 'keyword_ideas',
-    description: "Keywords to target in a new MANUAL Sponsored Products campaign for chosen products (asins) or all_products: Amazon's own suggestions for those products plus search terms that already sold in this account, with ones already running, negatives, and searches made to read rather than buy left out, chosen for relevance, each with a match type and a suggested bid. Similar products are grouped (one ad group or campaign per group). With many groups it starts a background task whose result is posted in this chat (then pass task_id and group to get one group's keywords and products). Changes nothing.",
+    description: "Keywords to target in a new MANUAL Sponsored Products campaign for chosen products (asins) or all_products: Amazon's own suggestions for those products plus search terms that already sold in this account (plus Google search volume, trend and new ideas when Google Keyword Planner is connected), with ones already running, negatives, and searches made to read rather than buy left out, chosen for relevance, each with a match type and a suggested bid. Similar products are grouped (one ad group or campaign per group). With many groups it starts a background task whose result is posted in this chat (then pass task_id and group to get one group's keywords and products). Changes nothing.",
     parameters: {
       type: 'object',
       properties: {
@@ -1232,7 +1232,7 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     const limit = clampInt(a['limit'], 1, 40, 25);
     const shape = (r: import('./keyword-research.service.js').KeywordResearch, n: number) => ({
       products: r.products,
-      keywords: r.picks.slice(0, n).map((p) => ({ keyword: p.keyword, match_type: p.match_type, bid: p.suggested_bid, from: p.source, why: p.why, ...(p.above_usual ? { bid_above_usual: true } : {}) })),
+      keywords: r.picks.slice(0, n).map((p) => ({ keyword: p.keyword, match_type: p.match_type, bid: p.suggested_bid, from: p.source, why: p.why, ...(p.google_volume != null ? { google_searches_month: p.google_volume } : {}), ...(p.google_trend_pct != null ? { google_trend_pct: p.google_trend_pct } : {}), ...(p.above_usual ? { bid_above_usual: true } : {}) })),
       usual_cpc: r.usual_cpc,
       more_keywords: [...r.picks.slice(n).map((p) => p.keyword), ...r.more.map((m) => m.keyword)].slice(0, 30),
       left_out: r.excluded, not_relevant_count: r.not_relevant.length,
@@ -1249,7 +1249,7 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
         throw err;
       }
     }
-    const note = "Offer these keywords to the admin before the campaign card. In create_sp_campaign use them as given (text, match_type, bid). The bids come from Amazon's suggestions or this account's costs; change them only if the admin asks. Point out keywords marked bid_above_usual (more than 3 times the usual cost per click) and ask whether to keep or lower those bids.";
+    const note = "Offer these keywords to the admin before the campaign card. In create_sp_campaign use them as given (text, match_type, bid). The bids come from Amazon's suggestions or this account's costs; change them only if the admin asks. Point out keywords marked bid_above_usual (more than 3 times the usual cost per click) and ask whether to keep or lower those bids. google_searches_month is Google search demand (not Amazon), shown only when Google Keyword Planner is connected; from: google means only Google suggested it, so say it is untested on Amazon.";
     const given = [...new Set(((a['asins'] as unknown[]) ?? []).map((x) => String(x).trim().toUpperCase()).filter(Boolean))];
     if (a['as_one_group'] === true) {
       // A step of a keyword task: one group, already formed.

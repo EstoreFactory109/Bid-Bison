@@ -21,10 +21,12 @@ import { getBidLimits } from '../utils/bid-limits.util.js';
 import { spCols } from '../utils/attribution-window.util.js';
 import { groupKeywordRecommendations } from '../utils/campaign-create.util.js';
 import {
-  applyAiPicks, bidFor, fallbackPicks, groupProducts, markHighBids, mergeCandidates, normalizeKeyword, shortlist,
+  applyAiPicks, bidFor, fallbackPicks, groupProducts, markHighBids, mergeCandidates, normalizeKeyword, shortlist, tokens,
   MAX_PICKS, type AiPicks, type AmazonRec, type Candidate, type ExcludeReason, type MatchType, type KeywordPick, type ProductGroup, type ProductInfo, type SearchTermStat,
 } from '../utils/keyword-research.util.js';
 import { logger } from '../utils/logger.js';
+import { seedsFor } from '../utils/google-keywords.util.js';
+import { googleKeywordService, type GoogleStatus } from './google-keyword.service.js';
 
 export const SEARCH_TERM_DAYS = 60;
 const CACHE_MS = 6 * 3600 * 1000;
@@ -37,7 +39,12 @@ export interface KeywordResearch {
   more: Array<{ keyword: string; match_type: MatchType; suggested_bid: number }>;
   not_relevant: string[];
   excluded: Partial<Record<ExcludeReason, number>>;
-  sources: { amazon: number | 'unavailable'; your_search_terms: number; google: 'not_connected' };
+  sources: {
+    amazon: number | 'unavailable';
+    your_search_terms: number;
+    /** Google Keyword Planner: status, keywords given a monthly volume, new ideas added. */
+    google: { status: GoogleStatus; with_volume: number; ideas: number };
+  };
   chosen_by: 'ai' | 'score';
   candidates: number;
   currency_min_bid: number | null;
@@ -150,7 +157,8 @@ async function amazonRecs(dbName: string, marketplaceId: string, asins: string[]
 
 const AI_SYSTEM = [
   'You choose keywords for a new Amazon Sponsored Products campaign.',
-  'You get the products (titles) and a shortlist of candidate keywords with facts: r = Amazon rank (1 = best), o = orders this search already brought in the seller\'s own campaigns, c = its clicks.',
+  'You get the products (titles) and a shortlist of candidate keywords with facts: r = Amazon rank (1 = best), o = orders this search already brought in the seller\'s own campaigns, c = its clicks, v = monthly searches on GOOGLE (not Amazon), t = Google trend in percent (last 3 months against the 3 before), g = 1 when only Google suggested it.',
+  'Amazon rank and orders are the strongest evidence. Google volume shows demand, not whether Amazon shoppers buy: prefer a keyword with Amazon evidence over a Google-only idea of similar meaning, and pick a Google-only idea only when it clearly describes these products.',
   `Pick up to ${MAX_PICKS} keywords a shopper would type to BUY these products. Leave out keywords about a different product, a different use, or another brand's name unless the product is that brand.`,
   'Match type: EXACT for proven, specific searches (orders, or a precise product phrase); PHRASE for strong but broader ones; BROAD for discovery.',
   'reason: one short plain sentence, no numbers you were not given, no em dashes. Put clearly unrelated candidates in not_relevant.',
@@ -181,6 +189,9 @@ async function aiChoose(products: ProductInfo[], kept: Candidate[]): Promise<AiP
       k: c.keyword,
       ...(c.amazon_rank != null ? { r: c.amazon_rank } : {}),
       ...(c.search_term ? { o: c.search_term.orders, c: c.search_term.clicks } : {}),
+      ...(c.google?.volume != null ? { v: c.google.volume } : {}),
+      ...(c.google?.trend_pct != null ? { t: c.google.trend_pct } : {}),
+      ...(c.google_idea && c.amazon_rank == null && !c.search_term ? { g: 1 } : {}),
     })),
   };
   try {
@@ -219,7 +230,17 @@ export const keywordResearchService = {
       searchTermsOf(dbName, marketplaceId, [...new Set(groups.map((g) => g.ad_group_id))]),
       existingAndNegatives(dbName, marketplaceId, groups),
     ]);
-    const candidates = mergeCandidates(recs ?? [], terms);
+    // Google: new ideas from the best Amazon keywords, proven terms and the titles, then the
+    // search volume of every candidate (shared 30-day cache; skipped when Google is off).
+    const seeds = seedsFor(
+      [...(recs ?? []).slice(0, 10).map((r) => r.keyword), ...terms.filter((t) => t.orders > 0).slice(0, 5).map((t) => t.term)],
+      products.map((p) => p.title), tokens,
+    );
+    const ideas = await googleKeywordService.ideas(marketplaceId, seeds, 300);
+    const ideaKeys = new Set(ideas.ideas.map((i) => i.keyword));
+    const vols = await googleKeywordService.volumes(marketplaceId, [...(recs ?? []).map((r) => r.keyword), ...terms.map((t) => t.term)].filter((k) => !ideaKeys.has(normalizeKeyword(k))));
+    const candidates = mergeCandidates(recs ?? [], terms, vols.metrics, ideas.ideas);
+    const googleStatus: GoogleStatus = ideas.status === 'unavailable' || vols.status === 'unavailable' ? 'unavailable' : vols.status;
     const { kept, excluded } = shortlist(candidates, products.map((p) => p.title), ex.existing, ex.negatives);
     const bid = (c: Candidate, m: MatchType) => bidFor(c, m, cpc, minBid, maxBid);
     const ai = await aiChoose(products, kept);
@@ -235,7 +256,10 @@ export const keywordResearchService = {
     const value: KeywordResearch = {
       products: products.map((p) => ({ asin: p.asin, title: p.title ? p.title.slice(0, 120) : null })),
       picks, more, not_relevant: chosen?.not_relevant ?? [], excluded,
-      sources: { amazon: recs ? recs.length : 'unavailable', your_search_terms: terms.filter((t) => t.orders > 0).length, google: 'not_connected' },
+      sources: {
+        amazon: recs ? recs.length : 'unavailable', your_search_terms: terms.filter((t) => t.orders > 0).length,
+        google: { status: googleStatus, with_volume: candidates.filter((c) => c.google?.volume != null).length, ideas: candidates.filter((c) => c.google_idea).length },
+      },
       chosen_by: chosen ? 'ai' : 'score',
       candidates: candidates.length,
       currency_min_bid: limits.minBid,
@@ -243,7 +267,7 @@ export const keywordResearchService = {
     };
     if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value as string);
     cache.set(key, { at: Date.now(), value });
-    logger.info(`keyword-research: ${dbName} ${marketplaceId} asins=${asins.length} candidates=${candidates.length} shortlist=${kept.length} picks=${picks.length} by=${value.chosen_by}`);
+    logger.info(`keyword-research: ${dbName} ${marketplaceId} asins=${asins.length} candidates=${candidates.length} shortlist=${kept.length} picks=${picks.length} by=${value.chosen_by} google=${googleStatus}`);
     return value;
   },
 
