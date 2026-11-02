@@ -121,6 +121,13 @@ router.get("/advertising/campaign-placements", authMiddleware, (req, res) =>
 router.put("/advertising/update-placement", authMiddleware, (req, res) =>
   advertisingController.updateCampaignPlacement(req, res),
 );
+// SP "Adjust reach on and off Amazon", one or many campaigns.
+router.get("/advertising/campaigns/off-amazon-reach", authMiddleware, (req, res) =>
+  advertisingController.offAmazonReachOptions(req, res),
+);
+router.put("/advertising/campaigns/off-amazon-reach", authMiddleware, (req, res) =>
+  advertisingController.setOffAmazonReach(req, res),
+);
 // Several campaigns' placement adjustments in one go (Placement page, bulk).
 router.put("/advertising/update-placements-bulk", authMiddleware, (req, res) =>
   advertisingController.bulkUpdateCampaignPlacements(req, res),

@@ -36,6 +36,9 @@ export const allCampaignList = mysqlTable(
     // When campaign-sync last read the three placement percentages from Amazon (SP). The
     // columns default to 0, so before this is set a 0 means "never read", not 0%.
     placements_synced_at: bigint('placements_synced_at', { mode: 'number' }),
+    // SP: Amazon's `offAmazonSettings` as campaign-sync last read it (JSON text; '{}' = Amazon's
+    // default "Increase reach"). NULL = never read. See utils/off-amazon.util.ts.
+    off_amazon_settings: text('off_amazon_settings'),
     bidding_strategy_type: varchar('bidding_strategy_type', { length: 100 }),
     creation_date_time: varchar('creation_date_time', { length: 50 }),
     last_updated_date_time: varchar('last_updated_date_time', { length: 50 }),

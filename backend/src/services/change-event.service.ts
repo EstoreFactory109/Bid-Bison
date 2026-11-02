@@ -19,7 +19,9 @@ export type ChangeEntityType =
   | 'keyword' | 'target' | 'negative_keyword' | 'negative_target'
   | 'campaign' | 'ad_group' | 'portfolio' | 'product_ad' | 'schedule' | 'strategy';
 export type ChangeField = 'bid' | 'budget' | 'state' | 'created' | 'removed' | 'schedule' | 'strategy' | 'name'
-  | 'placement_top' | 'placement_rest' | 'placement_product';
+  | 'placement_top' | 'placement_rest' | 'placement_product'
+  /** SP "Adjust reach on and off Amazon": 'increase' / 'limit'. */
+  | 'reach';
 /**
  * `outside`: found on Amazon, not made by Bid Bison (the Amazon console or another tool);
  * written by services/outside-change.service.ts.

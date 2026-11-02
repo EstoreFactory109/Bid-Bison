@@ -13,6 +13,7 @@ import { Step1Wrapper } from "./style";
 import { campaignBiddingStrategy } from "../../../../../../config/select-dropdown-list";
 import { DateFormat } from "../../../../../../config";
 import dayjs from "dayjs";
+import { ReachChoice } from "../../../campaign-list/lib/off-amazon-reach";
 import moment from "moment";
 const { useToken } = theme;
 
@@ -360,6 +361,10 @@ const SPStep1 = (props) => {
                         </label>
                       </div>
                     </div> */}
+                    <ReachChoice
+                      value={campaign_data_list?.off_amazon_reach}
+                      onChange={(v) => updateCampaignDataList("off_amazon_reach", v)}
+                    />
                   </div>
                 </div>
               </div>

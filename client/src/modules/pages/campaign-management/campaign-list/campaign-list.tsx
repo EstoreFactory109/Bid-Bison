@@ -23,7 +23,7 @@ import { GlobalContext } from "../../../../commonContext";
 import { CampaignRowAutomationCell } from "./lib/campaign-row-automation";
 import NoDataTable from "../../../../component/no-data-table";
 import TableSkeleton from "../../../../component/table-skeleton";
-import { getCached, setCached } from "../../../../utils/api-cache";
+import { clearCacheByPrefix, getCached, setCached } from "../../../../utils/api-cache";
 import Pagination from "../../../../component/pagination";
 import {
   ConvertParams,
@@ -41,6 +41,7 @@ import { CampaignWrapper } from "../style";
 import CampaignEdit from "./lib/campaign-edit";
 import CampaignFilters from "./lib/campaign-filters";
 import UpdateBulkCampaign from "./lib/update_bulk_campaign";
+import { OffAmazonReachModal, ReachCell, reachCampaignIds } from "./lib/off-amazon-reach";
 import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
 import { useAttributionWindow } from "../../../../core/attribution/attributionWindow";
 import AttributionToggle from "../../../../component/attribution-toggle";
@@ -142,6 +143,9 @@ const CampaignList = (props) => {
   const [isOpenBulkOperationModal, setIsOpenBulkOperationModal] = useState<boolean>(false);
   const [bulkOperationType, setbulkOperationType] = useState<string | undefined>(undefined);
   const [updatingCampaignStatus, setUpdatingCampaignStatus] = useState(false);
+  // SP "Adjust reach on and off Amazon": changeable only once the backend says so.
+  const [offAmazonWritable, setOffAmazonWritable] = useState(false);
+  const [reachModalIds, setReachModalIds] = useState<string[] | null>(null);
   const [portfolioList, setPortfolioList] = useState([]);
   const [columnConfigLoading, setColumnConfigLoading] = useState(false);
   const DEFAULT_CAMPAIGN_COLUMNS = [
@@ -356,6 +360,7 @@ const CampaignList = (props) => {
     if (cached) {
       const payload = (cached as any)?.data ?? cached;
       if (payload?.campaign_filter) setSelectedFilterCheckbox(payload.campaign_filter);
+      setOffAmazonWritable(payload?.off_amazon_writable === true);
       setList(payload?.records ?? []);
       setTotalPage(payload?.pagination?.totalCount ?? 0);
       set_sum_on_campaign(payload?.sum_of_column_data ?? payload?.sum_on_campaign ?? {});
@@ -381,6 +386,7 @@ const CampaignList = (props) => {
         try { localStorage.setItem("campaign_list_columns", JSON.stringify(payload.campaign_filter)); } catch { /* ignore */ }
       }
       const tableData = payload?.records ?? payload?.table_data ?? [];
+      setOffAmazonWritable(payload?.off_amazon_writable === true);
       setList(tableData);
       set_all_campaign_list(tableData);
       setTotalPage(payload?.pagination?.totalCount ?? 0);
@@ -742,6 +748,25 @@ const CampaignList = (props) => {
         </span>
       ),
     },
+    ...(offAmazonWritable
+      ? [{
+          key: "6",
+          label: (
+            <span
+              onClick={() => {
+                const ids = reachCampaignIds(selectedCampaign, list);
+                if (!ids.length) {
+                  DisplayNotification("info", "Off-Amazon reach", "Only Sponsored Products campaigns have this setting.");
+                  return;
+                }
+                setReachModalIds(ids);
+              }}
+            >
+              Off-Amazon Reach
+            </span>
+          ),
+        }]
+      : []),
   ];
 
   useEffect(() => {
@@ -828,6 +853,15 @@ const CampaignList = (props) => {
   ];
   // ── Per-row automation column (isolated — remove this block + import to disable) ──
   const automationColumns = [
+    {
+      // Shown to everyone (not part of the saved column choice), like the AI column.
+      title: "Off-Amazon Reach",
+      key: "off_amazon_reach_col",
+      width: 160,
+      render: (_: any, record: any) => (
+        <ReachCell record={record} writable={offAmazonWritable} onChange={(id) => setReachModalIds([id])} />
+      ),
+    },
     {
       title: "AI Strategies & Rules",
       key: "ai_strategies_rules_col",
@@ -2221,6 +2255,28 @@ const CampaignList = (props) => {
             setbulkOperationType("");
             setSelectedCampaign([]);
             setIsOpenBulkOperationModal(false);
+          }}
+        />
+      )}
+
+      {reachModalIds && (
+        <OffAmazonReachModal
+          show
+          campaignIds={reachModalIds}
+          marketplaceId={selected_marketplace}
+          onHide={() => setReachModalIds(null)}
+          onSuccess={() => {
+            setReachModalIds(null);
+            setSelectedCampaign([]);
+            clearCacheByPrefix("campaign-list:");
+            setLoading(true);
+            GetCampaignList({
+              ...all_filters,
+              order_column: sortOrderColumns,
+              order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
+              start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
+              end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
+            });
           }}
         />
       )}

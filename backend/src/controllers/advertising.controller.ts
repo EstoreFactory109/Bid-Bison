@@ -247,7 +247,9 @@ export const advertisingController = {
     try {
       const q = req.query as unknown as CampaignsListQuery;
       const data = await advertisingService.getCampaignsList(req.user!.id, q);
-      res.status(200).json({ success: true, message: 'Data Found.', ...data });
+      // Each SP campaign's off-Amazon reach (never breaks the list: failure-safe read).
+      const withReach = await advertisingService.withOffAmazonReach(req.user!.id, String((q as unknown as Record<string, unknown>)['marketplace_id'] ?? ''), data as never).catch(() => data);
+      res.status(200).json({ success: true, message: 'Data Found.', ...withReach });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       res.status(500).json({ success: false, message: msg });
@@ -832,6 +834,30 @@ export const advertisingController = {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       // A percentage out of range is the request's fault, not the server's.
       res.status(/placement adjustment must be/i.test(msg) ? 400 : 500).json({ success: false, message: msg });
+    }
+  },
+
+  /** GET /advertising/campaigns/off-amazon-reach: whether the setting can be sent to Amazon yet. */
+  async offAmazonReachOptions(_req: Request, res: Response): Promise<void> {
+    const { offAmazonWritable } = await import('../utils/off-amazon.util.js');
+    res.status(200).json({ data: { writable: offAmazonWritable() } });
+  },
+
+  /** PUT /advertising/campaigns/off-amazon-reach { marketplace_id, campaign_ids, reach: increase | limit } */
+  async setOffAmazonReach(req: Request, res: Response): Promise<void> {
+    try {
+      const b = (req.body ?? {}) as { marketplace_id?: string; campaign_ids?: string[]; reach?: string };
+      if (!b.marketplace_id || !Array.isArray(b.campaign_ids) || !b.reach) {
+        res.status(400).json({ success: false, message: 'marketplace_id, campaign_ids and reach are required' });
+        return;
+      }
+      const data = await advertisingService.setOffAmazonReach(req.user!.id, { marketplace_id: b.marketplace_id, campaign_ids: b.campaign_ids, reach: b.reach });
+      const done = Number(data.affected_count ?? 0), failed = Number(data.failed_count ?? 0);
+      res.status(done ? 200 : 422).json({ success: done > 0, message: `${done} campaign(s) updated${failed ? `, ${failed} refused by Amazon` : ''}.`, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      // Not available yet / bad input: the request's problem, not a server error.
+      res.status(/not available yet|Choose increase|Nothing to change|At most/i.test(msg) ? 400 : 500).json({ success: false, message: msg });
     }
   },
 

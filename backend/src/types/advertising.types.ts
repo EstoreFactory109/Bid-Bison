@@ -613,6 +613,8 @@ export interface CampaignUpdatePayload {
   /** null removes the campaign from its portfolio (SP v3 and SD allow null). */
   portfolioId?: string | null;
   bidding?: { strategy?: string; adjustments?: Array<{ predicate: string; percentage: number }> };
+  /** SP "Adjust reach on and off Amazon" (utils/off-amazon.util.ts), sent as given. */
+  offAmazonSettings?: Record<string, unknown>;
 }
 
 export interface KeywordBidUpdatePayload {

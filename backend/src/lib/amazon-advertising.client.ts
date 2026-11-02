@@ -732,6 +732,7 @@ export class AmazonAdvertisingClient {
     if (p.portfolioId) v3['portfolioId'] = p.portfolioId;
     // null takes the campaign out of its portfolio (the v3 field is nullable).
     if (p.portfolioId === null) v3['portfolioId'] = null;
+    if (p.offAmazonSettings) v3['offAmazonSettings'] = p.offAmazonSettings;
     if (p.bidding && (p.bidding.strategy || p.bidding.adjustments?.length)) {
       // Always from the live values, and no fallback: guessing them could wipe a boost.
       v3['dynamicBidding'] = mergeDynamicBidding(await this.getCampaignBidding(p.campaignId), p.bidding);
@@ -833,6 +834,7 @@ export class AmazonAdvertisingClient {
     if (payload['endDate'])    v3['endDate']    = toV3Date(payload['endDate']);
     if (payload['portfolioId']) v3['portfolioId'] = payload['portfolioId'];
     if (payload['bidding'])    v3['bidding']    = payload['bidding'];
+    if (payload['offAmazonSettings']) v3['offAmazonSettings'] = payload['offAmazonSettings'];
     return this.post<unknown>('/sp/campaigns', { campaigns: [v3] }, 'application/vnd.spcampaign.v3+json');
   }
 

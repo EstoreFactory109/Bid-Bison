@@ -179,6 +179,16 @@ export function describe(i: HistoryItem, currency: string): Described {
     };
   }
 
+  if (i.field === "reach") {
+    const name = (v: string | null) => (v === "limit" ? "Limited to Amazon" : v === "increase" ? "On and off Amazon" : "?");
+    return {
+      ...base,
+      kind: "other",
+      title: i.new_value === "limit" ? `${capital(thing)} was limited to Amazon` : `${capital(thing)} now also shows off Amazon`,
+      fromTo: { from: name(i.old_value), to: name(i.new_value) },
+    };
+  }
+
   if (i.field === "state") {
     const to = String(i.new_value ?? "").toUpperCase();
     if (to === "PAUSED") return { ...base, kind: "paused", title: `${capital(thing)} was paused`, fromTo: null };

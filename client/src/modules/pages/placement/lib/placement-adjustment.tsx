@@ -162,3 +162,47 @@ export function BulkAdjustment({ rows, marketplaceId, limit, onDone }: {
     </>
   );
 }
+
+/** Totals per placement for the whole filtered report (backend `by_placement`). */
+export type PlacementTotals = { spend: number; sales: number; orders: number; clicks: number; impressions: number; acos: number | null; share_of_spend: number | null };
+export type ByPlacement = Partial<Record<"top" | "rest" | "product" | "off", PlacementTotals>>;
+
+const GROUPS: Array<{ key: keyof ByPlacement; label: string }> = [
+  { key: "top", label: "Top of search" },
+  { key: "rest", label: "Rest of search" },
+  { key: "product", label: "Product pages" },
+  { key: "off", label: "Off Amazon" },
+];
+
+/** The four cards, in the page's order; null when the report has no spend at all. */
+export function placementCards(by: ByPlacement | null | undefined) {
+  if (!by) return null;
+  const cards = GROUPS.map((g) => ({ ...g, t: by[g.key] ?? null }));
+  return cards.some((c) => (c.t?.spend ?? 0) > 0) ? cards : null;
+}
+
+export function PlacementSpendSummary({ byPlacement, money }: { byPlacement: ByPlacement | null | undefined; money: (n: number) => string }) {
+  const cards = placementCards(byPlacement);
+  if (!cards) return null;
+  return (
+    <div className="mb-3">
+      <div className="row g-3">
+        {cards.map(({ key, label, t }) => (
+          <div className="col-6 col-lg-3" key={key}>
+            <div className="border rounded p-3 h-100">
+              <div className="fw-bold text-gray-800 mb-1">{label}</div>
+              <div className="fs-7 text-gray-700">
+                Spend {money(t?.spend ?? 0)}{t?.share_of_spend != null ? ` (${t.share_of_spend}%)` : ""}
+              </div>
+              <div className="fs-7 text-gray-700">Sales {money(t?.sales ?? 0)}</div>
+              <div className="fs-7 text-gray-700">ACoS {t?.acos != null ? `${t.acos}%` : "-"}</div>
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="fs-8 text-muted mt-2">
+        Off Amazon: ads Amazon shows outside its own site. Placement adjustments do not apply there. To stop it, set the campaign to "Limit reach to Amazon".
+      </div>
+    </div>
+  );
+}

@@ -106,6 +106,12 @@ suite("changes made outside Bid Bison", () => {
     expect(describe(item({ entity_type: "campaign", field: "placement_rest", old_value: "20", new_value: "0" }), "£").kind).toBe("down");
   });
 
+  it("describes an off-Amazon reach change", () => {
+    const d = describe(item({ entity_type: "campaign", entity_label: "Mice", field: "reach", old_value: "increase", new_value: "limit" }), "£");
+    expect(d.title).toBe('Campaign "Mice" was limited to Amazon');
+    expect(d.fromTo).toEqual({ from: "On and off Amazon", to: "Limited to Amazon" });
+  });
+
   it("an account-limit put-back reads as the account limit", () => {
     expect(whoDidIt(item({ source: "max_bid" })).who).toBe("Bid Bison (your account limit)");
   });

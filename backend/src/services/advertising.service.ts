@@ -2165,6 +2165,16 @@ export const advertisingService = {
       campPayload['campaignType']  = 'sponsoredProducts';
       campPayload['targetingType'] = targetingType;
       if (bidStrategy) campPayload['bidding'] = { strategy: bidStrategy };
+      // "Adjust reach on and off Amazon": Amazon's default is "Increase reach". Sent only once
+      // the setting's shape is confirmed (utils/off-amazon.util.ts); refused otherwise rather
+      // than creating the campaign with a choice the seller did not get.
+      const reach = String(cd['off_amazon_reach'] ?? raw['off_amazon_reach'] ?? '');
+      if (reach === 'limit' || reach === 'increase') {
+        const { offAmazonSettingsFor } = await import('../utils/off-amazon.util.js');
+        const settings = offAmazonSettingsFor(reach);
+        if (!settings) throw new Error('Choosing off-Amazon reach is not available yet. Create the campaign, then change it in the Amazon console.');
+        campPayload['offAmazonSettings'] = settings;
+      }
     }
 
     // SD and ST have their own shapes (see utils/campaign-create.util.ts); the SP-style body
@@ -3009,12 +3019,92 @@ export const advertisingService = {
     return data;
   },
 
+  /**
+   * Adds each SP campaign's "Adjust reach on and off Amazon" (as campaign-sync last read it;
+   * null = not read yet) to campaign list rows, and whether it can be changed from Bid Bison.
+   * A separate, failure-safe read: the list never breaks on a tenant without the column yet.
+   */
+  async withOffAmazonReach<T extends { records?: Array<Record<string, unknown>> }>(userId: string, marketplaceId: string, data: T): Promise<T & { off_amazon_writable: boolean }> {
+    const { offAmazonReachOf, offAmazonWritable } = await import('../utils/off-amazon.util.js');
+    const ids = (data.records ?? []).map((r) => String(r['campaign_id'] ?? '')).filter(Boolean);
+    const byId = new Map<string, string | null>();
+    if (ids.length && marketplaceId) {
+      const { dbName } = await requireDb(userId);
+      const [rows] = await (await import('../lib/tenant-db.js')).getTenantPool(dbName).query<RowDataPacket[]>(
+        `SELECT campaign_id, off_amazon_settings FROM all_campaign_list WHERE marketplace_id = ? AND campaign_id IN (?) AND off_amazon_settings IS NOT NULL`,
+        [marketplaceId, ids],
+      ).catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
+      for (const r of rows as RowDataPacket[]) byId.set(String(r['campaign_id']), offAmazonReachOf(r['off_amazon_settings']));
+    }
+    const records = (data.records ?? []).map((r) => ({ ...r, off_amazon_reach: byId.get(String(r['campaign_id'] ?? '')) ?? null }));
+    return { ...data, records, off_amazon_writable: offAmazonWritable() };
+  },
+
+  /**
+   * Sets "Adjust reach on and off Amazon" for SP campaigns (single or bulk), 100 per Amazon
+   * call; only what Amazon took is stored and recorded. Refused while the setting's shape is
+   * not confirmed (utils/off-amazon.util.ts).
+   */
+  async setOffAmazonReach(userId: string, body: { marketplace_id: string; campaign_ids: string[]; reach: string }): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const { offAmazonSettingsFor } = await import('../utils/off-amazon.util.js');
+    if (body.reach !== 'increase' && body.reach !== 'limit') throw new Error('Choose increase or limit.');
+    const ids = [...new Set((body.campaign_ids ?? []).map(String).filter(Boolean))];
+    if (!ids.length) throw new Error('Nothing to change.');
+    if (ids.length > 1000) throw new Error('At most 1,000 campaigns at once.');
+    const settings = offAmazonSettingsFor(body.reach);
+    if (!settings) throw new Error('Changing off-Amazon reach is not available yet. Change it in the Amazon console for now.');
+
+    const pool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
+    const [beforeRows] = await pool.query<RowDataPacket[]>(
+      `SELECT campaign_id, campaign_name, off_amazon_settings FROM all_campaign_list WHERE marketplace_id = ? AND campaign_id IN (?) AND ad_type = 'SPONSORED_PRODUCTS'`,
+      [body.marketplace_id, ids],
+    ).catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
+    const before = new Map((beforeRows as RowDataPacket[]).map((r) => [String(r['campaign_id']), r]));
+    const { offAmazonReachOf } = await import('../utils/off-amazon.util.js');
+
+    const history = initMutationHistory(userId, body.marketplace_id, 'live');
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    for (let i = 0; i < ids.length; i += 100) {
+      const chunk = ids.slice(i, i + 100);
+      let accepted = new Set<string>();
+      let reason: string | null = null;
+      try {
+        const res = await client.bulkUpdateSPCampaigns(chunk.map((campaignId) => ({ campaignId, offAmazonSettings: settings })));
+        accepted = acceptedIds(res);
+        reason = firstRefusal(res);
+      } catch (err) {
+        reason = err instanceof Error ? err.message : 'Amazon API error';
+      }
+      const events: ChangeEventInput[] = [];
+      for (const campaignId of chunk) {
+        const event = createAuditEvent('campaign', campaignId, 'UPDATE_OFF_AMAZON_REACH', null, { reach: body.reach }, 'live');
+        if (accepted.has(campaignId)) {
+          event.status = 'applied';
+          const b = before.get(campaignId);
+          await pool.query(`UPDATE all_campaign_list SET off_amazon_settings = ? WHERE campaign_id = ? AND marketplace_id = ?`, [JSON.stringify(settings), campaignId, body.marketplace_id]).catch(() => undefined);
+          events.push({
+            marketplace_id: body.marketplace_id, ad_type: 'SP', entity_type: 'campaign', entity_id: campaignId,
+            entity_label: (b?.['campaign_name'] as string | undefined) ?? null, campaign_id: campaignId, campaign_name: (b?.['campaign_name'] as string | undefined) ?? null,
+            field: 'reach', old_value: offAmazonReachOf(b?.['off_amazon_settings']), new_value: body.reach, source: 'you',
+          });
+        } else {
+          event.status = 'failed';
+          event.error = reason ?? 'Amazon did not confirm the change.';
+        }
+        history.actions.push(event);
+      }
+      if (events.length) changeEventService.recordInBackground(dbName, events);
+    }
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
   async getPlacementReport(userId: string, q: Record<string, unknown>) {
     const { dbName } = await requireDb(userId);
     const { start_date, end_date } = normalizeDateRange(q['start_date'] as string, q['end_date'] as string);
     const perPage = (q['per-page'] ?? q['pageSize'] ?? 20) as number | string;
     const { limit, offset, page } = buildPagination(q['page'] as number | string, perPage);
-    const { rows, total, sumData } = await advertisingRepository.listPlacementReport(
+    const { rows, total, sumData, byPlacement } = await advertisingRepository.listPlacementReport(
       dbName,
       {
         marketplace_id:   (q['marketplace_id'] ?? '') as string,
@@ -3034,7 +3124,7 @@ export const advertisingService = {
     // it (campaign-sync), and what one click can cost at most: the campaign's highest enabled
     // bid x (1 + its highest placement %), against the strategy and account max bids.
     const { placementRepository } = await import('../repositories/placement.repository.js');
-    const { cpcWarning, highestPlacement, maxPossibleCpc, placementOfLabel } = await import('../utils/placement-cpc.util.js');
+    const { cpcWarning, highestPlacement, maxPossibleCpc, placementOfLabel, totalsByPlacement } = await import('../utils/placement-cpc.util.js');
     const { maxBidRepository } = await import('../repositories/max-bid.repository.js');
     const mkt = (q['marketplace_id'] ?? '') as string;
     const [ctx, limits] = await Promise.all([
@@ -3060,6 +3150,8 @@ export const advertisingService = {
     return {
       records,
       placement_limits: { account_max_bid: limits?.max_bid.SP ?? null, max_placement_pct: limits?.max_placement_pct ?? null },
+      // Top / Rest / Product pages / Off Amazon for the same filters (off-Amazon spend shown apart).
+      by_placement: totalsByPlacement((byPlacement ?? []) as Array<Record<string, unknown>>),
       pagination: buildPaginationMeta(page, limit, total),
       sum_of_column_data: sumData ?? {},
     };

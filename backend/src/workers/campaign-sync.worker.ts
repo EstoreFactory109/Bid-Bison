@@ -1,6 +1,9 @@
 import { Worker } from 'bullmq';
 import { outsideChangeService, type CampaignSnapshotRow } from '../services/outside-change.service.js';
 import { placementsOf } from '../utils/outside-change.util.js';
+
+/** Off-Amazon settings shapes already logged by this process (one line per new shape). */
+const offAmazonShapesSeen = new Set<string>();
 import { redisConnection } from '../queues/redis.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
@@ -709,6 +712,20 @@ async function runCampaignSync(
                 WHERE campaign_id = ? AND marketplace_id = ? AND ad_type = ?`,
               [placements.top, placements.rest, placements.product, nowSec, c.campaignId, data.marketplaceId, entry.adType],
             ).catch(() => { /* column not added yet on this tenant: next sync */ });
+          }
+          // SP "Adjust reach on and off Amazon" (offAmazonSettings; '{}' = Amazon's default).
+          if (entry.adType === 'SPONSORED_PRODUCTS' && raw['offAmazonSettings'] !== undefined) {
+            const json = JSON.stringify(raw['offAmazonSettings'] ?? {});
+            await pool.query(
+              `UPDATE all_campaign_list SET off_amazon_settings = ? WHERE campaign_id = ? AND marketplace_id = ? AND ad_type = ?`,
+              [json.slice(0, 2000), c.campaignId, data.marketplaceId, entry.adType],
+            ).catch(() => { /* column not added yet on this tenant: next sync */ });
+            // Amazon publishes no schema for it: the first non-default value seen is logged once,
+            // so "Limit reach to Amazon" can be confirmed from real data (utils/off-amazon.util.ts).
+            if (json !== '{}' && !offAmazonShapesSeen.has(json)) {
+              offAmazonShapesSeen.add(json);
+              logger.info(`campaign-sync: off-Amazon setting seen userId=${data.userId} campaign=${c.campaignId}: ${json.slice(0, 300)}`);
+            }
           }
           liveCampaigns.push({ campaign_id: c.campaignId, budget: c.budget ?? null, placements });
         } catch (e) {

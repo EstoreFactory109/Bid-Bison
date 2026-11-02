@@ -23,7 +23,7 @@ import {
   safeJsonParse,
 } from "../../../config";
 import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
-import { AdjustmentCell, BulkAdjustment, MaxCpcCell, type PlacementRow } from "./lib/placement-adjustment";
+import { AdjustmentCell, BulkAdjustment, MaxCpcCell, PlacementSpendSummary, type ByPlacement, type PlacementRow } from "./lib/placement-adjustment";
 
 const PlacementReport = () => {
   const contextValue = useContext(GlobalContext);
@@ -49,6 +49,7 @@ const PlacementReport = () => {
   // Placement adjustments: the account limits, and the rows picked for a bulk change.
   const [placementLimits, setPlacementLimits] = useState<{ account_max_bid: number | null; max_placement_pct: number | null }>({ account_max_bid: null, max_placement_pct: null });
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
+  const [byPlacement, setByPlacement] = useState<ByPlacement | null>(null);
   const [budgetAmount, setBudgetAmount] = useState("");
   const [allowApi, setAllowApi] = useState(false);
 
@@ -189,6 +190,7 @@ const PlacementReport = () => {
     if (cached) {
       set_list(cached.records);
       setPlacementLimits(cached.placement_limits ?? { account_max_bid: null, max_placement_pct: null });
+      setByPlacement(cached.by_placement ?? null);
       setSelectedKeys([]);
       setTotalPage(cached.pagination?.totalCount);
       set_sum_of_all_data(cached.sum_of_column_data);
@@ -208,6 +210,7 @@ const PlacementReport = () => {
       setInitialLoading(false);
       set_list(response?.data?.records);
       setPlacementLimits((response?.data as any)?.placement_limits ?? { account_max_bid: null, max_placement_pct: null });
+      setByPlacement((response?.data as any)?.by_placement ?? null);
       setSelectedKeys([]);
       setTotalPage(response?.data?.pagination?.totalCount);
       set_sum_of_all_data(response?.data?.sum_of_column_data);
@@ -1022,6 +1025,7 @@ const PlacementReport = () => {
               {/*begin::Body*/}
               <div className="card-body py-2">
                 {/*begin::Table container*/}
+                <PlacementSpendSummary byPlacement={byPlacement} money={money} />
                 {overMax.length > 0 && (
                   <Alert
                     className="mb-3"

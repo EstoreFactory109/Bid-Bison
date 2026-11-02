@@ -3617,7 +3617,7 @@ export const advertisingRepository = {
     q: { marketplace_id: string; profile_id?: string; campaign_id?: string; campaign_state?: string; advertising_type?: string; search?: string; start_date?: string; end_date?: string; order_column?: string; order_value?: string },
     limit: number,
     offset: number,
-  ): Promise<{ rows: RowDataPacket[]; total: number; sumData: RowDataPacket | null }> {
+  ): Promise<{ rows: RowDataPacket[]; total: number; sumData: RowDataPacket | null; byPlacement: RowDataPacket[] }> {
     const spc = spCols();
     const pool = getTenantPool(dbName);
     const ORDER_EXPR: Record<string, string> = {
@@ -3713,7 +3713,22 @@ export const advertisingRepository = {
       [...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
 
-    return { rows: rows as RowDataPacket[], total, sumData };
+    // The same filtered period per placement: Top of search, Rest of search ("Other"), Product
+    // pages ("Detail Page") and Off Amazon (creator / off-Amazon inventory, where placement
+    // adjustments do not apply), so off-Amazon spend shows next to the others.
+    const [placementRows] = await pool.query<RowDataPacket[]>(
+      `SELECT placement_classification,
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,
+              ROUND(IFNULL(SUM(${spc.sales}),0),2) AS sales,
+              ROUND(IFNULL(SUM(${spc.orders}),0),0) AS orders,
+              IFNULL(SUM(clicks),0) AS clicks,
+              IFNULL(SUM(impressions),0) AS impressions
+         FROM sp_campaign_placement_report ${where}
+        GROUP BY placement_classification`,
+      params,
+    ).catch(() => [[] as RowDataPacket[], null]);
+
+    return { rows: rows as RowDataPacket[], total, sumData, byPlacement: placementRows as RowDataPacket[] };
   },
 
   // ── Wave 8: Day-Parting ─────────────────────────────────────────────────────

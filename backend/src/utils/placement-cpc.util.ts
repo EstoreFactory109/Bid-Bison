@@ -96,3 +96,39 @@ export function placementToSend(pct: unknown, accountLimit: number | null): { va
   if (accountLimit != null && v > accountLimit) return { value: Math.round(accountLimit), held: true };
   return { value: v, held: false };
 }
+
+export type PlacementGroup = PlacementKey | 'off';
+
+/** "Off Amazon" (creator / off-Amazon inventory) is its own group: no adjustment applies there. */
+export function placementGroupOfLabel(label: unknown): PlacementGroup | null {
+  const s = String(label ?? '').toLowerCase();
+  if (s.includes('off amazon') || s.includes('off-amazon')) return 'off';
+  return placementOfLabel(label);
+}
+
+export interface PlacementTotals { spend: number; sales: number; orders: number; clicks: number; impressions: number; acos: number | null; share_of_spend: number | null }
+
+/**
+ * Spend, sales and ACoS per placement group (Top of search, Rest of search, Product pages, Off
+ * Amazon) from the report's per-label sums. Labels map onto the four groups; anything else is
+ * left out. Every group is present (zeros when it had no rows). Pure, for the tests.
+ */
+export function totalsByPlacement(rows: Array<Record<string, unknown>>): Record<PlacementGroup, PlacementTotals> {
+  const empty = (): PlacementTotals => ({ spend: 0, sales: 0, orders: 0, clicks: 0, impressions: 0, acos: null, share_of_spend: null });
+  const out: Record<PlacementGroup, PlacementTotals> = { top: empty(), rest: empty(), product: empty(), off: empty() };
+  for (const r of rows) {
+    const g = placementGroupOfLabel(r['placement_classification']);
+    if (!g) continue;
+    const t = out[g];
+    t.spend += Number(r['spend'] ?? 0); t.sales += Number(r['sales'] ?? 0); t.orders += Number(r['orders'] ?? 0);
+    t.clicks += Number(r['clicks'] ?? 0); t.impressions += Number(r['impressions'] ?? 0);
+  }
+  const total = Object.values(out).reduce((a, t) => a + t.spend, 0);
+  for (const t of Object.values(out)) {
+    t.spend = Math.round(t.spend * 100) / 100;
+    t.sales = Math.round(t.sales * 100) / 100;
+    t.acos = t.sales > 0 ? Math.round((t.spend / t.sales) * 10000) / 100 : null;
+    t.share_of_spend = total > 0 ? Math.round((t.spend / total) * 1000) / 10 : null;
+  }
+  return out;
+}
