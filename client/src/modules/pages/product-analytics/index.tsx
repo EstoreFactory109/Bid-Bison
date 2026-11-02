@@ -22,6 +22,7 @@ import Pagination from "../../../component/esf-table/lib/pagination";
 import CampaignModal from "./lib/campaign-modal";
 import { metrics_filter } from "../../../config";
 import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
+import NewBadge from "../../../component/new-badge/new-badge";
 const ProductAnalytics = (props) => {
   const { selectedData, setSelectedData, isVisible, setIsVisible } = props;
   const contextValue = useContext(GlobalContext);
@@ -318,6 +319,7 @@ const ProductAnalytics = (props) => {
               >
                 <b>ASIN:</b>{" "}
                 <span className="text-primary">{record?.asin1}</span>
+                <NewBadge isNew={record?.is_new} launchedAt={record?.launched_at} />
               </span>{" "}
               |
               <span className="fs-7">

@@ -20,6 +20,7 @@ vi.mock('bullmq', () => ({
 vi.mock('../../queues/redis.js', () => ({ redisConnection: { fake: true } }));
 vi.mock('../../lib/queue.js', () => ({ QUEUE_NAMES: { BMATE_TASK: 'bmate-task' } }));
 vi.mock('../../services/bmate-analysis-task.service.js', () => ({}));
+vi.mock('../../services/bmate-keyword-task.service.js', () => ({}));
 const runJob = vi.fn(async (..._a: unknown[]): Promise<string> => 'done');
 vi.mock('../../services/bmate-task.service.js', () => ({ bmateTaskService: { runJob: (...a: unknown[]) => runJob(...a) } }));
 
