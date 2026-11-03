@@ -1,5 +1,5 @@
-import React, { Suspense } from "react";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import React, { Suspense, useEffect, useRef } from "react";
+import { BrowserRouter, Route, Routes, useLocation } from "react-router-dom";
 // import Page from "./modules/pages";
 import Login from "./modules/pages/auth/index";
 import PageIndex from "./modules/pages";
@@ -11,12 +11,29 @@ import Resetpassword from "./modules/pages/reset-password/reset-password";
 import Pricing from "./modules/pages/pricing";
 import AnnouncementBanner from "./modules/layout/announcement-banner";
 import MobileGate from "./modules/layout/mobile-gate";
+import { trackPageView } from "./core/tracking/track";
 // import SignUp from "./modules/pages/auth/lib/sign-up";
+
+/**
+ * Meta PageView on every in-app navigation. index.html already counted the first
+ * load, so the first run is skipped. GA4 needs nothing: enhanced measurement tracks
+ * history changes itself.
+ */
+function RouteTracker() {
+  const { pathname } = useLocation();
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    trackPageView();
+  }, [pathname]);
+  return null;
+}
 
 function AppRouter() {
   return (
     // basename="/egas"
     <BrowserRouter>
+      <RouteTracker />
       {/* Inside the router so it can read the path: the Amazon OAuth callbacks
           have to render on a phone even though nothing else does. */}
       <MobileGate>

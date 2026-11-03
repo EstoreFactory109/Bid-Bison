@@ -81,6 +81,9 @@ const listColumns = {
   stripe_status:               users.stripe_status,
   stripe_renewal_date:         users.stripe_renewal_date,
   email_subscribed:            users.email_subscribed,
+  // Where the signup came from (last touch). NULL for accounts that predate tracking.
+  acq_source:                  users.acq_source,
+  acq_campaign:                users.acq_campaign,
   // Excluded: password, verification_code, all amazon_advertising_* TEXT columns
 };
 
@@ -115,6 +118,8 @@ export const userManagementRepository = {
     createdFrom?: number;
     /** Inclusive upper bound on created_at (unix seconds) — joining-date range filter. */
     createdTo?: number;
+    /** Acquisition source (users.acq_source). 'unknown' = signed up before tracking existed. */
+    source?: string;
   }): Promise<{ data: User[]; total: number }> {
     const page   = clampPage(opts.page ?? 1);
     const size   = clampSize(opts.pageSize ?? DEFAULT_PAGE_SIZE);
@@ -130,6 +135,7 @@ export const userManagementRepository = {
           like(users.name,       `%${opts.search}%`),
           like(users.email,      `%${opts.search}%`),
           like(users.contact_no, `%${opts.search}%`),
+          like(users.acq_campaign, `%${opts.search}%`),
         )!,
       );
     }
@@ -155,6 +161,9 @@ export const userManagementRepository = {
     }
     if (opts.createdTo !== undefined) {
       conditions.push(lte(users.created_at, opts.createdTo));
+    }
+    if (opts.source) {
+      conditions.push(opts.source === 'unknown' ? isNull(users.acq_source) : eq(users.acq_source, opts.source));
     }
     const where = and(...conditions);
 
@@ -189,6 +198,8 @@ export const userManagementRepository = {
     createdFrom?: number;
     /** Inclusive upper bound on created_at (unix seconds) — joining-date range filter. */
     createdTo?: number;
+    /** Acquisition source (users.acq_source). 'unknown' = signed up before tracking existed. */
+    source?: string;
   }): Promise<User[]> {
     const conditions = [isNull(users.deleted_at), ne(users.user_type, USER_TYPE.ROLE_SUPER_ADMIN)];
     if (opts.userType !== undefined) {
@@ -200,6 +211,7 @@ export const userManagementRepository = {
           like(users.name,       `%${opts.search}%`),
           like(users.email,      `%${opts.search}%`),
           like(users.contact_no, `%${opts.search}%`),
+          like(users.acq_campaign, `%${opts.search}%`),
         )!,
       );
     }
@@ -221,6 +233,9 @@ export const userManagementRepository = {
     }
     if (opts.createdTo !== undefined) {
       conditions.push(lte(users.created_at, opts.createdTo));
+    }
+    if (opts.source) {
+      conditions.push(opts.source === 'unknown' ? isNull(users.acq_source) : eq(users.acq_source, opts.source));
     }
     const where = and(...conditions);
     const orderExpr = (() => {
@@ -543,6 +558,18 @@ export const userManagementRepository = {
     const autopilot = Number(extraRows[0]?.autopilot ?? 0);
     const esf = Number(extraRows[0]?.esf ?? 0);
     return { total, active, trialing, canceling, canceled, expired, agencies, autopilot, esf };
+  },
+
+  /** Signup counts per acquisition source, for the admin Source filter. NULL → 'unknown'. */
+  async getSourceStats(): Promise<{ source: string; count: number }[]> {
+    const sourceExpr = sql<string>`COALESCE(NULLIF(${users.acq_source}, ''), 'unknown')`;
+    const rows = await db
+      .select({ source: sourceExpr, count: sql<number>`COUNT(*)` })
+      .from(users)
+      .where(and(isNull(users.deleted_at), ne(users.user_type, USER_TYPE.ROLE_SUPER_ADMIN)))
+      .groupBy(sourceExpr)
+      .orderBy(desc(sql<number>`COUNT(*)`));
+    return rows.map(r => ({ source: String(r.source), count: Number(r.count ?? 0) }));
   },
 
   async getCountryStats(): Promise<{ country_code: string; count: number }[]> {

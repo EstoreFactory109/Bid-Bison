@@ -101,6 +101,8 @@ interface Filters {
   date_from: string;
   /** Joining-date range filter — inclusive upper bound, unix seconds as string. Empty = no bound. */
   date_to: string;
+  /** Acquisition source (users.acq_source); "unknown" = signed up before tracking. Empty = all. */
+  source: string;
 }
 
 /** YYYY-MM-DD → unix seconds at local midnight (start of day). Empty input returns ''. */
@@ -156,7 +158,7 @@ const ManageUser = () => {
   const [agencyClientsLoading, setAgencyClientsLoading] = useState<Set<number>>(new Set());
   const [connectionStatusLoading, setConnectionStatusLoading] = useState(false);
   const [connectionFilter, setConnectionFilter] = useState<{ card: 'all'|'yes'|'no'; sp: 'all'|'yes'|'no'; ads: 'all'|'yes'|'no' }>({ card: 'all', sp: 'all', ads: 'all' });
-  const [openConnFilter, setOpenConnFilter] = useState<'card'|'sp'|'ads'|null>(null);
+  const [openConnFilter, setOpenConnFilter] = useState<'card'|'sp'|'ads'|'source'|null>(null);
   // Which row's Actions "…" menu (Edit/Delete) is open — only one at a time.
   const [openActionMenu, setOpenActionMenu] = useState<number | null>(null);
   // Row whose "Cancel subscription" dialog is open.
@@ -189,6 +191,8 @@ const ManageUser = () => {
     esf: 0,
   });
   const [countryStats, setCountryStats] = useState<{ country_code: string; count: number }[]>([]);
+  // Signups per acquisition source — the options of the Source filter.
+  const [sourceStats, setSourceStats] = useState<{ source: string; count: number }[]>([]);
   const [countryLoading, setCountryLoading] = useState(true);
 
   // Search input (controlled — drives debounce timer)
@@ -235,6 +239,7 @@ const ManageUser = () => {
     user_type: searchParams.get("user_type") || "",
     date_from: searchParams.get("date_from") || "",
     date_to: searchParams.get("date_to") || "",
+    source: searchParams.get("source") || "",
   }));
 
   // ── Refs -----------------------------------------------------------------
@@ -268,6 +273,7 @@ const ManageUser = () => {
     if (all_filters.user_type) params.user_type = all_filters.user_type;
     if (all_filters.date_from) params.date_from = all_filters.date_from;
     if (all_filters.date_to) params.date_to = all_filters.date_to;
+    if (all_filters.source) params.source = all_filters.source;
     setSearchParams(params, { replace: true });
   }, [all_filters]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -454,6 +460,9 @@ const ManageUser = () => {
       if (res?.status) setCountryStats(res?.data?.data ?? []);
       setCountryLoading(false);
     });
+    MakeApiCall("user/source-stats", "get", null, true).then((res: any) => {
+      if (res?.status) setSourceStats(res?.data?.data ?? []);
+    });
   }, []);
 
   const ToggleCardCollection = async (next: boolean) => {
@@ -490,6 +499,7 @@ const ManageUser = () => {
     if (f.user_type)   params.set('user_type',   f.user_type);
     if (f.date_from)   params.set('date_from',   f.date_from);
     if (f.date_to)     params.set('date_to',     f.date_to);
+    if (f.source)      params.set('source',      f.source);
     const qs = params.toString();
     DownloadCsvUsingApi(`${ENDPOINT}user/export${qs ? `?${qs}` : ''}`, 'users');
     setTimeout(() => setExportLoading(false), 2000);
@@ -871,6 +881,19 @@ const ManageUser = () => {
     scrollToTop();
   }, [dateFilter, hasConnFilter, loadFullDatasetForClientFilter, throttledGetUserList, scrollToTop]);
 
+  // Acquisition-source filter — server-side, like the date range.
+  const applySourceFilter = useCallback((source: string) => {
+    setOpenConnFilter(null);
+    if (hasConnFilter) {
+      loadFullDatasetForClientFilter({ source });
+    } else {
+      const nextFilters: Filters = { ...filtersRef.current, page: 1, source };
+      set_all_filters(nextFilters);
+      throttledGetUserList(nextFilters);
+    }
+    scrollToTop();
+  }, [hasConnFilter, loadFullDatasetForClientFilter, throttledGetUserList, scrollToTop]);
+
   const clearConnectionFilter = useCallback(() => {
     setConnectionFilter({ card: 'all', sp: 'all', ads: 'all' });
     setDateFilter({ from: '', to: '' });
@@ -882,6 +905,7 @@ const ManageUser = () => {
       'per-page': pageSizeChoice,
       date_from: '',
       date_to: '',
+      source: '',
       user_type: wasSellerTypeActive ? '' : filtersRef.current.user_type,
     };
     set_all_filters(normalFilters);
@@ -1166,6 +1190,44 @@ const ManageUser = () => {
                         onChange={(e) => applyDateFilter('to', e.target.value)}
                         onClick={openDatePicker}
                       />
+                    </div>
+
+                    {/* Row 2b — Acquisition source (server-side) */}
+                    <div className="filter-row-line">
+                      <div className="conn-filter-wrap filter-dd-wrap filter-dd-wrap-flex">
+                        <button
+                          type="button"
+                          className="filter-dd-btn filter-dd-btn-flex"
+                          onClick={() => setOpenConnFilter((p) => (p === 'source' ? null : 'source'))}
+                          aria-haspopup="menu"
+                          aria-expanded={openConnFilter === 'source'}
+                        >
+                          {all_filters.source ? `Source: ${all_filters.source === 'unknown' ? 'Unknown' : all_filters.source}` : "All sources"}
+                          <span className="filter-dd-caret">▾</span>
+                        </button>
+                        {openConnFilter === 'source' && (
+                          <div className="plan-filter-dropdown" role="menu">
+                            <button
+                              type="button"
+                              className={`plan-filter-option${!all_filters.source ? " active" : ""}`}
+                              onClick={() => applySourceFilter('')}
+                            >
+                              All sources
+                            </button>
+                            {sourceStats.map((s) => (
+                              <button
+                                type="button"
+                                key={s.source}
+                                className={`plan-filter-option${all_filters.source === s.source ? " active" : ""}`}
+                                onClick={() => applySourceFilter(s.source)}
+                                title={s.source === 'unknown' ? 'Signed up before source tracking existed' : undefined}
+                              >
+                                {s.source === 'unknown' ? 'Unknown' : s.source} ({s.count})
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
 
                     {/* Row 3 — All SP-API / All Ads API */}
@@ -1658,6 +1720,12 @@ const ManageUser = () => {
                                     <div style={{ fontSize: "12px", marginTop: "2px" }}>
                                       <span style={{ color: "var(--color-text-muted, #888)" }}>Renewal </span>
                                       <strong>{moment(new Date(d.stripe_renewal_date * 1000)).format("MMM D, YYYY")}</strong>
+                                    </div>
+                                  )}
+                                  {d?.acq_source && (
+                                    <div style={{ fontSize: "12px", marginTop: "2px" }} title={d?.acq_campaign || undefined}>
+                                      <span style={{ color: "var(--color-text-muted, #888)" }}>Source </span>
+                                      <strong>{d.acq_source}{d?.acq_campaign ? ` / ${d.acq_campaign}` : ""}</strong>
                                     </div>
                                   )}
                                 </td>
