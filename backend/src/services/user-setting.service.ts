@@ -12,6 +12,7 @@ import {
 import { eventSeederService } from './event-seeder.service.js';
 import { schedulerService } from './scheduler.service.js';
 import { sendAccountConnectedNotification } from './mail.service.js';
+import { conversionTrackingService } from './conversion-tracking.service.js';
 import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
 import { lifecycleEventService } from './lifecycle-event.service.js';
 import { amsSubscriptionService } from './ams-subscription.service.js';
@@ -71,6 +72,10 @@ async function notifyAccountConnected(
 
   // Email6 only on the actual first connect — not on every reconnect churn.
   if (firstConnect) {
+    // Ad platforms: the account is live (Meta StartTrial). Server copy of the
+    // browser's connect_amazon event; both use connect_<userId> as the event id.
+    void conversionTrackingService.trackAmazonConnected(userId);
+
     emailSequenceQueue
       .add(
         'email6-inactive-login',
