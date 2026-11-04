@@ -46,6 +46,12 @@ describe('changeEventRepository.list', () => {
 
   it('filters by who', async () => {
     await changeEventRepository.list('db', { ...base, who: 'auto' });
-    expect(String(query.mock.calls[0]![0])).toMatch(/source <> 'you'/);
+    // "Bid Bison" is everything Bid Bison did: not the seller, and not changes made outside it.
+    expect(String(query.mock.calls[0]![0])).toMatch(/source NOT IN \('you', 'outside'\)/);
+  });
+
+  it('filters to the changes made outside Bid Bison', async () => {
+    await changeEventRepository.list('db', { ...base, who: 'outside' });
+    expect(String(query.mock.calls[0]![0])).toMatch(/source = 'outside'/);
   });
 });

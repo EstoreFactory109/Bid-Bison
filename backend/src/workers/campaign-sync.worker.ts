@@ -1,4 +1,9 @@
 import { Worker } from 'bullmq';
+import { outsideChangeService, type CampaignSnapshotRow } from '../services/outside-change.service.js';
+import { placementsOf } from '../utils/outside-change.util.js';
+
+/** Off-Amazon settings shapes already logged by this process (one line per new shape). */
+const offAmazonShapesSeen = new Set<string>();
 import { redisConnection } from '../queues/redis.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
@@ -597,6 +602,11 @@ async function runCampaignSync(
 
   let totalUpserted = 0;
 
+  // Budgets and placements Bid Bison last confirmed, read before this sync overwrites them:
+  // what changed since, and was not Bid Bison, is an outside change.
+  const snapshot: Map<string, CampaignSnapshotRow> | null = await outsideChangeService.campaignSnapshot(data.dbName, data.marketplaceId)
+    .catch((err: Error) => { logger.warn(`campaign-sync: no outside-change baseline userId=${data.userId}: ${err.message}`); return null; });
+
   for (const profileId of profiles) {
     const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId, profileId);
     logger.info(`campaign-sync: syncing profileId=${profileId} marketplace=${data.marketplaceId} userId=${data.userId}`);
@@ -616,6 +626,7 @@ async function runCampaignSync(
     // SB campaign-level fields destined for sb_campaigns_list, collected as the SB page of
     // the loop below is walked so the ads sync can merge them into one write per profile.
     const sbCampaigns = new Map<string, Omit<SbCampaignUpsertRow, 'campaign_id' | 'marketplace_id'>>();
+    const liveCampaigns: Array<{ campaign_id: string; budget: number | null; placements: { top: number; rest: number; product: number } | null }> = [];
 
     for (const entry of AD_TYPE_ENTRIES) {
       const rows = await fetchAllCampaigns(client, entry, data.userId);
@@ -692,6 +703,31 @@ async function runCampaignSync(
               [String(costType).toLowerCase(), c.campaignId, data.marketplaceId, entry.adType],
             ).catch(() => { /* column not added yet on this tenant: next sync */ });
           }
+          // SP placements come with the v3 campaign (dynamicBidding): kept, with the time they
+          // were read, as the baseline for outside changes and the placement limit.
+          const placements = entry.adType === 'SPONSORED_PRODUCTS' ? placementsOf(raw['dynamicBidding']) : null;
+          if (placements) {
+            await pool.query(
+              `UPDATE all_campaign_list SET top_of_search_placement = ?, rest_of_search_placement = ?, product_pages_placement = ?, placements_synced_at = ?
+                WHERE campaign_id = ? AND marketplace_id = ? AND ad_type = ?`,
+              [placements.top, placements.rest, placements.product, nowSec, c.campaignId, data.marketplaceId, entry.adType],
+            ).catch(() => { /* column not added yet on this tenant: next sync */ });
+          }
+          // SP "Adjust reach on and off Amazon" (offAmazonSettings; '{}' = Amazon's default).
+          if (entry.adType === 'SPONSORED_PRODUCTS' && raw['offAmazonSettings'] !== undefined) {
+            const json = JSON.stringify(raw['offAmazonSettings'] ?? {});
+            await pool.query(
+              `UPDATE all_campaign_list SET off_amazon_settings = ? WHERE campaign_id = ? AND marketplace_id = ? AND ad_type = ?`,
+              [json.slice(0, 2000), c.campaignId, data.marketplaceId, entry.adType],
+            ).catch(() => { /* column not added yet on this tenant: next sync */ });
+            // Amazon publishes no schema for it: the first non-default value seen is logged once,
+            // so "Limit reach to Amazon" can be confirmed from real data (utils/off-amazon.util.ts).
+            if (json !== '{}' && !offAmazonShapesSeen.has(json)) {
+              offAmazonShapesSeen.add(json);
+              logger.info(`campaign-sync: off-Amazon setting seen userId=${data.userId} campaign=${c.campaignId}: ${json.slice(0, 300)}`);
+            }
+          }
+          liveCampaigns.push({ campaign_id: c.campaignId, budget: c.budget ?? null, placements });
         } catch (e) {
           logger.warn(`campaign-sync: upsert error userId=${data.userId} profileId=${profileId} ${entry.adType} campaignId=${c.campaignId}: ${e instanceof Error ? e.message : String(e)}`);
         }
@@ -703,7 +739,13 @@ async function runCampaignSync(
     // Runs after the campaign loop so it has the full SB campaign set for this profile and
     // can pair each campaign with its ads in a single batched write.
     await syncSbAds(client, data, profileId, sbCampaigns);
+
+    // Budgets and placements changed outside Bid Bison (History, limits, a note for Autopilot).
+    if (snapshot) await outsideChangeService.afterCampaignSync({ userId: data.userId, dbName: data.dbName, marketplaceId: data.marketplaceId, client }, snapshot, liveCampaigns);
   }
+
+  // "Bring values down to the limits" for budgets and placements, from the values just read.
+  await outsideChangeService.enforceCampaignLimits(data.userId, data.dbName, data.marketplaceId);
 
   logger.info(`campaign-sync: total ${totalUpserted} campaigns upserted userId=${data.userId} marketplace=${data.marketplaceId} profiles=${profiles.length}`);
 

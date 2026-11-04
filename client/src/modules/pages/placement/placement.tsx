@@ -1,4 +1,4 @@
-import { Input, Popover, Select, Table, Tag, message } from "antd";
+import { Alert, Input, Popover, Select, Table, Tag, message } from "antd";
 import dayjs from "dayjs";
 import React, { useContext, useEffect, useRef, useState } from "react";
 import { MakeApiCall } from "../../../apis/make-api-call";
@@ -23,6 +23,7 @@ import {
   safeJsonParse,
 } from "../../../config";
 import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
+import { AdjustmentCell, BulkAdjustment, MaxCpcCell, PlacementSpendSummary, type ByPlacement, type PlacementRow } from "./lib/placement-adjustment";
 
 const PlacementReport = () => {
   const contextValue = useContext(GlobalContext);
@@ -45,6 +46,10 @@ const PlacementReport = () => {
   const [isOpenMetricsPopover, setIsOpenMetricsPopover] = useState(false);
   const [metrics_filter_obj, set_metrics_filter_obj] = useState([]);
   const [sum_of_all_data, set_sum_of_all_data] = useState<Record<string, any>>({});
+  // Placement adjustments: the account limits, and the rows picked for a bulk change.
+  const [placementLimits, setPlacementLimits] = useState<{ account_max_bid: number | null; max_placement_pct: number | null }>({ account_max_bid: null, max_placement_pct: null });
+  const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
+  const [byPlacement, setByPlacement] = useState<ByPlacement | null>(null);
   const [budgetAmount, setBudgetAmount] = useState("");
   const [allowApi, setAllowApi] = useState(false);
 
@@ -184,6 +189,9 @@ const PlacementReport = () => {
     const cached = getCached(cacheKey);
     if (cached) {
       set_list(cached.records);
+      setPlacementLimits(cached.placement_limits ?? { account_max_bid: null, max_placement_pct: null });
+      setByPlacement(cached.by_placement ?? null);
+      setSelectedKeys([]);
       setTotalPage(cached.pagination?.totalCount);
       set_sum_of_all_data(cached.sum_of_column_data);
       setLoading(false);
@@ -201,6 +209,9 @@ const PlacementReport = () => {
       setLoading(false);
       setInitialLoading(false);
       set_list(response?.data?.records);
+      setPlacementLimits((response?.data as any)?.placement_limits ?? { account_max_bid: null, max_placement_pct: null });
+      setByPlacement((response?.data as any)?.by_placement ?? null);
+      setSelectedKeys([]);
       setTotalPage(response?.data?.pagination?.totalCount);
       set_sum_of_all_data(response?.data?.sum_of_column_data);
     } else {
@@ -246,6 +257,23 @@ const PlacementReport = () => {
     };
     GetPlacementReportList(apiObj);
   };
+  const reloadCurrentPage = () => {
+    clearCacheByPrefix("placement:");
+    setLoading(true);
+    GetPlacementReportList({
+      ...all_filters,
+      start_date: dayjs((all_filters?.start_date as any)?.$d).format("YYYY-MM-DD"),
+      end_date: dayjs((all_filters?.end_date as any)?.$d).format("YYYY-MM-DD"),
+      metric_filter: metrics_filter_obj?.length > 0 ? JSON.stringify(metrics_filter_obj) : [],
+      order_key: sortOrderColumns,
+      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
+    });
+  };
+  const money = (n: number) => `${selected_currency_sign}${Number(n).toFixed(2)}`;
+  const selectedRows = (list ?? []).filter((r: any) => selectedKeys.includes(r?.key)) as PlacementRow[];
+  const overMax = (list ?? []).filter((r: any) => r?.cpc_warning);
+  const overMaxCampaigns = new Set(overMax.map((r: any) => r?.campaign_id)).size;
+
   const UpdateKeywordBudget = async (body) => {
     message.destroy();
     message.loading("Loading", 0);
@@ -302,6 +330,20 @@ const PlacementReport = () => {
       width: 250,
       sortOn: true,
       render: (text) => <span className="fw-bold">{text}</span>,
+    },
+    {
+      title: "Bid adjustment",
+      key: "adjustment_pct",
+      width: 140,
+      render: (_: unknown, row: PlacementRow) => (
+        <AdjustmentCell row={row} marketplaceId={all_filters?.marketplace_id ?? null} limit={placementLimits.max_placement_pct} onSaved={reloadCurrentPage} />
+      ),
+    },
+    {
+      title: "Max CPC possible",
+      key: "max_possible_cpc",
+      width: 170,
+      render: (_: unknown, row: PlacementRow) => <MaxCpcCell row={row} money={money} />,
     },
     {
       title: "Campaigns",
@@ -983,6 +1025,22 @@ const PlacementReport = () => {
               {/*begin::Body*/}
               <div className="card-body py-2">
                 {/*begin::Table container*/}
+                <PlacementSpendSummary byPlacement={byPlacement} money={money} />
+                {overMax.length > 0 && (
+                  <Alert
+                    className="mb-3"
+                    type="warning"
+                    showIcon
+                    message={`${overMaxCampaigns} campaign(s) on this page can cost more per click than your max bid`}
+                    description="Amazon charges up to the bid x (1 + the placement adjustment). Lower the adjustment (Bid adjustment column), or the bids. AI strategies already allow for it when they set bids."
+                  />
+                )}
+                {selectedRows.length > 0 && (
+                  <div className="d-flex align-items-center gap-3 mb-3">
+                    <span className="text-gray-700 fs-7">{selectedRows.length} row(s) selected</span>
+                    <BulkAdjustment rows={selectedRows} marketplaceId={all_filters?.marketplace_id ?? null} limit={placementLimits.max_placement_pct} onDone={reloadCurrentPage} />
+                  </div>
+                )}
                 <div className="table-responsive">
                   {initialLoading ? (
                     <TableSkeleton columns={columns} />
@@ -1002,6 +1060,7 @@ const PlacementReport = () => {
                       fixed="top"
                       dataSource={list}
                       rowKey="key"
+                      rowSelection={{ selectedRowKeys: selectedKeys, onChange: (keys: React.Key[]) => setSelectedKeys(keys) }}
                       loading={loading}
                       pagination={false}
                       setSortFilters={setSortFilters}
@@ -1039,25 +1098,25 @@ const PlacementReport = () => {
                       summary={() => (
                         <Table.Summary fixed>
                           <Table.Summary.Row>
-                            <Table.Summary.Cell index={0} colSpan={2} fixed="left">
+                            <Table.Summary.Cell index={0} colSpan={3} fixed="left">
                               <label className="fw-bold fs-5">
                                 Total {totalPage} Placement
                               </label>
                             </Table.Summary.Cell>
-                            <Table.Summary.Cell index={2} colSpan={4}></Table.Summary.Cell>
-                            {sumCell(6, sum_of_all_data?.clicks)}
-                            {sumCell(7, sum_of_all_data?.spend, { prefix: selected_currency_sign })}
-                            {sumCell(8, sum_of_all_data?.ACoS, { suffix: "%" })}
-                            {sumCell(9, sum_of_all_data?.CPC, { prefix: selected_currency_sign })}
-                            {sumCell(10, sum_of_all_data?.CPM)}
-                            {sumCell(11, sum_of_all_data?.CTR, { suffix: "%" })}
-                            {sumCell(12, sum_of_all_data?.RoAS)}
-                            {sumCell(13, sum_of_all_data?.RoAS_per, { suffix: "%" })}
-                            {sumCell(14, sum_of_all_data?.SPC)}
-                            {sumCell(15, sum_of_all_data?.SPM)}
-                            {sumCell(16, sum_of_all_data?.impressions)}
-                            {sumCell(17, sum_of_all_data?.sales14d ?? sum_of_all_data?.sales, { prefix: selected_currency_sign })}
-                            {sumCell(18, sum_of_all_data?.orders)}
+                            <Table.Summary.Cell index={3} colSpan={6}></Table.Summary.Cell>
+                            {sumCell(9, sum_of_all_data?.clicks)}
+                            {sumCell(10, sum_of_all_data?.spend, { prefix: selected_currency_sign })}
+                            {sumCell(11, sum_of_all_data?.ACoS, { suffix: "%" })}
+                            {sumCell(12, sum_of_all_data?.CPC, { prefix: selected_currency_sign })}
+                            {sumCell(13, sum_of_all_data?.CPM)}
+                            {sumCell(14, sum_of_all_data?.CTR, { suffix: "%" })}
+                            {sumCell(15, sum_of_all_data?.RoAS)}
+                            {sumCell(16, sum_of_all_data?.RoAS_per, { suffix: "%" })}
+                            {sumCell(17, sum_of_all_data?.SPC)}
+                            {sumCell(18, sum_of_all_data?.SPM)}
+                            {sumCell(19, sum_of_all_data?.impressions)}
+                            {sumCell(20, sum_of_all_data?.sales14d ?? sum_of_all_data?.sales, { prefix: selected_currency_sign })}
+                            {sumCell(21, sum_of_all_data?.orders)}
                             {sumCell(19, sum_of_all_data?.CVR, { suffix: "%" })}
                           </Table.Summary.Row>
                         </Table.Summary>

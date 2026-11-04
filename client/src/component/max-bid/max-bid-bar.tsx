@@ -1,15 +1,19 @@
 import { Alert, Button, InputNumber, Modal, Popconfirm, Switch, Table, Tag } from "antd";
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { MakeApiCall } from "../../apis/make-api-call";
 import { DisplayNotification } from "../../config";
 
 /**
- * The account's max bid per ad type (backend: account_max_bids, services/max-bid.service.ts).
+ * The account limits (backend: account_max_bids, services/max-bid.service.ts): the max bid per
+ * ad type, the highest placement increase (Sponsored Products) and the highest daily campaign
+ * budget per ad type.
  *
- * Every bid Bid Bison sends is held at or under it (rules, AI strategies, Autopilot,
- * day-parting, manual and bulk edits, undo, new keywords). Bids that were already higher, or
- * were raised in the Amazon console, are listed here, with one button to lower them, and the
- * seller can ask for that to happen by itself after every daily sync.
+ * Every bid Bid Bison sends is held at or under the max bid (rules, AI strategies, Autopilot,
+ * day-parting, manual and bulk edits, undo, new keywords). Bids, placements and budgets that
+ * were already higher, or were raised in the Amazon console or by another tool, are listed
+ * here, and the seller can ask for them to be brought back down after every sync. Changes
+ * made outside Bid Bison in the last week are pointed out, with a link to them in History.
  */
 
 type AdType = "SP" | "SB" | "SD";
@@ -32,8 +36,27 @@ interface OverRow {
   max_bid: number;
 }
 
+interface CampaignOver {
+  campaign_id: string;
+  campaign_name: string | null;
+  ad_type: AdType;
+  field: "budget" | "placement_top" | "placement_rest" | "placement_product";
+  value: number;
+  limit: number;
+}
+
+const FIELD_NAME: Record<CampaignOver["field"], string> = {
+  budget: "Daily budget",
+  placement_top: "Top of search placement",
+  placement_rest: "Rest of search placement",
+  placement_product: "Product pages placement",
+};
+
 interface Status {
   limits: Record<AdType, number | null> & { lower_existing: boolean };
+  other_limits?: { max_placement_pct: number | null; max_daily_budget: Record<AdType, number | null> } | null;
+  campaigns_over?: CampaignOver[];
+  outside?: { count: number; latest_at: number | null; by_field: Record<string, number> } | null;
   currency: string;
   min_bid: number | null;
   over_total: number;
@@ -47,10 +70,11 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
   const [status, setStatus] = useState<Status | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [listOpen, setListOpen] = useState(false);
+  const [campaignsOpen, setCampaignsOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [lowering, setLowering] = useState(false);
-  const [form, setForm] = useState<Record<AdType, number | null> & { lower_existing: boolean }>({
-    SP: null, SB: null, SD: null, lower_existing: true,
+  const [form, setForm] = useState<Record<AdType, number | null> & { lower_existing: boolean; placement: number | null; budget: Record<AdType, number | null> }>({
+    SP: null, SB: null, SD: null, lower_existing: true, placement: null, budget: { SP: null, SB: null, SD: null },
   });
 
   const load = useCallback(async () => {
@@ -68,11 +92,18 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
   const cur = status.currency || "";
   const money = (n: number | null | undefined) => (n == null ? "none" : `${cur}${Number(n).toFixed(2)}`);
   const hasMax = AD_TYPES.some((t) => status.limits[t] != null);
+  const placementLimit = status.other_limits?.max_placement_pct ?? null;
+  const budgetLimits = status.other_limits?.max_daily_budget ?? { SP: null, SB: null, SD: null };
+  const hasBudgetLimit = AD_TYPES.some((t) => budgetLimits[t] != null);
+  const hasAnyLimit = hasMax || placementLimit != null || hasBudgetLimit;
+  const campaignsOver = status.campaigns_over ?? [];
+  const outside = status.outside ?? null;
 
   const openEdit = () => {
     setForm({
       SP: status.limits.SP, SB: status.limits.SB, SD: status.limits.SD,
-      lower_existing: hasMax ? status.limits.lower_existing : true,
+      lower_existing: hasAnyLimit ? status.limits.lower_existing : true,
+      placement: placementLimit, budget: { ...budgetLimits },
     });
     setEditOpen(true);
   };
@@ -83,6 +114,8 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
       marketplace_id: marketplaceId,
       sp: form.SP, sb: form.SB, sd: form.SD,
       lower_existing: form.lower_existing,
+      max_placement_pct: form.placement,
+      budget_sp: form.budget.SP, budget_sb: form.budget.SB, budget_sd: form.budget.SD,
     }, true);
     setSaving(false);
     if (!res?.status) {
@@ -90,7 +123,7 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
       return;
     }
     const lowered = (res.data as any)?.data?.lowered;
-    DisplayNotification(lowered?.failed ? "warning" : "success", "Max bids saved", res?.message);
+    DisplayNotification(lowered?.failed ? "warning" : "success", "Account limits saved", res?.message);
     setEditOpen(false);
     await load();
     if (lowered?.lowered) onChanged?.();
@@ -128,8 +161,36 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
         ) : (
           <span className="text-gray-500">not set, so bids have no upper limit</span>
         )}
-        <Button size="small" onClick={openEdit}>{hasMax ? "Change" : "Set max bids"}</Button>
+        {placementLimit != null && <Tag color="blue">Placements up to {placementLimit}%</Tag>}
+        {AD_TYPES.filter((t) => budgetLimits[t] != null).map((t) => (
+          <Tag key={`b-${t}`} color="blue">{t} budget up to {money(budgetLimits[t])}</Tag>
+        ))}
+        <Button size="small" onClick={openEdit}>{hasAnyLimit ? "Change" : "Set limits"}</Button>
       </div>
+
+      {outside != null && outside.count > 0 && (
+        <Alert
+          className="mt-3"
+          type="info"
+          showIcon
+          message={`${plural(outside.count, "change")} ${outside.count === 1 ? "was" : "were"} made outside Bid Bison in the last 7 days`}
+          description="Bids, budgets or placements changed in the Amazon console, by Amazon's budget rules or by another tool. Each one is in History with when it happened and the old and new value."
+          action={<Link to="/history?who=outside"><Button size="small">See them in History</Button></Link>}
+        />
+      )}
+
+      {campaignsOver.length > 0 && (
+        <Alert
+          className="mt-3"
+          type="warning"
+          showIcon
+          message={`${plural(campaignsOver.length, "campaign setting")} ${campaignsOver.length === 1 ? "is" : "are"} above your limits`}
+          description={status.limits.lower_existing
+            ? "Bid Bison brings these back down after the next sync."
+            : "Set in the Amazon console or by another tool. Turn on \"bring values above the limits back down\" to have Bid Bison fix them after every sync."}
+          action={<Button size="small" onClick={() => setCampaignsOpen(true)}>See them</Button>}
+        />
+      )}
 
       {status.over_total > 0 && (
         <Alert
@@ -154,7 +215,7 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
       )}
 
       <Modal
-        title="Max bids"
+        title="Account limits"
         open={editOpen}
         onCancel={() => setEditOpen(false)}
         onOk={save}
@@ -183,13 +244,69 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
             />
           </div>
         ))}
+        <div className="fw-semibold mt-5 mb-2">Placements (Sponsored Products)</div>
+        <div className="d-flex align-items-center justify-content-between mb-3">
+          <span className="fs-7 text-gray-600">Highest increase for top of search, rest of search and product pages</span>
+          <InputNumber
+            min={0}
+            max={900}
+            step={5}
+            precision={0}
+            addonAfter="%"
+            placeholder="No limit"
+            value={form.placement ?? undefined}
+            onChange={(v) => setForm({ ...form, placement: v == null ? null : Number(v) })}
+            style={{ width: 140 }}
+          />
+        </div>
+        <div className="fw-semibold mt-4 mb-2">Daily budget per campaign</div>
+        {AD_TYPES.map((t) => (
+          <div key={`budget-${t}`} className="d-flex align-items-center justify-content-between mb-3">
+            <span>{AD_NAME[t]}</span>
+            <InputNumber
+              prefix={cur}
+              min={1}
+              step={1}
+              precision={2}
+              placeholder="No limit"
+              value={form.budget[t] ?? undefined}
+              onChange={(v) => setForm({ ...form, budget: { ...form.budget, [t]: v == null ? null : Number(v) } })}
+              style={{ width: 140 }}
+            />
+          </div>
+        ))}
         <div className="d-flex align-items-start gap-3 mt-4">
           <Switch checked={form.lower_existing} onChange={(v) => setForm({ ...form, lower_existing: v })} />
           <span className="fs-7">
-            Also lower bids that are already above the max: now, and after every daily sync
-            (this catches bids raised in the Amazon console).
+            Also bring bids, placements and budgets that are above the limits back down: now, and
+            after every sync (this catches changes made in the Amazon console or by another tool).
           </span>
         </div>
+      </Modal>
+
+      <Modal
+        title={`${plural(campaignsOver.length, "campaign setting")} above your limits`}
+        open={campaignsOpen}
+        onCancel={() => setCampaignsOpen(false)}
+        width={800}
+        footer={[<Button key="close" onClick={() => setCampaignsOpen(false)}>Close</Button>]}
+      >
+        <Table
+          size="small"
+          rowKey={(r: CampaignOver) => `${r.campaign_id}-${r.field}`}
+          dataSource={campaignsOver}
+          pagination={{ pageSize: 20, showSizeChanger: false }}
+          scroll={{ x: 640 }}
+          columns={[
+            { title: "Campaign", dataIndex: "campaign_name", ellipsis: true, render: (v: string | null, r: CampaignOver) => v || r.campaign_id },
+            { title: "Type", dataIndex: "ad_type", width: 70 },
+            { title: "Setting", dataIndex: "field", width: 200, render: (v: CampaignOver["field"]) => FIELD_NAME[v] },
+            { title: "Now", dataIndex: "value", width: 100, render: (v: number, r: CampaignOver) => (
+              <span className="text-danger fw-semibold">{r.field === "budget" ? money(v) : `${Math.round(v)}%`}</span>
+            ) },
+            { title: "Limit", dataIndex: "limit", width: 100, render: (v: number, r: CampaignOver) => (r.field === "budget" ? money(v) : `${Math.round(v)}%`) },
+          ]}
+        />
       </Modal>
 
       <Modal

@@ -131,6 +131,8 @@ export function whoDidIt(i: Pick<HistoryItem, "source" | "source_name" | "undo_o
   if (i.source === "you") return { who: i.undo_of_id ? "You (undo)" : "You", byYou: true };
   // Made by the Bid Bison team through B Mate. Which admin is kept on our side only.
   if (i.source === "bmate") return { who: "Bid Bison team", byYou: false };
+  // Found on Amazon, not made by Bid Bison: the Amazon console, Amazon's budget rules or another tool.
+  if (i.source === "outside") return { who: "Outside Bid Bison (Amazon console or another tool)", byYou: false };
   if (i.source === "autopilot") {
     return { who: i.source_name ? `Autopilot (${i.source_name})` : "Autopilot", byYou: false };
   }
@@ -139,7 +141,7 @@ export function whoDidIt(i: Pick<HistoryItem, "source" | "source_name" | "undo_o
     harvest: i.source_name ? `keyword finder "${i.source_name}"` : "keyword finder",
     stock_guard: "stock saver",
     dayparting: "time schedule",
-    max_bid: "your max bid",
+    max_bid: "your account limit",
   };
   const detail = what[i.source] ?? "";
   return { who: detail ? `Bid Bison (${detail})` : "Bid Bison", byYou: false };
@@ -162,6 +164,28 @@ export function describe(i: HistoryItem, currency: string): Described {
       kind: up ? "up" : "down",
       title: i.old_value == null ? `${what} was set` : `${what} went ${up ? "up" : "down"}`,
       fromTo: { from: i.old_value == null ? "?" : money(i.old_value, currency), to: money(i.new_value, currency) },
+    };
+  }
+
+  if (i.field === "placement_top" || i.field === "placement_rest" || i.field === "placement_product") {
+    const where = { placement_top: "Top of search", placement_rest: "Rest of search", placement_product: "Product pages" }[i.field];
+    const pct = (v: string | null) => (v == null || !Number.isFinite(Number(v)) ? "?" : `${Math.round(Number(v))}%`);
+    const up = Number.isFinite(oldN) && Number.isFinite(newN) ? newN > oldN : true;
+    return {
+      ...base,
+      kind: up ? "up" : "down",
+      title: `${where} placement for ${thing} went ${up ? "up" : "down"}`,
+      fromTo: { from: pct(i.old_value), to: pct(i.new_value) },
+    };
+  }
+
+  if (i.field === "reach") {
+    const name = (v: string | null) => (v === "limit" ? "Limited to Amazon" : v === "increase" ? "On and off Amazon" : "?");
+    return {
+      ...base,
+      kind: "other",
+      title: i.new_value === "limit" ? `${capital(thing)} was limited to Amazon` : `${capital(thing)} now also shows off Amazon`,
+      fromTo: { from: name(i.old_value), to: name(i.new_value) },
     };
   }
 

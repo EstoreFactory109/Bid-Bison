@@ -30,6 +30,10 @@ export const accountMaxBids = mysqlTable(
     // SP | SB | SD
     ad_type:        varchar('ad_type', { length: 4 }).notNull(),
     max_bid:        float('max_bid'),
+    // Further account limits, same row: the highest placement increase (%, SP only) and the
+    // highest daily campaign budget (marketplace currency). NULL = no limit.
+    max_placement_pct: float('max_placement_pct'),
+    max_daily_budget:  float('max_daily_budget'),
     lower_existing: tinyint('lower_existing').default(0),
     updated_by:     bigint('updated_by', { mode: 'number' }),
     updated_at:     bigint('updated_at', { mode: 'number' }),

@@ -35,8 +35,11 @@ export const maxBidController = {
       const b = (req.body ?? {}) as Record<string, unknown>;
       const data = await maxBidService.save(req.user!.id, marketplaceOf(req), {
         SP: b['sp'], SB: b['sb'], SD: b['sd'], lower_existing: b['lower_existing'],
+        // Optional (older pages do not send them; then the saved values stay).
+        max_placement_pct: b['max_placement_pct'],
+        max_daily_budget: { SP: b['budget_sp'], SB: b['budget_sb'], SD: b['budget_sd'] },
       });
-      res.status(200).json({ success: true, message: ['Max bids saved.', lowerMessage(data.lowered)].filter(Boolean).join(' '), data });
+      res.status(200).json({ success: true, message: ['Account limits saved.', lowerMessage(data.lowered)].filter(Boolean).join(' '), data });
     } catch (err) { fail(res, err, 'save'); }
   },
 

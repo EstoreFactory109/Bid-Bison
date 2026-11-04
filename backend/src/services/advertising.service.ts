@@ -270,6 +270,12 @@ export function amazonReason(item: unknown): string {
   return String(details ?? e['code'] ?? (Object.keys(e).length ? JSON.stringify(e).slice(0, 400) : 'Unknown error'));
 }
 
+/** Amazon's reason from a bulk answer: its first item that was not a SUCCESS, or null. */
+function firstRefusal(res: unknown): string | null {
+  const bad = Array.isArray(res) ? (res as Array<Record<string, unknown>>).find((r) => String(r?.['code'] ?? '').toUpperCase() !== 'SUCCESS') : null;
+  return bad ? amazonReason(bad) : null;
+}
+
 /** A request refused because it conflicts with existing data (HTTP 409). */
 export class RuleConflictError extends Error {}
 
@@ -733,11 +739,45 @@ function matchTypeLabel(v: unknown): string {
  * History rows for one campaign whose state and/or budget a seller just changed. Only the
  * fields that were actually sent are recorded; `before` is the synced row read beforehand.
  */
+/**
+ * After Bid Bison changed placements on Amazon: History rows (old value only when a sync has
+ * read the placements) and the stored copy campaign-sync compares against, so Bid Bison's own
+ * placement change is never reported as an outside one. Best-effort.
+ */
+async function recordPlacementChanges(
+  dbName: string, marketplaceId: string, campaignId: string,
+  sent: Array<{ predicate: string; percentage: number }>, source: ChangeSource,
+): Promise<void> {
+  const { placementField } = await import('../utils/outside-change.util.js');
+  const pool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT campaign_name, ad_type, top_of_search_placement, rest_of_search_placement, product_pages_placement, placements_synced_at
+       FROM all_campaign_list WHERE campaign_id = ? AND marketplace_id = ? LIMIT 1`,
+    [campaignId, marketplaceId],
+  ).catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
+  const before = (rows as RowDataPacket[])[0];
+  const known = before?.['placements_synced_at'] != null;
+  const column: Record<string, string> = { placement_top: 'top_of_search_placement', placement_rest: 'rest_of_search_placement', placement_product: 'product_pages_placement' };
+  const events: ChangeEventInput[] = [];
+  for (const p of sent) {
+    const field = placementField(p.predicate);
+    if (!field) continue;
+    events.push({
+      marketplace_id: marketplaceId, ad_type: changeAdTypeOf(before?.['ad_type'] as string | undefined), entity_type: 'campaign', entity_id: campaignId,
+      entity_label: (before?.['campaign_name'] as string | undefined) ?? null, campaign_id: campaignId, campaign_name: (before?.['campaign_name'] as string | undefined) ?? null,
+      field, old_value: known ? Number(before?.[column[field]!] ?? 0) : null, new_value: Number(p.percentage), source,
+    });
+    await pool.query(`UPDATE all_campaign_list SET ${column[field]} = ? WHERE campaign_id = ? AND marketplace_id = ?`, [Number(p.percentage), campaignId, marketplaceId]).catch(() => undefined);
+  }
+  if (events.length) changeEventService.recordInBackground(dbName, events);
+}
+
 function campaignChanges(
   marketplaceId: string,
   campaignId: string,
   sent: { state?: string; budget?: number; name?: string },
   before: { name: string | null; ad_type: string | null; state: string | null; budget: number | null } | undefined,
+  source: ChangeSource = 'you',
 ): ChangeEventInput[] {
   const common = {
     marketplace_id: marketplaceId,
@@ -747,7 +787,7 @@ function campaignChanges(
     entity_label: before?.name ?? null,
     campaign_id: campaignId,
     campaign_name: before?.name ?? null,
-    source: 'you' as const,
+    source,
   };
   const out: ChangeEventInput[] = [];
   if (sent.state !== undefined) out.push({ ...common, field: 'state', old_value: before?.state ?? null, new_value: sent.state });
@@ -2133,6 +2173,16 @@ export const advertisingService = {
       campPayload['campaignType']  = 'sponsoredProducts';
       campPayload['targetingType'] = targetingType;
       if (bidStrategy) campPayload['bidding'] = { strategy: bidStrategy };
+      // "Adjust reach on and off Amazon": Amazon's default is "Increase reach". Sent only once
+      // the setting's shape is confirmed (utils/off-amazon.util.ts); refused otherwise rather
+      // than creating the campaign with a choice the seller did not get.
+      const reach = String(cd['off_amazon_reach'] ?? raw['off_amazon_reach'] ?? '');
+      if (reach === 'limit' || reach === 'increase') {
+        const { offAmazonSettingsFor } = await import('../utils/off-amazon.util.js');
+        const settings = offAmazonSettingsFor(reach);
+        if (!settings) throw new Error('Choosing off-Amazon reach is not available yet. Create the campaign, then change it in the Amazon console.');
+        campPayload['offAmazonSettings'] = settings;
+      }
     }
 
     // SD and ST have their own shapes (see utils/campaign-create.util.ts); the SP-style body
@@ -2760,7 +2810,7 @@ export const advertisingService = {
     return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
   },
 
-  async updateCampaign(userId: string, body: UpdateCampaignRequest): Promise<MutationResult> {
+  async updateCampaign(userId: string, body: UpdateCampaignRequest, opts: { source?: ChangeSource } = {}): Promise<MutationResult> {
     const { dbName } = await requireDb(userId);
     const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
     const mode = isDryRun ? 'dry_run' : 'live';
@@ -2813,8 +2863,10 @@ export const advertisingService = {
           event.status = 'applied';
           event.new_value = { ...payload, api_result: result };
           changeEventService.recordInBackground(dbName, campaignChanges(
-            body.marketplace_id, body.campaign_id, { state: body.state, budget: body.budget, name: body.campaign_name }, before,
+            body.marketplace_id, body.campaign_id, { state: body.state, budget: body.budget, name: body.campaign_name }, before, opts.source ?? 'you',
           ));
+          const sentPlacements = ((payload.bidding as { adjustments?: Array<{ predicate: string; percentage: number }> } | undefined)?.adjustments) ?? [];
+          if (sentPlacements.length) await recordPlacementChanges(dbName, body.marketplace_id, body.campaign_id, sentPlacements, opts.source ?? 'you');
           if (body.campaign_name) {
             // The list shows the new name straight away instead of after the nightly sync.
             await (await import('../lib/tenant-db.js')).getTenantPool(dbName).query(
@@ -2975,12 +3027,92 @@ export const advertisingService = {
     return data;
   },
 
+  /**
+   * Adds each SP campaign's "Adjust reach on and off Amazon" (as campaign-sync last read it;
+   * null = not read yet) to campaign list rows, and whether it can be changed from Bid Bison.
+   * A separate, failure-safe read: the list never breaks on a tenant without the column yet.
+   */
+  async withOffAmazonReach<T extends { records?: Array<Record<string, unknown>> }>(userId: string, marketplaceId: string, data: T): Promise<T & { off_amazon_writable: boolean }> {
+    const { offAmazonReachOf, offAmazonWritable } = await import('../utils/off-amazon.util.js');
+    const ids = (data.records ?? []).map((r) => String(r['campaign_id'] ?? '')).filter(Boolean);
+    const byId = new Map<string, string | null>();
+    if (ids.length && marketplaceId) {
+      const { dbName } = await requireDb(userId);
+      const [rows] = await (await import('../lib/tenant-db.js')).getTenantPool(dbName).query<RowDataPacket[]>(
+        `SELECT campaign_id, off_amazon_settings FROM all_campaign_list WHERE marketplace_id = ? AND campaign_id IN (?) AND off_amazon_settings IS NOT NULL`,
+        [marketplaceId, ids],
+      ).catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
+      for (const r of rows as RowDataPacket[]) byId.set(String(r['campaign_id']), offAmazonReachOf(r['off_amazon_settings']));
+    }
+    const records = (data.records ?? []).map((r) => ({ ...r, off_amazon_reach: byId.get(String(r['campaign_id'] ?? '')) ?? null }));
+    return { ...data, records, off_amazon_writable: offAmazonWritable() };
+  },
+
+  /**
+   * Sets "Adjust reach on and off Amazon" for SP campaigns (single or bulk), 100 per Amazon
+   * call; only what Amazon took is stored and recorded. Refused while the setting's shape is
+   * not confirmed (utils/off-amazon.util.ts).
+   */
+  async setOffAmazonReach(userId: string, body: { marketplace_id: string; campaign_ids: string[]; reach: string }): Promise<MutationResult> {
+    const { dbName } = await requireDb(userId);
+    const { offAmazonSettingsFor } = await import('../utils/off-amazon.util.js');
+    if (body.reach !== 'increase' && body.reach !== 'limit') throw new Error('Choose increase or limit.');
+    const ids = [...new Set((body.campaign_ids ?? []).map(String).filter(Boolean))];
+    if (!ids.length) throw new Error('Nothing to change.');
+    if (ids.length > 1000) throw new Error('At most 1,000 campaigns at once.');
+    const settings = offAmazonSettingsFor(body.reach);
+    if (!settings) throw new Error('Changing off-Amazon reach is not available yet. Change it in the Amazon console for now.');
+
+    const pool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
+    const [beforeRows] = await pool.query<RowDataPacket[]>(
+      `SELECT campaign_id, campaign_name, off_amazon_settings FROM all_campaign_list WHERE marketplace_id = ? AND campaign_id IN (?) AND ad_type = 'SPONSORED_PRODUCTS'`,
+      [body.marketplace_id, ids],
+    ).catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
+    const before = new Map((beforeRows as RowDataPacket[]).map((r) => [String(r['campaign_id']), r]));
+    const { offAmazonReachOf } = await import('../utils/off-amazon.util.js');
+
+    const history = initMutationHistory(userId, body.marketplace_id, 'live');
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    for (let i = 0; i < ids.length; i += 100) {
+      const chunk = ids.slice(i, i + 100);
+      let accepted = new Set<string>();
+      let reason: string | null = null;
+      try {
+        const res = await client.bulkUpdateSPCampaigns(chunk.map((campaignId) => ({ campaignId, offAmazonSettings: settings })));
+        accepted = acceptedIds(res);
+        reason = firstRefusal(res);
+      } catch (err) {
+        reason = err instanceof Error ? err.message : 'Amazon API error';
+      }
+      const events: ChangeEventInput[] = [];
+      for (const campaignId of chunk) {
+        const event = createAuditEvent('campaign', campaignId, 'UPDATE_OFF_AMAZON_REACH', null, { reach: body.reach }, 'live');
+        if (accepted.has(campaignId)) {
+          event.status = 'applied';
+          const b = before.get(campaignId);
+          await pool.query(`UPDATE all_campaign_list SET off_amazon_settings = ? WHERE campaign_id = ? AND marketplace_id = ?`, [JSON.stringify(settings), campaignId, body.marketplace_id]).catch(() => undefined);
+          events.push({
+            marketplace_id: body.marketplace_id, ad_type: 'SP', entity_type: 'campaign', entity_id: campaignId,
+            entity_label: (b?.['campaign_name'] as string | undefined) ?? null, campaign_id: campaignId, campaign_name: (b?.['campaign_name'] as string | undefined) ?? null,
+            field: 'reach', old_value: offAmazonReachOf(b?.['off_amazon_settings']), new_value: body.reach, source: 'you',
+          });
+        } else {
+          event.status = 'failed';
+          event.error = reason ?? 'Amazon did not confirm the change.';
+        }
+        history.actions.push(event);
+      }
+      if (events.length) changeEventService.recordInBackground(dbName, events);
+    }
+    return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
+  },
+
   async getPlacementReport(userId: string, q: Record<string, unknown>) {
     const { dbName } = await requireDb(userId);
     const { start_date, end_date } = normalizeDateRange(q['start_date'] as string, q['end_date'] as string);
     const perPage = (q['per-page'] ?? q['pageSize'] ?? 20) as number | string;
     const { limit, offset, page } = buildPagination(q['page'] as number | string, perPage);
-    const { rows, total, sumData } = await advertisingRepository.listPlacementReport(
+    const { rows, total, sumData, byPlacement } = await advertisingRepository.listPlacementReport(
       dbName,
       {
         marketplace_id:   (q['marketplace_id'] ?? '') as string,
@@ -2996,33 +3128,134 @@ export const advertisingService = {
       },
       limit, offset,
     );
+    // Each row is one placement of one campaign: add that placement's adjustment as Amazon has
+    // it (campaign-sync), and what one click can cost at most: the campaign's highest enabled
+    // bid x (1 + its highest placement %), against the strategy and account max bids.
+    const { placementRepository } = await import('../repositories/placement.repository.js');
+    const { cpcWarning, highestPlacement, maxPossibleCpc, placementOfLabel, totalsByPlacement } = await import('../utils/placement-cpc.util.js');
+    const { maxBidRepository } = await import('../repositories/max-bid.repository.js');
+    const mkt = (q['marketplace_id'] ?? '') as string;
+    const [ctx, limits] = await Promise.all([
+      placementRepository.context(dbName, mkt, (rows as Array<Record<string, unknown>>).map((r) => String(r['campaign_id'] ?? ''))).catch(() => new Map()),
+      maxBidRepository.getLimits(dbName, mkt).catch(() => null),
+    ]);
+    const records = (rows as Array<Record<string, unknown>>).map((r) => {
+      const c = ctx.get(String(r['campaign_id'] ?? ''));
+      const key = placementOfLabel(r['placement_classification']);
+      const highest = highestPlacement(c?.placements);
+      return {
+        ...r,
+        placement_key: key,
+        // null = no adjustment applies (off Amazon) or Amazon's value has not been read yet.
+        adjustment_pct: key && c?.placements ? c.placements[key] : null,
+        placements: c?.placements ?? null,
+        base_bid: c?.base_bid ?? null,
+        max_possible_cpc: c?.base_bid != null && c?.placements ? maxPossibleCpc(c.base_bid, highest) : null,
+        strategy_max_bid: c?.strategy_max ?? null,
+        cpc_warning: c?.placements ? cpcWarning(c.base_bid ?? null, highest, c.strategy_max ?? null, limits?.max_bid.SP ?? null) : null,
+      };
+    });
     return {
-      records: rows,
+      records,
+      placement_limits: { account_max_bid: limits?.max_bid.SP ?? null, max_placement_pct: limits?.max_placement_pct ?? null },
+      // Top / Rest / Product pages / Off Amazon for the same filters (off-Amazon spend shown apart).
+      by_placement: totalsByPlacement((byPlacement ?? []) as Array<Record<string, unknown>>),
       pagination: buildPaginationMeta(page, limit, total),
       sum_of_column_data: sumData ?? {},
     };
   },
 
-  async updateCampaignPlacement(userId: string, body: UpdatePlacementRequest): Promise<MutationResult> {
+  /**
+   * Placement adjustments for many campaigns at once (Placement page, bulk). Several placements
+   * of one campaign go in one update; up to 100 campaigns per Amazon call, each merged with its
+   * live adjustments (so one placement never wipes another). Held at the account placement
+   * limit; only what Amazon took is recorded. `held_count` says how many were held.
+   */
+  async bulkUpdateCampaignPlacements(
+    userId: string,
+    body: { marketplace_id: string; updates: Array<{ campaign_id: string; placement: string; percentage: number }> },
+    opts: { source?: ChangeSource } = {},
+  ): Promise<MutationResult & { held_count?: number }> {
+    const { dbName } = await requireDb(userId);
+    const { placementToSend, PLACEMENT_PREDICATE } = await import('../utils/placement-cpc.util.js');
+    const { maxBidRepository } = await import('../repositories/max-bid.repository.js');
+    const allowed = new Set(Object.values(PLACEMENT_PREDICATE));
+    if (!Array.isArray(body.updates) || !body.updates.length) throw new Error('Nothing to change.');
+    if (body.updates.length > 1000) throw new Error('At most 1,000 placement changes at once.');
+    const limit = (await maxBidRepository.getLimits(dbName, body.marketplace_id).catch(() => null))?.max_placement_pct ?? null;
+
+    const byCampaign = new Map<string, Array<{ predicate: string; percentage: number }>>();
+    let held = 0;
+    for (const u of body.updates) {
+      if (!u?.campaign_id || !allowed.has(String(u.placement))) throw new Error('Each change needs a campaign and a placement (top of search, rest of search or product pages).');
+      const pct = placementToSend(u.percentage, limit);
+      if (pct.held) held++;
+      const list = byCampaign.get(String(u.campaign_id)) ?? [];
+      // The last value for a placement wins when a campaign's placement is listed twice.
+      byCampaign.set(String(u.campaign_id), [...list.filter((x) => x.predicate !== u.placement), { predicate: String(u.placement), percentage: pct.value }]);
+    }
+
+    const history = initMutationHistory(userId, body.marketplace_id, 'live');
+    const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
+    const ids = [...byCampaign.keys()];
+    for (let i = 0; i < ids.length; i += 100) {
+      const chunk = ids.slice(i, i + 100);
+      let accepted = new Set<string>();
+      let reason: string | null = null;
+      try {
+        const res = await client.bulkUpdateSPCampaigns(chunk.map((campaignId) => ({ campaignId, bidding: { adjustments: byCampaign.get(campaignId)! } }) as never));
+        accepted = acceptedIds(res);
+        reason = firstRefusal(res);
+      } catch (err) {
+        reason = err instanceof Error ? err.message : 'Amazon API error';
+      }
+      for (const campaignId of chunk) {
+        const sent = byCampaign.get(campaignId)!;
+        const event = createAuditEvent('placement', campaignId, 'UPDATE_PLACEMENT', null, { placements: sent }, 'live');
+        if (accepted.has(campaignId)) {
+          event.status = 'applied';
+          await recordPlacementChanges(dbName, body.marketplace_id, campaignId, sent, opts.source ?? 'you');
+        } else {
+          event.status = 'failed';
+          event.error = reason ?? 'Amazon did not confirm the change.';
+        }
+        history.actions.push(event);
+      }
+    }
+    return { ...(formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult), held_count: held };
+  },
+
+  async updateCampaignPlacement(userId: string, body: UpdatePlacementRequest, opts: { source?: ChangeSource } = {}): Promise<MutationResult> {
     const { dbName } = await requireDb(userId);
     const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
     const mode = isDryRun ? 'dry_run' : 'live';
     const history = initMutationHistory(userId, body.marketplace_id, mode);
 
+    // The account placement limit (Keyword Report > Account limits) holds every adjustment sent.
+    const { placementToSend } = await import('../utils/placement-cpc.util.js');
+    const { maxBidRepository } = await import('../repositories/max-bid.repository.js');
+    const limit = (await maxBidRepository.getLimits(dbName, body.marketplace_id).catch(() => null))?.max_placement_pct ?? null;
+    const pct = placementToSend(body.percentage ?? 0, limit);
+
     const event = createAuditEvent(
       'placement', body.campaign_id, 'UPDATE_PLACEMENT',
       null,
-      { placement: body.placement, percentage: body.percentage ?? 0 },
+      { placement: body.placement, percentage: pct.value, ...(pct.held ? { held_at_limit: true } : {}) },
       mode,
     );
 
     if (!isDryRun) {
       try {
         const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-        await client.updateCampaignBidding(body.campaign_id, [
-          { predicate: body.placement, percentage: body.percentage ?? 0 },
+        const res = await client.updateCampaignBidding(body.campaign_id, [
+          { predicate: body.placement, percentage: pct.value },
         ]);
+        // Amazon answers per campaign: only a change it took is applied and recorded.
+        if (!acceptedIds(res).has(String(body.campaign_id))) {
+          throw new Error(firstRefusal(res) ?? 'Amazon did not confirm the change.');
+        }
         event.status = 'applied';
+        await recordPlacementChanges(dbName, body.marketplace_id, body.campaign_id, [{ predicate: body.placement, percentage: pct.value }], opts.source ?? 'you');
       } catch (err) {
         event.status = 'failed';
         event.error = err instanceof Error ? err.message : 'Amazon API error';

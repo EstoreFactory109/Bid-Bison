@@ -62,6 +62,8 @@ describe('retryDecision (pure)', () => {
     expect(isReadCall('POST', '/sp/targets/list')).toBe(true);
     expect(isReadCall('POST', '/sp/targets/keywords/recommendations')).toBe(true);
     expect(isReadCall('POST', '/sp/campaigns')).toBe(false);
+    // Amazon's change history is only read (outside-change detection).
+    expect(isReadCall('POST', '/history')).toBe(true);
     expect(isReadCall('DELETE', '/v2/x')).toBe(false);
   });
 });

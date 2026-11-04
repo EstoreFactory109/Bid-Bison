@@ -10,6 +10,8 @@ import { productTargetEntityRepository } from '../repositories/product-target-en
 import { logger } from '../utils/logger.js';
 import { dataFetchGate } from '../services/data-fetch-gate.service.js';
 import { maxBidService } from '../services/max-bid.service.js';
+import { maxBidRepository } from '../repositories/max-bid.repository.js';
+import { outsideChangeService, type BidSnapshotRow } from '../services/outside-change.service.js';
 
 interface BidSyncJobData {
   userId: string;
@@ -33,10 +35,11 @@ async function applyBidUpdates(
     const bidParams = batch.flatMap(k => [k.keywordId, k.bid]);
     const inParams = batch.map(k => k.keywordId);
 
+    // bid_synced_at: Amazon confirmed this bid now (the baseline for outside-change checks).
     const [res] = await pool.query(
       `UPDATE all_targeting_list
        SET keyword_bid = CASE keyword_id ${caseExpr} ELSE keyword_bid END,
-           updated_at = UNIX_TIMESTAMP()
+           updated_at = UNIX_TIMESTAMP(), bid_synced_at = UNIX_TIMESTAMP()
        WHERE keyword_id IN (${inPlaceholders}) AND marketplace_id = ?`,
       [...bidParams, ...inParams, marketplaceId],
     ).catch(() => [null]);
@@ -89,6 +92,14 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
   const client = new AmazonAdvertisingClient(dbName, marketplaceId);
   const pool = getTenantPool(dbName);
 
+  // The bids Bid Bison last confirmed, read before this sync overwrites them: what changed
+  // since, and was not Bid Bison, is an outside change (services/outside-change.service.ts).
+  // maxBidRepository.get makes sure the bid_synced_at column exists on older tenants.
+  await maxBidRepository.get(dbName, marketplaceId).catch(() => null);
+  const snapshot: Map<string, BidSnapshotRow> | null = await outsideChangeService.bidSnapshot(dbName, marketplaceId)
+    .catch((err: Error) => { logger.warn(`bid-sync: no outside-change baseline userId=${userId}: ${err.message}`); return null; });
+  const liveBids: Array<{ keywordId: string; bid: number }> = [];
+
   // The same listing calls also yield every keyword's text/match type/state, mirrored into
   // advertising_keyword_targeting — the complete keyword list the harvesting duplicate
   // checks read (the report-derived all_targeting_list misses keywords with no recent
@@ -120,6 +131,7 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
   });
   logger.info(`bid-sync: fetched ${spKeywords.length} SP keywords`);
 
+  liveBids.push(...spKeywords);
   if (spKeywords.length) {
     const updated = await applyBidUpdates(pool, spKeywords, marketplaceId, 'sp_targeting_report');
     logger.info(`bid-sync: SP updated ${updated} rows userId=${userId}`);
@@ -138,6 +150,7 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
   });
   logger.info(`bid-sync: fetched ${sbKeywords.length} SB keywords`);
 
+  liveBids.push(...sbKeywords);
   if (sbKeywords.length) {
     const updated = await applyBidUpdates(pool, sbKeywords, marketplaceId, 'sb_targeting_report');
     logger.info(`bid-sync: SB updated ${updated} rows userId=${userId}`);
@@ -154,6 +167,7 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
   // Report and the ad-group bid range showed whatever the report row first carried.
   await mirrorSpTargets(client, dbName, marketplaceId, userId, async (targets) => {
     const bids = targets.filter((t) => t.bid != null).map((t) => ({ keywordId: String(t.targetId), bid: Number(t.bid) }));
+    liveBids.push(...bids);
     if (!bids.length) return;
     const updated = await applyBidUpdates(pool, bids, marketplaceId, 'sp_targeting_report');
     logger.info(`bid-sync: SP targets updated ${updated} rows userId=${userId}`);
@@ -168,6 +182,7 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
     return [] as Array<{ targetId: string; bid: number | null }>;
   });
   const sbWithBid = sbTargets.filter((t) => t.bid != null).map((t) => ({ keywordId: t.targetId, bid: Number(t.bid) }));
+  liveBids.push(...sbWithBid);
   if (sbWithBid.length) {
     const updated = await applyBidUpdates(pool, sbWithBid, marketplaceId, 'sb_targeting_report');
     logger.info(`bid-sync: SB targets updated ${updated} rows userId=${userId}`);
@@ -186,9 +201,14 @@ async function syncKeywordBids(data: BidSyncJobData): Promise<void> {
 
   if (sdTargets.length) {
     const sdAsKeywords = sdTargets.map(t => ({ keywordId: t.targetId, bid: t.bid }));
+    liveBids.push(...sdAsKeywords);
     const updated = await applyBidUpdates(pool, sdAsKeywords, marketplaceId, 'sd_targeting_report');
     logger.info(`bid-sync: SD updated ${updated} rows userId=${userId}`);
   }
+
+  // Bids changed outside Bid Bison since the last sync: History rows (with Amazon's times where
+  // its change history has them), a check against the max bid, and a note for Autopilot.
+  if (snapshot) await outsideChangeService.afterBidSync({ userId, dbName, marketplaceId, client }, snapshot, liveBids);
 
   // The live bids are fresh now, including ones changed in the Amazon console: hold them at
   // the seller's max bid when they asked for that (account_max_bids.lower_existing).

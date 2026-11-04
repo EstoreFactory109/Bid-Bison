@@ -51,6 +51,9 @@ export const allTargetingList = mysqlTable(
     profile_id: varchar('profile_id', { length: 255 }),
     created_at: bigint('created_at', { mode: 'number' }),
     updated_at: bigint('updated_at', { mode: 'number' }),
+    // Set by bid-sync only: when Amazon last confirmed `keyword_bid`. A bid is compared for
+    // outside changes only once this is set (a report-seeded bid can be days old).
+    bid_synced_at: bigint('bid_synced_at', { mode: 'number' }),
   },
   (table) => [
     uniqueIndex('udx_atl_keyword_campaign_mp').on(table.keyword_id, table.campaign_id, table.marketplace_id),

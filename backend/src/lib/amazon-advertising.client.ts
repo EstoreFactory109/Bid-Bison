@@ -759,6 +759,7 @@ export class AmazonAdvertisingClient {
     if (p.portfolioId) v3['portfolioId'] = p.portfolioId;
     // null takes the campaign out of its portfolio (the v3 field is nullable).
     if (p.portfolioId === null) v3['portfolioId'] = null;
+    if (p.offAmazonSettings) v3['offAmazonSettings'] = p.offAmazonSettings;
     if (p.bidding && (p.bidding.strategy || p.bidding.adjustments?.length)) {
       // Always from the live values, and no fallback: guessing them could wipe a boost.
       v3['dynamicBidding'] = mergeDynamicBidding(await this.getCampaignBidding(p.campaignId), p.bidding);
@@ -860,6 +861,7 @@ export class AmazonAdvertisingClient {
     if (payload['endDate'])    v3['endDate']    = toV3Date(payload['endDate']);
     if (payload['portfolioId']) v3['portfolioId'] = payload['portfolioId'];
     if (payload['bidding'])    v3['bidding']    = payload['bidding'];
+    if (payload['offAmazonSettings']) v3['offAmazonSettings'] = payload['offAmazonSettings'];
     return this.post<unknown>('/sp/campaigns', { campaigns: [v3] }, 'application/vnd.spcampaign.v3+json');
   }
 
@@ -1989,6 +1991,35 @@ export class AmazonAdvertisingClient {
   // ── Placement ───────────────────────────────────────────────────────────────
 
   /** An SP campaign's bid strategy and placement boosts, live (v3; the v2 GET is gone, 404). */
+  /**
+   * Amazon's change history (POST /history, SP and SB only) for some campaigns: the campaigns'
+   * own changes plus their keywords' and product targets'. Verified live (Oct 2026): it
+   * answers only for named entities (`eventTypeIds`) or parents, at most 10 per request; the
+   * window must start under 90 days ago; it does NOT say who made a change. Each event:
+   * `{ changeType, previousValue, newValue, timestamp (ms), entityType, entityId, metadata }`.
+   * Bounded: `maxPagesPerChunk` pages of 200 per 10 campaigns.
+   */
+  async changeHistory(campaignIds: string[], fromMs: number, toMs: number, maxPagesPerChunk = 3): Promise<Array<Record<string, unknown>>> {
+    const from = Math.max(fromMs, toMs - 89 * 86_400_000);
+    const out: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < campaignIds.length; i += 10) {
+      const ids = campaignIds.slice(i, i + 10);
+      const parents = ids.map((campaignId) => ({ campaignId }));
+      let token: string | undefined;
+      for (let page = 0; page < maxPagesPerChunk; page++) {
+        const r = await this.post<Record<string, unknown>>('/history', {
+          fromDate: from, toDate: toMs, count: 200, sort: { direction: 'ASC', key: 'DATE' },
+          eventTypes: { CAMPAIGN: { eventTypeIds: ids }, KEYWORD: { parents }, PRODUCT_TARGETING: { parents } },
+          ...(token ? { nextToken: token } : {}),
+        }, 'application/json', 'application/vnd.historyresponse.v1.1+json');
+        out.push(...((r?.['events'] as Array<Record<string, unknown>>) ?? []));
+        token = typeof r?.['nextToken'] === 'string' && r['nextToken'] ? String(r['nextToken']) : undefined;
+        if (!token) break;
+      }
+    }
+    return out;
+  }
+
   async getCampaignBidding(campaignId: string): Promise<{ campaignId: string; strategy: string | null; placementBidding: Array<{ placement: string; percentage: number }> }> {
     const r = await this.post<{ campaigns?: Array<Record<string, unknown>> }>(
       '/sp/campaigns/list',

@@ -18,8 +18,15 @@ export type ChangeAdType = 'SP' | 'SB' | 'SD';
 export type ChangeEntityType =
   | 'keyword' | 'target' | 'negative_keyword' | 'negative_target'
   | 'campaign' | 'ad_group' | 'portfolio' | 'product_ad' | 'schedule' | 'strategy';
-export type ChangeField = 'bid' | 'budget' | 'state' | 'created' | 'removed' | 'schedule' | 'strategy' | 'name';
-export type ChangeSource = 'you' | 'rule' | 'autopilot' | 'stock_guard' | 'harvest' | 'dayparting' | 'max_bid' | 'old_record' | 'bmate';
+export type ChangeField = 'bid' | 'budget' | 'state' | 'created' | 'removed' | 'schedule' | 'strategy' | 'name'
+  | 'placement_top' | 'placement_rest' | 'placement_product'
+  /** SP "Adjust reach on and off Amazon": 'increase' / 'limit'. */
+  | 'reach';
+/**
+ * `outside`: found on Amazon, not made by Bid Bison (the Amazon console or another tool);
+ * written by services/outside-change.service.ts.
+ */
+export type ChangeSource = 'you' | 'rule' | 'autopilot' | 'stock_guard' | 'harvest' | 'dayparting' | 'max_bid' | 'old_record' | 'bmate' | 'outside';
 
 /**
  * Who is behind a change made through the app's own services. B Mate runs the same service
