@@ -10,6 +10,7 @@ import BillingStep from './steps/BillingStep';
 import CompleteStep from './steps/CompleteStep';
 import { MakeApiCall } from '../../../apis/make-api-call';
 import { openCalendly } from '../../../config/calendly';
+import { trackCheckout } from '../../../core/tracking/track';
 import { PageJsWrapper } from '../style';
 import './onboarding.css';
 
@@ -111,8 +112,16 @@ export default function OnboardingUser() {
       //
       // BILLING_STEP, not a literal: the step count has changed before, and a
       // hardcoded number here would send a returning payer to the wrong step.
-      if (new URLSearchParams(window.location.search).get('billing') === 'done') {
+      const returnParams = new URLSearchParams(window.location.search);
+      if (returnParams.get('billing') === 'done') {
         window.history.replaceState({}, '', window.location.pathname);
+        // Same verified conversion the /subscription/checkout-success page reports.
+        const sessionId = returnParams.get('session_id');
+        if (sessionId) {
+          (MakeApiCall(`subscription/checkout-success?session_id=${encodeURIComponent(sessionId)}`, 'get', null, true) as Promise<any>)
+            .then((res) => { if (res?.status && res?.data?.data?.verified) trackCheckout(sessionId, res.data.data); })
+            .catch(() => { /* tracking only — never blocks the wizard */ });
+        }
         localStorage.setItem('onboarding_current_step', String(BILLING_STEP));
         localStorage.setItem(STEP_LAYOUT_KEY, STEP_LAYOUT);
         setStep(BILLING_STEP);

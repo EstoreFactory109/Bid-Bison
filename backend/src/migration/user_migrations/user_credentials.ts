@@ -33,6 +33,13 @@ export const userCredentials = mysqlTable(
      */
     reconnect_required_at: bigint('reconnect_required_at', { mode: 'number' }),
     /**
+     * Why the reconnect flag is set: 'invalid_grant' (the token refresh was refused) or
+     * 'profile_access' (the login lost access to the ad profile; set by ts_pipeline). The
+     * hourly token refresh lifts only the first kind: a profile-access flag stays while the
+     * token itself keeps refreshing fine. NULL on flags set before this column.
+     */
+    reconnect_reason: varchar('reconnect_reason', { length: 32 }),
+    /**
      * SP-API rows only. JSON map of the report types Amazon refuses (401/403) for this
      * connection, written by ts_pipeline's report requester; NULL when none is refused.
      * Keyed by upper-case report type, e.g.

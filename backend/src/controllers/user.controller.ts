@@ -24,6 +24,16 @@ export const userController = {
     }
   },
 
+  // GET /api/v1/user/source-stats — signups per acquisition source (admin Source filter)
+  async getSourceStats(_req: Request, res: Response): Promise<void> {
+    try {
+      const data = await userManagementService.getSourceStats();
+      res.json({ data });
+    } catch {
+      serverError(res, 'Failed to fetch source stats.');
+    }
+  },
+
   // GET /api/v1/user
   async listUsers(req: Request, res: Response): Promise<void> {
     try {
@@ -36,6 +46,7 @@ export const userController = {
         user_type,
         date_from,
         date_to,
+        source,
       } = req.query as Record<string, string | undefined>;
       // Frontend sends "per-page" (dash); also accept "per_page" (underscore)
       const perPage = (req.query['per_page'] ?? req.query['per-page']) as string | undefined;
@@ -43,7 +54,7 @@ export const userController = {
       const createdFrom = date_from && Number.isFinite(Number(date_from)) ? Number(date_from) : undefined;
       const createdTo   = date_to   && Number.isFinite(Number(date_to))   ? Number(date_to)   : undefined;
 
-      const cacheKey = buildAdminUsersKey({ page, search, sort_by, sort_order, plan_status, user_type, per_page: perPage, date_from, date_to });
+      const cacheKey = buildAdminUsersKey({ page, search, sort_by, sort_order, plan_status, user_type, per_page: perPage, date_from, date_to, source });
       const cached = await getCached(cacheKey);
       if (cached) {
         res.status(200).json(cached);
@@ -60,6 +71,7 @@ export const userController = {
         userType:     user_type ? Number(user_type) : undefined,
         createdFrom,
         createdTo,
+        source,
       });
       void setCached(cacheKey, data);
       res.status(200).json(data);
@@ -71,7 +83,7 @@ export const userController = {
   // GET /api/v1/user/export
   async exportUsers(req: Request, res: Response): Promise<void> {
     try {
-      const { search, sort_by, sort_order, plan_status, user_type, date_from, date_to } =
+      const { search, sort_by, sort_order, plan_status, user_type, date_from, date_to, source } =
         req.query as Record<string, string | undefined>;
       const createdFrom = date_from && Number.isFinite(Number(date_from)) ? Number(date_from) : undefined;
       const createdTo   = date_to   && Number.isFinite(Number(date_to))   ? Number(date_to)   : undefined;
@@ -83,6 +95,7 @@ export const userController = {
         userType:     user_type ? Number(user_type) : undefined,
         createdFrom,
         createdTo,
+        source,
       });
 
       // Fetch SP/Ads/Card connection status for all users in batches of 10
@@ -152,6 +165,7 @@ export const userController = {
         'User Type', 'Card Connected', 'Seller Account', 'Ads Account',
         'Sales (30d)', 'Sales Marketplace', 'Products',
         'Pending Reports', 'Plan Status', 'Joining Date',
+        'Source', 'Campaign',
       ];
       const rows = data.map(u => {
         const conn = connMap.get(u.id) ?? { sp: false, ads: false, card: false };
@@ -172,6 +186,8 @@ export const userController = {
           String(u.pending_reports ?? 0),
           u.stripe_status ?? '',
           u.updated_at ? new Date(u.updated_at * 1000).toISOString().split('T')[0] : '',
+          u.acq_source   ?? '',
+          u.acq_campaign ?? '',
         ];
       });
 

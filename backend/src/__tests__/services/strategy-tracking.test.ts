@@ -16,6 +16,9 @@ vi.mock('../../repositories/advertising.repository.js', () => ({
     getMasterRuleById: vi.fn(),
     updateMasterRule: vi.fn(async () => undefined),
     deleteSubRulesByMasterId: vi.fn(async () => undefined),
+    maxSubRuleId: vi.fn(async () => 40),
+    deleteSubRulesUpTo: vi.fn(async () => undefined),
+    deleteSubRulesAbove: vi.fn(async () => undefined),
     createSubRule: vi.fn(async () => 1),
     updateRuleStatus: vi.fn(async () => undefined),
   },
@@ -106,7 +109,9 @@ describe('changeStrategy', () => {
     const preset = getPresetByKey('scale_winners')!;
     expect(advertisingRepository.updateMasterRule).toHaveBeenCalledWith('esf_db_test', 9,
       expect.objectContaining({ name: `${preset.name} · 2 campaigns` }));
-    expect(advertisingRepository.deleteSubRulesByMasterId).toHaveBeenCalledWith('esf_db_test', 9);
+    // New tiers written first, then only the old ones (ids up to 40) removed.
+    expect(advertisingRepository.deleteSubRulesUpTo).toHaveBeenCalledWith('esf_db_test', 9, 40);
+    expect(advertisingRepository.deleteSubRulesAbove).not.toHaveBeenCalled();
     expect(advertisingRepository.createSubRule).toHaveBeenCalledTimes(preset.tiers.length);
     // Was on, stays on.
     expect(advertisingRepository.updateRuleStatus).not.toHaveBeenCalled();

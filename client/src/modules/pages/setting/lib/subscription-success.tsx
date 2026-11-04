@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { GlobalContext } from "../../../../commonContext";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { safeJsonParse } from "../../../../config";
+import { trackCheckout } from "../../../../core/tracking/track";
 
 const SubscriptionSuccess = () => {
   const navigate = useNavigate();
@@ -39,6 +40,10 @@ const SubscriptionSuccess = () => {
         const ok = Boolean(res?.status && res?.data?.data?.verified);
         setVerified(ok);
         if (!ok) { navigate("/subscription-plan", { replace: true }); return; }
+
+        // GA4 / Google Ads / Meta purchase. Has its own once-only key, and only fires
+        // when the backend counts this checkout (not an active subscriber's card swap).
+        trackCheckout(sessionId, res?.data?.data);
 
         // Confirmed conversion. Reported at most once per checkout session: Stripe
         // stamps session_id onto the redirect, so a refresh, a Back navigation and

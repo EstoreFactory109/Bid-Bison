@@ -242,6 +242,8 @@ export const userSettingRepository = {
          WHERE id = ?`,
         [data.credential_details, data.marketplace_id, data.marketplace, data.region, data.status ?? 1, data.profile_id ?? null, now, id],
       );
+      // Reconnected: whatever the flag was for is answered.
+      await pool.query(`UPDATE user_credentials SET reconnect_reason = NULL WHERE id = ?`, [id]).catch(() => undefined);
     } catch (err) {
       // Reactivating a soft-deleted row (deleted_at = NULL) can collide with the
       // unique active-marketplace index. Surface a friendly message instead of a 500.

@@ -3,6 +3,7 @@ import { Button } from 'antd';
 import { CalendarOutlined } from '@ant-design/icons';
 import { useTheme } from '../../../../app/theme/ThemeContext';
 import { buildCalendlyUrl } from '../../../../config/calendly';
+import { onceOnly, track } from '../../../../core/tracking/track';
 
 const DEFAULT_HEIGHT = 900;
 
@@ -29,6 +30,11 @@ export default function BookACall() {
               ? Number((p as Record<string, unknown>)['height'])
               : NaN;
             if (!isNaN(h) && h > 0) setIframeHeight(Math.max(DEFAULT_HEIGHT, h + 40));
+          } else if (d['event'] === 'calendly.event_scheduled') {
+            // Demo booked. The invitee URI is unique per booking, so it is the event id.
+            const p = d['payload'] as { invitee?: { uri?: string } } | undefined;
+            const eventId = `schedule_${p?.invitee?.uri?.split('/').pop() ?? Date.now()}`;
+            if (onceOnly(`bb_conv_${eventId}`)) track('generate_lead', { eventId });
           }
         }
       } catch { /* ignore */ }

@@ -260,7 +260,7 @@ async function setOwnMasterStatus(
     await advertisingRepository.updateRuleStatus(dbName, masterId, status);
     return;
   }
-  await rulePresetService.setStrategyStatus(userId, masterId, status);
+  await rulePresetService.setStrategyStatus(userId, masterId, status, { internal: true });
 }
 
 // The name Autopilot's own harvesting rule carries, so it can find and update its own, plus
@@ -1114,6 +1114,20 @@ export const autopilotService = {
     return { planId, source, status: 'staged', rejections: validated.rejections };
   },
 
+  /** The marketplace's Advertising connection is flagged for reconnecting (revoked or lost access). */
+  async adsNeedReconnect(dbName: string, marketplaceId: string): Promise<boolean> {
+    try {
+      const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+        `SELECT 1 FROM user_credentials
+          WHERE credential_type = 'Advertising-API' AND marketplace_id = ? AND deleted_at IS NULL AND reconnect_required_at IS NOT NULL LIMIT 1`,
+        [marketplaceId],
+      );
+      return (rows as RowDataPacket[]).length > 0;
+    } catch {
+      return false; // unknown: keep waiting and retrying as before
+    }
+  },
+
   /**
    * What an empty plan means, said out loud — and, when it is empty only because the data
    * has not arrived yet, a retry in a few hours instead of a week of silence.
@@ -1124,6 +1138,18 @@ export const autopilotService = {
   ): Promise<void> {
     if (info.campaignsWithData === 0) {
       await autopilotRepository.updatePlan(dbName, planId, { error: NO_DATA_ERROR });
+      // No data because Amazon stopped giving it (the connection needs the seller), not
+      // because it has not arrived yet: say so, and stop retrying every six hours for a week.
+      if (await this.adsNeedReconnect(dbName, marketplaceId)) {
+        const last = await autopilotRepository.lastEventOfKind(dbName, marketplaceId, ['waiting_for_data', 'needs_reconnect', 'planned', 'plan_ready', 'applied', 'nothing_to_do']);
+        if (last?.kind !== 'needs_reconnect') {
+          await autopilotRepository.addEvent(dbName, {
+            marketplace_id: marketplaceId, kind: 'needs_reconnect', plan_id: planId,
+            message: "Autopilot is waiting: Amazon stopped sharing this account's advertising data with Bid Bison. Reconnect Amazon Advertising in Settings; Autopilot picks it up again on its next run.",
+          });
+        }
+        return;
+      }
       // One diary line per wait, not one per retry.
       const last = await autopilotRepository.lastEventOfKind(dbName, marketplaceId, ['waiting_for_data', 'planned', 'plan_ready', 'applied', 'nothing_to_do']);
       if (last?.kind !== 'waiting_for_data') {
@@ -1432,8 +1458,11 @@ export const autopilotService = {
       // so the status check already excludes them, but the guard costs nothing and the
       // failure it prevents (a plan superseding itself) is silent and total.
       if (newMasters.has(masterId)) continue;
-      const list = (s['campaign_list'] ?? {}) as Record<string, unknown>;
-      if (!Object.keys(list).some((id) => targeted.has(id))) continue;
+      // EVERY earlier Autopilot strategy goes, not only those sharing a campaign with the new
+      // plan: the latest plan is the whole of what Autopilot runs. Keeping the ones whose
+      // campaigns dropped out of the plan left them bidding for ever on campaigns the plan no
+      // longer chose (audit, Nov 2026: three stale strategies still on beside the latest plan,
+      // and every one counted as "managed" by the monthly cap).
       try {
         await setOwnMasterStatus(userId, dbName, masterId, 'INACTIVE');
         superseded.push(masterId);
@@ -1555,6 +1584,21 @@ export const autopilotService = {
    * the same thing to a seller: Autopilot stops changing my bids. Ownership is taken from
    * autopilot_plans, never from rule_mode — see listOwnMasterIds.
    */
+  /** Switches the latest applied plan's strategies back on (after a pause). Returns how many. */
+  async reactivateLatestApplied(userId: string, dbName: string, marketplaceId: string): Promise<number> {
+    const { rows } = await autopilotRepository.listPlans(dbName, { marketplace_id: marketplaceId, status: 'applied' }, 1, 0)
+      .catch(() => ({ rows: [] as AutopilotPlanRow[], total: 0 }));
+    const plan = rows[0];
+    if (!plan) return 0;
+    let n = 0;
+    for (const masterId of plan.applied_master_ids) {
+      await setOwnMasterStatus(userId, dbName, Number(masterId), 'ACTIVE')
+        .then(() => { n += 1; })
+        .catch((err: Error) => logger.warn(`autopilot: reactivate failed master=${masterId} plan=${plan.id}: ${err.message}`));
+    }
+    return n;
+  },
+
   async deactivateOwnStrategies(userId: string, dbName: string, marketplaceId: string): Promise<number> {
     const [strategies, owned] = await Promise.all([
       rulePresetService.listActiveStrategies(userId, marketplaceId)
@@ -1595,18 +1639,23 @@ export const autopilotService = {
     return { deactivated };
   },
 
-  /** Clears the pause. Strategies are NOT auto-reactivated — the next plan decides. */
+  /**
+   * Clears the pause and switches back on what the pause switched off: the strategies of the
+   * latest applied plan. Without that, a resume within three days of the last plan turned
+   * nothing on, and Autopilot showed "running" with no strategy active until the next weekly
+   * plan (audit, Nov 2026: six days after a circuit-breaker resume). With no applied plan to
+   * restore, a plan is made now.
+   */
   async resume(userId: string, marketplaceId: string, message = 'You resumed Autopilot.'): Promise<void> {
     const { dbName } = await requireDb(userId);
     await autopilotRepository.resumeAutopilot(dbName, marketplaceId);
     void this.syncAdminFlag(userId, dbName);
-    logger.info(`autopilot: resumed userId=${userId} mkt=${marketplaceId} - ${message}`);
     // kind 'resumed' either way: it also starts the breaker's grace week.
     await autopilotRepository.addEvent(dbName, { marketplace_id: marketplaceId, kind: 'resumed', message });
-    // Pausing switched its strategies off, and nothing else turns them back on. Plan now when
-    // there is no recent plan, so "Resume" visibly does something today, not next week.
     const s = await autopilotRepository.getSettings(dbName, marketplaceId);
-    if (s && s.mode !== 'off' && (s.last_planned_at == null || nowSec() - s.last_planned_at > 3 * SECONDS_PER_DAY)) {
+    const restored = s && s.mode !== 'off' ? await this.reactivateLatestApplied(userId, dbName, marketplaceId) : 0;
+    logger.info(`autopilot: resumed userId=${userId} mkt=${marketplaceId} restored=${restored} - ${message}`);
+    if (s && s.mode !== 'off' && restored === 0) {
       await this.enqueuePlan(userId, dbName, marketplaceId, 'manual', 0);
     }
     // Lifecycle emails: automation may have completed "card on file + automation on".
