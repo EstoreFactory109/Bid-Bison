@@ -860,7 +860,7 @@ Every AI strategy (`rule_mode = 'AI_STRATEGY'`, including Autopilot's) is checke
 
 ### 4.7e Account notices (one-off popups for one account)
 
-Main-DB `account_notices` (`user_id`, `kind`, `title`, `body` (blank lines = paragraphs), optional `cta_label` / `cta_path` (an app path), `seen_at`). `accountNoticeService.create` writes one (no em dashes reach the seller); `GET /notices/pending` and `POST /notices/:id/seen` are mounted above the data guards, so a locked account sees its notice too; an impersonated (admin) session never marks one seen. Client `component/account-notice/account-notice-modal.tsx`, rendered by `PageIndex` on the normal and the locked screen. First use (Nov 2026): Ravi (user 645) had four presets on the same 923 campaigns; his strategies were paused and the notice recommends Autopilot.
+Main-DB `account_notices` (`user_id`, `kind`, `title`, `body` (blank lines = paragraphs), optional `cta_label` / `cta_path` (an app path), `seen_at`). `accountNoticeService.create` writes one (no em dashes reach the seller); `GET /notices/pending` and `POST /notices/:id/seen` are mounted above the data guards, so a locked account sees its notice too; an impersonated (admin) session never marks one seen. Client `component/account-notice/account-notice-modal.tsx`, rendered by `PageIndex` on the normal and the locked screen. First use (Nov 2026): Ravi (user 645) has four presets on the same 923 campaigns; his strategies stay on, and the notice explains the conflict and suggests turning off the opposing ones or using Autopilot.
 
 ### 4.8 Agency Broadcast
 
