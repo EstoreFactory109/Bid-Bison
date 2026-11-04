@@ -72,8 +72,8 @@ export function paceMonth(cap: number, spent: number, today: Date, bufferPct = S
   const day = today.getUTCDate();
   // `spent` covers only the days whose reports have arrived (through `dataThrough`). The days
   // after it were spent at their budgets but are not in yet: they still draw on what is left,
-  // so the money is spread over them too, not only from today. (The pacer runs about 03:00
-  // UTC, before the US/UK reports for yesterday land; dividing by "today onwards" let it hand
+  // so the money is spread over them too, not only from today. (The pacer runs 08:xx UTC,
+  // usually before the US report for yesterday lands; dividing by "today onwards" let it hand
   // out the unreported days' money a second time.)
   const monthKey = `${y}-${String(m + 1).padStart(2, '0')}`;
   // Not given: spend is taken as complete through yesterday (the old reading).

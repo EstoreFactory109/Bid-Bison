@@ -159,9 +159,8 @@ export function planFor(j: Judgement, daysSinceChange: number): EntityPlan {
 /**
  * When the daily rule run starts, as seconds after midnight in the SERVER's local time: the
  * scheduler's cron is "<jitter> 12 * * *" with no timezone, so BullMQ reads it in the
- * server's zone (12:xx IST in production, 06:30-07:30 UTC). The screens used to assume
- * 13:00 UTC and showed every next check about six hours late (audit, Nov 2026). Used only
- * before a first scheduled check exists; after that the real run's own time is used.
+ * server's zone (UTC in production). Used only before a first scheduled check exists; after
+ * that the real run's own time (the account's jittered minute) is used.
  */
 export const DAILY_RUN_LOCAL_SECONDS = 12 * 3600 + 30 * 60;
 

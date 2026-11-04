@@ -757,7 +757,7 @@ AMS is an ADDITIONAL hourly feed; the daily report pipeline is unchanged and sta
 - **Monthly budget cap:** `services/budget-pacer.service.ts`. It is a daily `budget-pace` job on the autopilot queue at 08:xx UTC (`budgetPacerCronPattern`), and covers only the campaigns Autopilot manages.
   - Allowed per day = (cap − month-to-date spend − 5%) ÷ days left. The money is split across campaigns weighted by 30-day spend × relative ROAS (`splitBudget`).
   - When the cap is reached, campaigns are paused until the 1st. When the cap is removed, the original budgets are restored. State lives in `autopilot_budget_state`.
-  - **Late reports:** spend is read through the newest report day (`newestReportDay`), and what is left is spread over every day after it, not only from today (`paceMonth(..., dataThrough)`): the pacer runs about 03:00 UTC, before the US/UK reports for yesterday. Paused/archived campaigns get no share.
+  - **Late reports:** spend is read through the newest report day (`newestReportDay`), and what is left is spread over every day after it, not only from today (`paceMonth(..., dataThrough)`): the pacer runs 08:xx UTC, usually before the US report for yesterday has landed. Paused/archived campaigns get no share.
   - Known limits (not changed): only Autopilot-managed campaigns count; in "Ask me first" mode nothing is managed until a plan is approved; Amazon's minimum daily budget per campaign can add up to more than the day's share.
   - **Practice mode:** it computes and logs only, unless `AUTOPILOT_BUDGET_PACER_LIVE=true`. Live changes go to `change_events` with source `autopilot`.
 - **History:** changes made by rules that Autopilot owns are shown as source `autopilot`, and there is an "Autopilot" filter.
@@ -856,7 +856,7 @@ Every AI strategy (`rule_mode = 'AI_STRATEGY'`, including Autopilot's) is checke
   - Strategy create removes the master if its tiers fail to write; change strategy and Rule Book edit write the new sub-rules before deleting the old (`maxSubRuleId` / `deleteSubRulesUpTo` / `deleteSubRulesAbove`), so a failure never leaves an empty rule.
   - Two switched-on AI strategies on one campaign are refused (409, `StrategyConflictError`, `strategyOverlaps`) on apply-and-activate and on switching on; Autopilot's own activation passes `{ internal: true }`.
   - The Autopilot planner skips accounts the data-fetch gate has cut off (the pacer still runs to hand budgets back). With no data and the Advertising connection flagged for reconnect, it writes `needs_reconnect` and stops retrying.
-  - `nextAiCheckAt` uses the real time of the last scheduled check (+2 days); the cron is server-local noon (12:xx IST, 06:30-07:30 UTC), not 13:00 UTC.
+  - `nextAiCheckAt` uses the real time of the last scheduled check (+2 days), so the shown time follows each account's jittered slot (the sweep runs 12:xx server time; production servers and the DB session are UTC).
 - **Not built yet:** AI-chosen bid floor/ceiling, `ai_memory` and the feedback loop into the Autopilot prompt.
 
 ### 4.7d B Mate (admin-only AI assistant)
