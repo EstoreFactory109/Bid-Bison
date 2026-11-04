@@ -82,6 +82,7 @@ export const userManagementService = {
     userType?: number;
     createdFrom?: number;
     createdTo?: number;
+    source?: string;
   }) {
     // Run paginated list + global status counts in parallel; fetch mappings
     // only for the current page's agency IDs (avoids a full-table scan).
@@ -96,6 +97,7 @@ export const userManagementService = {
         userType:     opts.userType,
         createdFrom:  opts.createdFrom,
         createdTo:    opts.createdTo,
+        source:       opts.source,
       }),
       userManagementRepository.getStatusCounts(),
     ]);
@@ -141,6 +143,7 @@ export const userManagementService = {
     userType?: number;
     createdFrom?: number;
     createdTo?: number;
+    source?: string;
   }): Promise<User[]> {
     return userManagementRepository.findAllForExport({
       search:       opts.search,
@@ -150,7 +153,12 @@ export const userManagementService = {
       userType:     opts.userType,
       createdFrom:  opts.createdFrom,
       createdTo:    opts.createdTo,
+      source:       opts.source,
     });
+  },
+
+  async getSourceStats(): Promise<{ source: string; count: number }[]> {
+    return userManagementRepository.getSourceStats();
   },
 
   async getCountryStats(): Promise<{ country_code: string; count: number }[]> {

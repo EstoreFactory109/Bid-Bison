@@ -19,6 +19,16 @@ const SignUpSchema = z.object({
   // (Zod drops unknown keys), which is why the phone was never saved at signup.
   contact_no:   z.string().optional(),
   country_code: z.string().optional(),
+  // Where the user came from (URL params + the bidbison.com `bb_attr` cookie).
+  // Loose on purpose: unknown keys are dropped and oversize values clipped later
+  // (acquisition.util), so bad attribution can never fail a signup.
+  acquisition:  z.object({
+    first_touch: z.record(z.string(), z.unknown()).optional(),
+    last_touch:  z.record(z.string(), z.unknown()).optional(),
+    fbp:         z.string().max(512).nullable().optional(),
+    fbc:         z.string().max(1024).nullable().optional(),
+    signup_page: z.string().max(512).optional(),
+  }).optional().catch(undefined),
 });
 
 const LoginSchema = z.object({

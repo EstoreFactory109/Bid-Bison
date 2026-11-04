@@ -42,7 +42,7 @@ export const rulePresetController = {
       res.status(201).json({ success: true, message: data.message, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
-      const status = /required|unknown preset|greater than|valid/i.test(msg) ? 400 : 500;
+      const status = /already run by the AI strategy/.test(msg) ? 409 : /required|unknown preset|greater than|valid/i.test(msg) ? 400 : 500;
       const b = req.body as Partial<ApplyPresetInput>;
       logger.error(`applyPreset: failed for user ${req.user!.id}`, {
         preset_key: b?.preset_key, marketplace_id: b?.marketplace_id, campaign_id: b?.campaign_id, error: msg,
@@ -142,7 +142,7 @@ export const rulePresetController = {
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Something went wrong';
-      const status = msg.includes('not found') ? 404 : 500;
+      const status = msg.includes('not found') ? 404 : /already run by the AI strategy/.test(msg) ? 409 : 500;
       logger.error(`setStatus: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(status).json({ success: false, message: msg });
     }
@@ -194,7 +194,7 @@ export const rulePresetController = {
       logger.error(`bulkApplyPreset: failed for user ${req.user!.id}`, {
         preset_key: b?.preset_key, marketplace_id: b?.marketplace_id, error: msg,
       });
-      res.status(500).json({ success: false, message: msg });
+      res.status(/already run by the AI strategy/.test(msg) ? 409 : 500).json({ success: false, message: msg });
     }
   },
 };

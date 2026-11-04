@@ -65,12 +65,22 @@ export interface MonthPace {
  *
  * `today` is read in UTC — the same calendar the report dates use.
  */
-export function paceMonth(cap: number, spent: number, today: Date, bufferPct = SAFETY_BUFFER_PCT): MonthPace {
+export function paceMonth(cap: number, spent: number, today: Date, bufferPct = SAFETY_BUFFER_PCT, dataThrough?: string | null): MonthPace {
   const y = today.getUTCFullYear();
   const m = today.getUTCMonth();
   const daysInMonth = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
   const day = today.getUTCDate();
-  const daysLeft = daysInMonth - day + 1;
+  // `spent` covers only the days whose reports have arrived (through `dataThrough`). The days
+  // after it were spent at their budgets but are not in yet: they still draw on what is left,
+  // so the money is spread over them too, not only from today. (The pacer runs about 03:00
+  // UTC, before the US/UK reports for yesterday land; dividing by "today onwards" let it hand
+  // out the unreported days' money a second time.)
+  const monthKey = `${y}-${String(m + 1).padStart(2, '0')}`;
+  // Not given: spend is taken as complete through yesterday (the old reading).
+  const reportedDay = dataThrough === undefined ? day - 1
+    : dataThrough && dataThrough.startsWith(monthKey) ? Number(dataThrough.slice(8, 10)) : 0;
+  const firstUnreported = Math.min(day, reportedDay + 1);
+  const daysLeft = daysInMonth - firstUnreported + 1;
   const usable = cap * (1 - bufferPct / 100);
   const remaining = Math.max(0, usable - spent);
   const allowedToday = remaining / daysLeft;
@@ -85,7 +95,7 @@ export function paceMonth(cap: number, spent: number, today: Date, bufferPct = S
   return {
     cap, spent: round2(spent), remaining: round2(remaining), daysLeft, daysInMonth,
     allowedToday: round2(allowedToday), status,
-    month: `${y}-${String(m + 1).padStart(2, '0')}`,
+    month: monthKey,
   };
 }
 
@@ -140,6 +150,21 @@ export function minDailyBudget(marketplaceId: string): number {
 
 const ymd = (d: Date): string => d.toISOString().slice(0, 10);
 
+/** Newest report day across SP/SB/SD campaign reports (YYYY-MM-DD, formatted in SQL), or null. */
+async function newestReportDay(dbName: string, marketplaceId: string): Promise<string | null> {
+  const { getTenantPool } = await import('../lib/tenant-db.js');
+  const [rows] = await getTenantPool(dbName).query<import('mysql2/promise').RowDataPacket[]>(
+    `SELECT GREATEST(
+       COALESCE((SELECT DATE_FORMAT(MAX(report_date), '%Y-%m-%d') FROM sp_targeting_report WHERE marketplace_id = ?), ''),
+       COALESCE((SELECT DATE_FORMAT(MAX(report_date), '%Y-%m-%d') FROM sb_campaigns_report WHERE marketplace_id = ?), ''),
+       COALESCE((SELECT DATE_FORMAT(MAX(report_date), '%Y-%m-%d') FROM sd_campaigns_report WHERE marketplace_id = ?), '')
+     ) AS d`,
+    [marketplaceId, marketplaceId, marketplaceId],
+  ).catch(() => [[] as import('mysql2/promise').RowDataPacket[]]);
+  const d = String((rows as import('mysql2/promise').RowDataPacket[])[0]?.['d'] ?? '');
+  return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null;
+}
+
 export interface PacerStatus {
   enabled: boolean;
   live: boolean;
@@ -155,11 +180,12 @@ export interface PacerStatus {
 export const budgetPacerService = {
   /** Month-to-date spend and 30-day metrics for the campaigns Autopilot manages. */
   async measure(dbName: string, marketplaceId: string, managed: string[], today: Date): Promise<{
-    spentThisMonth: number; perCampaign: PaceCampaign[];
+    spentThisMonth: number; perCampaign: PaceCampaign[]; dataThrough: string | null;
   }> {
     const set = new Set(managed);
     const monthStart = `${ymd(today).slice(0, 8)}01`;
     const yesterday = ymd(new Date(today.getTime() - 86_400_000));
+    const dataThrough = await newestReportDay(dbName, marketplaceId);
     const from30 = ymd(new Date(today.getTime() - 30 * 86_400_000));
 
     const [mtd, d30] = await Promise.all([
@@ -177,7 +203,7 @@ export const budgetPacerService = {
       if (!set.has(id)) continue;
       per.set(id, { id, spend30: e.kpi.spend, sales30: e.kpi.sales });
     }
-    return { spentThisMonth, perCampaign: [...per.values()] };
+    return { spentThisMonth, perCampaign: [...per.values()], dataThrough: dataThrough && dataThrough < yesterday ? dataThrough : yesterday };
   },
 
   /** What the pacer would say right now — for the page. Changes nothing. */
@@ -197,8 +223,8 @@ export const budgetPacerService = {
       last_message: (last?.detail as { message?: string } | null)?.message ?? null,
     };
     if (cap == null || !managed.length) return base;
-    const { spentThisMonth } = await this.measure(dbName, marketplaceId, managed, today);
-    return { ...base, pace: paceMonth(cap, spentThisMonth, today) };
+    const { spentThisMonth, dataThrough } = await this.measure(dbName, marketplaceId, managed, today);
+    return { ...base, pace: paceMonth(cap, spentThisMonth, today, SAFETY_BUFFER_PCT, dataThrough) };
   },
 
   /** The daily run. Safe to call any number of times a day. */
@@ -248,9 +274,15 @@ export const budgetPacerService = {
       return 'no managed campaigns';
     }
 
-    const { spentThisMonth, perCampaign } = await this.measure(dbName, marketplaceId, managed, today);
-    const pace = paceMonth(cap, spentThisMonth, today);
+    const { spentThisMonth, perCampaign, dataThrough } = await this.measure(dbName, marketplaceId, managed, today);
+    const pace = paceMonth(cap, spentThisMonth, today, SAFETY_BUFFER_PCT, dataThrough);
     const snaps = await changeEventRepository.campaigns(dbName, marketplaceId, managed);
+    // Only campaigns that can spend share the day's money: a paused or archived one given a
+    // share left the running ones short (unknown state counts as running).
+    const running = perCampaign.filter((c) => {
+      const st = String(snaps.get(c.id)?.state ?? 'ENABLED').toUpperCase();
+      return st !== 'PAUSED' && st !== 'ARCHIVED';
+    });
 
     // ── cap reached: pause until the 1st ───────────────────────────────────────
     if (pace.status === 'reached') {
@@ -285,7 +317,7 @@ export const budgetPacerService = {
     }
 
     const decimals = getBidLimits(marketplaceId).decimals;
-    const budgets = splitBudget(pace.allowedToday, perCampaign, minDailyBudget(marketplaceId), decimals);
+    const budgets = splitBudget(pace.allowedToday, running, minDailyBudget(marketplaceId), decimals);
     const changes = [...budgets.entries()].filter(([id, b]) => {
       const now = snaps.get(id)?.budget ?? null;
       if (now == null || now <= 0) return true;

@@ -16,6 +16,11 @@ export type UserPublic = Omit<
   | 'amazon_advertising_response'
   | 'amazon_advertising_token_type'
   | 'amazon_advertising_access_token_expiry'
+  | 'acquisition'
+  | 'fbp'
+  | 'fbc'
+  | 'signup_ip'
+  | 'signup_user_agent'
 >;
 export type OtpPurpose = 'signup' | 'forgot_password';
 
@@ -28,6 +33,33 @@ export interface SignupInput {
   password: string;
   contact_no?: string | undefined;
   country_code?: string | undefined;
+  acquisition?: AcquisitionInput | undefined;
+}
+
+/** One touch of the bidbison.com attribution cookie / landing URL. */
+export interface AcquisitionTouch {
+  utm_source?: string | undefined;
+  utm_medium?: string | undefined;
+  utm_campaign?: string | undefined;
+  utm_term?: string | undefined;
+  utm_content?: string | undefined;
+  gclid?: string | undefined;
+  gbraid?: string | undefined;
+  wbraid?: string | undefined;
+  fbclid?: string | undefined;
+  landing_page?: string | undefined;
+  referrer?: string | undefined;
+}
+
+/** What the sign-up form sends, plus what the controller reads off the request. */
+export interface AcquisitionInput {
+  first_touch?: AcquisitionTouch | undefined;
+  last_touch?: AcquisitionTouch | undefined;
+  fbp?: string | null | undefined;
+  fbc?: string | null | undefined;
+  signup_page?: string | undefined;
+  ip?: string | undefined;
+  user_agent?: string | undefined;
 }
 
 export interface LoginInput {

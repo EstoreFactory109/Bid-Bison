@@ -40,6 +40,8 @@ import { logger } from '../utils/logger.js';
 import { USER_TYPE } from '../constants/user-types.js';
 import { lifecycleActivationService } from './lifecycle-activation.service.js';
 import { lifecycleCancelService } from './lifecycle-cancel.service.js';
+import { conversionTrackingService, isTrackableUser, subscriptionValue } from './conversion-tracking.service.js';
+import { userRepository } from '../repositories/user.repository.js';
 import type Stripe from 'stripe';
 import type { User } from '../models/user.model.js';
 import type {
@@ -653,12 +655,12 @@ async function attachPaymentMethodFromSetup(
   ctx: { userId: string; dbName: string },
   customerId: string,
   session: Stripe.Checkout.Session,
-): Promise<void> {
+): Promise<Stripe.Subscription | null> {
   const setupIntentId =
     typeof session.setup_intent === 'string' ? session.setup_intent : session.setup_intent?.id;
   if (!setupIntentId) {
     logger.warn(`setup-checkout: no setup_intent on session ${session.id}`);
-    return;
+    return null;
   }
 
   const setupIntent = await stripeClient.getSetupIntent(setupIntentId);
@@ -668,7 +670,7 @@ async function attachPaymentMethodFromSetup(
       : setupIntent.payment_method?.id;
   if (!paymentMethodId) {
     logger.warn(`setup-checkout: no payment_method on setup_intent ${setupIntentId}`);
-    return;
+    return null;
   }
 
   const sub = await subscriptionRepository.getSubscription(ctx.dbName, ctx.userId);
@@ -683,10 +685,12 @@ async function attachPaymentMethodFromSetup(
   );
 
   let wasResumed = false;
+  // The subscription as it stood before this card — the caller reads its status.
+  let stripeSub: Stripe.Subscription | null = null;
   if (isStripeSub) {
     // Re-read from Stripe: the tenant row may lag behind a pause that happened
     // when the trial ended.
-    const stripeSub = await stripeClient.getSubscription(subscriptionId);
+    stripeSub = await stripeClient.getSubscription(subscriptionId);
     wasResumed = stripeSub.status === 'paused';
     const resumed = wasResumed
       ? await stripeClient.resumeSubscription(subscriptionId)
@@ -698,6 +702,7 @@ async function attachPaymentMethodFromSetup(
   await notifyCardConnected(ctx, paymentMethodId, 'existing_subscription', wasResumed);
   // Lifecycle emails: a card may have completed "card on file + automation on".
   void lifecycleActivationService.activationChanged(ctx.userId);
+  return stripeSub;
 }
 
 // ── Billing portal ────────────────────────────────────────────────────────────
@@ -1296,7 +1301,12 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session): Promis
   // `setup` mode adds a card to a subscription the user already has — it never
   // carries a `subscription` field of its own.
   if (session.mode === 'setup') {
-    await attachPaymentMethodFromSetup(ctx, customerId, session);
+    const before = await attachPaymentMethodFromSetup(ctx, customerId, session);
+    // A trial (or a trial that ran out and paused) getting its first card is the
+    // conversion. An active subscriber swapping cards is not.
+    if (before && (before.status === 'trialing' || before.status === 'paused')) {
+      void conversionTrackingService.trackCardAdded(ctx.userId, session.id, subscriptionValue(before));
+    }
     return;
   }
 
@@ -1308,12 +1318,17 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session): Promis
 
   // Sync the full subscription right away rather than waiting for the
   // customer.subscription.created event (also covers a missed event)
+  let stripeSub: Stripe.Subscription | null = null;
   try {
-    const stripeSub = await stripeClient.getSubscription(subscriptionId);
+    stripeSub = await stripeClient.getSubscription(subscriptionId);
     await syncSubscriptionFromStripe(ctx, stripeSub);
   } catch (err) {
     logger.warn(`webhook checkout.session.completed: subscription sync failed (will rely on subscription.created): ${String(err)}`);
   }
+
+  // Ad platforms (Meta Subscribe), valued at the plan price — a trial checkout
+  // charges $0. The success page fires the browser copy with the same sub_<session> id.
+  void conversionTrackingService.trackCardAdded(ctx.userId, session.id, subscriptionValue(stripeSub));
 
   logger.info(`webhook: checkout completed userId=${ctx.userId} subscriptionId=${subscriptionId}`);
 
@@ -1700,6 +1715,14 @@ async function handleInvoicePaid(invoice: Stripe.Invoice): Promise<void> {
     paid_at: invoice.status_transitions?.paid_at ?? null,
   });
   logger.info(`webhook: invoice paid userId=${ctx.userId} invoiceId=${invoice.id}`);
+
+  // Ad platforms (Meta Purchase): the first invoice that actually took money.
+  if (invoice.amount_paid > 0) {
+    void stripeClient.listInvoices(customerId, 20)
+      .then((list) => list.filter((i) => i.id !== invoice.id && i.status === 'paid' && i.amount_paid > 0).length)
+      .then((prior) => conversionTrackingService.trackFirstCharge(ctx.userId, invoice, prior))
+      .catch((err: unknown) => logger.warn(`webhook invoice paid: first-charge tracking failed userId=${ctx.userId}: ${String(err)}`));
+  }
 }
 
 async function handleInvoiceFailed(invoice: Stripe.Invoice): Promise<void> {
@@ -2041,7 +2064,17 @@ async function checkPlanId(
 async function verifyCheckoutSession(
   userId: string,
   sessionId: string,
-): Promise<{ verified: boolean; reason?: string; mode?: string; status?: string }> {
+): Promise<{
+  verified: boolean;
+  reason?: string;
+  mode?: string;
+  status?: string;
+  /** Whether the browser should report this checkout to the ad platforms. */
+  conversion?: boolean;
+  value?: number;
+  currency?: string;
+  plan_key?: string | null;
+}> {
   const session = await stripeClient.getCheckoutSession(sessionId).catch(() => null);
   if (!session) return { verified: false, reason: 'unknown_session' };
 
@@ -2060,11 +2093,49 @@ async function verifyCheckoutSession(
     return { verified: false, reason: 'not_yours' };
   }
 
+  const conversion = await checkoutConversion(userId, session).catch((err: unknown) => {
+    logger.warn(`verifyCheckoutSession: conversion lookup failed userId=${userId}: ${String(err)}`);
+    return { conversion: false } as const;
+  });
+
   return {
     verified: true,
     mode: session.mode ?? undefined,
     status: session.status ?? undefined,
+    ...conversion,
   };
+}
+
+/**
+ * Mirrors the webhook's rule for the browser copy of the card-added conversion:
+ * every subscription checkout counts; a setup-mode card add counts only for a trial
+ * (or a trial that paused), not for an active subscriber swapping cards.
+ */
+async function checkoutConversion(
+  userId: string,
+  session: Stripe.Checkout.Session,
+): Promise<{ conversion: boolean; value?: number; currency?: string; plan_key?: string | null }> {
+  const user = await userRepository.findById(userId);
+  if (!user || !isTrackableUser(user)) return { conversion: false };
+
+  let subscriptionId = typeof session.subscription === 'string' ? session.subscription : session.subscription?.id ?? null;
+  if (!subscriptionId && session.mode === 'setup' && user.db_name) {
+    subscriptionId = (await subscriptionRepository.getSubscription(user.db_name, userId))?.stripe_subscription_id ?? null;
+  }
+  const stripeSub = subscriptionId?.startsWith('sub_')
+    ? await stripeClient.getSubscription(subscriptionId).catch(() => null)
+    : null;
+
+  let conversion = session.mode === 'subscription';
+  if (session.mode === 'setup') {
+    // The webhook may already have resumed a paused trial (now 'active'); its
+    // freshly-claimed latch says this card add was the conversion.
+    const claimedJustNow = !!user.tracked_card_at && nowUnix() - user.tracked_card_at < 15 * 60;
+    conversion = stripeSub?.status === 'trialing' || stripeSub?.status === 'paused' || claimedJustNow;
+  }
+
+  const value = subscriptionValue(stripeSub);
+  return conversion && value ? { conversion, ...value } : { conversion };
 }
 
 // ── Invoice list ──────────────────────────────────────────────────────────────

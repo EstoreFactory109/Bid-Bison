@@ -3,7 +3,7 @@ import { getMasterPool } from '../db/masterDb';
 import { connectUserDb } from '../db/userDb';
 import {
   getUsersWithPendingReports, resetStuckEvents,
-  getPhase1Events, getDistinctPendingProfiles, saveReportId, setEventFailed, setEventNoData,
+  getPhase1Events, getDistinctPendingProfiles, saveReportId, setEventFailed, setEventNoData, flagAdvProfileAccessLost, clearAdvProfileAccessFlag,
   bumpRetryKeepPending, failPendingReportType, deferThrottledEvent,
   getSpReportAccess, saveSpReportAccess,
   updateMasterPendingReports, getPendingCount, getSpCredentials, getAdvCredentials, logError,
@@ -20,6 +20,7 @@ import {
   ReportAccessMap, parseAccessMap, serializeAccessMap, tokenFingerprint,
   shouldAskAmazon, recordDenial, clearDenial, accessDeniedNote,
 } from '../utils/spReportAccess';
+import { isProfileAccessLost } from '../utils/advAccess';
 
 const MAX_PER_USER     = Number(process.env.MAX_EVENTS_PER_USER_REQUESTER)     || 50;
 const MAX_SP_PER_USER  = Number(process.env.MAX_SP_EVENTS_PER_USER_REQUESTER)  || 10; // SP API burst limit ~15
@@ -104,6 +105,7 @@ async function processUserRequester(
       if (!events.length) continue;
 
       for (const event of events) {
+        let advCredId: number | null = null;
         const profileKey = event.profile_id ? String(event.profile_id) : '';
         if (profileKey && throttledProfiles.has(profileKey)) continue;
         if (refusedSpReports.has(`${event.event_name}|${event.marketplace_id}`)) continue;
@@ -186,6 +188,7 @@ async function processUserRequester(
             }
 
             const creds = await getAdvCredentials(conn, event.marketplace_id, event.profile_id);
+            advCredId = creds ? Number(creds.id) : null;
             if (!creds) {
               logger.warn('ADV credentials not found', { userId, eventId: event.id, marketplaceId: event.marketplace_id, profileId: event.profile_id });
               await setEventFailed(conn, event.id, 'ADV credentials not found');
@@ -213,6 +216,8 @@ async function processUserRequester(
             }
 
             const reportId = await createAdvReport(creds, body);
+            // Amazon took it, so the login has access (again): lift a profile-access flag.
+            if (advCredId) await clearAdvProfileAccessFlag(conn, advCredId);
             details.report_id = reportId;
             await saveReportId(conn, event.id, details);
             totalRequested++;
@@ -390,6 +395,17 @@ async function processUserRequester(
             bodyStr.includes('includes invalid values'); // invalid column or groupby value
 
           const detail = `${status ?? ''}: ${JSON.stringify(body ?? msg).substring(0, 300)}`;
+
+          // The connected login lost access to the ad profile: every report fails until the
+          // seller reconnects, so flag the credential (the app shows its reconnect prompt).
+          if (eventType === ADVERTISING_REPORT && advCredId && isProfileAccessLost(status, body ?? msg)) {
+            const flagged = await flagAdvProfileAccessLost(conn, advCredId).catch(() => false);
+            if (flagged) {
+              logger.warn('ADV profile access lost, seller must reconnect', {
+                userId, eventId: event.id, profileId: event.profile_id, credentialId: advCredId,
+              });
+            }
+          }
 
           if (isUnsupportedAdType) {
             // Expected — account doesn't use this ad type; not a pipeline failure

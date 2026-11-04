@@ -496,7 +496,9 @@ describe('activatePlan, supersede then activate', () => {
     expect(off, 'the old strategy must be switched off before the new one comes on').toBeLessThan(on);
   });
 
-  it('leaves a non-overlapping strategy alone', async () => {
+  it("also retires an earlier Autopilot strategy whose campaigns the new plan dropped", async () => {
+    // The latest plan is all Autopilot runs: an older strategy on a campaign the plan no
+    // longer chose used to stay on for ever (audit, Nov 2026).
     vi.mocked(autopilotRepository.getPlanById).mockResolvedValue(stagedPlan() as never);
     vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
       records: [{ id: 600, rule_status: 'ACTIVE', preset_key: 'liquidate', campaign_list: { other: 'Other' }, updated_at: 1 }],
@@ -505,7 +507,7 @@ describe('activatePlan, supersede then activate', () => {
 
     await autopilotService.activatePlan(USER, 7, DB);
 
-    expect(order).not.toContain('setStrategyStatus:600:INACTIVE');
+    expect(order).toContain('setStrategyStatus:600:INACTIVE');
   });
 
   it('records the superseded ids so revert can put them back', async () => {
@@ -1192,5 +1194,30 @@ describe('saveSettings, bid limits edited while Autopilot is off', () => {
       settings({ mode: 'suggest', target_acos: null, bid_floor: null, bid_ceiling: null }),
     );
     await expect(autopilotService.saveSettings(USER, MKT, { mode: 'off' })).resolves.toBeDefined();
+  });
+});
+
+describe('resume switches back on what the pause switched off', () => {
+  // A resume within three days of the last plan used to turn nothing on: Autopilot showed
+  // "running" with no strategy active for six days (audit, Nov 2026).
+  beforeEach(() => {
+    order.length = 0;
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ mode: 'auto', last_planned_at: Math.floor(Date.now() / 1000) - 3600 }));
+  });
+
+  it("reactivates the latest applied plan's strategies and plans nothing new", async () => {
+    vi.mocked(autopilotRepository.listPlans).mockResolvedValue({ rows: [{ id: 9, status: 'applied', applied_master_ids: [700, 701] }], total: 1 } as never);
+    vi.mocked(autopilotQueue.add).mockClear();
+    await autopilotService.resume(USER, MKT);
+    expect(order).toEqual(expect.arrayContaining(['setStrategyStatus:700:ACTIVE', 'setStrategyStatus:701:ACTIVE']));
+    expect(autopilotRepository.listPlans).toHaveBeenCalledWith(DB, { marketplace_id: MKT, status: 'applied' }, 1, 0);
+    expect(autopilotQueue.add).not.toHaveBeenCalled();
+  });
+
+  it('with no applied plan to restore, makes a plan now', async () => {
+    vi.mocked(autopilotRepository.listPlans).mockResolvedValue({ rows: [], total: 0 } as never);
+    vi.mocked(autopilotQueue.add).mockClear();
+    await autopilotService.resume(USER, MKT);
+    expect(autopilotQueue.add).toHaveBeenCalled();
   });
 });
