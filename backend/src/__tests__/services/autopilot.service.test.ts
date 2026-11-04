@@ -496,7 +496,9 @@ describe('activatePlan, supersede then activate', () => {
     expect(off, 'the old strategy must be switched off before the new one comes on').toBeLessThan(on);
   });
 
-  it('leaves a non-overlapping strategy alone', async () => {
+  it("also retires an earlier Autopilot strategy whose campaigns the new plan dropped", async () => {
+    // The latest plan is all Autopilot runs: an older strategy on a campaign the plan no
+    // longer chose used to stay on for ever (audit, Nov 2026).
     vi.mocked(autopilotRepository.getPlanById).mockResolvedValue(stagedPlan() as never);
     vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({
       records: [{ id: 600, rule_status: 'ACTIVE', preset_key: 'liquidate', campaign_list: { other: 'Other' }, updated_at: 1 }],
@@ -505,7 +507,7 @@ describe('activatePlan, supersede then activate', () => {
 
     await autopilotService.activatePlan(USER, 7, DB);
 
-    expect(order).not.toContain('setStrategyStatus:600:INACTIVE');
+    expect(order).toContain('setStrategyStatus:600:INACTIVE');
   });
 
   it('records the superseded ids so revert can put them back', async () => {

@@ -1458,8 +1458,11 @@ export const autopilotService = {
       // so the status check already excludes them, but the guard costs nothing and the
       // failure it prevents (a plan superseding itself) is silent and total.
       if (newMasters.has(masterId)) continue;
-      const list = (s['campaign_list'] ?? {}) as Record<string, unknown>;
-      if (!Object.keys(list).some((id) => targeted.has(id))) continue;
+      // EVERY earlier Autopilot strategy goes, not only those sharing a campaign with the new
+      // plan: the latest plan is the whole of what Autopilot runs. Keeping the ones whose
+      // campaigns dropped out of the plan left them bidding for ever on campaigns the plan no
+      // longer chose (audit, Nov 2026: three stale strategies still on beside the latest plan,
+      // and every one counted as "managed" by the monthly cap).
       try {
         await setOwnMasterStatus(userId, dbName, masterId, 'INACTIVE');
         superseded.push(masterId);

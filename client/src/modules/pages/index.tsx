@@ -3,6 +3,7 @@ import PageRouter from "../../router";
 import ReconnectPromptModal from "../../component/reconnect-prompt/reconnect-prompt-modal";
 import ReportAccessNotice from "../../component/reconnect-prompt/report-access-notice";
 import UnadvertisedProductsModal from "../../component/unadvertised-products/unadvertised-products-modal";
+import AccountNoticeModal from "../../component/account-notice/account-notice-modal";
 import Sidebar from "../layout/sidebar";
 import DemoBanner from "../../component/demo-banner";
 import Header from "../layout/header";
@@ -320,7 +321,11 @@ const PageIndex = () => {
         // Unlike the agency lockout, this one keeps the billing, settings and
         // support routes reachable — otherwise "Choose a Plan" would have
         // nowhere to land.
-        <SubscriptionLocked />
+        <>
+          <SubscriptionLocked />
+          {/* A team notice reaches a locked account too. */}
+          <AccountNoticeModal />
+        </>
       ) : (
         <div className="page d-flex flex-row flex-column-fluid">
           <Sidebar
@@ -364,6 +369,8 @@ const PageIndex = () => {
               <ReportAccessNotice />
               {/* Products with stock and no running campaign, once a day. */}
               <UnadvertisedProductsModal />
+              {/* A one-off message the team left for this account. */}
+              <AccountNoticeModal />
               <SubscriptionPausedModal
                 open={pausedPopup}
                 pausedUntil={subscriptionPausedUntil(
