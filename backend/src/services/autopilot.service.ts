@@ -260,7 +260,7 @@ async function setOwnMasterStatus(
     await advertisingRepository.updateRuleStatus(dbName, masterId, status);
     return;
   }
-  await rulePresetService.setStrategyStatus(userId, masterId, status);
+  await rulePresetService.setStrategyStatus(userId, masterId, status, { internal: true });
 }
 
 // The name Autopilot's own harvesting rule carries, so it can find and update its own, plus
@@ -1114,6 +1114,20 @@ export const autopilotService = {
     return { planId, source, status: 'staged', rejections: validated.rejections };
   },
 
+  /** The marketplace's Advertising connection is flagged for reconnecting (revoked or lost access). */
+  async adsNeedReconnect(dbName: string, marketplaceId: string): Promise<boolean> {
+    try {
+      const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+        `SELECT 1 FROM user_credentials
+          WHERE credential_type = 'Advertising-API' AND marketplace_id = ? AND deleted_at IS NULL AND reconnect_required_at IS NOT NULL LIMIT 1`,
+        [marketplaceId],
+      );
+      return (rows as RowDataPacket[]).length > 0;
+    } catch {
+      return false; // unknown: keep waiting and retrying as before
+    }
+  },
+
   /**
    * What an empty plan means, said out loud — and, when it is empty only because the data
    * has not arrived yet, a retry in a few hours instead of a week of silence.
@@ -1124,6 +1138,18 @@ export const autopilotService = {
   ): Promise<void> {
     if (info.campaignsWithData === 0) {
       await autopilotRepository.updatePlan(dbName, planId, { error: NO_DATA_ERROR });
+      // No data because Amazon stopped giving it (the connection needs the seller), not
+      // because it has not arrived yet: say so, and stop retrying every six hours for a week.
+      if (await this.adsNeedReconnect(dbName, marketplaceId)) {
+        const last = await autopilotRepository.lastEventOfKind(dbName, marketplaceId, ['waiting_for_data', 'needs_reconnect', 'planned', 'plan_ready', 'applied', 'nothing_to_do']);
+        if (last?.kind !== 'needs_reconnect') {
+          await autopilotRepository.addEvent(dbName, {
+            marketplace_id: marketplaceId, kind: 'needs_reconnect', plan_id: planId,
+            message: "Autopilot is waiting: Amazon stopped sharing this account's advertising data with Bid Bison. Reconnect Amazon Advertising in Settings; Autopilot picks it up again on its next run.",
+          });
+        }
+        return;
+      }
       // One diary line per wait, not one per retry.
       const last = await autopilotRepository.lastEventOfKind(dbName, marketplaceId, ['waiting_for_data', 'planned', 'plan_ready', 'applied', 'nothing_to_do']);
       if (last?.kind !== 'waiting_for_data') {

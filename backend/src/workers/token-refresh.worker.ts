@@ -126,11 +126,21 @@ async function refreshToken(data: TokenRefreshJobData): Promise<void> {
     const updated = JSON.stringify({ ...cred, access_token: token.access_token, access_token_expiry: newExpiry });
     // Clearing the flag here, not only on re-authorisation: a grant that starts working
     // again — Amazon glitch, a seller who re-granted elsewhere — should stop nagging.
+    // A profile-access flag (ts_pipeline: the login lost access to the ad profile) is NOT
+    // lifted here: the token refreshing proves nothing about that, and lifting it every hour
+    // hid the problem from the seller for weeks (audit, Nov 2026).
     await pool.query(
-      `UPDATE user_credentials SET credential_details = ?, reconnect_required_at = NULL, updated_at = NOW()
+      `UPDATE user_credentials SET credential_details = ?,
+              reconnect_required_at = IF(reconnect_reason = 'profile_access', reconnect_required_at, NULL),
+              reconnect_reason = IF(reconnect_reason = 'profile_access', reconnect_reason, NULL),
+              updated_at = NOW()
        WHERE id = ?`,
       [updated, row['id'] as number],
-    );
+    ).catch(() => pool.query(
+      // A tenant that has not got the reason column yet.
+      `UPDATE user_credentials SET credential_details = ?, reconnect_required_at = NULL, updated_at = NOW() WHERE id = ?`,
+      [updated, row['id'] as number],
+    ));
 
     logger.debug(`token-refresh: refreshed ${data.credentialType} profile=${profileId} userId=${data.userId} marketplace=${data.marketplaceId}`);
   }
@@ -160,6 +170,7 @@ async function markReconnectRequired(
         WHERE id = ? AND reconnect_required_at IS NULL`,
       [credentialId],
     );
+    await pool.query(`UPDATE user_credentials SET reconnect_reason = 'invalid_grant' WHERE id = ?`, [credentialId]).catch(() => undefined);
     if (!res.affectedRows) return;   // already flagged, say nothing
 
     logger.warn(

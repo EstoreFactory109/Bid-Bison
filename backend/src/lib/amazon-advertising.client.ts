@@ -388,6 +388,26 @@ export function toV3Date(value: unknown): unknown {
   return typeof v === 'string' && /^\d{8}$/.test(v) ? `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6)}` : v;
 }
 
+/**
+ * Amazon's per-item answers carry the entity id on success, but a v3/v4 REFUSAL usually
+ * carries only `index` (its place in the request). Without the id the caller cannot match
+ * it, and every refusal was logged as "No response from Amazon for this entity" with
+ * Amazon's reason lost (account audit, Nov 2026: Dhananjay 20 of 21 AI bid changes, Ravi 78
+ * of 79). Fills the id from the request by index; a plain v2 array of the same length as the
+ * request is matched by position. Answers that already name their entity are left alone.
+ * Pure, for the tests.
+ */
+export function withIdsByIndex<T>(rows: AdApiUpdateResponse[], batch: T[], idOf: (item: T) => string): AdApiUpdateResponse[] {
+  const named = (r: AdApiUpdateResponse) => !!(r.campaignId || r.keywordId || r.targetId || (r as { adId?: string }).adId);
+  const byPosition = rows.length === batch.length && rows.every((r) => typeof r.index !== 'number');
+  return rows.map((r, i) => {
+    if (named(r)) return r;
+    const at = typeof r.index === 'number' ? r.index : byPosition ? i : -1;
+    const item = at >= 0 && at < batch.length ? batch[at] : undefined;
+    return item === undefined ? r : { ...r, campaignId: idOf(item) };
+  });
+}
+
 export class AmazonAdvertisingClient {
   constructor(
     private readonly dbName: string,
@@ -653,7 +673,14 @@ export class AmazonAdvertisingClient {
   // Handles v2 array format [{ code, campaignId }] and
   // v3 wrapped formats { campaigns/keywords/targets: { success: [], error: [] } }
   private normalizeUpdateResponse(raw: unknown): AdApiUpdateResponse[] {
-    if (Array.isArray(raw)) return raw as AdApiUpdateResponse[];
+    // Plain arrays (SB/SD v2-style answers) put the reason under `description` (or `message`),
+    // which no reader looked at: SB refusals were logged as a bare "INVALID_ARGUMENT".
+    if (Array.isArray(raw)) {
+      return (raw as Array<AdApiUpdateResponse & { description?: string; message?: string }>).map((r) =>
+        r && typeof r === 'object' && !r.details && (r.description || r.message)
+          ? { ...r, details: String(r.description ?? r.message) }
+          : r);
+    }
     const w = raw as any;
     // Pick whichever v3 wrapper key is present. SP auto/product targets return a
     // `targetingClauses` wrapper (not `targets`) — include it or applied bids look failed.
@@ -1461,7 +1488,7 @@ export class AmazonAdvertisingClient {
     for (let i = 0; i < items.length; i += BULK_UPDATE_CHUNK) {
       const batch = items.slice(i, i + BULK_UPDATE_CHUNK);
       try {
-        out.push(...await fn(batch));
+        out.push(...withIdsByIndex(await fn(batch), batch, idOf));
       } catch (err) {
         // A change Amazon may have applied (5xx or no answer) is said so: it must be checked,
         // not simply sent again.

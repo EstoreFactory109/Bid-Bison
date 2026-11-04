@@ -1768,6 +1768,22 @@ export const advertisingRepository = {
     }));
   },
 
+  /** The highest sub-rule id of a master (0 when none), to replace its rules without a gap. */
+  async maxSubRuleId(dbName: string, masterId: number): Promise<number> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT COALESCE(MAX(id), 0) AS m FROM rule_management WHERE master_rule_id = ?`, [masterId],
+    );
+    return Number((rows as RowDataPacket[])[0]?.['m'] ?? 0);
+  },
+
+  async deleteSubRulesUpTo(dbName: string, masterId: number, maxId: number): Promise<void> {
+    await getTenantPool(dbName).query(`DELETE FROM rule_management WHERE master_rule_id = ? AND id <= ?`, [masterId, maxId]);
+  },
+
+  async deleteSubRulesAbove(dbName: string, masterId: number, maxId: number): Promise<void> {
+    await getTenantPool(dbName).query(`DELETE FROM rule_management WHERE master_rule_id = ? AND id > ?`, [masterId, maxId]);
+  },
+
   async deleteSubRulesByMasterId(dbName: string, masterId: number): Promise<void> {
     const pool = getTenantPool(dbName);
     await pool.query(`DELETE FROM rule_management WHERE master_rule_id = ?`, [masterId]);

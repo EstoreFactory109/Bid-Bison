@@ -2319,7 +2319,7 @@ async function executeSbBidRule(
   const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds);
   const td         = today();
   const pending: PendingApply[] = [];
-  let evaluated = 0, matched = 0, skippedNoBid = 0;
+  let evaluated = 0, matched = 0, skippedNoBid = 0, skippedTheme = 0;
 
   for (const kw of keywords) {
     const keywordId = String(kw['keyword_id'] ?? '');
@@ -2364,6 +2364,12 @@ async function executeSbBidRule(
       : `${sub['bid_change_type']} ${cur}${sub['bid_value']}`;
     const displayText = `Bid ${label}: ${cur}${currentBid} → ${cur}${newBid}`;
 
+    // SB theme targeting ("keywords related to your brand / landing page") is its own Amazon
+    // resource (/sb/themes), not a keyword: sent to /sb/keywords it was refused with
+    // INVALID_ARGUMENT on every run (account audit, Nov 2026). Left alone until themes have a
+    // verified route.
+    if (String(kw['match_type'] ?? '').toUpperCase() === 'THEME') { skippedTheme++; continue; }
+
     pending.push({
       entityId: keywordId,
       // SB product/category targets are their own Amazon resource (/sb/targets); sent to
@@ -2396,7 +2402,7 @@ async function executeSbBidRule(
 
   logger.info(
     `rule-eval(SB): rule=${ruleId} evaluated=${evaluated} matched=${matched} ` +
-    `skippedNoBid=${skippedNoBid} applied=${appliedCount}/${pending.length} mode=${data.mode} userId=${data.userId}`,
+    `skippedNoBid=${skippedNoBid} skippedTheme=${skippedTheme} applied=${appliedCount}/${pending.length} mode=${data.mode} userId=${data.userId}`,
   );
 }
 
@@ -2405,6 +2411,23 @@ async function executeSbBidRule(
 // cost type, so the current bid is sourced from all_targeting_list and vCPM campaigns
 // are sourced from sd_campaigns_report. Targets on vCPM campaigns or without a known
 // current bid are skipped (Lane C / vCPM is deferred). Reached only for SD strategies.
+
+/**
+ * The newest report day across Sponsored Products, Brands and Display (YYYY-MM-DD, formatted
+ * in SQL so the server's timezone cannot shift it), or null when there is none.
+ */
+async function newestReportDay(pool: Pool, marketplaceId: string): Promise<string | null> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT GREATEST(
+       COALESCE((SELECT DATE_FORMAT(MAX(report_date), '%Y-%m-%d') FROM sp_targeting_report WHERE marketplace_id = ?), ''),
+       COALESCE((SELECT DATE_FORMAT(MAX(report_date), '%Y-%m-%d') FROM sb_targeting_report WHERE marketplace_id = ?), ''),
+       COALESCE((SELECT DATE_FORMAT(MAX(report_date), '%Y-%m-%d') FROM sd_targeting_report WHERE marketplace_id = ?), '')
+     ) AS d`,
+    [marketplaceId, marketplaceId, marketplaceId],
+  ).catch(() => [[] as RowDataPacket[], null]);
+  const d = String((rows as RowDataPacket[])[0]?.['d'] ?? '');
+  return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null;
+}
 
 async function executeSdBidRule(
   pool: Pool,
@@ -2724,7 +2747,7 @@ async function ensureAiTables(dbName: string): Promise<boolean> {
 }
 
 export async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<void> {
-  const holder: { check: AiCheck | null } = { check: null };
+  const holder: { check: AiCheck | null; dataNoted?: boolean } = { check: null };
   try {
     await runRuleEvaluationBody(data, holder);
     await holder.check?.finish(true);
@@ -2737,7 +2760,7 @@ export async function runRuleEvaluation(data: RuleEvaluationJobData): Promise<vo
   }
 }
 
-async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { check: AiCheck | null }): Promise<void> {
+async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { check: AiCheck | null; dataNoted?: boolean }): Promise<void> {
   // Scheduled sweeps delay the window end by 1 day so they don't act on the still-arriving
   // latest day (Amazon report/attribution lag). On-demand "Run now" (masterRuleId set) keeps
   // delayDays=0 — the user explicitly wants the freshest possible data.
@@ -2854,6 +2877,10 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
           live: data.mode === 'live',
         });
       }
+      if (holder.check && !holder.dataNoted) {
+        holder.dataNoted = true;
+        holder.check.noteDataThrough(await newestReportDay(pool, data.marketplaceId), today());
+      }
       holder.check?.noteScope(Object.keys(safeJson<Record<string, unknown>>((master as Record<string, unknown>)['campaign_list'], {}) ?? {}));
       aiCheckStore.enterWith(
         holder.check
@@ -2891,6 +2918,13 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
        WHERE ${subWhere}`,
       [masterId],
     ).catch(() => [[] as RowDataPacket[], null]);
+
+    // An active AI strategy with no rules inside changes nothing, for ever, while looking
+    // "on" (account audit, Nov 2026: two strategies since July). Say so in the check.
+    if (isAiStrategy && !(subRows as RowDataPacket[]).length) {
+      logger.warn(`rule-eval: AI strategy master=${masterId} has no active sub-rules, it changes nothing userId=${data.userId} marketplace=${data.marketplaceId}`);
+      holder.check?.noteEmptyStrategy(Object.keys(safeJson<Record<string, unknown>>((master as Record<string, unknown>)['campaign_list'], {}) ?? {}));
+    }
 
     for (const sub of subRows as RowDataPacket[]) {
       // Action class is the MASTER rule's type. Manual rule-book rules store the

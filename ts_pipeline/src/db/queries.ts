@@ -459,3 +459,34 @@ export async function updateAdvAccessToken(
     [JSON.stringify(details), credId],
   );
 }
+
+/**
+ * Flags an Advertising-API credential whose login lost access to its ad profile
+ * (utils/advAccess.ts), once: the app then asks the seller to reconnect. Returns true when it
+ * set the flag now. A tenant without the reason column still gets the flag.
+ */
+export async function flagAdvProfileAccessLost(conn: mysql.Connection, credId: number): Promise<boolean> {
+  try {
+    const [res] = await conn.execute<mysql.ResultSetHeader>(
+      `UPDATE user_credentials SET reconnect_required_at = UNIX_TIMESTAMP(), reconnect_reason = 'profile_access'
+        WHERE id = ? AND reconnect_required_at IS NULL`,
+      [credId],
+    );
+    return res.affectedRows > 0;
+  } catch {
+    const [res] = await conn.execute<mysql.ResultSetHeader>(
+      'UPDATE user_credentials SET reconnect_required_at = UNIX_TIMESTAMP() WHERE id = ? AND reconnect_required_at IS NULL',
+      [credId],
+    );
+    return res.affectedRows > 0;
+  }
+}
+
+/** Amazon accepted a request again: lifts a profile-access flag (never a revoked-grant one). */
+export async function clearAdvProfileAccessFlag(conn: mysql.Connection, credId: number): Promise<void> {
+  await conn.execute(
+    `UPDATE user_credentials SET reconnect_required_at = NULL, reconnect_reason = NULL
+      WHERE id = ? AND reconnect_reason = 'profile_access'`,
+    [credId],
+  ).catch(() => undefined);
+}

@@ -1767,18 +1767,26 @@ export const advertisingService = {
     });
 
     if (body.sub_rules?.length) {
-      await advertisingRepository.deleteSubRulesByMasterId(dbName, ruleId);
       const masterRecord = master as Record<string, unknown>;
       const marketplaceId = String(body.marketplace_id ?? masterRecord['marketplace_id'] ?? '');
       const ruleType = String(body.rule_type ?? masterRecord['rule_type'] ?? 'bid');
-      for (const sub of body.sub_rules) {
-        await advertisingRepository.createSubRule(dbName, serializeSubRule(sub, ruleId, {
-          marketplace_id: marketplaceId,
-          rule_type: ruleType as MasterRuleInput['rule_type'],
-          rule_status: body.rule_status ?? (masterRecord['rule_status'] as MasterRuleInput['rule_status']),
-          marketplace_name: body.marketplace_name ?? String(masterRecord['marketplace_name'] ?? ''),
-        }));
+      // New sub-rules first, the old ones removed only once all of them are written: deleting
+      // first left a rule with nothing inside whenever a write failed.
+      const keepUpTo = await advertisingRepository.maxSubRuleId(dbName, ruleId);
+      try {
+        for (const sub of body.sub_rules) {
+          await advertisingRepository.createSubRule(dbName, serializeSubRule(sub, ruleId, {
+            marketplace_id: marketplaceId,
+            rule_type: ruleType as MasterRuleInput['rule_type'],
+            rule_status: body.rule_status ?? (masterRecord['rule_status'] as MasterRuleInput['rule_status']),
+            marketplace_name: body.marketplace_name ?? String(masterRecord['marketplace_name'] ?? ''),
+          }));
+        }
+      } catch (err) {
+        await advertisingRepository.deleteSubRulesAbove(dbName, ruleId, keepUpTo).catch(() => undefined);
+        throw err;
       }
+      await advertisingRepository.deleteSubRulesUpTo(dbName, ruleId, keepUpTo);
     }
 
     // Lifecycle emails: automation may have completed "card on file + automation on".
