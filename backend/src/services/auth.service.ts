@@ -12,6 +12,8 @@ import { appSettingsRepository } from '../repositories/app-settings.repository.j
 import { isLifecycleFlowEnabled } from '../config/lifecycle-flows.js';
 import { lifecycleEventService } from './lifecycle-event.service.js';
 import { logger } from '../utils/logger.js';
+import { toAcquisitionColumns } from '../utils/acquisition.util.js';
+import { conversionTrackingService } from './conversion-tracking.service.js';
 import { jwtConfig } from '../config/jwt.config.js';
 import type {
   SignupInput,
@@ -57,10 +59,17 @@ export function toPublic(user: User): UserPublic {
     amazon_advertising_response: _ar,
     amazon_advertising_token_type: _tt,
     amazon_advertising_access_token_expiry: _ae,
+    // Tracking identifiers: backend-only, the browser has no use for them.
+    acquisition: _aq,
+    fbp: _fbp,
+    fbc: _fbc,
+    signup_ip: _ip,
+    signup_user_agent: _ua,
     ...pub
   } = user;
   void _p; void _vc; void _dn;
   void _cs; void _at; void _rt; void _ar; void _tt; void _ae;
+  void _aq; void _fbp; void _fbc; void _ip; void _ua;
   return pub as UserPublic;
 }
 
@@ -92,6 +101,7 @@ export const authService = {
       password:     hashedPassword,
       contact_no:   input.contact_no,
       country_code: input.country_code,
+      acquisition:  toAcquisitionColumns(input.acquisition),
       otpCode,
     });
 
@@ -199,6 +209,10 @@ export const authService = {
     sendNewUserNotification(finalUser.name ?? 'Unknown', finalUser.email, phoneForNotify).catch((err: unknown) => {
       logger.warn(`completeSignup: notify email failed for userId=${finalUser.id}: ${String(err)}`);
     });
+
+    // Ad platforms: server copy of the browser's sign_up / CompleteRegistration.
+    // Both carry `signup_<id>` as the event id, which is how Meta deduplicates them.
+    void conversionTrackingService.trackSignup(finalUser.id);
 
     // Lifecycle sequence: Email1 fires immediately (unconditional), Email2-4 are
     // enqueued up front too but each self-gates on connection/engagement state at

@@ -27,6 +27,18 @@ import AddPhoneModal from "./add-phone-modal";
 import SubscriptionPausedModal from "./subscription-paused-modal";
 import { isSetupIncomplete } from "../../core/auth/setupStatus";
 import { rememberReturnTo } from "../../core/auth/returnTo";
+import { trackAmazonConnected } from "../../core/tracking/track";
+
+/** Browser copy of the connect_amazon conversion; the server sends its own to Meta. */
+function reportAmazonConnected(connectedAt: number | null | undefined): void {
+  // Self-serve sellers only: not an agency on a client, not an admin's "Switch Account".
+  const userType = localStorage.getItem("user_type");
+  if (userType !== "3" && userType !== "4") return;
+  if (localStorage.getItem("isAdmin") === "1" || localStorage.getItem("admin_data")) return;
+  const userData = safeJsonParse(localStorage.getItem("user_data"), {} as any);
+  if (userData?.id == null || (userData?.parent && Number(userData.parent) !== 0)) return;
+  trackAmazonConnected(userData.id, connectedAt);
+}
 
 /**
  * True when the current session is locked out because its (managing) agency is
@@ -167,6 +179,7 @@ const PageIndex = () => {
 
         if (backendConfirmed && spOk && adsOk) {
           sessionStorage.setItem(CRED_CACHE_KEY, "1");
+          reportAmazonConnected(res?.data?.data?.connectedAt);
           setIsTokenChecking(false);
           navigate(intendedPath, { replace: true });
         } else if (backendConfirmed) {
@@ -257,6 +270,7 @@ const PageIndex = () => {
 
         if (backendConfirmed && spOk && adsOk) {
           sessionStorage.setItem(CRED_CACHE_KEY, '1');
+          reportAmazonConnected(res?.data?.data?.connectedAt);
           // Connected user trying to reach onboarding → send to dashboard
           if (isOnOnboarding) navigate('/dashboard', { replace: true });
         } else if (backendConfirmed) {

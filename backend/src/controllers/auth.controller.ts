@@ -1,7 +1,7 @@
 import type { Request, Response } from 'express';
 import { authService } from '../services/auth.service.js';
 import { countries } from '../utils/countries.js';
-import type { LoginInput, OtpPurpose } from '../models/user.model.js';
+import type { AcquisitionInput, LoginInput, OtpPurpose } from '../models/user.model.js';
 import {
   ok,
   badRequest,
@@ -16,7 +16,7 @@ const MIN_PASSWORD_LEN = 6;
 
 export const authController = {
   async signup(req: Request, res: Response): Promise<void> {
-    const { name, first_name, last_name, email, password, contact_no, country_code } = req.body as {
+    const { name, first_name, last_name, email, password, contact_no, country_code, acquisition } = req.body as {
       name?: string;
       first_name?: string;
       last_name?: string;
@@ -24,6 +24,7 @@ export const authController = {
       password?: string;
       contact_no?: string;
       country_code?: string;
+      acquisition?: AcquisitionInput;
     };
 
     const firstName = first_name?.trim() ?? '';
@@ -53,6 +54,9 @@ export const authController = {
         first_name: firstName || undefined,
         last_name:  lastName  || undefined,
         email, password, contact_no, country_code,
+        // IP and user agent come from the request, never the body: they are what
+        // Meta matches a server-side event against.
+        acquisition: { ...acquisition, ip: req.ip, user_agent: req.headers?.['user-agent'] },
       });
       res.status(200).json({ success: true, ...result });
     } catch (err) {

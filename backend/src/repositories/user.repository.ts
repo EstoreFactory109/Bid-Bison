@@ -4,6 +4,7 @@ import { users } from '../db/schema.js';
 import type { User } from '../models/user.model.js';
 import { parseUserId } from '../lib/user-id.js';
 import { USER_TYPE } from '../constants/user-types.js';
+import type { AcquisitionColumns } from '../utils/acquisition.util.js';
 
 function isDuplicateKeyError(err: unknown): boolean {
   return (
@@ -346,10 +347,20 @@ export const userRepository = {
     password: string;
     contact_no?: string | undefined;
     country_code?: string | undefined;
+    acquisition?: AcquisitionColumns | undefined;
     otpCode: number;
   }): Promise<User> {
     const existing = await this.findByEmail(data.email);
     const now = Math.floor(Date.now() / 1000);
+    const acq = data.acquisition;
+    // A retry that arrives with no source (typed URL, bookmark) must not wipe the
+    // campaign the first attempt came from, so the touch columns move only when
+    // this attempt carries one. The request's IP / user agent always refresh.
+    const acqOnRetry = !acq
+      ? {}
+      : acq.acquisition
+        ? acq
+        : { signup_ip: acq.signup_ip, signup_user_agent: acq.signup_user_agent };
 
     if (existing) {
       await db
@@ -367,6 +378,7 @@ export const userRepository = {
           email_verify:      0,
           verification_code: data.otpCode,
           updated_at:        now,
+          ...acqOnRetry,
         })
         .where(eq(users.id, existing.id));
 
@@ -399,6 +411,7 @@ export const userRepository = {
         core_migration_status: 0,
         created_at:        now,
         updated_at:        now,
+        ...(acq ?? {}),
       });
     } catch (err) {
       if (isDuplicateKeyError(err)) throw new Error('Email already exists');
@@ -607,6 +620,28 @@ export const userRepository = {
       .update(users)
       .set({ connected_at: now, updated_at: now })
       .where(and(eq(users.id, n), isNull(users.connected_at)));
+    const affected = (result as unknown as Array<{ affectedRows?: number }>)[0]?.affectedRows
+      ?? (result as unknown as { affectedRows?: number }).affectedRows
+      ?? 0;
+    return affected === 1;
+  },
+
+  /**
+   * Atomically claims one conversion-event latch. True only for the caller that
+   * flipped it from NULL, so concurrent paths (webhook + success page, SP-API +
+   * Ads-API callbacks) report the event once.
+   */
+  async claimTrackedFlag(
+    id: string | number,
+    flag: 'tracked_signup_at' | 'tracked_trial_at' | 'tracked_card_at' | 'tracked_paid_at',
+  ): Promise<boolean> {
+    const n = parseUserId(id);
+    if (n === null) return false;
+    const now = Math.floor(Date.now() / 1000);
+    const result = await db
+      .update(users)
+      .set({ [flag]: now })
+      .where(and(eq(users.id, n), isNull(users[flag])));
     const affected = (result as unknown as Array<{ affectedRows?: number }>)[0]?.affectedRows
       ?? (result as unknown as { affectedRows?: number }).affectedRows
       ?? 0;

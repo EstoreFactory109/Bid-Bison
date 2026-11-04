@@ -6,6 +6,8 @@ import { DisplayNotification, safeJsonParse } from "../../../config";
 import { Alert, Input, Select } from "antd";
 import { hasAuthToken, setAuthToken, setSubUserToken } from "../../../core/auth/tokenStorage";
 import { capturePlanFromUrl, withPendingPlan } from "../../../core/auth/planSelection";
+import { getAcquisition } from "../../../core/tracking/acquisition";
+import { trackSignup } from "../../../core/tracking/track";
 
 type VerifyUserStored = {
   id?: string;
@@ -23,6 +25,8 @@ type VerifyOtpResponseData = {
   message?: string;
   auth_token?: string;
   user_data?: {
+    id?: number;
+    email?: string;
     user_type?: number;
     default_marketplace?: string | null;
     core_migration_status?: number;
@@ -120,6 +124,7 @@ function SignUp() {
       contact_no: mergedContactNo,
       password: password,
       country_code: countryCode,
+      acquisition: getAcquisition(),
     });
     if (response?.status) {
       setIsShowOTP(true);
@@ -178,6 +183,9 @@ function SignUp() {
       // would make PageIndex skip its onboarding probe and drop the new user on
       // the dashboard — which, with no subscription yet, is the lockout screen.
       sessionStorage.removeItem("onboarding_credentials_ok");
+      // Account created — reported here, off the verified response, never on a page
+      // load. After localStorage.clear() above, or the once-only key would be wiped.
+      if (ud?.id != null) trackSignup(ud.id, ud?.email ?? emailVal);
       setLoading(false);
       setRedirect(true);
       return;
