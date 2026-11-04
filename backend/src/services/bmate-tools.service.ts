@@ -1232,6 +1232,8 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     const limit = clampInt(a['limit'], 1, 40, 25);
     const shape = (r: import('./keyword-research.service.js').KeywordResearch, n: number) => ({
       products: r.products,
+      // Counted here so the answer never miscounts the list it shows.
+      keywords_count: Math.min(n, r.picks.length), more_available: Math.max(0, r.picks.length - n) + r.more.length,
       keywords: r.picks.slice(0, n).map((p) => ({ keyword: p.keyword, match_type: p.match_type, bid: p.suggested_bid, from: p.source, why: p.why, ...(p.google_volume != null ? { google_searches_month: p.google_volume } : {}), ...(p.google_trend_pct != null ? { google_trend_pct: p.google_trend_pct } : {}), ...(p.above_usual ? { bid_above_usual: true } : {}) })),
       usual_cpc: r.usual_cpc,
       more_keywords: [...r.picks.slice(n).map((p) => p.keyword), ...r.more.map((m) => m.keyword)].slice(0, 30),

@@ -61,7 +61,8 @@ function parse(s: StepRow): Row | null {
 export function groupOfStep(s: StepRow): GroupResult {
   const args = (s.args ? JSON.parse(s.args) : {}) as Row;
   const r = parse(s);
-  const picks = ((r?.['picks'] as Row[] | undefined) ?? []).map((p) => ({
+  // The step stores keyword_ideas' answer, whose list is `keywords` (older shape: `picks`).
+  const picks = ((r?.['keywords'] ?? r?.['picks']) as Row[] | undefined ?? []).map((p) => ({
     keyword: String(p['keyword']), match_type: String(p['match_type']), bid: Number(p['bid'] ?? p['suggested_bid'] ?? 0), from: String(p['from'] ?? p['source'] ?? ''),
   }));
   return {
