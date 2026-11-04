@@ -308,6 +308,21 @@ export const BMATE_TOOLS: ToolDef[] = [
     },
   },
   {
+    kind: 'read', name: 'keyword_ideas',
+    description: "Keywords to target in a new MANUAL Sponsored Products campaign for chosen products (asins) or all_products: Amazon's own suggestions for those products plus search terms that already sold in this account (plus Google search volume, trend and new ideas when Google Keyword Planner is connected), with ones already running, negatives, and searches made to read rather than buy left out, chosen for relevance, each with a match type and a suggested bid. Similar products are grouped (one ad group or campaign per group). With many groups it starts a background task whose result is posted in this chat (then pass task_id and group to get one group's keywords and products). Changes nothing.",
+    parameters: {
+      type: 'object',
+      properties: {
+        asins: { type: 'array', items: { type: 'string' }, maxItems: 1000 },
+        all_products: { type: 'boolean', description: 'Every active product.' },
+        task_id: { type: 'integer', description: 'A finished keyword task, with group.' },
+        group: { type: 'integer', minimum: 1, description: 'The group number in that task.' },
+        limit: { type: 'integer', minimum: 1, maximum: 40, description: 'Keywords per group, default 25.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     kind: 'read', name: 'start_performance_analysis',
     description: 'Start a background analysis of this account\'s advertising over a period: spend and sales, campaigns spending with no sales, wasted keywords and search terms, best sellers, and recommendations, plus one pause card for keywords with 10+ clicks and no sale (it waits for Confirm). Use it when the admin asks to analyse performance over a period and recommend actions. It returns at once with a task id; the result arrives later as a message in this chat. Changes nothing.',
     parameters: {
@@ -1210,6 +1225,66 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
       })),
       ...(hits.length > limit ? { note: `${hits.length - limit} more not listed; the count above is complete.` } : {}),
     };
+  },
+
+  async keyword_ideas(ctx, a) {
+    const { keywordResearchService } = await import('./keyword-research.service.js');
+    const limit = clampInt(a['limit'], 1, 40, 25);
+    const shape = (r: import('./keyword-research.service.js').KeywordResearch, n: number) => ({
+      products: r.products,
+      // Counted here so the answer never miscounts the list it shows.
+      keywords_count: Math.min(n, r.picks.length), more_available: Math.max(0, r.picks.length - n) + r.more.length,
+      keywords: r.picks.slice(0, n).map((p) => ({ keyword: p.keyword, match_type: p.match_type, bid: p.suggested_bid, from: p.source, why: p.why, ...(p.google_volume != null ? { google_searches_month: p.google_volume } : {}), ...(p.google_trend_pct != null ? { google_trend_pct: p.google_trend_pct } : {}), ...(p.above_usual ? { bid_above_usual: true } : {}) })),
+      usual_cpc: r.usual_cpc,
+      more_keywords: [...r.picks.slice(n).map((p) => p.keyword), ...r.more.map((m) => m.keyword)].slice(0, 30),
+      left_out: r.excluded, not_relevant_count: r.not_relevant.length,
+      sources: r.sources, chosen_by: r.chosen_by,
+    });
+    if (a['task_id'] != null) {
+      const { bmateKeywordTaskService } = await import('./bmate-keyword-task.service.js');
+      const { TaskRefused } = await import('./bmate-task.service.js');
+      try {
+        const g = await bmateKeywordTaskService.group(Number(a['task_id']), Number(ctx.userId), clampInt(a['group'], 1, 1000, 1));
+        return { group: g.group, name: g.name, asins: g.asins, keywords: g.picks.slice(0, limit), currency: currencySymbolFor(ctx.marketplaceId) };
+      } catch (err) {
+        if (err instanceof TaskRefused) throw new ToolRefused(err.message);
+        throw err;
+      }
+    }
+    const note = "Offer these keywords to the admin before the campaign card. In create_sp_campaign use them as given (text, match_type, bid). The bids come from Amazon's suggestions or this account's costs; change them only if the admin asks. Point out keywords marked bid_above_usual (more than 3 times the usual cost per click) and ask whether to keep or lower those bids. google_searches_month is Google search demand (not Amazon), shown only when Google Keyword Planner is connected; from: google means only Google suggested it, so say it is untested on Amazon.";
+    const given = [...new Set(((a['asins'] as unknown[]) ?? []).map((x) => String(x).trim().toUpperCase()).filter(Boolean))];
+    if (a['as_one_group'] === true) {
+      // A step of a keyword task: one group, already formed.
+      return shape(await keywordResearchService.research(ctx.dbName, ctx.marketplaceId, given), 40);
+    }
+    if (a['all_products'] !== true && !given.length) throw new ToolRefused('Say which products (asins), or set all_products.');
+    const groups = await keywordResearchService.groups(ctx.dbName, ctx.marketplaceId, a['all_products'] === true ? undefined : given);
+    if (!groups.length) throw new ToolRefused('No active products with a SKU were found.');
+    const { KEYWORD_SYNC_GROUPS, bmateKeywordTaskService } = await import('./bmate-keyword-task.service.js');
+    if (groups.length <= KEYWORD_SYNC_GROUPS) {
+      // At most KEYWORD_SYNC_GROUPS groups, side by side: each is one Amazon call and one AI call.
+      const results = await Promise.all(groups.map(async (g) => ({ name: g.name, asins: g.asins, ...shape(await keywordResearchService.research(ctx.dbName, ctx.marketplaceId, g.asins), limit) })));
+      return {
+        currency: currencySymbolFor(ctx.marketplaceId),
+        ...(results.length === 1 ? results[0] : { groups: results.map((r, i) => ({ group: i + 1, ...r })) }),
+        note: results.length > 1 ? `${note} The products fall into ${results.length} groups of similar products: suggest one campaign (or ad group) per group, with its own keywords.` : note,
+      };
+    }
+    if (!ctx.adminId || !ctx.conversationId) throw new ToolRefused('Keyword ideas for this many products can only be started from a chat.');
+    const { TaskRefused } = await import('./bmate-task.service.js');
+    try {
+      const deferred = !!ctx.onTaskStarted;
+      const t = await bmateKeywordTaskService.start({ conversationId: ctx.conversationId, adminId: ctx.adminId, userId: Number(ctx.userId), marketplaceId: ctx.marketplaceId, groups, deferQueue: deferred });
+      if (deferred) ctx.onTaskStarted!(t.task_id, Number(ctx.userId));
+      return {
+        status: deferred ? 'starting' : t.status, task_id: t.task_id,
+        products: groups.reduce((n, g) => n + g.asins.length, 0), groups: t.groups, groups_not_researched: t.not_researched,
+        note: 'The products fall into many groups of similar products, so the keywords are fetched in the background and posted in this chat right below your reply. Say it has started and how many products and groups it covers. Suggest an automatic campaign for all the products meanwhile if the admin wants one. Do not make up keywords or say how long it takes.',
+      };
+    } catch (err) {
+      if (err instanceof TaskRefused) throw new ToolRefused(err.message);
+      throw err;
+    }
   },
 
   async start_performance_analysis(ctx, a) {

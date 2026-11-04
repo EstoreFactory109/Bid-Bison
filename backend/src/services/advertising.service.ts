@@ -9,6 +9,7 @@ import {
 } from '../utils/campaign-create.util.js';
 import { probeMp4File } from '../utils/mp4-probe.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
+import { productLaunchRepository } from '../repositories/product-launch.repository.js';
 import { capBid } from '../utils/max-bid.util.js';
 import { sameScopeRules, summarizeStockRule } from '../utils/stock-rule.util.js';
 import { stockDataWarning } from '../repositories/inventory.repository.js';
@@ -302,6 +303,18 @@ async function assertNoSameScopeStockRule(dbName: string, body: Partial<MasterRu
 }
 
 /** The account's 30-day average cost per click (SP), the bid suggested when Amazon gives none. */
+/** Each row's launch day and "new" flag (products launched in the last 30 days); rows unchanged on a read error. */
+async function withLaunch<T extends Record<string, unknown>>(dbName: string, marketplaceId: string, rows: T[], asinKey: string): Promise<Array<T & { launched_at: string | null; is_new: boolean }>> {
+  const asins = rows.map((r) => String(r[asinKey] ?? '')).filter(Boolean);
+  const info = asins.length && marketplaceId
+    ? await productLaunchRepository.launchInfo(dbName, marketplaceId, asins).catch(() => new Map())
+    : new Map();
+  return rows.map((r) => {
+    const l = info.get(String(r[asinKey] ?? '').toUpperCase());
+    return { ...r, launched_at: l?.launched_at ?? null, is_new: l?.is_new ?? false };
+  });
+}
+
 async function accountAvgCpc(dbName: string, marketplaceId: string): Promise<number> {
   const pool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
   const [rows] = await pool.query<import('mysql2/promise').RowDataPacket[]>(
@@ -4365,7 +4378,7 @@ export const advertisingService = {
         : [],
       campaign_names_raw: undefined,
     }));
-    return { records, pagination: buildPaginationMeta(page, limit, total) };
+    return { records: await withLaunch(dbName, q.marketplace_id, records, 'asin1'), pagination: buildPaginationMeta(page, limit, total) };
   },
 
   async getProductAds(userId: string, q: ProductAnalyticsQuery) {
@@ -5102,7 +5115,7 @@ export const advertisingService = {
       noPagination ? 10000 : limit,
       noPagination ? 0 : offset,
     );
-    return { records: rows, pagination: buildPaginationMeta(page, limit, total) };
+    return { records: await withLaunch(dbName, q.marketplace_id ?? '', rows as Array<Record<string, unknown>>, 'asin1'), pagination: buildPaginationMeta(page, limit, total) };
   },
 
   getAdvertisementReportTypes(marketplaceId: string) {

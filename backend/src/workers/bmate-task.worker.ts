@@ -4,6 +4,7 @@ import { QUEUE_NAMES, type BmateTaskJobData } from '../lib/queue.js';
 import { bmateTaskService } from '../services/bmate-task.service.js';
 // Registers the analysis task's compute step, so this worker can run it.
 import '../services/bmate-analysis-task.service.js';
+import '../services/bmate-keyword-task.service.js';
 import { logger } from '../utils/logger.js';
 
 /**

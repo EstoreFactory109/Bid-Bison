@@ -12,6 +12,7 @@
  * One Amazon listing per account, cached for 6 hours and dropped when a campaign is created.
  */
 
+import { productLaunchRepository, type LaunchInfo } from '../repositories/product-launch.repository.js';
 import type { RowDataPacket } from 'mysql2/promise';
 import { userRepository } from '../repositories/user.repository.js';
 import { loadStockByAsin } from '../repositories/inventory.repository.js';
@@ -31,6 +32,9 @@ export interface UnadvertisedProduct {
   title: string | null;
   image: string | null;
   stock: number;
+  /** Launched in the last 30 days (utils/product-launch.util.ts): listed first. */
+  is_new?: boolean;
+  launched_at?: string | null;
 }
 
 export interface UnadvertisedResult {
@@ -86,6 +90,14 @@ export function unadvertised(
     if (qty > 0) out.push({ ...l, asin, stock: qty });
   }
   return out.sort((a, b) => b.stock - a.stock);
+}
+
+/** New launches first (newest first), then the rest in their order. Pure, for the tests. */
+export function newFirst(products: UnadvertisedProduct[], launch: Map<string, LaunchInfo>): UnadvertisedProduct[] {
+  const tagged = products.map((p, i) => ({ p: { ...p, is_new: launch.get(p.asin)?.is_new ?? false, launched_at: launch.get(p.asin)?.launched_at ?? null }, i }));
+  return tagged
+    .sort((a, b) => Number(b.p.is_new) - Number(a.p.is_new) || (a.p.is_new && b.p.is_new ? String(b.p.launched_at).localeCompare(String(a.p.launched_at)) : 0) || a.i - b.i)
+    .map((x) => x.p);
 }
 
 export const unadvertisedProductsService = {
@@ -157,7 +169,8 @@ export const unadvertisedProductsService = {
       toMap(skuRows as RowDataPacket[], 'seller_sku', 'asin'),
     );
     const qty = new Map([...stock.stock].map(([asin, r]) => [asin, r.qty]));
-    const all = unadvertised(listings, qty, advertised);
+    const launch = await productLaunchRepository.launchInfo(dbName, marketplaceId).catch(() => new Map<string, LaunchInfo>());
+    const all = newFirst(unadvertised(listings, qty, advertised), launch);
     return this.remember(dbName, marketplaceId, { count: all.length, products: all.slice(0, MAX_LISTED) });
   },
 

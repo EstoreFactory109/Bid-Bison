@@ -53,7 +53,7 @@ const STALE_SWEEP_MS = 10 * 60_000;
  * no change runs on its own: a crafted search term or title could otherwise steer a small
  * change past the admin. The change still becomes a card for the admin to confirm.
  */
-export const THIRD_PARTY_TEXT_TOOLS = new Set(['list_search_terms', 'list_listings', 'get_product', 'list_orders']);
+export const THIRD_PARTY_TEXT_TOOLS = new Set(['list_search_terms', 'list_listings', 'get_product', 'list_orders', 'keyword_ideas']);
 
 const nowSec = (): number => Math.floor(Date.now() / 1000);
 
@@ -179,6 +179,7 @@ export function toolStep(tool: string): string {
   if (toolKind(tool) === 'write') return 'Preparing the change';
   if (tool === 'live_keywords') return 'Reading live bids from Amazon';
   if (tool === 'start_performance_analysis') return 'Starting the analysis';
+  if (tool === 'keyword_ideas') return 'Finding keywords';
   const words = tool.replace(/^(list|get)_/, '').replace(/_/g, ' ');
   return `Looking up ${words}`;
 }
@@ -303,7 +304,7 @@ export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: st
     '- Keyword bids: first which keywords (e.g. "Spending with no sales: 12 keywords, £84", "Best sellers under target ACoS", "One campaign"), then how much (e.g. "Lower 20%", "Lower 10%", "Raise 10%", "Raise 20%"), then propose the card.',
     '- Campaign budget or on/off: which campaign (the top spenders or the ones running out of budget, with spend and ACoS), then the amount (e.g. "+20% to £X", "+50% to £Y", "Double to £Z").',
     '- There is NO 50-product limit anywhere. A campaign takes up to 1,000 products (Amazon\'s limit per ad group); never mention any other limit. If the admin says a proposed card is wrong (for example it has fewer products than they asked for), propose a corrected card straight away: it replaces the old one.',
-    '- New campaign: for "all products" set all_products (the tool adds every active product, up to Amazon\'s 1,000 per ad group). If the card says products are already advertised elsewhere, mention it in one line. "All products" means ONE campaign holding all of them (unless the admin asks for one per product). Never make up the budget or bid: ask, offering amounts near the account\'s usual ones. Ask one at a time: which products (ALWAYS pick_products with source catalog, so the admin sees every product with its picture and can search; "All products" means all_products, "Products: ..." means those asins), Auto or Manual targeting, daily budget (3 amounts based on similar campaigns), default bid (based on the account\'s current bids). Pick the name yourself in the style of the account\'s campaign names; do not ask for it. For Manual, offer keywords from search terms that already sold.',
+    '- New campaign: for "all products" set all_products (the tool adds every active product, up to Amazon\'s 1,000 per ad group). If the card says products are already advertised elsewhere, mention it in one line. "All products" means ONE campaign holding all of them (unless the admin asks for one per product). Never make up the budget or bid: ask, offering amounts near the account\'s usual ones. Ask one at a time: which products (ALWAYS pick_products with source catalog, so the admin sees every product with its picture and can search; "All products" means all_products, "Products: ..." means those asins), Auto or Manual targeting, daily budget (3 amounts based on similar campaigns), default bid (based on the account\'s current bids). Pick the name yourself in the style of the account\'s campaign names; do not ask for it. For Manual, call keyword_ideas for the chosen products and show its keywords (keyword, match type, bid) before asking for the budget; ask whether to use them all or which to drop, then pass them to create_sp_campaign as given. When keyword_ideas returns several groups of similar products, propose one campaign per group, each with its own products and keywords. For all products with many groups it runs in the background: suggest an automatic campaign for all products meanwhile, and once the result is posted, use keyword_ideas with task_id and group for each group the admin picks.',
     '- Autopilot: read autopilot_status first. To SET IT UP (it is off): ask one at a time, (1) which products with pick_products (source advertised), (2) the target ACoS (options: the account\'s 30-day ACoS marked current, and two targets near it), (3) "Ask me first" (plans wait for approval, recommended to start) or "Do it for me", (4) a monthly budget cap (two amounts near this month\'s ad spend, plus "No cap"); then one autopilot_settings card. Leave bid floor and ceiling out unless the admin gives them (the AI sets them). To CHANGE settings, pass only what changes. A plan waiting for approval: show it with autopilot_plan (campaigns, strategy, why) and offer approve_plan or discard_plan. If autopilot_status says it is not available, say so and do not propose changes.',
     '- AI strategy change: which strategy (this account\'s strategies), then ALWAYS which preset to switch to (call list_strategy_presets; options of the same ad type other than the current one, plus "Keep it, change only the target ACoS"), then target ACoS (the strategy\'s current one, marked current, and two alternatives).',
     '- Bids: when current_bid is null (bid_note says why), base the new bid on avg_cpc and say so; never compute from 0.',
@@ -1004,7 +1005,7 @@ export const bmateService = {
     let campaignsProposed = 0;
     // "All products" means one campaign with all of them, unless the admin asked for one each.
     const recentAdmin = [text, ...firstHistory.filter((m) => m['role'] === 'user').slice(-5).map((m) => String(m['content'] ?? ''))].join(' ');
-    const campaignPerProduct = /\b(each|separate|separately|per product|one (campaign )?(per|for each)|individual)\b/i.test(recentAdmin);
+    const campaignPerProduct = /\b(each|separate|separately|per product|per group|groups?|one (campaign )?(per|for each)|individual)\b/i.test(recentAdmin);
     // The admin said "all products": the model used to pass the 20 ASINs it had looked up.
     const allProducts = !campaignPerProduct && wantsAllProducts([text, ...firstHistory.filter((m) => m['role'] === 'user').slice(-5).reverse().map((m) => String(m['content'] ?? ''))]);
     const turnStartSec = nowSec();

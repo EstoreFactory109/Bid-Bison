@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../apis/make-api-call";
 import { GlobalContext } from "../../commonContext";
 import { isAdminSession } from "../../core/auth/adminSession";
+import NewBadge from "../new-badge/new-badge";
 
 /**
  * "These products have stock but no campaign": sellers forget to advertise products, and an
@@ -19,7 +20,7 @@ import { isAdminSession } from "../../core/auth/adminSession";
  * popup then asks once more a minute later.
  */
 
-interface Product { asin: string; sku: string | null; title: string | null; image: string | null; stock: number }
+interface Product { asin: string; sku: string | null; title: string | null; image: string | null; stock: number; is_new?: boolean; launched_at?: string | null }
 
 const SHOWN = 8;
 /** Pages where the popup would interrupt the very thing it asks for. */
@@ -114,7 +115,7 @@ const UnadvertisedProductsModal = () => {
               ? <img src={p.image} alt="" style={{ width: 40, height: 40, objectFit: "contain", borderRadius: 4, border: "1px solid #eee" }} />
               : <div style={{ width: 40, height: 40, borderRadius: 4, background: "#f3f4f6" }} />}
             <div className="flex-grow-1" style={{ minWidth: 0 }}>
-              <div className="fs-7 fw-semibold text-gray-900 text-truncate">{p.title || p.asin}</div>
+              <div className="fs-7 fw-semibold text-gray-900 text-truncate">{p.title || p.asin}<NewBadge isNew={p.is_new} launchedAt={p.launched_at} /></div>
               <div className="fs-8 text-muted">{p.asin}{p.sku ? ` · ${p.sku}` : ""}</div>
             </div>
             <span className="badge badge-light-success">{p.stock} in stock</span>

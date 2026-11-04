@@ -22,6 +22,7 @@ import { render } from "@testing-library/react";
 import { GlobalContext } from "../../../../commonContext";
 import TableSkeleton from "../../../../component/table-skeleton";
 import { getCached, setCached } from "../../../../utils/api-cache";
+import NewBadge from "../../../../component/new-badge/new-badge";
 
 const ProductDetails = () => {
   const contextValue = useContext(GlobalContext);
@@ -218,6 +219,7 @@ const ProductDetails = () => {
               >
                 <b>ASIN:</b>{" "}
                 <span className="text-primary">{record?.asin1}</span>
+                <NewBadge isNew={record?.is_new} launchedAt={record?.launched_at} />
               </span>{" "}
               |
               <span className="fs-7">
