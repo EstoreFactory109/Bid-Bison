@@ -1584,6 +1584,21 @@ export const autopilotService = {
    * the same thing to a seller: Autopilot stops changing my bids. Ownership is taken from
    * autopilot_plans, never from rule_mode — see listOwnMasterIds.
    */
+  /** Switches the latest applied plan's strategies back on (after a pause). Returns how many. */
+  async reactivateLatestApplied(userId: string, dbName: string, marketplaceId: string): Promise<number> {
+    const { rows } = await autopilotRepository.listPlans(dbName, { marketplace_id: marketplaceId, status: 'applied' }, 1, 0)
+      .catch(() => ({ rows: [] as AutopilotPlanRow[], total: 0 }));
+    const plan = rows[0];
+    if (!plan) return 0;
+    let n = 0;
+    for (const masterId of plan.applied_master_ids) {
+      await setOwnMasterStatus(userId, dbName, Number(masterId), 'ACTIVE')
+        .then(() => { n += 1; })
+        .catch((err: Error) => logger.warn(`autopilot: reactivate failed master=${masterId} plan=${plan.id}: ${err.message}`));
+    }
+    return n;
+  },
+
   async deactivateOwnStrategies(userId: string, dbName: string, marketplaceId: string): Promise<number> {
     const [strategies, owned] = await Promise.all([
       rulePresetService.listActiveStrategies(userId, marketplaceId)
@@ -1624,18 +1639,23 @@ export const autopilotService = {
     return { deactivated };
   },
 
-  /** Clears the pause. Strategies are NOT auto-reactivated — the next plan decides. */
+  /**
+   * Clears the pause and switches back on what the pause switched off: the strategies of the
+   * latest applied plan. Without that, a resume within three days of the last plan turned
+   * nothing on, and Autopilot showed "running" with no strategy active until the next weekly
+   * plan (audit, Nov 2026: six days after a circuit-breaker resume). With no applied plan to
+   * restore, a plan is made now.
+   */
   async resume(userId: string, marketplaceId: string, message = 'You resumed Autopilot.'): Promise<void> {
     const { dbName } = await requireDb(userId);
     await autopilotRepository.resumeAutopilot(dbName, marketplaceId);
     void this.syncAdminFlag(userId, dbName);
-    logger.info(`autopilot: resumed userId=${userId} mkt=${marketplaceId} - ${message}`);
     // kind 'resumed' either way: it also starts the breaker's grace week.
     await autopilotRepository.addEvent(dbName, { marketplace_id: marketplaceId, kind: 'resumed', message });
-    // Pausing switched its strategies off, and nothing else turns them back on. Plan now when
-    // there is no recent plan, so "Resume" visibly does something today, not next week.
     const s = await autopilotRepository.getSettings(dbName, marketplaceId);
-    if (s && s.mode !== 'off' && (s.last_planned_at == null || nowSec() - s.last_planned_at > 3 * SECONDS_PER_DAY)) {
+    const restored = s && s.mode !== 'off' ? await this.reactivateLatestApplied(userId, dbName, marketplaceId) : 0;
+    logger.info(`autopilot: resumed userId=${userId} mkt=${marketplaceId} restored=${restored} - ${message}`);
+    if (s && s.mode !== 'off' && restored === 0) {
       await this.enqueuePlan(userId, dbName, marketplaceId, 'manual', 0);
     }
     // Lifecycle emails: automation may have completed "card on file + automation on".

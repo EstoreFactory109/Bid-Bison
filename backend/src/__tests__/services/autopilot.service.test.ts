@@ -1196,3 +1196,28 @@ describe('saveSettings, bid limits edited while Autopilot is off', () => {
     await expect(autopilotService.saveSettings(USER, MKT, { mode: 'off' })).resolves.toBeDefined();
   });
 });
+
+describe('resume switches back on what the pause switched off', () => {
+  // A resume within three days of the last plan used to turn nothing on: Autopilot showed
+  // "running" with no strategy active for six days (audit, Nov 2026).
+  beforeEach(() => {
+    order.length = 0;
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ mode: 'auto', last_planned_at: Math.floor(Date.now() / 1000) - 3600 }));
+  });
+
+  it("reactivates the latest applied plan's strategies and plans nothing new", async () => {
+    vi.mocked(autopilotRepository.listPlans).mockResolvedValue({ rows: [{ id: 9, status: 'applied', applied_master_ids: [700, 701] }], total: 1 } as never);
+    vi.mocked(autopilotQueue.add).mockClear();
+    await autopilotService.resume(USER, MKT);
+    expect(order).toEqual(expect.arrayContaining(['setStrategyStatus:700:ACTIVE', 'setStrategyStatus:701:ACTIVE']));
+    expect(autopilotRepository.listPlans).toHaveBeenCalledWith(DB, { marketplace_id: MKT, status: 'applied' }, 1, 0);
+    expect(autopilotQueue.add).not.toHaveBeenCalled();
+  });
+
+  it('with no applied plan to restore, makes a plan now', async () => {
+    vi.mocked(autopilotRepository.listPlans).mockResolvedValue({ rows: [], total: 0 } as never);
+    vi.mocked(autopilotQueue.add).mockClear();
+    await autopilotService.resume(USER, MKT);
+    expect(autopilotQueue.add).toHaveBeenCalled();
+  });
+});
