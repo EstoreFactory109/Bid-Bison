@@ -25,6 +25,7 @@ import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { logger } from '../utils/logger.js';
 import { subscriptionPauseGate } from '../services/subscription-pause-gate.service.js';
+import { dataFetchGate } from '../services/data-fetch-gate.service.js';
 import type { AutopilotJobData, AutopilotSettings } from '../types/autopilot.types.js';
 
 const SECONDS_PER_DAY = 86_400;
@@ -81,6 +82,12 @@ async function runAutopilot(data: AutopilotJobData): Promise<void> {
   // Pilot allowlist. The schedule is registered for every user, so this is what keeps a
   // weekly tick from planning for an account nobody intended — including from a developer
   // machine, which points at the same database as production.
+  // No live subscription past the no-card window: the reports stopped, so a plan would be
+  // made from stale numbers and replace the strategies every week for nothing (account audit,
+  // Nov 2026: weekly plans for three weeks after the data stopped). The pacer above still
+  // runs, since that is how budgets are handed back.
+  if (await dataFetchGate.shouldSkip(userId, 'autopilot-plan')) return;
+
   const settings = await autopilotRepository.getSettings(dbName, marketplaceId);
   const verdict = shouldSkip(settings);
   if (verdict.skip) {

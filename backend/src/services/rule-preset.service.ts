@@ -13,6 +13,8 @@
  * two are cleanly separable for our own endpoints.
  */
 
+import type { RowDataPacket } from 'mysql2/promise';
+import { getTenantPool } from '../lib/tenant-db.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { ruleEvaluationQueue } from '../lib/queue.js';
@@ -32,6 +34,50 @@ import { strategyInsightsService } from './strategy-insights.service.js';
 import { noEmDash } from '../utils/plain-text.util.js';
 
 const STRATEGY_RULE_MODE = 'AI_STRATEGY';
+
+/** Refused because the campaigns already have a switched-on AI strategy. */
+export class StrategyConflictError extends Error {}
+
+/**
+ * Which of these campaigns already belong to another ACTIVE AI strategy, and which one. Two
+ * strategies on one campaign fight (one raises the bid the other lowers): an account was
+ * found with five different presets switched on over the same 923 campaigns (audit, Nov 2026).
+ * Pure, for the tests.
+ */
+export function strategyOverlaps(
+  campaignIds: string[],
+  active: Array<{ id: number; name: string; campaign_list: unknown }>,
+  exceptMasterId?: number,
+): Array<{ campaign_id: string; strategy_id: number; strategy_name: string }> {
+  const want = new Set(campaignIds.map(String));
+  const out: Array<{ campaign_id: string; strategy_id: number; strategy_name: string }> = [];
+  for (const m of active) {
+    if (exceptMasterId != null && m.id === exceptMasterId) continue;
+    let list: Record<string, unknown> = {};
+    try {
+      const raw = typeof m.campaign_list === 'string' ? JSON.parse(m.campaign_list) : m.campaign_list;
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) list = raw as Record<string, unknown>;
+    } catch { /* unreadable list: no overlap known */ }
+    for (const id of Object.keys(list)) if (want.has(id)) out.push({ campaign_id: id, strategy_id: m.id, strategy_name: m.name });
+  }
+  return out;
+}
+
+/** Throws StrategyConflictError naming the first campaigns and strategies in the way. */
+async function assertNoActiveOverlap(dbName: string, marketplaceId: string, campaignIds: string[], exceptMasterId?: number): Promise<void> {
+  const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+    `SELECT id, name, campaign_list FROM master_rule_data
+      WHERE marketplace_id = ? AND rule_mode = ? AND rule_status = 'ACTIVE' AND deleted_at IS NULL`,
+    [marketplaceId, STRATEGY_RULE_MODE],
+  );
+  const hits = strategyOverlaps(campaignIds, (rows as RowDataPacket[]).map((r) => ({ id: Number(r['id']), name: String(r['name'] ?? ''), campaign_list: r['campaign_list'] })), exceptMasterId);
+  if (!hits.length) return;
+  const names = [...new Set(hits.map((h) => `"${noEmDash(h.strategy_name)}"`))].slice(0, 3).join(', ');
+  const n = new Set(hits.map((h) => h.campaign_id)).size;
+  throw new StrategyConflictError(
+    `${n} of these campaign(s) are already run by the AI strategy ${names}. Two strategies on one campaign work against each other: change that strategy instead, or leave those campaigns out.`,
+  );
+}
 
 export interface ApplyPresetInput {
   preset_key: string;
@@ -231,7 +277,16 @@ async function createStrategyFromPreset(
 
   // ── one bid sub-rule per tier (always ACTIVE so targeted dry-run evaluates them),
   //    each carrying the SAME multi-campaign campaign_list ──
-  await writeTierRules(dbName, masterId, preset, campaignListJson, p);
+  // The master and its tiers are not one transaction: a tier that fails to write used to
+  // leave an "active" strategy with no rules, which changes nothing for ever (account audit,
+  // Nov 2026). Remove the master again so the seller sees the error and can retry.
+  try {
+    await writeTierRules(dbName, masterId, preset, campaignListJson, p);
+  } catch (err) {
+    await advertisingRepository.deleteMasterRule(dbName, masterId).catch((e: Error) =>
+      logger.error(`rule-preset: master=${masterId} has no rules and could not be removed: ${e.message}`));
+    throw err;
+  }
 
   logger.info(
     `rule-preset: applied preset=${preset.key} master=${masterId} campaigns=${campaignCount} ` +
@@ -284,6 +339,7 @@ export const rulePresetService = {
     if (!preset) throw new Error(`Unknown preset: ${input.preset_key}`);
 
     if (!input.campaign_id) throw new Error('campaign_id is required.');
+    if (input.activate) await assertNoActiveOverlap(dbName, input.marketplace_id, [String(input.campaign_id)]);
     const { targetAcos, breakEven, bidFloor, bidCeiling } = resolvePresetParams(preset, input);
 
     const campaignList = { [input.campaign_id]: input.campaign_name ?? input.campaign_id };
@@ -380,11 +436,21 @@ export const rulePresetService = {
   },
 
   /** Activate or deactivate a strategy (reuses the existing repository method). */
-  async setStrategyStatus(userId: string, masterRuleId: number, status: 'ACTIVE' | 'INACTIVE') {
+  /**
+   * `internal`: Autopilot switching its own strategies (it supersedes the previous plan's
+   * first), which must not be refused by the overlap check meant for the seller's own clicks.
+   */
+  async setStrategyStatus(userId: string, masterRuleId: number, status: 'ACTIVE' | 'INACTIVE', opts: { internal?: boolean } = {}) {
     const { dbName } = await requireDb(userId);
     const { master } = await advertisingRepository.getMasterRuleById(dbName, masterRuleId);
     // Only AI-Strategy masters may be touched here — never an existing custom rule.
     if (!isAiStrategyMaster(master)) throw new Error('Strategy not found');
+    if (status === 'ACTIVE' && !opts.internal) {
+      const m = master as Record<string, unknown>;
+      let ids: string[] = [];
+      try { ids = Object.keys(JSON.parse(String(m['campaign_list'] ?? '{}')) as Record<string, unknown>); } catch { ids = []; }
+      await assertNoActiveOverlap(dbName, String(m['marketplace_id'] ?? ''), ids, masterRuleId);
+    }
     await advertisingRepository.updateRuleStatus(dbName, masterRuleId, status);
     // Lifecycle emails: automation may have completed "card on file + automation on".
     if (status === 'ACTIVE') void lifecycleActivationService.activationChanged(userId);
@@ -459,12 +525,20 @@ export const rulePresetService = {
       name: name.slice(0, 100),
       description: JSON.stringify(newMeta),
     });
-    await advertisingRepository.deleteSubRulesByMasterId(dbName, masterRuleId);
-    await writeTierRules(dbName, masterRuleId, preset, campaignListJson, {
-      marketplace_id: marketplaceId,
-      marketplace_name: m['marketplace_name'] == null ? undefined : String(m['marketplace_name']),
-      targetAcos, breakEven, bidFloor, bidCeiling,
-    });
+    // New tiers first, old ones removed only once the new ones are written: deleting first
+    // left the strategy empty whenever a write failed.
+    const keepUpTo = await advertisingRepository.maxSubRuleId(dbName, masterRuleId);
+    try {
+      await writeTierRules(dbName, masterRuleId, preset, campaignListJson, {
+        marketplace_id: marketplaceId,
+        marketplace_name: m['marketplace_name'] == null ? undefined : String(m['marketplace_name']),
+        targetAcos, breakEven, bidFloor, bidCeiling,
+      });
+    } catch (err) {
+      await advertisingRepository.deleteSubRulesAbove(dbName, masterRuleId, keepUpTo).catch(() => undefined);
+      throw err;
+    }
+    await advertisingRepository.deleteSubRulesUpTo(dbName, masterRuleId, keepUpTo);
     // The sub-rules were just recreated ACTIVE; a paused strategy must stay paused.
     if (String(m['rule_status'] ?? '') !== 'ACTIVE') {
       await advertisingRepository.updateRuleStatus(dbName, masterRuleId, 'INACTIVE');
@@ -542,6 +616,7 @@ export const rulePresetService = {
     }
     const n = Object.keys(campaignList).length;
     if (!n) throw new Error('No valid campaign ids provided.');
+    if (input.activate) await assertNoActiveOverlap(dbName, input.marketplace_id, Object.keys(campaignList));
 
     // Split into chunks that fit the TEXT campaign_list column (~64KB). Normal applies are
     // one chunk → one strategy; only very large selections produce multiple strategies.

@@ -580,3 +580,23 @@ export const bmateTaskSteps = mysqlTable('bmate_task_steps', {
 }, (t) => [
   uniqueIndex('udx-bmate_task_steps-task-seq').on(t.task_id, t.seq),
 ]);
+
+/**
+ * One-off messages for one account, shown once as a popup the next time the seller opens
+ * Bid Bison (services/account-notice.service.ts). Written by the team (for example: "your AI
+ * strategies were paused because several ran on the same campaigns"). `seen_at` is set only
+ * by the seller's own session, never by an admin looking in through "Login as user".
+ */
+export const accountNotices = mysqlTable('account_notices', {
+  id:         int('id').primaryKey().autoincrement(),
+  user_id:    int('user_id').notNull(),
+  kind:       varchar('kind', { length: 64 }).notNull(),
+  title:      varchar('title', { length: 200 }).notNull(),
+  body:       text('body').notNull(),
+  cta_label:  varchar('cta_label', { length: 80 }),
+  cta_path:   varchar('cta_path', { length: 200 }),
+  created_at: bigint('created_at', { mode: 'number' }).notNull(),
+  seen_at:    bigint('seen_at', { mode: 'number' }),
+}, (t) => [
+  index('idx-account_notices-user').on(t.user_id, t.seen_at),
+]);

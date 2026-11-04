@@ -26,7 +26,7 @@ import { logger } from '../utils/logger.js';
 import {
   COMPARE_WINDOW_DAYS,
   LOOKBACK_DAYS,
-  headlineFor,
+  headlineFor, headlineWithContext, dataIsStale,
   judgeChange,
   planFor,
   type CheckCounts,
@@ -130,6 +130,11 @@ export class AiCheck {
   private readonly campaigns = new Set<string>();
   /** Every campaign the checked strategies hold, looked at or not. */
   private readonly inScope = new Set<string>();
+  /** Campaigns of active AI strategies that hold no rules (they change nothing). */
+  private readonly emptyScope = new Set<string>();
+  private emptyStrategies = 0;
+  /** Newest report day, to tell "no data" apart from "nothing to do". */
+  private context: { dataThrough: string | null; today: string } | null = null;
   private judgedWorked = 0;
   private judgedFlat = 0;
   private judgedWorse = 0;
@@ -178,6 +183,17 @@ export class AiCheck {
     for (const id of ids) this.campaigns.add(id);
   }
 
+  /** The newest report day (any ad type) and today, so a stopped data feed is named as such. */
+  noteDataThrough(dataThrough: string | null, today: string): void {
+    this.context = { dataThrough, today };
+  }
+
+  /** An active AI strategy with no rules inside: its campaigns are reported with that reason. */
+  noteEmptyStrategy(campaignIds: string[]): void {
+    this.emptyStrategies++;
+    for (const id of campaignIds) if (id) { this.emptyScope.add(String(id)); this.inScope.add(String(id)); }
+  }
+
   /** A checked strategy's whole campaign list, so a campaign left out is reported, not lost. */
   noteScope(ids: string[]): void {
     for (const id of ids) if (id) this.inScope.add(String(id));
@@ -201,10 +217,13 @@ export class AiCheck {
     return ids.map((id) => {
       const m = meta.get(id);
       const state = String(m?.['state'] ?? '').toUpperCase();
-      const reason = !m ? 'Not in your campaign list any more (removed on Amazon?)'
+      const stale = this.context && dataIsStale(this.context);
+      const reason = this.emptyScope.has(id) ? 'Its AI strategy has no rules inside, so nothing is changed. Apply the strategy again.'
+        : !m ? 'Not in your campaign list any more (removed on Amazon?)'
         : state === 'ARCHIVED' ? 'Campaign is archived'
           : state === 'PAUSED' ? 'Campaign is paused'
-            : 'No keywords or targets with data to check in the last 30 days';
+            : stale ? (this.context!.dataThrough ? `No new Amazon report data since ${this.context!.dataThrough}` : 'No Amazon report data has arrived')
+              : 'No keywords or targets with data to check in the last 30 days';
       return { campaign_id: id, campaign_name: m?.['campaign_name'] ? String(m['campaign_name']) : null, reason };
     });
   }
@@ -238,7 +257,8 @@ export class AiCheck {
                 measuring = ?, kept = ?, left_alone = ?, judged_worked = ?, judged_flat = ?, judged_worse = ?,
                 headline = ?, finished_at = ? WHERE id = ?`,
         [ok ? 'done' : 'failed', c.strategies, c.campaigns, c.seen, c.raised, c.lowered, c.measuring, c.kept,
-         c.left_alone, c.judged_worked, c.judged_flat, c.judged_worse, headlineFor(c).slice(0, 500), now(), this.id],
+         c.left_alone, c.judged_worked, c.judged_flat, c.judged_worse,
+         headlineWithContext(c, this.context ? { ...this.context, emptyStrategies: this.emptyStrategies } : null).slice(0, 500), now(), this.id],
       );
       // Separate, so a tenant whose table has not got the columns yet still closes its check.
       await this.pool.query(

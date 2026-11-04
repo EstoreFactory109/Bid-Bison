@@ -157,10 +157,13 @@ export function planFor(j: Judgement, daysSinceChange: number): EntityPlan {
 }
 
 /**
- * The daily rule run is 12:xx UTC (scheduler, rule-evaluation); by this hour it has started.
- * The next check is shown as due at this time on its day.
+ * When the daily rule run starts, as seconds after midnight in the SERVER's local time: the
+ * scheduler's cron is "<jitter> 12 * * *" with no timezone, so BullMQ reads it in the
+ * server's zone (12:xx IST in production, 06:30-07:30 UTC). The screens used to assume
+ * 13:00 UTC and showed every next check about six hours late (audit, Nov 2026). Used only
+ * before a first scheduled check exists; after that the real run's own time is used.
  */
-export const DAILY_RUN_HOUR_UTC = 13;
+export const DAILY_RUN_LOCAL_SECONDS = 12 * 3600 + 30 * 60;
 
 const ymdOf = (unixSec: number): string => new Date(unixSec * 1000).toISOString().slice(0, 10);
 const daysBetween = (from: string, to: string): number =>
@@ -179,16 +182,25 @@ export function aiCheckDueToday(lastScheduledCheckAt: number | null, todayYmd: s
   return daysBetween(ymdOf(lastScheduledCheckAt), todayYmd) >= CHECK_EVERY_DAYS;
 }
 
-/** When the next scheduled AI check runs (unix seconds), for every screen that says so. */
-export function nextAiCheckAt(lastScheduledCheckAt: number | null, nowSec: number): number {
-  const today = ymdOf(nowSec);
-  let day = lastScheduledCheckAt
-    ? new Date(Date.parse(`${ymdOf(lastScheduledCheckAt)}T00:00:00Z`) + CHECK_EVERY_DAYS * 86_400_000).toISOString().slice(0, 10)
-    : today;
-  if (day < today) day = today;
-  const at = Math.floor(Date.parse(`${day}T00:00:00Z`) / 1000) + DAILY_RUN_HOUR_UTC * 3600;
-  // Overdue and today's run is already behind us: it is tomorrow's run.
-  return at <= nowSec ? at + 86_400 : at;
+/**
+ * When the next scheduled AI check runs (unix seconds), for every screen that says so: two
+ * days after the last scheduled check, at the time of day that check really ran (the run's
+ * minute is fixed per account), never in the past. With no check yet: the next daily run at
+ * the server's local noon slot. `localMidnight` gives the server's local midnight of a time
+ * (injected for the tests).
+ */
+export function nextAiCheckAt(
+  lastScheduledCheckAt: number | null,
+  nowSec: number,
+  localMidnight: (unixSec: number) => number = (t) => { const d = new Date(t * 1000); d.setHours(0, 0, 0, 0); return Math.floor(d.getTime() / 1000); },
+): number {
+  if (lastScheduledCheckAt) {
+    let at = lastScheduledCheckAt + CHECK_EVERY_DAYS * 86_400;
+    while (at <= nowSec) at += 86_400;
+    return at;
+  }
+  const today = localMidnight(nowSec) + DAILY_RUN_LOCAL_SECONDS;
+  return today > nowSec ? today : today + 86_400;
 }
 
 /** The same 2-day cadence for every AI strategy, in the shape isRuleDueToday reads. */
@@ -230,6 +242,43 @@ export function headlineFor(c: CheckCounts): string {
     line += ` Of ${plural(judged, 'earlier change')} with results in, ${c.judged_worked} worked.`;
   }
   return line;
+}
+
+/** Report data older than this many days means the AI has nothing current to judge. */
+export const DATA_STALE_DAYS = 3;
+
+/** Why nothing could be checked, when the cause is not the keywords themselves. */
+export interface CheckContext {
+  /** Newest SP/SB/SD report day for the marketplace (YYYY-MM-DD), null when there is none. */
+  dataThrough: string | null;
+  today: string;
+  /** Active AI strategies that hold no rules at all (they change nothing). */
+  emptyStrategies: number;
+}
+
+/** True when the report data is missing or more than DATA_STALE_DAYS old. Pure. */
+export function dataIsStale(c: Pick<CheckContext, 'dataThrough' | 'today'>): boolean {
+  if (!c.dataThrough) return true;
+  return daysBetween(c.dataThrough, c.today) > DATA_STALE_DAYS;
+}
+
+/**
+ * The check's headline, saying plainly when nothing could be checked because the Amazon data
+ * stopped arriving or a strategy is empty. "No active keywords to look at yet" used to be shown
+ * for accounts whose reports had stopped weeks before (audit, Nov 2026). Pure, for the tests.
+ */
+export function headlineWithContext(c: CheckCounts, ctx: CheckContext | null): string {
+  if (ctx && c.seen === 0) {
+    if (dataIsStale(ctx)) {
+      return ctx.dataThrough
+        ? `AI could not check your keywords: no new Amazon report data since ${ctx.dataThrough}. Check the Amazon connection in Settings.`
+        : 'AI could not check your keywords: no Amazon advertising report data has arrived for this marketplace. Check the Amazon connection in Settings.';
+    }
+    if (ctx.emptyStrategies > 0) {
+      return `AI could not check your keywords: ${plural(ctx.emptyStrategies, 'AI strategy', 'AI strategies')} ${ctx.emptyStrategies === 1 ? 'has' : 'have'} no rules inside, so nothing is changed. Apply ${ctx.emptyStrategies === 1 ? 'it' : 'them'} again on AI Strategies.`;
+    }
+  }
+  return headlineFor(c);
 }
 
 /** Verdicts needed before a success rate is shown: one lucky result must not read as "100%". */
