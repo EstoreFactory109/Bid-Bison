@@ -81,6 +81,9 @@ router.get('/onboarding/status', async (req, res) => {
       data: {
         spConnected:   types.has('SP-API'),
         adsConnected:  types.has('Advertising-API'),
+        // When both were first connected (Unix seconds). The browser reports the
+        // connect_amazon conversion only while this is recent.
+        connectedAt:   user.connected_at ?? null,
         spMarketplace: resolveSpMarketplace(rows),
         needsReconnect,
         reportAccess,

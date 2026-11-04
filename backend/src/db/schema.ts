@@ -139,6 +139,28 @@ export const users = mysqlTable('users', {
   first_click_at: bigint('first_click_at', { mode: 'number' }),
   // Unix seconds of the first click specifically on the "explore with sample data" link.
   sample_data_clicked_at: bigint('sample_data_clicked_at', { mode: 'number' }),
+  // ── Acquisition (where the user came from) ──────────────────────────────────
+  // Captured at the sign-up request from the URL params and the bidbison.com
+  // `bb_attr` cookie. `acquisition` keeps the raw first/last-touch JSON; the
+  // acq_* columns are last-touch, flattened so the admin list can filter on them.
+  acquisition: text('acquisition'),
+  acq_source: varchar('acq_source', { length: 255 }),
+  acq_medium: varchar('acq_medium', { length: 255 }),
+  acq_campaign: varchar('acq_campaign', { length: 255 }),
+  gclid: varchar('gclid', { length: 255 }),
+  fbclid: varchar('fbclid', { length: 255 }),
+  // Meta browser ids (_fbp / _fbc cookies), sent with server-side events so Meta
+  // can match them to the browser that clicked the ad.
+  fbp: varchar('fbp', { length: 255 }),
+  fbc: varchar('fbc', { length: 512 }),
+  signup_ip: varchar('signup_ip', { length: 64 }),
+  signup_user_agent: varchar('signup_user_agent', { length: 512 }),
+  // ── Conversion events reported to the ad platforms (Unix seconds) ──────────
+  // Claim-then-send latches: each business event is reported at most once.
+  tracked_signup_at: bigint('tracked_signup_at', { mode: 'number' }),
+  tracked_trial_at: bigint('tracked_trial_at', { mode: 'number' }),
+  tracked_card_at: bigint('tracked_card_at', { mode: 'number' }),
+  tracked_paid_at: bigint('tracked_paid_at', { mode: 'number' }),
 }, (t) => ({
   // Covers the most common admin-list query: WHERE deleted_at IS NULL ORDER BY updated_at
   idxDeletedUpdated: index('idx_users_deleted_updated').on(t.deleted_at, t.updated_at),

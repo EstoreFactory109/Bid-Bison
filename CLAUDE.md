@@ -333,6 +333,10 @@ No manual SQL files. `user-db-migration.service.ts` reads `user_migrations/*.ts`
 | `STRIPE_LEGACY_PRICE_IDS` | Comma-separated retired price IDs; resolve to `unlimited` |
 | `CLAUDE_API_KEY` | Anthropic Claude API key (optional; AI features fall back to rule-based analysis if absent, B Mate refuses) |
 | `CLAUDE_MODEL` | Override the Claude model (default `claude-sonnet-5-5`) |
+| `META_CAPI_TOKEN` | Meta Conversions API token (`lib/meta-capi.ts`). Unset = server-side conversion events are a no-op |
+| `META_PIXEL_ID` | Meta dataset id (default `1512950013707209`) |
+| `META_GRAPH_VERSION` | Graph API version for CAPI (default `v21.0`) |
+| `META_TEST_EVENT_CODE` | Events Manager test code — set only while testing, remove for go-live |
 | `CORS_ALLOWED_ORIGINS` | Extra CORS origins (comma-separated) |
 | `AUTOPILOT_BUDGET_PACER_LIVE` | `true` lets the monthly budget pacer change budgets/pause campaigns on Amazon. Unset = practice mode (computes and logs only) |
 | `AUTOPILOT_HARVEST_LIVE` | `false` puts Autopilot's own harvesting/blocking rule back into dry run. Unset = live (the seller's Rule Book search-term rules stay dry run on the schedule either way) |

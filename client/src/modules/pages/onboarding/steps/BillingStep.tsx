@@ -101,7 +101,8 @@ export default function BillingStep({ onContinue }: Props) {
   const returnUrls = () => {
     const origin = window.location.origin;
     return {
-      success_url: `${origin}/onboarding-user?billing=done`,
+      // session_id lets the wizard verify the checkout and report the conversion.
+      success_url: `${origin}/onboarding-user?billing=done&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${origin}/onboarding-user`,
     };
   };
