@@ -16,6 +16,7 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { userRepository } from '../repositories/user.repository.js';
+import { getBidLimits } from '../utils/bid-limits.util.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { ruleEvaluationQueue } from '../lib/queue.js';
 import {
@@ -247,6 +248,10 @@ async function createStrategyFromPreset(
     run_now?: boolean;
   },
 ): Promise<{ id: number; preset_key: string; status: string; tiers_created: number; campaigns: number; message: string }> {
+  // A floor under the marketplace's minimum bid gives bids Amazon refuses every run.
+  const minBid = getBidLimits(p.marketplace_id).minBid;
+  if (minBid != null && p.bidFloor < minBid) p = { ...p, bidFloor: minBid };
+
   const meta: StrategyMeta = {
     ai_strategy: true,
     preset_key: preset.key,

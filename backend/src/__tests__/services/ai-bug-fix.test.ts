@@ -86,3 +86,11 @@ describe('monthly cap and late reports', () => {
     expect(paceMonth(3100, 0, today, 0, null).daysLeft).toBe(31);
   });
 });
+
+describe('bids never under the marketplace minimum', () => {
+  it('a rule set to 0.01 in the UK (minimum 0.02) sends 0.02', async () => {
+    const { atLeastFloor } = await import('../../utils/max-bid.util.js');
+    expect(atLeastFloor(0.01, 0.02)).toBe(0.02);
+    expect(atLeastFloor(0.35, 0.02)).toBe(0.35);
+  });
+});

@@ -33,6 +33,7 @@ import { isRuleDueToday, nextDueDate } from '../utils/rule-schedule.util.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
+import { atLeastFloor } from '../utils/max-bid.util.js';
 import { capBid } from '../utils/max-bid.util.js';
 import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { placementRepository } from '../repositories/placement.repository.js';
@@ -741,14 +742,14 @@ async function executeBidRule(
     // to 2 decimals is not a bid; a yen bid floored at 0.02 then rounded to whole yen is
     // ZERO, which is worse than the bug it replaces. The two go together or neither works.
     const currentBid = Math.max(Number(kw['current_bid'] ?? bidFloor), bidFloor);
-    let newBid       = capBid(computeNewBid(currentBid, {
+    let newBid       = atLeastFloor(capBid(computeNewBid(currentBid, {
       bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
       bid_value:       Number(sub['bid_value'] ?? 0),
       bid_value_type:  (sub['bid_value_type'] as never) ?? 'FIXED',
       min_bid:         sub['min_bid'] != null ? Number(sub['min_bid']) : undefined,
       max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
-    }, bidDecimals), maxOf('SP', String(kw['campaign_id'] ?? '')), bidDecimals);
+    }, bidDecimals), maxOf('SP', String(kw['campaign_id'] ?? '')), bidDecimals), bidFloor);
     if (aiStrategy) {
       const held = holdForPlacements(newBid, [
         sub['max_bid'] != null ? Number(sub['max_bid']) : null,
@@ -2369,14 +2370,14 @@ async function executeSbBidRule(
     if (!result.passed) continue;
 
     matched++;
-    const newBid     = capBid(computeNewBid(currentBid, {
+    const newBid     = atLeastFloor(capBid(computeNewBid(currentBid, {
       bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
       bid_value:       Number(sub['bid_value'] ?? 0),
       bid_value_type:  (sub['bid_value_type'] as never) ?? 'FIXED',
       min_bid:         sub['min_bid'] != null ? Number(sub['min_bid']) : undefined,
       max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
-    }, bidDecimals), maxOf('SB', String(kw['campaign_id'] ?? '')), bidDecimals);
+    }, bidDecimals), maxOf('SB', String(kw['campaign_id'] ?? '')), bidDecimals), bidFloor);
 
     if (newBid === currentBid) continue;
 
@@ -2582,14 +2583,14 @@ async function executeSdBidRule(
 
     matched++;
     const baseBid = Math.max(currentBid, bidFloor);
-    const newBid  = capBid(computeNewBid(baseBid, {
+    const newBid  = atLeastFloor(capBid(computeNewBid(baseBid, {
       bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
       bid_value:       Number(sub['bid_value'] ?? 0),
       bid_value_type:  (sub['bid_value_type'] as never) ?? 'FIXED',
       min_bid:         sub['min_bid'] != null ? Number(sub['min_bid']) : undefined,
       max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
-    }, bidDecimals), maxOf('SD', campaignId), bidDecimals);
+    }, bidDecimals), maxOf('SD', campaignId), bidDecimals), bidFloor);
 
     if (newBid === baseBid) continue;
 

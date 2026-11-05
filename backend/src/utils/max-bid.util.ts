@@ -48,3 +48,12 @@ export function maxBidProblem(value: unknown, minBid: number | null): string | n
   if (minBid != null && n < minBid) return `cannot be below Amazon's minimum bid of ${minBid}`;
   return null;
 }
+
+/**
+ * Never below the marketplace's minimum bid. A strategy or rule saved with a lower floor
+ * (an account had 0.01 where the UK minimum is 0.02) produced bids Amazon refused on every
+ * run, which used to hide as "No response from Amazon" (audit, Nov 2026).
+ */
+export function atLeastFloor(bid: number, floor: number): number {
+  return Number.isFinite(bid) && bid < floor ? floor : bid;
+}
