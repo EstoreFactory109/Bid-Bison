@@ -866,6 +866,7 @@ Every AI strategy (`rule_mode = 'AI_STRATEGY'`, including Autopilot's) is checke
     - Verdicts: helped / mixed (ACoS bought with sales, or sales bought with ACoS) / hurt / no_clear_effect / not_enough_data.
     - First run (5 Nov 2026, untouched comparison): lowering helped on Jack (-9.6 ACoS pts) and was mixed on ZZcellular (sales lost); raising hurt on both.
   - The success rate leaves out "flat" verdicts that only mean too few clicks (`reason LIKE 'Only % clicks in %'`, `success.too_few`).
+- **Cautious raises and rollback (Nov 2026, `utils/ai-raise.util.ts`, AI strategies only, SP/SB/SD executors via `aiRaise` / `aiRollback`):** the first impact run showed raises hurting (Jack 7 of 227 judged raises worked). A raise now needs `RAISE_MIN_CLICKS` (20) and `RAISE_MIN_ORDERS` (2) in the rule window, ACoS at or under the strategy target, no earlier raise judged flat/worse in the lookback, and moves at most `RAISE_MAX_STEP_PCT` (15%) a step. A raise judged `worse` whose bid still stands is rolled back to the bid before it, before any rule is evaluated (`rollbackBid`, log text "Rolled back the raise of ..."). `AiCheck.prior` carries direction and bids; the headline counts raises held back and raises taken back. Cuts are unchanged. Replayed on stored decisions: Jack 18 of 90 raises would have been held, ZZcellular 33 of 46.
 - **Not built yet:** AI-chosen bid floor/ceiling, `ai_memory` and the feedback loop into the Autopilot prompt.
 
 ### 4.7d B Mate (admin-only AI assistant)

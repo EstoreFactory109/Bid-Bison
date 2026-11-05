@@ -141,7 +141,10 @@ export class AiCheck {
   private judgedFlat = 0;
   private judgedWorse = 0;
   /** What the AI concluded about each keyword's previous change, for the next reason line. */
-  readonly prior = new Map<string, Judgement & { date: string }>();
+  readonly prior = new Map<string, Judgement & { date: string; direction: Direction; oldBid: number; newBid: number }>();
+  /** Raises refused or made smaller by utils/ai-raise.util.ts, and raises taken back. */
+  readonly raiseHeld = new Map<string, string>();
+  readonly rolledBack = new Set<string>();
 
   private constructor(
     private readonly pool: Pool,
@@ -231,7 +234,7 @@ export class AiCheck {
   }
 
   counts(): CheckCounts {
-    const acted = new Set<string>([...this.raised, ...this.lowered, ...this.measuring, ...this.kept, ...this.holdout]);
+    const acted = new Set<string>([...this.raised, ...this.lowered, ...this.measuring, ...this.kept, ...this.holdout, ...this.raiseHeld.keys()]);
     let left = 0;
     for (const id of this.seen) if (!acted.has(id)) left++;
     return {
@@ -244,6 +247,8 @@ export class AiCheck {
       kept: this.kept.size,
       left_alone: left,
       holdout: this.holdout.size,
+      raise_held: [...this.raiseHeld.keys()].filter((id) => !this.raised.has(id)).length,
+      rolled_back: [...this.rolledBack].filter((id) => this.lowered.has(id)).length,
       judged_worked: this.judgedWorked,
       judged_flat: this.judgedFlat,
       judged_worse: this.judgedWorse,
@@ -507,7 +512,7 @@ export function aiHoldSet(pool: Pool, scope: MasterScope, scopeIds: string[]): P
           direction: c.direction, daysSince, before: w.before, after: w.after, targetAcos: scope.targetAcos,
         });
         const plan = planFor(j, daysSince);
-        scope.check.prior.set(c.entityId, { ...j, date: c.date });
+        scope.check.prior.set(c.entityId, { ...j, date: c.date, direction: c.direction, oldBid: c.oldBid, newBid: c.newBid });
         if (j.verdict !== 'measuring') await scope.check.recordOutcome(scope, c, j);
         if (plan.action === 'free') continue;
         holds.add(c.entityId);

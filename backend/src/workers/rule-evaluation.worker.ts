@@ -35,6 +35,7 @@ import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { atLeastFloor } from '../utils/max-bid.util.js';
 import { holdoutPct, inHoldout } from '../utils/ai-holdout.util.js';
+import { cautiousRaise, rollbackBid, rollbackText } from '../utils/ai-raise.util.js';
 import { capBid } from '../utils/max-bid.util.js';
 import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { placementRepository } from '../repositories/placement.repository.js';
@@ -246,6 +247,35 @@ async function entitiesToSkip(
   // looked at again today, like a keyword that was changed (utils/ai-holdout.util.ts).
   if (ai && opts.bids) for (const id of ai.check.holdout) skip.add(id);
   return skip;
+}
+
+/**
+ * AI strategies only: the bid to roll back to when the AI's last raise on this keyword was
+ * judged worse and still stands (utils/ai-raise.util.ts). Null outside an AI check.
+ */
+function aiRollback(entityId: string, currentBid: number, decimals: number): { bid: number; text: (cur: string) => string } | null {
+  const ai = currentAiScope();
+  const prior = ai?.check.prior.get(entityId);
+  if (!ai || !prior) return null;
+  const bid = rollbackBid(prior, currentBid, decimals);
+  if (bid == null) return null;
+  ai.check.rolledBack.add(entityId);
+  return { bid, text: (cur) => rollbackText(prior, cur) };
+}
+
+/** AI strategies only: a raise needs evidence and moves in small steps. Other bids pass through. */
+function aiRaise(
+  entityId: string, currentBid: number, proposedBid: number,
+  m: { clicks: number; orders: number; acos: number }, decimals: number,
+): number {
+  const ai = currentAiScope();
+  if (!ai || !(proposedBid > currentBid)) return proposedBid;
+  const r = cautiousRaise({
+    currentBid, proposedBid, clicks: m.clicks, orders: m.orders, acos: m.acos,
+    targetAcos: ai.targetAcos, prior: ai.check.prior.get(entityId), decimals,
+  });
+  if (r.note) ai.check.raiseHeld.set(entityId, r.note);
+  return r.bid;
 }
 
 /**
@@ -754,7 +784,9 @@ async function executeBidRule(
       cvr:         Number(kw['cvr'] ?? 0),
     };
 
-    const result = evaluateRule({ criteria: criteria as never }, metrics);
+    // A raise by the AI that made things worse is taken back before any rule is looked at.
+    const rollback = aiRollback(keywordId, Math.max(Number(kw['current_bid'] ?? bidFloor), bidFloor), bidDecimals);
+    const result = rollback ? { passed: true } : evaluateRule({ criteria: criteria as never }, metrics);
     if (!result.passed) continue;
 
     matched++;
@@ -778,6 +810,7 @@ async function executeBidRule(
       ], placementsByCampaign.get(String(kw['campaign_id'] ?? '')), bidFloor, bidDecimals);
       if (held.held) { newBid = held.bid; heldForPlacements++; }
     }
+    newBid = rollback ? rollback.bid : aiRaise(keywordId, currentBid, newBid, metrics, bidDecimals);
 
     // Diagnostic: show why a matched keyword does/doesn't change bid.
     logger.info(
@@ -791,7 +824,7 @@ async function executeBidRule(
     const label = sub['bid_value_type'] === 'PERCENTAGE'
       ? `${sub['bid_change_type']} ${sub['bid_value']}%`
       : `${sub['bid_change_type']} ${cur}${sub['bid_value']}`;
-    const displayText = `Bid ${label}: ${cur}${currentBid} → ${cur}${newBid}`;
+    const displayText = rollback ? rollback.text(cur) : `Bid ${label}: ${cur}${currentBid} → ${cur}${newBid}`;
 
     pending.push({
       entityId: keywordId,
@@ -2386,11 +2419,12 @@ async function executeSbBidRule(
       ntb_order_share: Number(kw['ntb_order_share'] ?? 0),
     };
 
-    const result = evaluateRule({ criteria: criteria as never }, metrics);
+    const rollback = aiRollback(keywordId, currentBid, bidDecimals);
+    const result = rollback ? { passed: true } : evaluateRule({ criteria: criteria as never }, metrics);
     if (!result.passed) continue;
 
     matched++;
-    const newBid     = atLeastFloor(capBid(computeNewBid(currentBid, {
+    const proposed   = atLeastFloor(capBid(computeNewBid(currentBid, {
       bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
       bid_value:       Number(sub['bid_value'] ?? 0),
       bid_value_type:  (sub['bid_value_type'] as never) ?? 'FIXED',
@@ -2398,13 +2432,14 @@ async function executeSbBidRule(
       max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
     }, bidDecimals), maxOf('SB', String(kw['campaign_id'] ?? '')), bidDecimals), bidFloor);
+    const newBid = rollback ? rollback.bid : aiRaise(keywordId, currentBid, proposed, metrics, bidDecimals);
 
     if (newBid === currentBid) continue;
 
     const label = sub['bid_value_type'] === 'PERCENTAGE'
       ? `${sub['bid_change_type']} ${sub['bid_value']}%`
       : `${sub['bid_change_type']} ${cur}${sub['bid_value']}`;
-    const displayText = `Bid ${label}: ${cur}${currentBid} → ${cur}${newBid}`;
+    const displayText = rollback ? rollback.text(cur) : `Bid ${label}: ${cur}${currentBid} → ${cur}${newBid}`;
 
     // SB theme targeting ("keywords related to your brand / landing page") is its own Amazon
     // resource (/sb/themes), not a keyword: sent to /sb/keywords it was refused with
@@ -2598,12 +2633,13 @@ async function executeSdBidRule(
       cost_per_dpv: Number(tg['cost_per_dpv'] ?? 0),
     };
 
-    const result = evaluateRule({ criteria: criteria as never }, metrics);
+    const rollback = aiRollback(targetId, Math.max(currentBid, bidFloor), bidDecimals);
+    const result = rollback ? { passed: true } : evaluateRule({ criteria: criteria as never }, metrics);
     if (!result.passed) continue;
 
     matched++;
     const baseBid = Math.max(currentBid, bidFloor);
-    const newBid  = atLeastFloor(capBid(computeNewBid(baseBid, {
+    const proposed = atLeastFloor(capBid(computeNewBid(baseBid, {
       bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
       bid_value:       Number(sub['bid_value'] ?? 0),
       bid_value_type:  (sub['bid_value_type'] as never) ?? 'FIXED',
@@ -2611,13 +2647,14 @@ async function executeSdBidRule(
       max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
     }, bidDecimals), maxOf('SD', campaignId), bidDecimals), bidFloor);
+    const newBid = rollback ? rollback.bid : aiRaise(targetId, baseBid, proposed, metrics, bidDecimals);
 
     if (newBid === baseBid) continue;
 
     const label = sub['bid_value_type'] === 'PERCENTAGE'
       ? `${sub['bid_change_type']} ${sub['bid_value']}%`
       : `${sub['bid_change_type']} ${cur}${sub['bid_value']}`;
-    const displayText = `Bid ${label}: ${cur}${baseBid} → ${cur}${newBid}`;
+    const displayText = rollback ? rollback.text(cur) : `Bid ${label}: ${cur}${baseBid} → ${cur}${newBid}`;
 
     pending.push({
       entityId: targetId,
