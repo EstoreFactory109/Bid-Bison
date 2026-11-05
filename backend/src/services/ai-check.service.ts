@@ -126,6 +126,8 @@ export class AiCheck {
   readonly lowered = new Set<string>();
   readonly measuring = new Set<string>();
   readonly kept = new Set<string>();
+  /** Keywords in the comparison group: looked at, never changed (utils/ai-holdout.util.ts). */
+  readonly holdout = new Set<string>();
   private readonly strategies = new Set<number>();
   private readonly campaigns = new Set<string>();
   /** Every campaign the checked strategies hold, looked at or not. */
@@ -229,7 +231,7 @@ export class AiCheck {
   }
 
   counts(): CheckCounts {
-    const acted = new Set<string>([...this.raised, ...this.lowered, ...this.measuring, ...this.kept]);
+    const acted = new Set<string>([...this.raised, ...this.lowered, ...this.measuring, ...this.kept, ...this.holdout]);
     let left = 0;
     for (const id of this.seen) if (!acted.has(id)) left++;
     return {
@@ -241,6 +243,7 @@ export class AiCheck {
       measuring: this.measuring.size,
       kept: this.kept.size,
       left_alone: left,
+      holdout: this.holdout.size,
       judged_worked: this.judgedWorked,
       judged_flat: this.judgedFlat,
       judged_worse: this.judgedWorse,
@@ -265,6 +268,7 @@ export class AiCheck {
         `UPDATE ai_check_runs SET campaigns_in_scope = ?, skipped_campaigns = ? WHERE id = ?`,
         [Math.max(this.inScope.size, c.campaigns), skipped.length ? JSON.stringify(skipped.slice(0, 300)) : null, this.id],
       ).catch(() => null);
+      await this.pool.query(`UPDATE ai_check_runs SET holdout = ? WHERE id = ?`, [c.holdout ?? 0, this.id]).catch(() => null);
     } catch (err) {
       logger.warn(`ai-check: could not close check ${this.id}: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -292,6 +296,39 @@ export class AiCheck {
       }
     } catch (err) {
       logger.warn(`ai-check: could not record holds: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /**
+   * A bid change the AI decided on for a comparison-group keyword: not sent to Amazon, kept as
+   * what it would have done (action `holdout`), so services/ai-impact.service.ts can compare the
+   * changes made with the same decisions left unmade. Never shown to the seller as a change.
+   */
+  async recordHoldout(
+    scope: MasterScope,
+    p: {
+      keyword_id?: string; keyword_text?: string; match_type?: string; campaign_id?: string; campaign_name?: string;
+      old_bid?: number; new_bid?: number; ai_metrics?: Record<string, number>;
+    },
+  ): Promise<void> {
+    const id = String(p.keyword_id ?? '');
+    if (!id) return;
+    this.holdout.add(id);
+    if (!this.id || p.old_bid == null || p.new_bid == null || p.old_bid === p.new_bid) return;
+    try {
+      await this.pool.query(
+        `INSERT INTO bid_decisions
+           (check_id, marketplace_id, ad_type, entity_id, entity_label, match_type, campaign_id, campaign_name,
+            action, old_bid, new_bid, reason, metrics, master_rule_id, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [this.id, this.marketplaceId, scope.adType, id, String(p.keyword_text ?? '').slice(0, 255),
+         p.match_type ?? null, p.campaign_id ?? null, String(p.campaign_name ?? '').slice(0, 255),
+         'holdout', p.old_bid, p.new_bid,
+         `Comparison group: the AI would have ${p.new_bid > p.old_bid ? 'raised' : 'lowered'} this bid; left unchanged to measure the AI against.`,
+         p.ai_metrics ? JSON.stringify(p.ai_metrics) : null, scope.masterId, now()],
+      );
+    } catch (err) {
+      logger.warn(`ai-check: could not record holdout for ${id}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 

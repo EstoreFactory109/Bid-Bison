@@ -58,7 +58,7 @@ describe('retention', () => {
       ['SUM(seen)', [{ n: 450 }]],
       ['COUNT(*) AS n, MIN(created_at)', [{ n: 6, first: 1000 }]],
       ["action IN ('raise','lower')", [{ n: 80 }]],
-      ['GROUP BY verdict', [{ verdict: 'worked', n: 4 }, { verdict: 'flat', n: 1 }]],
+      ['GROUP BY verdict', [{ verdict_group: 'worked', n: 4 }, { verdict_group: 'flat', n: 1 }]],
     ]);
     const r = await aiActivityService.retention('esf_db_x');
     expect(r).toMatchObject({ has_ai: true, marketplace_id: 'UK', keywords_managed: 450, checks: 8, since: 1000, currency: '£' });

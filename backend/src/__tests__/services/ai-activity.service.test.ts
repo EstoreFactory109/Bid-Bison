@@ -76,7 +76,7 @@ describe('scoreboard', () => {
     answer([
       ['COUNT(*) AS n, MIN(created_at)', [{ n: 3, first: 1000 }]],
       ["action IN ('raise','lower')", [{ n: 41 }]],
-      ['GROUP BY verdict', [{ verdict: 'worked', n: 2 }, { verdict: 'flat', n: 1 }]],
+      ['GROUP BY verdict', [{ verdict_group: 'worked', n: 2 }, { verdict_group: 'flat', n: 1 }]],
     ]);
     const s = await aiActivityService.scoreboard('esf_db_x', 'MP1');
     expect(s.success).toMatchObject({ worked: 2, flat: 1, worse: 0, total: 3, rate: null, min_needed: 5 });
@@ -89,9 +89,19 @@ describe('scoreboard', () => {
     outcomes.mockResolvedValue(base);
     answer([
       ['COUNT(*) AS n, MIN(created_at)', [{ n: 9, first: 1000 }]],
-      ['GROUP BY verdict', [{ verdict: 'worked', n: 8 }, { verdict: 'flat', n: 1 }, { verdict: 'worse', n: 1 }]],
+      ['GROUP BY verdict', [{ verdict_group: 'worked', n: 8 }, { verdict_group: 'flat', n: 1 }, { verdict_group: 'worse', n: 1 }]],
     ]);
     expect((await aiActivityService.scoreboard('esf_db_x', 'MP1')).success.rate).toBe(80);
+  });
+
+  it('leaves changes with too few clicks to judge out of the rate', async () => {
+    outcomes.mockResolvedValue(base);
+    answer([
+      ['COUNT(*) AS n, MIN(created_at)', [{ n: 9, first: 1000 }]],
+      ['GROUP BY verdict', [{ verdict_group: 'worked', n: 4 }, { verdict_group: 'flat', n: 1 }, { verdict_group: 'too_few', n: 30 }]],
+    ]);
+    const s = (await aiActivityService.scoreboard('esf_db_x', 'MP1')).success;
+    expect(s).toMatchObject({ worked: 4, flat: 1, too_few: 30, total: 5, rate: 80 });
   });
 
   it('reports zeros and no start date for an account with no checks, instead of failing', async () => {

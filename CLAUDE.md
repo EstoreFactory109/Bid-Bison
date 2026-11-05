@@ -857,6 +857,15 @@ Every AI strategy (`rule_mode = 'AI_STRATEGY'`, including Autopilot's) is checke
   - Two switched-on AI strategies on one campaign are refused (409, `StrategyConflictError`, `strategyOverlaps`) on apply-and-activate and on switching on; Autopilot's own activation passes `{ internal: true }`.
   - The Autopilot planner skips accounts the data-fetch gate has cut off (the pacer still runs to hand budgets back). With no data and the Advertising connection flagged for reconnect, it writes `needs_reconnect` and stops retrying.
   - `nextAiCheckAt` uses the real time of the last scheduled check (+2 days), so the shown time follows each account's jittered slot (the sweep runs 12:xx server time; production servers and the DB session are UTC).
+- **Comparison group (holdout) and real impact (Nov 2026):**
+  - A fixed `AI_HOLDOUT_PCT` (default 10, max 20, `0` = off) of each account's keywords is never changed by AI bid rules (`utils/ai-holdout.util.ts`, FNV hash of marketplace + keyword id, so the same keywords every run).
+  - They are still evaluated: `applyAndLog` takes the would-be change out of the batch and `AiCheck.recordHoldout` writes it to `bid_decisions` as action `holdout` (never shown to the seller: excluded from check details and keyword badges). `ai_check_runs.holdout` counts them, and the headline says "held back unchanged as a comparison group".
+  - `GET /ai-activity/impact` (`services/ai-impact.service.ts`, pure maths in `utils/ai-impact.util.ts`, cached 6 h) measures every AI bid change with 14 complete report days after it (`isMature`), lowered and raised apart, by difference in differences:
+    - Against the holdout's would-be changes once they have 100+ clicks a side (`comparison: 'holdout'`, exact).
+    - Before that, against untouched keywords in the same campaigns (`comparison: 'untouched'`, labelled weaker: regression to the mean favours lowering and penalises raising).
+    - Verdicts: helped / mixed (ACoS bought with sales, or sales bought with ACoS) / hurt / no_clear_effect / not_enough_data.
+    - First run (5 Nov 2026, untouched comparison): lowering helped on Jack (-9.6 ACoS pts) and was mixed on ZZcellular (sales lost); raising hurt on both.
+  - The success rate leaves out "flat" verdicts that only mean too few clicks (`reason LIKE 'Only % clicks in %'`, `success.too_few`).
 - **Not built yet:** AI-chosen bid floor/ceiling, `ai_memory` and the feedback loop into the Autopilot prompt.
 
 ### 4.7d B Mate (admin-only AI assistant)

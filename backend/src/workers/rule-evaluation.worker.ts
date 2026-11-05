@@ -34,6 +34,7 @@ import { advertisingRepository } from '../repositories/advertising.repository.js
 import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { atLeastFloor } from '../utils/max-bid.util.js';
+import { holdoutPct, inHoldout } from '../utils/ai-holdout.util.js';
 import { capBid } from '../utils/max-bid.util.js';
 import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { placementRepository } from '../repositories/placement.repository.js';
@@ -199,6 +200,7 @@ async function entitiesToSkip(
   ruleId: number,
   marketplaceId: string,
   scopeIds: string[],
+  opts: { bids?: boolean } = {},
 ): Promise<Set<string>> {
   const td = today();
   const [rows] = await pool.query<RowDataPacket[]>(
@@ -240,6 +242,9 @@ async function entitiesToSkip(
   // change already fixed. Only inside an AI check scope; manual Rule Book rules are untouched.
   const ai = currentAiScope();
   if (ai) for (const id of await aiHoldSet(pool, ai, scopeIds)) skip.add(id);
+  // A comparison-group keyword already held back by an earlier tier of this check is not
+  // looked at again today, like a keyword that was changed (utils/ai-holdout.util.ts).
+  if (ai && opts.bids) for (const id of ai.check.holdout) skip.add(id);
   return skip;
 }
 
@@ -533,10 +538,25 @@ export function buildResultMap(resp: BidResp): Map<string, { ok: boolean; reason
 async function applyAndLog(
   pool: Pool,
   mode: string,
-  pending: PendingApply[],
+  pendingIn: PendingApply[],
   appliers: Appliers,
 ): Promise<number> {
+  let pending = pendingIn;
   if (!pending.length) return 0;
+
+  // The comparison group: an AI strategy's bid change to a keyword in the holdout is not sent.
+  // It is recorded as what the AI would have done, so its results can be compared with the
+  // changes that were made (services/ai-impact.service.ts).
+  const ai = currentAiScope();
+  const pct = ai && pending.every(p => p.state == null && p.log.rule_type === 'bid') ? holdoutPct() : 0;
+  if (ai && pct > 0) {
+    const held = pending.filter(p => inHoldout(String(p.log.marketplace_id ?? ''), p.entityId, pct));
+    if (held.length) {
+      for (const p of held) await ai.check.recordHoldout(ai, p.log);
+      pending = pending.filter(p => !held.includes(p));
+      if (!pending.length) return 0;
+    }
+  }
 
   // Preview: never call Amazon, just record the intended change.
   if (mode !== 'live') {
@@ -710,7 +730,7 @@ async function executeBidRule(
     return;
   }
 
-  const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds);
+  const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds, { bids: true });
   const td         = today();
   const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0;
@@ -2338,7 +2358,7 @@ async function executeSbBidRule(
     bidByKeyword.set(String(r['keyword_id'] ?? ''), Number(r['bid'] ?? 0));
   }
 
-  const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds);
+  const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds, { bids: true });
   const td         = today();
   const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0, skippedNoBid = 0, skippedTheme = 0;
@@ -2549,7 +2569,7 @@ async function executeSdBidRule(
   const targets = tgtRows as RowDataPacket[];
   if (!targets.length) return;
 
-  const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds);
+  const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds, { bids: true });
   const td         = today();
   const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0, skippedVcpm = 0, skippedNoBid = 0;
