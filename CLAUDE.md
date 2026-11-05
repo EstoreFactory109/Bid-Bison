@@ -316,6 +316,8 @@ No manual SQL files. `user-db-migration.service.ts` reads `user_migrations/*.ts`
 | `OPS_DIGEST_CRON` | Cron pattern for the daily team digest (default `59 23 * * *`) |
 | `OPS_DIGEST_TZ` | Timezone for that pattern (default `Asia/Kolkata`) |
 | `OPS_DIGEST_LOOKBACK_DAYS` | How far back the digest looks for signups (default 30) |
+| `AI_HEALTH_CRON` / `AI_HEALTH_TZ` | Daily AI health team alert (default `30 9 * * *` Asia/Kolkata) |
+| `AI_HOLDOUT_PCT` | Share of keywords AI bid rules never change, the comparison group (default 10, max 20, 0 = off) |
 | `OPS_DIGEST_MAX_ROWS` | Max rows rendered per digest section; the rest are counted as "+N more" (default 75) |
 | `SALES_SNAPSHOT_CRON` | Cron pattern for the admin list's Sales (30d) / Products refresh (default `20 */6 * * *`) |
 | `CARD_NUDGE_DELAY_HOURS` | Delay before the one-shot no-card team alert fires after signup (default 48) |
@@ -388,6 +390,7 @@ Route table selected at runtime by `localStorage.getItem("user_type")`:
 - `/manage-user` → ManageUser
 - `/manage-agencies` → ManageAgencies
 - `/email-logs` → EmailLogs (every email sent to a user: search, date range, status; 30-day retention)
+- `/ai-health` → AiHealth (every account the AI manages, problems first, "Measure" = impact against untouched keywords)
 
 **Agency routes (`agency-route.tsx`, user_type=2):**
 - `/user-accounts`, `/setting`, `/profile`, `/support`, `/book-a-call`, `/subscription-plan`
@@ -867,6 +870,7 @@ Every AI strategy (`rule_mode = 'AI_STRATEGY'`, including Autopilot's) is checke
     - First run (5 Nov 2026, untouched comparison): lowering helped on Jack (-9.6 ACoS pts) and was mixed on ZZcellular (sales lost); raising hurt on both.
   - The success rate leaves out "flat" verdicts that only mean too few clicks (`reason LIKE 'Only % clicks in %'`, `success.too_few`).
 - **Cautious raises and rollback (Nov 2026, `utils/ai-raise.util.ts`, AI strategies only, SP/SB/SD executors via `aiRaise` / `aiRollback`):** the first impact run showed raises hurting (Jack 7 of 227 judged raises worked). A raise now needs `RAISE_MIN_CLICKS` (20) and `RAISE_MIN_ORDERS` (2) in the rule window, ACoS at or under the strategy target, no earlier raise judged flat/worse in the lookback, and moves at most `RAISE_MAX_STEP_PCT` (15%) a step. A raise judged `worse` whose bid still stands is rolled back to the bid before it, before any rule is evaluated (`rollbackBid`, log text "Rolled back the raise of ..."). `AiCheck.prior` carries direction and bids; the headline counts raises held back and raises taken back. Cuts are unchanged. Replayed on stored decisions: Jack 18 of 90 raises would have been held, ZZcellular 33 of 46.
+- **AI health (admin page + daily team alert, Nov 2026):** `services/ai-health.service.ts` builds one row per account and marketplace the AI manages today (active AI strategy or Autopilot set up; seller/org on a live plan or agency/ESF Pro, data fetch not cut off). Facts: newest report day, last finished scheduled check, failed check, AI bid changes Amazon refused in 7 days (and the top reason), Advertising reconnect flag, empty strategies, campaigns in two or more active BID strategies, breaker pause, verdict counts. `utils/ai-health.util.ts` `problemsOf` turns them into error/warn lines. `GET /admin/ai-health` (cached 10 min, `?fresh=1`), `GET /admin/ai-health/:userId/impact?marketplace_id=` (the impact measurement). Client: admin `/ai-health` (`modules/pages/admin/ai-health/`). The `ai-health-alert` email-sequence repeatable (`AI_HEALTH_CRON` default `30 9 * * *`, `AI_HEALTH_TZ` default `Asia/Kolkata`) emails NOTIFY_EMAILS every morning: accounts with problems, or one line when all is fine. First run (5 Nov 2026): 19 accounts; 4 paying accounts (Zuma6, ScreenShield, Robertito, Jimi Patel) hold AI strategies created on 29 Jul 2026 with no rules inside (never ran); Jack and ZZcellular have opposing bid strategies on the same 40 / 97 campaigns.
 - **Not built yet:** AI-chosen bid floor/ceiling, `ai_memory` and the feedback loop into the Autopilot prompt.
 
 ### 4.7d B Mate (admin-only AI assistant)

@@ -39,7 +39,9 @@ export type EmailJobData = {
     | 'card-not-connected'
     // End-of-day roll-up of accounts to chase. Carries no user — the
     // userId/email/name fields below are unused (and empty) for this type.
-    | 'ops-daily-digest';
+    | 'ops-daily-digest'
+    // Daily AI health alert to the team (services/ai-health.service.ts). Carries no user.
+    | 'ai-health-alert';
   userId: string;
   email: string;
   name: string;

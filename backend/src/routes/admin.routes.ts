@@ -3,6 +3,7 @@ import { adminController } from '../controllers/admin.controller.js';
 import { authMiddleware } from '../middleware/auth.middleware.js';
 import { adminMiddleware } from '../middleware/admin.middleware.js';
 import { emailLogController } from '../controllers/email-log.controller.js';
+import { aiHealthController } from '../controllers/ai-health.controller.js';
 
 const router = Router();
 
@@ -28,6 +29,10 @@ router.get('/admin/tenants/:dbName/stats',                       ...auth, (req, 
 router.get('/admin/metrics',                                     ...auth, (req, res) => adminController.getMetrics(req, res));
 router.get('/admin/circuit-breakers',                            ...auth, (req, res) => adminController.getCircuitBreakers(req, res));
 router.get('/admin/workers',                                     ...auth, (req, res) => adminController.getWorkerStatus(req, res));
+
+// ── AI health ─────────────────────────────────────────────────────────────────
+router.get('/admin/ai-health',                                   ...auth, (req, res) => aiHealthController.report(req, res));
+router.get('/admin/ai-health/:userId/impact',                    ...auth, (req, res) => aiHealthController.impact(req, res));
 
 // ── Email logs ────────────────────────────────────────────────────────────────
 router.get('/admin/email-logs',                                  ...auth, (req, res) => emailLogController.list(req, res));

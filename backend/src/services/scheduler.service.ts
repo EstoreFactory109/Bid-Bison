@@ -682,6 +682,24 @@ async function scheduleSalesSnapshot(): Promise<void> {
  * the email-sequence queue, and this runs strictly after that (see start()), so
  * a changed pattern cannot leave the old cadence firing alongside the new one.
  */
+/**
+ * The daily AI health alert to the team (problems only, plus one line when all is well).
+ * 09:30 IST by default, after the 08:xx UTC pacer and with the day's reports in; override
+ * with AI_HEALTH_CRON / AI_HEALTH_TZ. Registered after the weekly purge, like the digest.
+ */
+async function scheduleAiHealthAlert(): Promise<void> {
+  const pattern = process.env['AI_HEALTH_CRON'] ?? '30 9 * * *';
+  const tz      = process.env['AI_HEALTH_TZ']   ?? 'Asia/Kolkata';
+  await emailSequenceQueue
+    .add(
+      'ai-health-alert',
+      { type: 'ai-health-alert', userId: '0', email: '', name: '' },
+      { jobId: 'ai-health-alert', repeat: { pattern, tz } },
+    )
+    .then(() => logger.info(`scheduler: AI health alert registered (${pattern} ${tz})`))
+    .catch((err: Error) => logger.warn(`scheduler: failed to register AI health alert: ${err.message}`));
+}
+
 async function scheduleOpsDigest(): Promise<void> {
   const pattern = process.env['OPS_DIGEST_CRON'] ?? '59 23 * * *';
   const tz      = process.env['OPS_DIGEST_TZ']   ?? 'Asia/Kolkata';
@@ -817,6 +835,7 @@ export const schedulerService = {
     // repeatable on the email-sequence queue, so registering the digest
     // concurrently would race that purge and lose it until the next restart.
     await scheduleOpsDigest();
+    await scheduleAiHealthAlert();
 
     logger.info('scheduler: all recurring jobs registered');
 
