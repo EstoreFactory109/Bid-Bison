@@ -2531,6 +2531,61 @@ export async function sendOpsDailyDigest(payload: OpsDigestPayload): Promise<voi
   }
 }
 
+// ─── AI health (team alert, daily) ───────────────────────────────────────────
+
+export interface AiHealthAlertRow {
+  user_id: number;
+  name: string;
+  marketplace: string;
+  problems: Array<{ level: 'error' | 'warn'; text: string }>;
+}
+
+/**
+ * The daily AI health alert: every account the AI manages that has a problem, errors first.
+ * Sent even when nothing is wrong (one line), so a silent day still proves the job ran.
+ */
+export async function sendAiHealthAlert(payload: { accounts: number; rows: AiHealthAlertRow[]; pageUrl: string }): Promise<void> {
+  if (!NOTIFY_EMAILS.length) return;
+  const bad = payload.rows.filter((r) => r.problems.length);
+  const errors = bad.filter((r) => r.problems.some((p) => p.level === 'error')).length;
+  const today = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'long' });
+  const rows = bad.slice(0, 100).map((r) => `
+              <tr>
+                <td style="padding:10px 18px;border-bottom:1px solid #E2E8F0;font-size:13px;color:#0F1923;vertical-align:top;">
+                  <strong>${escHtml(r.name || `User ${r.user_id}`)}</strong><br><span style="color:#64748B;font-size:12px;">#${r.user_id} &middot; ${escHtml(r.marketplace)}</span>
+                </td>
+                <td style="padding:10px 18px;border-bottom:1px solid #E2E8F0;font-size:13px;vertical-align:top;">
+                  ${r.problems.map((p) => `<div style="color:${p.level === 'error' ? '#991B1B' : '#B45309'};margin-bottom:4px;">${p.level === 'error' ? '&#9679;' : '&#9675;'} ${escHtml(p.text)}</div>`).join('')}
+                </td>
+              </tr>`).join('');
+  const body = bad.length
+    ? `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;overflow:hidden;margin-bottom:16px;">${rows}
+            </table>${bad.length > 100 ? `<p style="font-size:12px;color:#64748B;">&hellip; and ${bad.length - 100} more on the page.</p>` : ''}`
+    : '<p style="font-size:14px;color:#166534;margin:0 0 16px;">No problems found on any account the AI manages.</p>';
+  try {
+    const info = await send({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      NOTIFY_EMAILS,
+      subject: bad.length
+        ? `AI health: ${errors} account${errors === 1 ? '' : 's'} need action, ${bad.length - errors} to watch (${today})`
+        : `AI health: all ${payload.accounts} accounts fine (${today})`,
+      html: adminShell({
+        title:      'AI Health, Bid Bison',
+        badge:      '&#129302; AI Health',
+        badgeBg:    errors ? '#FEE2E2' : '#DCFCE7',
+        badgeColor: errors ? '#991B1B' : '#166534',
+        heading:    `AI health, ${today}`,
+        intro:      `${payload.accounts} account${payload.accounts === 1 ? '' : 's'} with an AI strategy or Autopilot. Filled dot: needs action. Open dot: worth a look. <a href="${payload.pageUrl}">Open the AI Health page</a>.`,
+        body,
+      }),
+    });
+    console.log(`[mail] AI health alert sent to ${NOTIFY_EMAILS.join(', ')}, messageId: ${info.messageId}`);
+  } catch (err) {
+    console.error('[mail] Failed to send AI health alert:', err);
+    throw err;
+  }
+}
+
 // ─── Integration complete (sent to the user once the full backfill lands) ────
 
 export type IntegrationSummary = {

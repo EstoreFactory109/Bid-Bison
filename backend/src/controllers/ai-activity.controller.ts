@@ -6,6 +6,7 @@
 import type { Request, Response } from 'express';
 import { userRepository } from '../repositories/user.repository.js';
 import { aiActivityService } from '../services/ai-activity.service.js';
+import { aiImpactService } from '../services/ai-impact.service.js';
 import { logger } from '../utils/logger.js';
 
 class BadRequest extends Error {}
@@ -87,6 +88,16 @@ export const aiActivityController = {
       });
     } catch (err) {
       fail(res, err, 'timeline');
+    }
+  },
+
+  // GET /ai-activity/impact: the AI's bid changes against the keywords it left alone (diff in diff).
+  async impact(req: Request, res: Response): Promise<void> {
+    try {
+      const { dbName, marketplaceId } = await context(req);
+      res.json({ success: true, message: 'OK', data: await aiImpactService.impact(dbName, marketplaceId) });
+    } catch (err) {
+      fail(res, err, 'impact');
     }
   },
 

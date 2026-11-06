@@ -43,6 +43,8 @@ export const aiCheckRuns = mysqlTable(
     /** Left untouched because an earlier change worked. */
     kept:           int('kept').notNull().default(0),
     left_alone:     int('left_alone').notNull().default(0),
+    /** Keywords in the comparison group: never changed by AI bid rules, measured against. */
+    holdout:        int('holdout').notNull().default(0),
     /** Earlier changes whose result came in during this check. */
     judged_worked:  int('judged_worked').notNull().default(0),
     judged_flat:    int('judged_flat').notNull().default(0),
@@ -79,7 +81,7 @@ export const bidDecisions = mysqlTable(
     match_type:     varchar('match_type', { length: 50 }),
     campaign_id:    varchar('campaign_id', { length: 50 }),
     campaign_name:  varchar('campaign_name', { length: 255 }),
-    /** raise | lower | measuring | kept */
+    /** raise | lower | measuring | kept | holdout (comparison group: decided, not sent) */
     action:         varchar('action', { length: 12 }).notNull(),
     old_bid:        float('old_bid'),
     new_bid:        float('new_bid'),

@@ -124,7 +124,8 @@ export interface Scoreboard {
   checks: number;
   /** Bid changes the AI made across all checks. */
   decisions: number;
-  success: { worked: number; flat: number; worse: number; total: number; rate: number | null; min_needed: number };
+  /** `too_few`: changes with too few clicks to judge, left out of `total` and `rate`. */
+  success: { worked: number; flat: number; worse: number; too_few: number; total: number; rate: number | null; min_needed: number };
   since: number | null;
 }
 
@@ -143,6 +144,16 @@ function toCheck(r: RowDataPacket): CheckSummary {
     headline: r['headline'] ? String(r['headline']) : null,
   };
 }
+
+/**
+ * Verdict counts for the success rate. A "flat" that only means too few clicks to tell (judgeChange:
+ * "Only N clicks in ...") is counted apart as `too_few`: it says nothing about whether the AI was
+ * right, and counting it as a failure pulled low-traffic accounts' rates down for no reason.
+ */
+const VERDICT_COUNTS_SQL =
+  `SELECT CASE WHEN verdict = 'flat' AND reason LIKE 'Only % clicks in %' THEN 'too_few' ELSE verdict END AS verdict_group,
+          COUNT(*) AS n
+     FROM bid_outcomes WHERE marketplace_id = ? GROUP BY verdict_group`;
 
 export const aiActivityService = {
   /**
@@ -197,7 +208,7 @@ export const aiActivityService = {
       pool.query<RowDataPacket[]>(
         `SELECT COUNT(*) AS n FROM ai_check_runs WHERE marketplace_id = ? AND status = 'done'`, [marketplaceId]),
       pool.query<RowDataPacket[]>(
-        `SELECT verdict, COUNT(*) AS n FROM bid_outcomes WHERE marketplace_id = ? GROUP BY verdict`, [marketplaceId]),
+        VERDICT_COUNTS_SQL, [marketplaceId]),
     ]).catch((err: unknown) => {
       logger.warn(`ai-activity: summary read failed for ${dbName} - ${(err as Error).message}`);
       return [[[{ n: 0 }]], [[]], [[{ n: 0 }]], [[{ n: 0 }]], [[]]] as unknown as Array<[RowDataPacket[]]>;
@@ -222,7 +233,7 @@ export const aiActivityService = {
     const lastFailedAt = failedAt && (!lastCheck || failedAt > lastCheck.at) ? failedAt : null;
 
     const by: Record<string, number> = {};
-    for (const r of outcomes[0]) by[String(r['verdict'])] = Number(r['n']) || 0;
+    for (const r of outcomes[0]) by[String(r['verdict_group'])] = Number(r['n']) || 0;
 
     return {
       active: active > 0,
@@ -255,7 +266,7 @@ export const aiActivityService = {
     if (!runs[0]) return null;
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT id, action, entity_id, entity_label, match_type, campaign_id, campaign_name, old_bid, new_bid, reason
-         FROM bid_decisions WHERE check_id = ? ORDER BY FIELD(action,'raise','lower','kept','measuring'), id LIMIT 1000`,
+         FROM bid_decisions WHERE check_id = ? AND action <> 'holdout' ORDER BY FIELD(action,'raise','lower','kept','measuring'), id LIMIT 1000`,
       [id],
     ).catch(() => [[] as RowDataPacket[]]);
     return { check: toCheck(runs[0]), decisions: rows.map(toDecision) };
@@ -334,12 +345,13 @@ export const aiActivityService = {
       pool.query<RowDataPacket[]>(
         `SELECT COUNT(*) AS n FROM bid_decisions WHERE marketplace_id = ? AND action IN ('raise','lower')`, [marketplaceId]).catch(() => empty),
       pool.query<RowDataPacket[]>(
-        `SELECT verdict, COUNT(*) AS n FROM bid_outcomes WHERE marketplace_id = ? GROUP BY verdict`, [marketplaceId]).catch(() => empty),
+        VERDICT_COUNTS_SQL, [marketplaceId]).catch(() => empty),
     ]);
     const by: Record<string, number> = {};
-    for (const r of verdicts[0]) by[String(r['verdict'])] = Number(r['n']) || 0;
+    for (const r of verdicts[0]) by[String(r['verdict_group'])] = Number(r['n']) || 0;
     const v = { worked: by['worked'] ?? 0, flat: by['flat'] ?? 0, worse: by['worse'] ?? 0 };
     const sr = successRate(v);
+    const tooFew = by['too_few'] ?? 0;
     return {
       currency: outcomes.currency,
       saved: { amount: outcomes.wasted_spend_stopped.amount, terms: outcomes.wasted_spend_stopped.terms },
@@ -347,7 +359,7 @@ export const aiActivityService = {
       performance: outcomes.performance,
       checks: Number(checks[0][0]?.['n']) || 0,
       decisions: Number(decisions[0][0]?.['n']) || 0,
-      success: { ...v, total: sr.total, rate: sr.rate, min_needed: MIN_VERDICTS_FOR_RATE },
+      success: { ...v, too_few: tooFew, total: sr.total, rate: sr.rate, min_needed: MIN_VERDICTS_FOR_RATE },
       since: Number(checks[0][0]?.['first']) || null,
     };
   },
@@ -406,7 +418,7 @@ export const aiActivityService = {
         `SELECT d.entity_id, d.action, d.old_bid, d.new_bid, d.reason, d.created_at
            FROM bid_decisions d
            JOIN (SELECT entity_id, MAX(id) AS mid FROM bid_decisions
-                  WHERE marketplace_id = ? AND entity_id IN (${clean.map(() => '?').join(',')})
+                  WHERE marketplace_id = ? AND entity_id IN (${clean.map(() => '?').join(',')}) AND action <> 'holdout'
                   GROUP BY entity_id) x ON x.mid = d.id`,
         [marketplaceId, ...clean],
       ).catch(() => [[] as RowDataPacket[]]);

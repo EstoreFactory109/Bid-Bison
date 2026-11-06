@@ -137,7 +137,7 @@ describe('AiCheck', () => {
     const check = (await AiCheck.open(pool, { marketplaceId: 'MP1', trigger: 'schedule', live: true }))!;
     const scope = check.scopeFor(5, 'SP', 30, '2026-10-14');
     check.prior.set('kw1', {
-      verdict: 'flat', reason: 'x', acosBefore: 30, acosAfter: 31, salesPerDayBefore: 1, salesPerDayAfter: 1, date: '2026-10-05',
+      verdict: 'flat', reason: 'x', acosBefore: 30, acosAfter: 31, salesPerDayBefore: 1, salesPerDayAfter: 1, date: '2026-10-05', direction: 'lower', oldBid: 1, newBid: 0.9,
     });
     await check.recordChange(scope, {
       keyword_id: 'kw1', keyword_text: 'blue shoes', old_bid: 1, new_bid: 0.9,

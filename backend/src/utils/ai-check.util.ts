@@ -216,6 +216,12 @@ export interface CheckCounts {
   measuring: number;
   kept: number;
   left_alone: number;
+  /** Comparison-group keywords left unchanged on purpose. */
+  holdout?: number;
+  /** Raises the AI wanted but held back or made smaller (utils/ai-raise.util.ts). */
+  raise_held?: number;
+  /** Earlier raises judged worse and taken back in this check (counted in `lowered` too). */
+  rolled_back?: number;
   judged_worked: number;
   judged_flat: number;
   judged_worse: number;
@@ -232,9 +238,14 @@ export function headlineFor(c: CheckCounts): string {
   const changed = c.raised + c.lowered;
   const parts: string[] = [];
   if (c.left_alone > 0) parts.push(`${c.left_alone.toLocaleString('en-US')} already fine and left alone`);
-  if (changed > 0) parts.push(`${plural(changed, 'bid')} adjusted`);
+  if (changed > 0) {
+    const rb = c.rolled_back ?? 0;
+    parts.push(`${plural(changed, 'bid')} adjusted${rb > 0 ? ` (${rb.toLocaleString('en-US')} of them taking back an earlier raise that did not pay off)` : ''}`);
+  }
+  if ((c.raise_held ?? 0) > 0) parts.push(`${plural(c.raise_held!, 'raise')} held back until there is more evidence`);
   if (c.kept > 0) parts.push(`${c.kept.toLocaleString('en-US')} kept because the last change worked`);
   if (c.measuring > 0) parts.push(`${c.measuring.toLocaleString('en-US')} still being measured`);
+  if ((c.holdout ?? 0) > 0) parts.push(`${c.holdout!.toLocaleString('en-US')} held back unchanged as a comparison group`);
   let line = `AI checked ${plural(c.seen, 'keyword')}: ${parts.join('; ')}.`;
   const judged = c.judged_worked + c.judged_flat + c.judged_worse;
   if (judged > 0) {
