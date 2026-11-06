@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import EsfTable from "../../../../component/esf-table";
 import { DisplayNotification, NumberWithCommas } from "../../../../config";
+import { DOW_OF, HeatCellWrap, SalesHeatLegend, heatCellStyle, useSalesHeatmap } from "./sales-heatmap";
 
 function HourStepper({
   value,
@@ -191,6 +192,15 @@ const DaypartingConfiguration = (props) => {
   const [bidValue, setBidValue]           = useState<number>(1.0);
   // cellFills: "hourIndex_day" → [startFrac, endFrac] (0-1) for partial-hour coloring
   const [cellFills, setCellFills]         = useState<Map<string, [number, number]>>(new Map());
+  // Busy sales hours behind the grid (lib/sales-heatmap.tsx); not for agency broadcasts,
+  // which have no single marketplace or campaign set.
+  const [showSales, setShowSales] = useState(true);
+  const { heatmap, loading: heatLoading } = useSalesHeatmap(
+    selected_marketplace,
+    (selectedCampaign ?? []).map((c: any) => String(c?.campaign_id ?? "")).filter(Boolean),
+    showSales && !isAgencyBroadcast
+  );
+  const heatOn = showSales && !isAgencyBroadcast && !!heatmap?.enough;
   useEffect(() => {
     if (flag === "update" || flag === "view" || flag === "clone") {
       setLoading(true);
@@ -505,7 +515,9 @@ const DaypartingConfiguration = (props) => {
           v === 0   ? "#B45309"  :
           v > 1     ? "#15803D"  :
           v < 1     ? "#BE123C"  : "var(--color-text-muted)";
+        const heat = heatOn ? heatCellStyle(heatmap?.cells?.[DOW_OF[day]]?.[record.key]) : {};
         return (
+          <HeatCellWrap map={heatOn ? heatmap : null} day={day} hour={record.key}>
           <div style={{
             position: "relative",
             padding: "4px 4px",
@@ -517,6 +529,7 @@ const DaypartingConfiguration = (props) => {
             overflow: "hidden",
             color: textColor,
             lineHeight: "22px",
+            ...heat,
           }}>
             {hasColor && (
               <div style={{
@@ -532,6 +545,7 @@ const DaypartingConfiguration = (props) => {
               {v.toFixed(v % 1 === 0 ? 0 : 1)}x
             </span>
           </div>
+          </HeatCellWrap>
         );
       },
     })),
@@ -1492,6 +1506,9 @@ const DaypartingConfiguration = (props) => {
           .dp-compact .ant-table-thead .ant-table-cell { padding: 6px 6px !important; }
           .dp-compact .ant-table-tbody .ant-table-row { height: 38px; }
         `}</style>
+        {!isAgencyBroadcast && selected_marketplace ? (
+          <SalesHeatLegend map={heatmap} loading={heatLoading} show={showSales} onToggle={setShowSales} />
+        ) : null}
         {loading ? (
           [...Array(5)]?.map((d, i) => {
             return (
