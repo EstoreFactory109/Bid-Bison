@@ -18,7 +18,6 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { userRepository } from '../repositories/user.repository.js';
-import { daypartingAutopilotRepository } from '../repositories/dayparting-autopilot.repository.js';
 import { TIMEZONE_BY_MARKETPLACE, currencySymbolFor } from '../utils/marketplace.data.js';
 import { buildHeatmap, orderHourIso, type HeatPoint, type Heatmap } from '../utils/sales-heatmap.util.js';
 import { logger } from '../utils/logger.js';
@@ -84,18 +83,28 @@ async function advertisedAsins(dbName: string, mkt: string, campaignIds: string[
   return (rows as RowDataPacket[]).map((r) => String(r['asin']));
 }
 
+/**
+ * Ad sales per UTC hour from the stream's conversion table only, summed over the campaigns in
+ * SQL. The traffic table (spend, clicks) is left out on purpose: it holds a row per campaign
+ * per hour (1.4M rows on a 584-campaign account) and reading it took 8+ seconds, for a
+ * tooltip line. Conversion rows exist only for hours with a sale, so the stream counts as
+ * long enough when the window holds ADS_MIN_DAYS days with rows.
+ */
 async function adsPoints(dbName: string, campaignIds: string[], days: number): Promise<HeatPoint[]> {
   if (!campaignIds.length) return [];
-  const have = await daypartingAutopilotRepository.amsDataDays(dbName, campaignIds);
-  if (have < ADS_MIN_DAYS) return [];
-  const byCampaign = await daypartingAutopilotRepository
-    .hourlyByCampaign(dbName, campaignIds, Math.min(days, have))
-    .catch(() => new Map<string, Array<{ timeWindowStart: string; clicks: number; cost: number; sales: number; orders: number }>>());
-  const out: HeatPoint[] = [];
-  for (const list of byCampaign.values()) {
-    for (const p of list) out.push({ at: p.timeWindowStart, sales: p.sales, orders: p.orders, cost: p.cost, clicks: p.clicks });
-  }
-  return out;
+  const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+    `SELECT DATE_FORMAT(time_window_start, '%Y-%m-%d %H:00:00') AS h,
+            SUM(attributed_sales_7d) AS sales, SUM(attributed_conversions_7d) AS orders
+       FROM ams_sp_conversion_hourly
+      WHERE campaign_id IN (?) AND time_window_start >= DATE_SUB(UTC_DATE(), INTERVAL ? DAY)
+        AND time_window_start < UTC_DATE()
+      GROUP BY h`,
+    [campaignIds, days],
+  ).catch(() => [[] as RowDataPacket[]] as const);
+  const list = rows as RowDataPacket[];
+  const dayCount = new Set(list.map((r) => String(r['h']).slice(0, 10))).size;
+  if (dayCount < ADS_MIN_DAYS) return [];
+  return list.map((r) => ({ at: String(r['h']), sales: Number(r['sales'] ?? 0), orders: Number(r['orders'] ?? 0) }));
 }
 
 export const salesHeatmapService = {
