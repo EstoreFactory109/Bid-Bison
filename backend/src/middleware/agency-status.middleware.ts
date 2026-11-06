@@ -46,6 +46,14 @@ export async function agencyStatusMiddleware(
     return;
   }
 
+  // Already ruled on for this request. dataGuard is mounted once per router on `/api/v1`, so a
+  // request for a late router (day-parting, reports, targeting) passes it up to 13 times; the
+  // user row and state below are set only when it passed, so later passes need no lookup.
+  if (req.accessUser && req.agencyAccessState !== undefined) {
+    next();
+    return;
+  }
+
   try {
     const user = await userManagementRepository.findById(userId);
     if (!user) {
