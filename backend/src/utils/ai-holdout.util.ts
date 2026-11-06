@@ -8,8 +8,11 @@
  * table to keep, and new keywords join it at the same rate. Pure, for the tests.
  */
 
-/** Default share held back, in percent. `AI_HOLDOUT_PCT=0` switches the group off. */
-export const DEFAULT_HOLDOUT_PCT = 10;
+/**
+ * Share held back, in percent. Change this number here to set it in code (0 = off).
+ * `AI_HOLDOUT_PCT` on the server, when set, wins over it; leave it unset to use this one.
+ */
+export const DEFAULT_HOLDOUT_PCT = 5;
 /** Never more than this: the group exists to measure, not to leave the account unmanaged. */
 export const MAX_HOLDOUT_PCT = 20;
 
