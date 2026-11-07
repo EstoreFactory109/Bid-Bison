@@ -20,6 +20,19 @@ function getStripe(): Stripe {
   return stripeInstance;
 }
 
+/** What resuming a paused subscription really did (StripeClient.resumeAndCollect). */
+export interface ResumeResult {
+  /** Re-read after the payment attempt: its status is the truth. */
+  subscription: Stripe.Subscription;
+  /** True only when the subscription is no longer paused. */
+  resumed: boolean;
+  /** Why it is still paused: a decline code, `authentication_required`, `invoice_open`... */
+  reason?: string;
+  invoice_id?: string;
+  /** Stripe's hosted page where the customer can pay the invoice (3D Secure included). */
+  invoice_url?: string | null;
+}
+
 export class StripeClient {
   async createCustomer(email: string, name: string): Promise<Stripe.Customer> {
     const stripe = getStripe();
@@ -196,10 +209,53 @@ export class StripeClient {
    * 'pause'`). Billing restarts from now.
    */
   async resumeSubscription(subscriptionId: string): Promise<Stripe.Subscription> {
+    return (await this.resumeAndCollect(subscriptionId)).subscription;
+  }
+
+  /**
+   * Resume a paused subscription AND pay the invoice the resume creates.
+   *
+   * `subscriptions.resume` (billing anchor now) only opens a pending update: it creates the
+   * first invoice and keeps the subscription `paused` until that invoice is paid. Stripe did
+   * not attempt the payment by itself (Nov 2026, user 370: invoice open, PaymentIntent in
+   * `requires_confirmation`, attempt_count 0, account still locked after adding a card), and
+   * the resume API takes no `payment_behavior`. So the invoice is paid here, off session, with
+   * the default card. The pending update expires after about 23 h if it is never paid.
+   *
+   * Never throws for a refused payment: the result says what happened, and `subscription` is
+   * re-read so its status is the truth (`active`/`trialing` = resumed, `paused` = not).
+   */
+  async resumeAndCollect(subscriptionId: string): Promise<ResumeResult> {
     const stripe = getStripe();
-    return stripe.subscriptions.resume(subscriptionId, {
-      billing_cycle_anchor: 'now',
-    });
+    const resumed = await stripe.subscriptions.resume(subscriptionId, { billing_cycle_anchor: 'now' });
+    if (resumed.status !== 'paused') return { subscription: resumed, resumed: true };
+
+    const invoiceId = typeof resumed.latest_invoice === 'string' ? resumed.latest_invoice : resumed.latest_invoice?.id;
+    if (!invoiceId) return { subscription: resumed, resumed: false, reason: 'no_invoice' };
+
+    let invoice = await stripe.invoices.retrieve(invoiceId);
+    let reason: string | undefined;
+    if (invoice.status === 'open' && invoice.amount_due > 0) {
+      try {
+        invoice = await stripe.invoices.pay(invoiceId, { off_session: true });
+      } catch (err) {
+        const e = err as { code?: string; decline_code?: string; message?: string };
+        reason = e.decline_code ?? e.code ?? e.message ?? 'payment_failed';
+        invoice = await stripe.invoices.retrieve(invoiceId).catch(() => invoice);
+      }
+    }
+    const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+    const ok = subscription.status !== 'paused';
+    return {
+      subscription,
+      resumed: ok,
+      ...(ok ? {} : {
+        reason: reason ?? `invoice_${invoice.status ?? 'unknown'}`,
+        invoice_id: invoiceId,
+        // The customer can pay (and pass 3D Secure) here; paying it resumes the subscription.
+        invoice_url: invoice.hosted_invoice_url ?? null,
+      }),
+    };
   }
 
   /**

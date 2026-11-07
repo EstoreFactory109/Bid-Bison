@@ -691,11 +691,21 @@ async function attachPaymentMethodFromSetup(
     // Re-read from Stripe: the tenant row may lag behind a pause that happened
     // when the trial ended.
     stripeSub = await stripeClient.getSubscription(subscriptionId);
-    wasResumed = stripeSub.status === 'paused';
-    const resumed = wasResumed
-      ? await stripeClient.resumeSubscription(subscriptionId)
-      : stripeSub;
-    await syncSubscriptionFromStripe(ctx, resumed);
+    let current = stripeSub;
+    if (stripeSub.status === 'paused') {
+      // Resume AND pay the invoice the resume opens: resume alone leaves the subscription
+      // paused until that invoice is paid, and nothing paid it (user 370, Nov 2026).
+      const r = await stripeClient.resumeAndCollect(subscriptionId);
+      current = r.subscription;
+      wasResumed = r.resumed;
+      if (!r.resumed) {
+        logger.warn(
+          `setup-checkout: card added but subscription still paused userId=${ctx.userId} ` +
+          `sub=${subscriptionId} reason=${r.reason} invoice=${r.invoice_id} pay_url=${r.invoice_url ?? '-'}`,
+        );
+      }
+    }
+    await syncSubscriptionFromStripe(ctx, current);
   }
 
   logger.info(`setup-checkout: payment method attached userId=${ctx.userId}`);
@@ -2009,8 +2019,16 @@ async function changePlan(
       ? await stripeClient.hasDefaultPaymentMethod(stripeInfo.stripe_id)
       : false;
     if (hasCard) {
-      updated = await stripeClient.resumeSubscription(sub.stripe_subscription_id);
-      logger.info(`change-plan: resumed paused subscription userId=${userId} plan=${envPlan.key}`);
+      const r = await stripeClient.resumeAndCollect(sub.stripe_subscription_id);
+      updated = r.subscription;
+      if (r.resumed) {
+        logger.info(`change-plan: resumed paused subscription userId=${userId} plan=${envPlan.key}`);
+      } else {
+        logger.warn(
+          `change-plan: plan changed but subscription still paused userId=${userId} ` +
+          `reason=${r.reason} invoice=${r.invoice_id} pay_url=${r.invoice_url ?? '-'}`,
+        );
+      }
     }
   }
 
