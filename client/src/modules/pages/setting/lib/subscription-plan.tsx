@@ -28,19 +28,49 @@ const CARD_BRAND: Record<string, string> = {
   diners: "Diners Club", jcb: "JCB", unionpay: "UnionPay", link: "Link",
 };
 
-/** The card on file as the customer knows it: "Visa ending 2127, expires 08/28". */
-function cardLabel(
-  card: { brand?: string; last4?: string; exp_month?: number | null; exp_year?: number | null } | null | undefined
-): string | null {
+type PaymentCard = { brand?: string; last4?: string } | null | undefined;
+
+/** Font Awesome brand icon and the brand's own colour (Visa blue etc.). */
+const CARD_ICON: Record<string, { icon: string; color: string }> = {
+  visa: { icon: "fa-cc-visa", color: "#1A1F71" },
+  mastercard: { icon: "fa-cc-mastercard", color: "#EB001B" },
+  amex: { icon: "fa-cc-amex", color: "#2E77BC" },
+  discover: { icon: "fa-cc-discover", color: "#FF6000" },
+  diners: { icon: "fa-cc-diners-club", color: "#0079BE" },
+  jcb: { icon: "fa-cc-jcb", color: "#0B4EA2" },
+};
+
+function brandName(card: PaymentCard): string {
+  const raw = String(card?.brand ?? "");
+  return CARD_BRAND[raw] ?? (raw ? raw[0].toUpperCase() + raw.slice(1).replace(/_/g, " ") : "Card");
+}
+
+/** The card on file in a sentence: "Visa ending 2127". */
+function cardLabel(card: PaymentCard): string | null {
   if (!card) return null;
-  const raw = String(card.brand ?? "");
-  const brand = CARD_BRAND[raw] ?? (raw ? raw[0].toUpperCase() + raw.slice(1).replace(/_/g, " ") : "Card");
-  if (!card.last4) return brand;
-  const exp =
-    card.exp_month && card.exp_year
-      ? `, expires ${String(card.exp_month).padStart(2, "0")}/${String(card.exp_year).slice(-2)}`
-      : "";
-  return `${brand} ending ${card.last4}${exp}`;
+  return card.last4 ? `${brandName(card)} ending ${card.last4}` : brandName(card);
+}
+
+/** Brand icon, then the number masked down to its last 4 digits: [VISA] •••• •••• •••• 2127. */
+function CardBadge({ card }: { card: PaymentCard }) {
+  if (!card) return <>None on file</>;
+  const icon = CARD_ICON[String(card.brand ?? "")];
+  return (
+    <span className="d-inline-flex align-items-center gap-2" title={cardLabel(card) ?? undefined}>
+      {icon ? (
+        <i className={`fab ${icon.icon}`} style={{ color: icon.color, fontSize: 28, lineHeight: 1 }} aria-label={brandName(card)} />
+      ) : (
+        <i className="fas fa-credit-card" style={{ fontSize: 22, lineHeight: 1 }} aria-label={brandName(card)} />
+      )}
+      {card.last4 ? (
+        <span style={{ letterSpacing: "0.08em", whiteSpace: "nowrap" }}>
+          •••• •••• •••• {card.last4}
+        </span>
+      ) : (
+        <span>{brandName(card)}</span>
+      )}
+    </span>
+  );
 }
 
 const SubscriptionPlan = () => {
@@ -80,7 +110,7 @@ const SubscriptionPlan = () => {
   const trialDays = plans.length ? trialDaysFrom(plans, interval) : DEFAULT_TRIAL_DAYS;
 
   const hasPaymentMethod = activePlanDetails?.has_payment_method === true;
-  /** "Visa ending 2127, expires 08/28" for the card on file; null when there is none. */
+  /** "Visa ending 2127" for the card on file; null when there is none. */
   const cardText = cardLabel(activePlanDetails?.payment_card);
   const currentPlanKey = activePlanDetails?.plan_key ?? null;
   // `plan_id` in the details payload is the Stripe price id.
@@ -831,9 +861,11 @@ const SubscriptionPlan = () => {
                       </span>
                     </div>
                   )}
-                  <div>
+                  <div style={{ gridColumn: "span 2" }}>
                     <span className="billing-label">Payment method</span>
-                    <span className="billing-value">{cardText ?? "None on file"}</span>
+                    <span className="billing-value">
+                      <CardBadge card={activePlanDetails?.payment_card} />
+                    </span>
                   </div>
                   {activePlanDetails?.billing_interval && (
                     <div>
