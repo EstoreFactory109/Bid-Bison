@@ -33,6 +33,7 @@ const SubscriptionPlan = () => {
   const [selectingPlan, setSelectingPlan] = useState(false);
   const [checkoutPlanKey, setCheckoutPlanKey] = useState(null);
   const [addingCard, setAddingCard] = useState(false);
+  const [payingToResume, setPayingToResume] = useState(false);
   const [activePlanDetails, setActivePlanDetails] = useState(null);
   const [hasActivePlan, setHasActivePlan] = useState(false);
   const [showCancelModal, setShowCancelModal] = useState(false);
@@ -94,6 +95,12 @@ const SubscriptionPlan = () => {
    * declines has no way to update it anywhere in the app.
    */
   const needsCard = (isTrialing && !hasPaymentMethod) || isPaused || isPastDue;
+  /**
+   * Paused after the trial although a card IS on file: the card was added but the first
+   * payment did not go through (or still needs 3D Secure). Asking for a card again is
+   * wrong; the remedy is to take that payment ("Pay and restore access").
+   */
+  const pausedWithCard = isPaused && hasPaymentMethod;
 
   /**
    * On a retired package (the old Pro / Management prices).
@@ -344,6 +351,48 @@ const SubscriptionPlan = () => {
       console.error("Error creating setup session:", error);
     }
     setAddingCard(false);
+  };
+
+  /**
+   * Paused with a card on file: retry the first payment with that card. Not paid (declined,
+   * or the bank wants 3D Secure): Stripe's invoice page takes the payment, and paying there
+   * restores access through the usual webhooks.
+   */
+  const handlePayToResume = async () => {
+    try {
+      setPayingToResume(true);
+      const response = await MakeApiCall("subscription/pay-to-resume", "post", {}, true);
+      const result = (response as any)?.data?.data;
+      if (!response?.status || !result) {
+        DisplayNotification("error", "Error", response?.message || "Could not take the payment");
+        return;
+      }
+      mergeUserData(result.user_data);
+      if (result.resumed) {
+        DisplayNotification("success", "Access restored", "Your payment went through and your account is active again.");
+        await CheckCurrentSubscription();
+        return;
+      }
+      if (result.invoice_url) {
+        DisplayNotification(
+          "info",
+          "One more step",
+          "Your bank needs you to confirm this payment. Opening the secure payment page."
+        );
+        window.location.assign(result.invoice_url);
+        return;
+      }
+      DisplayNotification(
+        "error",
+        "Payment not taken",
+        "Your card was not charged. Try again, or add a different card."
+      );
+    } catch (error) {
+      DisplayNotification("error", "Error", "Something went wrong taking the payment");
+      console.error("Error resuming subscription:", error);
+    } finally {
+      setPayingToResume(false);
+    }
   };
 
   // `withInvoices: false` on mount only — the mount effect already fetches
@@ -609,6 +658,8 @@ const SubscriptionPlan = () => {
                   <div className="fw-bold mb-1">
                     {isPastDue
                       ? "Your last payment failed"
+                      : pausedWithCard
+                      ? "Access paused, payment not completed"
                       : isPaused
                       ? "Access paused, add a payment method"
                       : "No payment method on file"}
@@ -616,6 +667,8 @@ const SubscriptionPlan = () => {
                   <div className="billing-alert-text">
                     {isPastDue
                       ? "We couldn't charge the card on file. Update your payment method to restore access, your plan and data are untouched."
+                      : pausedWithCard
+                      ? "Your card is saved, but the first payment after your free trial has not gone through yet. Complete it to restore access, your plan and data are untouched."
                       : isPaused
                       ? "Your free trial ended without a payment method, so your subscription is paused. Add a card to pick up right where you left off."
                       : `${
@@ -625,18 +678,39 @@ const SubscriptionPlan = () => {
                         }Add a card to keep uninterrupted access, without one, your account is paused when the trial ends. Nothing is charged until then.`}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-primary billing-btn-secondary"
-                  onClick={handleAddPaymentMethod}
-                  disabled={addingCard}
-                >
-                  {addingCard
-                    ? "Opening…"
-                    : isPastDue
-                    ? "Update payment method"
-                    : "Add payment method"}
-                </button>
+                {pausedWithCard ? (
+                  <div className="d-flex gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      className="btn btn-primary billing-btn-secondary"
+                      onClick={handlePayToResume}
+                      disabled={payingToResume || addingCard}
+                    >
+                      {payingToResume ? "Processing…" : "Pay and restore access"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-light"
+                      onClick={handleAddPaymentMethod}
+                      disabled={payingToResume || addingCard}
+                    >
+                      {addingCard ? "Opening…" : "Use a different card"}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-primary billing-btn-secondary"
+                    onClick={handleAddPaymentMethod}
+                    disabled={addingCard}
+                  >
+                    {addingCard
+                      ? "Opening…"
+                      : isPastDue
+                      ? "Update payment method"
+                      : "Add payment method"}
+                  </button>
+                )}
               </div>
             </div>
           )}

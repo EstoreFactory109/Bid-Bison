@@ -30,8 +30,10 @@ const SubscriptionLocked = () => {
       : status === "paused"
       ? {
           title: "Your Free Trial Has Ended",
+          // Also shown when a card was added but the first payment has not gone through,
+          // so the copy points to Billing rather than asking for a card again.
           message:
-            "Add a payment method to restore access. Your campaigns, rules and history are all still here, nothing has been deleted.",
+            "Go to Billing to add a payment method, or to complete the payment for the card you already added. Your campaigns, rules and history are all still here, nothing has been deleted.",
         }
       : status === "canceled" || status === "inactive" || status === "canceling"
       ? {
@@ -112,8 +114,8 @@ const SubscriptionLocked = () => {
             style={{ borderRadius: 50 }}
             onClick={() => navigate("/subscription-plan")}
           >
-            <i className="fas fa-rocket me-2" />
-            Choose a Plan
+            <i className={`fas ${status === "paused" || status === "past_due" ? "fa-credit-card" : "fa-rocket"} me-2`} />
+            {status === "paused" || status === "past_due" ? "Go to Billing" : "Choose a Plan"}
           </button>
           <button
             type="button"

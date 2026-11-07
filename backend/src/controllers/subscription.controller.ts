@@ -266,6 +266,22 @@ export const subscriptionController = {
     }
   },
 
+  /** POST /subscription/pay-to-resume : retry the first payment of a trial-ended pause with the card on file. */
+  async payToResume(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = req.user!.id;
+      const dbName = await getUserDbName(userId);
+      if (!dbName) {
+        res.status(404).json({ message: 'User database not provisioned' });
+        return;
+      }
+      const result = await subscriptionService.payToResume(userId, dbName);
+      res.json({ data: result });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
   async reactivate(req: Request, res: Response): Promise<void> {
     try {
       const userId = req.user!.id;

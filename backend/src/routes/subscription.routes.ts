@@ -44,6 +44,9 @@ router.post('/subscription/resume', authMiddleware, subscriptionController.resum
 // POST /api/v1/subscription/reactivate
 router.post('/subscription/reactivate', authMiddleware, subscriptionController.reactivate);
 
+// POST /api/v1/subscription/pay-to-resume : paused after the trial, card on file, payment not through yet
+router.post('/subscription/pay-to-resume', authMiddleware, subscriptionController.payToResume);
+
 // GET /api/v1/subscription/details
 router.get('/subscription/details', authMiddleware, subscriptionController.getDetails);
 

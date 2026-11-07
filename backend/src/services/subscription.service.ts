@@ -1132,6 +1132,58 @@ async function resumePausedSubscription(
   return { user_data: await getPublicUserData(userId) };
 }
 
+/**
+ * "Pay and restore access" for a subscription Stripe paused when the trial ended, when a
+ * card IS on file. Adding the card resumes it through `attachPaymentMethodFromSetup`, but if
+ * that first payment did not go through (it was never attempted before Nov 2026, user 370;
+ * or the card needs 3D Secure) the account stayed paused and the billing page could only
+ * offer "Add payment method" again. This retries the resume and the payment with the card
+ * on file. Not paid: `invoice_url` is Stripe's page where the customer can pay (3D Secure
+ * included), which resumes the subscription through the usual webhooks.
+ */
+async function payToResume(
+  userId: string,
+  dbName: string,
+): Promise<{
+  resumed: boolean;
+  reason: string | null;
+  invoice_url: string | null;
+  user_data: Record<string, unknown> | null;
+}> {
+  const sub = await subscriptionRepository.getSubscription(dbName, userId);
+  const subscriptionId = sub?.stripe_subscription_id;
+  if (!subscriptionId || !subscriptionId.startsWith('sub_')) {
+    throw Object.assign(new Error('No subscription to restore'), { statusCode: 404 });
+  }
+  const stripeInfo = await subscriptionRepository.getUserStripeInfo(userId);
+  const hasCard = stripeInfo?.stripe_id ? await stripeClient.hasDefaultPaymentMethod(stripeInfo.stripe_id) : false;
+  if (!hasCard) {
+    throw Object.assign(new Error('Add a payment method first'), { statusCode: 400, code: 'NO_PAYMENT_METHOD' });
+  }
+
+  const current = await stripeClient.getSubscription(subscriptionId);
+  if (current.status !== 'paused') {
+    // Already live (a webhook may simply not have landed yet): bring our copy up to date.
+    await syncSubscriptionFromStripe({ userId, dbName }, current);
+    return { resumed: true, reason: null, invoice_url: null, user_data: await getPublicUserData(userId) };
+  }
+
+  const r = await stripeClient.resumeAndCollect(subscriptionId);
+  await syncSubscriptionFromStripe({ userId, dbName }, r.subscription);
+  if (r.resumed) {
+    logger.info(`pay-to-resume: userId=${userId} resumed`);
+    void notifyCardConnected({ userId, dbName }, null, 'existing_subscription', true);
+  } else {
+    logger.warn(`pay-to-resume: userId=${userId} still paused reason=${r.reason} invoice=${r.invoice_id}`);
+  }
+  return {
+    resumed: r.resumed,
+    reason: r.resumed ? null : r.reason ?? null,
+    invoice_url: r.resumed ? null : r.invoice_url ?? null,
+    user_data: await getPublicUserData(userId),
+  };
+}
+
 async function endPause(userId: string, stripeSubscriptionId: string): Promise<void> {
   if (stripeSubscriptionId.startsWith('sub_')) {
     await stripeClient.clearPauseCollection(stripeSubscriptionId);
@@ -2202,6 +2254,7 @@ export const subscriptionService = {
   reactivateSubscription,
   pauseSubscription,
   resumePausedSubscription,
+  payToResume,
   handleWebhook,
   getUpcomingInvoice,
   changePlan,
