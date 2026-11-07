@@ -20,6 +20,15 @@ function getStripe(): Stripe {
   return stripeInstance;
 }
 
+/** The card on file as shown to the customer (StripeClient.getDefaultCard). */
+export interface DefaultCard {
+  /** Stripe's brand key: visa, mastercard, amex, discover, ... */
+  brand: string;
+  last4: string;
+  exp_month: number | null;
+  exp_year: number | null;
+}
+
 /** What resuming a paused subscription really did (StripeClient.resumeAndCollect). */
 export interface ResumeResult {
   /** Re-read after the payment attempt: its status is the truth. */
@@ -162,6 +171,41 @@ export class StripeClient {
       return methods.data.length > 0;
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * The card Stripe would charge (the customer's default, else their first card), as the
+   * billing page shows it: brand, last 4 digits, expiry. Null when there is none or Stripe
+   * cannot be asked. One customer read with the payment method expanded.
+   */
+  async getDefaultCard(customerId: string): Promise<DefaultCard | null> {
+    const stripe = getStripe();
+    try {
+      const customer = await stripe.customers.retrieve(customerId, {
+        expand: ['invoice_settings.default_payment_method'],
+      });
+      let pm: Stripe.PaymentMethod | null = null;
+      if (!customer.deleted) {
+        const d = customer.invoice_settings?.default_payment_method;
+        if (d && typeof d !== 'string') pm = d;
+      }
+      if (!pm) {
+        const methods = await stripe.paymentMethods.list({ customer: customerId, type: 'card', limit: 1 });
+        pm = methods.data[0] ?? null;
+      }
+      if (!pm) return null;
+      // A default that is not a card (Link, a bank debit) still counts as "on file", as it
+      // does for hasDefaultPaymentMethod; it just has no digits to show.
+      if (!pm.card) return { brand: pm.type, last4: '', exp_month: null, exp_year: null };
+      return {
+        brand: pm.card.brand ?? 'card',
+        last4: pm.card.last4 ?? '',
+        exp_month: pm.card.exp_month ?? null,
+        exp_year: pm.card.exp_year ?? null,
+      };
+    } catch {
+      return null;
     }
   }
 

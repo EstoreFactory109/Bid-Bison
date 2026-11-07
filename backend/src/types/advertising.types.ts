@@ -1811,6 +1811,8 @@ export interface SubscriptionDetailsResult {
    * the signal the UI uses to prompt for one before access pauses.
    */
   has_payment_method: boolean;
+  /** The card Stripe would charge, for display (brand, last 4, expiry); null when none. */
+  payment_card: { brand: string; last4: string; exp_month: number | null; exp_year: number | null } | null;
   plan_id: string | null;
   plan_name: string | null;
   description: string | null;

@@ -1897,16 +1897,18 @@ async function getSubscriptionDetails(
   // queries to every billing-page load. All of them start after the Stripe sync
   // above, so user_data still carries the fresh stripe_status.
   const liveSub = sub && LIVE_SUBSCRIPTION_STATUSES.has(sub.status) ? sub : null;
-  const [userData, hasPaymentMethod, pause, livePlan] = await Promise.all([
+  const [userData, paymentCard, pause, livePlan] = await Promise.all([
     getPublicUserData(userId),
     // Drives the "add your card" prompts — during a no-card trial the
     // subscription is live but has nothing Stripe could charge at trial end.
+    // One read gives both whether there is a card and which one (shown on the page).
     stripeInfo?.stripe_id
-      ? stripeClient.hasDefaultPaymentMethod(stripeInfo.stripe_id)
-      : Promise.resolve(false),
+      ? stripeClient.getDefaultCard(stripeInfo.stripe_id)
+      : Promise.resolve(null),
     loadPauseState(userId, liveSub),
     liveSub ? subscriptionRepository.getPlanById(liveSub.plan_id) : Promise.resolve(null),
   ]);
+  const hasPaymentMethod = paymentCard != null;
 
   const emptyResult: SubscriptionDetailsResult = {
     has_active_plan: false,
@@ -1914,6 +1916,7 @@ async function getSubscriptionDetails(
     plan_key: null,
     is_legacy_plan: false,
     has_payment_method: hasPaymentMethod,
+    payment_card: paymentCard,
     plan_id: null,
     plan_name: null,
     description: null,
@@ -1963,6 +1966,7 @@ async function getSubscriptionDetails(
       getEnvPlans().length > 0 &&
       !isEnvPlanPrice(plan.stripe_price_id),
     has_payment_method: hasPaymentMethod,
+    payment_card: paymentCard,
     plan_id: plan?.stripe_price_id ?? null,
     plan_name: plan?.name ?? null,
     description: plan?.description ?? null,

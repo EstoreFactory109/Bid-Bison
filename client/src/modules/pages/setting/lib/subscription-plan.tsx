@@ -23,6 +23,26 @@ import {
   peekPendingPlan,
 } from "../../../../core/auth/planSelection";
 
+const CARD_BRAND: Record<string, string> = {
+  visa: "Visa", mastercard: "Mastercard", amex: "American Express", discover: "Discover",
+  diners: "Diners Club", jcb: "JCB", unionpay: "UnionPay", link: "Link",
+};
+
+/** The card on file as the customer knows it: "Visa ending 2127, expires 08/28". */
+function cardLabel(
+  card: { brand?: string; last4?: string; exp_month?: number | null; exp_year?: number | null } | null | undefined
+): string | null {
+  if (!card) return null;
+  const raw = String(card.brand ?? "");
+  const brand = CARD_BRAND[raw] ?? (raw ? raw[0].toUpperCase() + raw.slice(1).replace(/_/g, " ") : "Card");
+  if (!card.last4) return brand;
+  const exp =
+    card.exp_month && card.exp_year
+      ? `, expires ${String(card.exp_month).padStart(2, "0")}/${String(card.exp_year).slice(-2)}`
+      : "";
+  return `${brand} ending ${card.last4}${exp}`;
+}
+
 const SubscriptionPlan = () => {
   const navigate = useNavigate();
   const contextValue = useContext(GlobalContext);
@@ -60,6 +80,8 @@ const SubscriptionPlan = () => {
   const trialDays = plans.length ? trialDaysFrom(plans, interval) : DEFAULT_TRIAL_DAYS;
 
   const hasPaymentMethod = activePlanDetails?.has_payment_method === true;
+  /** "Visa ending 2127, expires 08/28" for the card on file; null when there is none. */
+  const cardText = cardLabel(activePlanDetails?.payment_card);
   const currentPlanKey = activePlanDetails?.plan_key ?? null;
   // `plan_id` in the details payload is the Stripe price id.
   const currentPriceId = activePlanDetails?.plan_id ?? null;
@@ -668,7 +690,7 @@ const SubscriptionPlan = () => {
                     {isPastDue
                       ? "We couldn't charge the card on file. Update your payment method to restore access, your plan and data are untouched."
                       : pausedWithCard
-                      ? "Your card is saved, but the first payment after your free trial has not gone through yet. Complete it to restore access, your plan and data are untouched."
+                      ? `Your card${cardText ? ` (${cardText})` : ""} is saved, but the first payment after your free trial has not gone through yet. Complete it to restore access, your plan and data are untouched.`
                       : isPaused
                       ? "Your free trial ended without a payment method, so your subscription is paused. Add a card to pick up right where you left off."
                       : `${
@@ -809,6 +831,10 @@ const SubscriptionPlan = () => {
                       </span>
                     </div>
                   )}
+                  <div>
+                    <span className="billing-label">Payment method</span>
+                    <span className="billing-value">{cardText ?? "None on file"}</span>
+                  </div>
                   {activePlanDetails?.billing_interval && (
                     <div>
                       <span className="billing-label">Billing cycle</span>
