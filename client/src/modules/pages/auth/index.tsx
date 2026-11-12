@@ -13,6 +13,7 @@ import {
   peekPendingPlan,
   withPendingPlan,
 } from "../../../core/auth/planSelection";
+import { homePathForUserType, isAccountManagerUserType } from "../../../core/auth/userTypes";
 
 type AuthUserData = {
   migration_status?: number;
@@ -33,10 +34,11 @@ function Login() {
   const [redirect, setRedirect] = useState(false);
   const [loading, setLoading] = useState(false);
   const [emailError, setEmailError] = useState("");
-  const [userInfo, setUserInfo] = useState({
-    email: "",
+  // `?email=` prefills the address (the account manager invite page sends people here).
+  const [userInfo, setUserInfo] = useState(() => ({
+    email: new URLSearchParams(window.location.search).get("email") ?? "",
     password: "",
-  });
+  }));
 
   const EMAIL_RE = /^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$/;
 
@@ -51,6 +53,11 @@ function Login() {
     // Admin users skip the onboarding check
     if (localStorage.getItem("user_type") === "1") {
       navigate("/manage-user");
+      return;
+    }
+    // Account managers land on the accounts assigned to them.
+    if (isAccountManagerUserType(localStorage.getItem("user_type"))) {
+      navigate("/my-accounts");
       return;
     }
     // Admin impersonation via switch-user skips onboarding
@@ -189,13 +196,7 @@ function Login() {
   if (hasAuthToken() || redirect) {
     return (
       <Navigate
-        to={
-          localStorage.getItem("user_type") === "1"
-            ? `/manage-user`
-            : localStorage.getItem("user_type") === "2"
-            ? `/user-accounts`
-            : "/dashboard"
-        }
+        to={homePathForUserType(localStorage.getItem("user_type"))}
       />
     );
   }

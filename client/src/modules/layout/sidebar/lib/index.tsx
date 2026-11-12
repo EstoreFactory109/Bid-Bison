@@ -18,7 +18,9 @@ import recommendationAlerts from "./recommendation-alerts";
 import ruleManagement from "./rule-management";
 import setting from "./setting";
 import targetingReport from "./targeting-report";
-import { isAdminSession } from "../../../../core/auth/adminSession";
+import { isAccountManagerSession, isAdminSession } from "../../../../core/auth/adminSession";
+import accountManagers from "./account-managers";
+import myAccounts from "./my-accounts";
 import userAccounts from "./user-accounts";
 
 const getSidebarPayload = () => {
@@ -30,13 +32,15 @@ const getSidebarPayload = () => {
     }
   })();
   const isSwitchUser = userData?.login_source === "switch_user";
+  // An account manager inside an assigned account does not get the owner's settings.
+  const isManagerSession = isAccountManagerSession();
 
   return {
     users: [
       ...dashboard,
-      // B Mate: only when an ADMIN is inside this account through "Login as user" (the token's
-      // imp claim). An agency inside its client also has login_source "switch_user", so that
-      // flag is not enough.
+      // B Mate: only when Bid Bison staff (an admin through "Login as user", or an account
+      // manager) are inside this account (the token's imp claim). An agency inside its client
+      // also has login_source "switch_user", so that flag is not enough.
       ...(isAdminSession() ? bMate : []),
       ...campaignManagement,
       ...ruleManagement(),
@@ -48,13 +52,14 @@ const getSidebarPayload = () => {
       // ...targetingReport,
       ...advertisementReport,
       ...history,
-      ...setting,
+      ...(isManagerSession ? [] : setting),
       ...bookACall,
       ...(isSwitchUser ? applicationLogs : []),
       ...userAccounts,
       // ...dayParting
     ],
-    admin: [...manageUser, ...manageAgencies, ...emailLogs, ...aiHealth],
+    admin: [...manageUser, ...manageAgencies, ...accountManagers, ...emailLogs, ...aiHealth],
+    accountManager: [...myAccounts],
     // Agencies get a standalone console — client list plus the Automation menu (AI Strategies & Rules + Day Parting).
     // The full product menu appears only after they "log in" to a specific client (user_type 3).
     agency: [...userAccounts, ...ruleManagement()],

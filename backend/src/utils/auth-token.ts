@@ -11,13 +11,22 @@ import { jwtConfig } from '../config/jwt.config.js';
  * keep full access even when the target agency/account is suspended
  * (agencyStatusMiddleware exempts impersonation tokens).
  */
+/**
+ * Who minted an impersonation token: the super admin ("Login as user") or an account
+ * manager entering one of the seller accounts assigned to them.
+ */
+export type ImpersonatorRole = 'admin' | 'account_manager';
+
 export function generateUserToken(
   user: { id: string | number; email: string },
-  opts?: { impersonatedBy?: string | number },
+  opts?: { impersonatedBy?: string | number; impRole?: ImpersonatorRole },
 ): string {
   const payload: Record<string, unknown> = { id: String(user.id), email: user.email };
   if (opts?.impersonatedBy !== undefined && opts.impersonatedBy !== null) {
     payload['imp'] = String(opts.impersonatedBy);
+    // Who is looking in. Absent on tokens minted before account managers existed,
+    // which were all admin tokens, so a missing role reads as 'admin'.
+    if (opts.impRole) payload['imp_role'] = opts.impRole;
   }
   return jwt.sign(
     payload,

@@ -7,6 +7,8 @@ export const USER_TYPE = {
   ROLE_USER: 2,
   ROLE_SELLER: 3,
   ROLE_ORGANIZATION: 4,
+  /** Bid Bison staff invited by the super admin; sees only the seller accounts assigned to them. */
+  ROLE_ACCOUNT_MANAGER: 5,
 } as const;
 
 export type UserTypeCode = (typeof USER_TYPE)[keyof typeof USER_TYPE];
@@ -49,3 +51,14 @@ export function isAgencyUserType(userType: number): boolean {
 export function isSellerOrOrganization(userType: number): boolean {
   return userType === USER_TYPE.ROLE_SELLER || userType === USER_TYPE.ROLE_ORGANIZATION;
 }
+
+export function isAccountManager(userType: unknown): boolean {
+  return Number(userType) === USER_TYPE.ROLE_ACCOUNT_MANAGER;
+}
+
+/**
+ * Bid Bison's own staff accounts. They are not customers, so customer lists, stats,
+ * digests and sweeps leave them out. Not part of USER_TYPE_ALIASES on purpose: a
+ * manager is only ever created through the invite flow, never from a request body.
+ */
+export const INTERNAL_USER_TYPES: number[] = [USER_TYPE.ROLE_SUPER_ADMIN, USER_TYPE.ROLE_ACCOUNT_MANAGER];

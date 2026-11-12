@@ -1,5 +1,5 @@
 import { hashPassword, comparePassword } from '../utils/hash.js';
-import { generateUserToken } from '../utils/auth-token.js';
+import { generateUserToken, type ImpersonatorRole } from '../utils/auth-token.js';
 import { userManagementRepository, type UserSortKey } from '../repositories/user-management.repository.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { dbProvisionerService } from './db-provisioner.service.js';
@@ -307,13 +307,19 @@ export const userManagementService = {
     return { id: userId, default_marketplace: marketplaceId };
   },
 
-  async switchUser(targetUserId: string, impersonatedBy?: string | number) {
+  async switchUser(
+    targetUserId: string,
+    impersonatedBy?: string | number,
+    opts?: { impRole?: ImpersonatorRole },
+  ) {
     const user = await userManagementRepository.findById(targetUserId);
     if (!user) throw new Error('User not found');
 
     // Admin impersonation: stamp an `imp` claim so the API keeps full access
     // even when the target agency/account is suspended.
-    const tokenOpts = impersonatedBy !== undefined ? { impersonatedBy } : undefined;
+    const tokenOpts = impersonatedBy !== undefined
+      ? { impersonatedBy, impRole: opts?.impRole ?? 'admin' as ImpersonatorRole }
+      : undefined;
     const token = generateUserToken({ id: user.id, email: user.email }, tokenOpts);
     const agencyState = await agencyAccessService.resolveAccessStateForUser(user);
 

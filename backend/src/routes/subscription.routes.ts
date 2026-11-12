@@ -1,5 +1,10 @@
 import { Router } from 'express';
 import { authMiddleware } from '../middleware/auth.middleware.js';
+import { blockAccountManagerMiddleware } from '../middleware/account-manager.middleware.js';
+
+// Billing belongs to the account owner: an account manager inside the account may read
+// the plan (the app shell does) but not change it, pay, or see invoices.
+const ownerOnly = [authMiddleware, blockAccountManagerMiddleware];
 import { subscriptionController } from '../controllers/subscription.controller.js';
 
 const router = Router();
@@ -14,14 +19,14 @@ router.get('/subscription/plans', subscriptionController.getPlans);
 
 // ── Authenticated ─────────────────────────────────────────────────────────────
 // POST /api/v1/subscription/checkout
-router.post('/subscription/checkout', authMiddleware, subscriptionController.createCheckout);
+router.post('/subscription/checkout', ...ownerOnly, subscriptionController.createCheckout);
 
 // POST /api/v1/subscription/payment-method-session
 // Setup-mode Checkout: attach a card to an existing (trialing or paused) subscription.
-router.post('/subscription/payment-method-session', authMiddleware, subscriptionController.createPaymentMethodSession);
+router.post('/subscription/payment-method-session', ...ownerOnly, subscriptionController.createPaymentMethodSession);
 
 // POST /api/v1/subscription/billing-portal
-router.post('/subscription/billing-portal', authMiddleware, subscriptionController.createBillingPortal);
+router.post('/subscription/billing-portal', ...ownerOnly, subscriptionController.createBillingPortal);
 
 // GET /api/v1/subscription/status
 router.get('/subscription/status', authMiddleware, subscriptionController.getStatus);
@@ -33,31 +38,31 @@ router.get('/subscription/usage', authMiddleware, subscriptionController.getUsag
 router.get('/subscription/capabilities', authMiddleware, subscriptionController.getCapabilities);
 
 // POST /api/v1/subscription/cancel
-router.post('/subscription/cancel', authMiddleware, subscriptionController.cancel);
+router.post('/subscription/cancel', ...ownerOnly, subscriptionController.cancel);
 
 // POST /api/v1/subscription/pause — { days: 30 | 60 | 90, reason? } (monthly paid plans only)
-router.post('/subscription/pause', authMiddleware, subscriptionController.pause);
+router.post('/subscription/pause', ...ownerOnly, subscriptionController.pause);
 
 // POST /api/v1/subscription/resume — end a customer pause early
-router.post('/subscription/resume', authMiddleware, subscriptionController.resumePause);
+router.post('/subscription/resume', ...ownerOnly, subscriptionController.resumePause);
 
 // POST /api/v1/subscription/reactivate
-router.post('/subscription/reactivate', authMiddleware, subscriptionController.reactivate);
+router.post('/subscription/reactivate', ...ownerOnly, subscriptionController.reactivate);
 
 // POST /api/v1/subscription/pay-to-resume : paused after the trial, card on file, payment not through yet
-router.post('/subscription/pay-to-resume', authMiddleware, subscriptionController.payToResume);
+router.post('/subscription/pay-to-resume', ...ownerOnly, subscriptionController.payToResume);
 
 // GET /api/v1/subscription/details
 router.get('/subscription/details', authMiddleware, subscriptionController.getDetails);
 
 // GET /api/v1/subscription/upcoming-invoice
-router.get('/subscription/upcoming-invoice', authMiddleware, subscriptionController.getUpcomingInvoice);
+router.get('/subscription/upcoming-invoice', ...ownerOnly, subscriptionController.getUpcomingInvoice);
 
 // POST /api/v1/subscription/change-plan
-router.post('/subscription/change-plan', authMiddleware, subscriptionController.changePlan);
+router.post('/subscription/change-plan', ...ownerOnly, subscriptionController.changePlan);
 
 // POST /api/v1/subscription/select-plan
-router.post('/subscription/select-plan', authMiddleware, subscriptionController.selectPlan);
+router.post('/subscription/select-plan', ...ownerOnly, subscriptionController.selectPlan);
 
 // GET /api/v1/subscription/check-plan-id
 router.get('/subscription/check-plan-id', subscriptionController.checkPlanId);
@@ -71,16 +76,16 @@ router.get('/subscription/checkout-success', authMiddleware, subscriptionControl
 router.get('/subscription/checkout-cancel', subscriptionController.checkoutCancel);
 
 // GET /api/v1/subscription/invoices
-router.get('/subscription/invoices', authMiddleware, subscriptionController.listInvoices);
+router.get('/subscription/invoices', ...ownerOnly, subscriptionController.listInvoices);
 
 // POST /api/v1/subscription/update-payment-method
-router.post('/subscription/update-payment-method', authMiddleware, subscriptionController.updatePaymentMethod);
+router.post('/subscription/update-payment-method', ...ownerOnly, subscriptionController.updatePaymentMethod);
 
 // POST /api/v1/subscription/cancel-subscription (alias of /cancel)
-router.post('/subscription/cancel-subscription', authMiddleware, subscriptionController.cancel);
+router.post('/subscription/cancel-subscription', ...ownerOnly, subscriptionController.cancel);
 
 // POST /api/v1/subscription/add-plan
-router.post('/subscription/add-plan', authMiddleware, subscriptionController.addPlan);
+router.post('/subscription/add-plan', ...ownerOnly, subscriptionController.addPlan);
 
 // GET /api/v1/subscription/current-subscription — alias for /details (legacy React path)
 router.get('/subscription/current-subscription', authMiddleware, subscriptionController.getDetails);

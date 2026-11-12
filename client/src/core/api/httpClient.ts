@@ -1,7 +1,7 @@
 import axios, { AxiosRequestConfig, AxiosResponse } from "axios";
 import { API_BASE_URL } from "./endpointConfig";
 import { getAuthToken } from "../auth/tokenStorage";
-import { clearSession } from "../auth/tokenStorage";
+import { clearSession, setAuthToken, setSubUserToken } from "../auth/tokenStorage";
 import { SUBSCRIPTION_REQUIRED_EVENT } from "../auth/subscriptionAccess";
 import { normalizeError } from "../errors/normalizeError";
 import { demoIntercept } from "../demo/demo-mode";
@@ -61,13 +61,43 @@ axiosInstance.interceptors.request.use((config) => {
   return config;
 });
 
+/**
+ * Restores the staff session saved in `admin_data` when "Login as user" started (see
+ * core/auth/enterAccount.ts). Returns false when there is none to restore.
+ */
+function returnToStaffSession(): boolean {
+  try {
+    const saved = JSON.parse(localStorage.getItem("admin_data") ?? "null");
+    const staffUser = saved?.user_data ? JSON.parse(saved.user_data) : null;
+    if (!saved?.token || !staffUser) return false;
+    setAuthToken(saved.token);
+    setSubUserToken(null);
+    localStorage.setItem("user_data", JSON.stringify(staffUser));
+    localStorage.setItem("user_type", String(staffUser.user_type ?? ""));
+    localStorage.setItem("isAdmin", "0");
+    localStorage.removeItem("admin_data");
+    localStorage.removeItem("selected_account");
+    localStorage.removeItem("selected_sub_user");
+    localStorage.removeItem("sub_user_list");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 axiosInstance.interceptors.response.use(
   (response) => response,
   (error) => {
     const isLoginEndpoint = (error?.config?.url as string | undefined)?.includes("login");
     if (error?.response?.status === 401 && !isLoginEndpoint) {
-      clearSession();
-      window.location.assign("/sign-in");
+      // An account manager whose access to this account was just removed: go back to
+      // their own account list rather than being signed out of Bid Bison altogether.
+      if (error?.response?.data?.code === "ACCOUNT_ACCESS_REMOVED" && returnToStaffSession()) {
+        window.location.assign("/my-accounts");
+      } else {
+        clearSession();
+        window.location.assign("/sign-in");
+      }
     }
     // Agency suspended mid-session: mark the stored session inactive and notify
     // the app shell so it swaps to the "contact support" lockout screen.

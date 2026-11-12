@@ -2,6 +2,7 @@ import ManageUser from "../modules/pages/admin/manage-user/manage-user";
 import ManageAgencies from "../modules/pages/admin/manage-agencies/manage-agencies";
 import EmailLogs from "../modules/pages/admin/email-logs/email-logs";
 import AiHealth from "../modules/pages/admin/ai-health/ai-health";
+import AccountManagers from "../modules/pages/admin/account-managers/account-managers";
 export default [
   {
     path: "/manage-user",
@@ -21,6 +22,11 @@ export default [
   {
     path: "/ai-health",
     component: <AiHealth />,
+    exact: true,
+  },
+  {
+    path: "/account-managers",
+    component: <AccountManagers />,
     exact: true,
   },
 ];

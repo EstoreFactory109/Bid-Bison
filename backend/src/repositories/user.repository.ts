@@ -1,9 +1,9 @@
-import { eq, sql, and, or, isNull, isNotNull, ne, gte, desc } from 'drizzle-orm';
+import { eq, sql, and, or, isNull, isNotNull, ne, notInArray, gte, desc } from 'drizzle-orm';
 import { db } from '../config/db.js';
 import { users } from '../db/schema.js';
 import type { User } from '../models/user.model.js';
 import { parseUserId } from '../lib/user-id.js';
-import { USER_TYPE } from '../constants/user-types.js';
+import { INTERNAL_USER_TYPES, USER_TYPE } from '../constants/user-types.js';
 import type { AcquisitionColumns } from '../utils/acquisition.util.js';
 
 function isDuplicateKeyError(err: unknown): boolean {
@@ -301,7 +301,7 @@ export const userRepository = {
         and(
           isNull(users.deleted_at),
           eq(users.email_verify, 1),
-          ne(users.user_type, USER_TYPE.ROLE_SUPER_ADMIN),
+          notInArray(users.user_type, INTERNAL_USER_TYPES),
           gte(users.created_at, signedUpAfter),
         ),
       )

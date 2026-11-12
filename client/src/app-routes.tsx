@@ -8,6 +8,7 @@ import SignUp from "./modules/pages/auth/sign-up";
 import AccountSetup from "./modules/pages/auth/account-setup";
 import Forgotpassword from "./modules/pages/reset-password/forgot-password";
 import Resetpassword from "./modules/pages/reset-password/reset-password";
+import AcceptInvite from "./modules/pages/auth/accept-invite";
 import Pricing from "./modules/pages/pricing";
 import AnnouncementBanner from "./modules/layout/announcement-banner";
 import MobileGate from "./modules/layout/mobile-gate";
@@ -44,6 +45,8 @@ function AppRouter() {
           <Route path="/account-setup" element={<AccountSetup />} />
           <Route path="/forgot-password" element={<Forgotpassword />} />
           <Route path="/reset-password" element={<Resetpassword />} />
+          {/* Account manager invitation: set a password, then sign in. */}
+          <Route path="/accept-invite" element={<AcceptInvite />} />
           <Route path="/pricing" element={<Pricing />} />
           {/* <Route path="/client-invitation" element={<ClientInvitation />} /> */}
           <Route path="/callback-ads" element={<ClientInvitation />} />

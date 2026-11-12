@@ -4,6 +4,9 @@ import { Route, Routes } from "react-router-dom";
 import manageUser from "./manage-user";
 import userRoute from "./user-route";
 import agencyRoute from "./agency-route";
+import accountManagerRoute from "./account-manager-route";
+import { isAccountManagerUserType } from "../core/auth/userTypes";
+import { ACCOUNT_SETTINGS_PATHS, isAccountManagerSession } from "../core/auth/adminSession";
 // export const Routes_ =
 //   localStorage.getItem("user_type") == 1 ||
 //     ? [...manageUser]
@@ -35,6 +38,12 @@ const PageRouter = () => {
       ? [...manageUser]
       : userType === "2"
       ? [...agencyRoute]
+      : isAccountManagerUserType(userType)
+      ? [...accountManagerRoute]
+      : isAccountManagerSession()
+      // An account manager inside an assigned account: the owner's settings pages do not
+      // exist for them (the unmatched path falls through to the shell's default).
+      ? userRoute.filter((r) => !ACCOUNT_SETTINGS_PATHS.has(r.path))
       : [...userRoute];
 
   // const Routes_ = [...manageUser, ...dashboard];

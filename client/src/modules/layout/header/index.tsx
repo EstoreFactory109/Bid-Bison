@@ -8,6 +8,8 @@ import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification, safeJsonParse } from "../../../config";
 import { useTheme } from "../../../app/theme/ThemeContext";
 import { setAuthToken, setSubUserToken } from "../../../core/auth/tokenStorage";
+import { isAccountManagerSession } from "../../../core/auth/adminSession";
+import { homePathForUserType, isAccountManagerUserType } from "../../../core/auth/userTypes";
 import AiPill from "../../../component/ai-activity/ai-pill";
 
 interface AccountOption {
@@ -34,7 +36,12 @@ const Header = (props) => {
     set_full_path(path_name);
   }, [location]);
 
+  // An account manager's own portal has no Amazon data, no clients and no settings.
+  const isManagerPortal = isAccountManagerUserType(localStorage.getItem("user_type"));
+  const hideAccountSettings = isManagerPortal || isAccountManagerSession();
+
   useEffect(() => {
+    if (isManagerPortal) return;
     GetSubUserList();
   }, []);
 
@@ -50,6 +57,7 @@ const Header = (props) => {
   ]);
 
   const LoadAccountList = async () => {
+    if (isAccountManagerUserType(localStorage.getItem("user_type"))) return;
     const response = await MakeApiCall(`user-credentials`, `get`, null, true);
     if (!(response as any)?.status) return;
     const list: any[] = (response as any)?.data?.list ?? [];
@@ -137,7 +145,8 @@ const Header = (props) => {
     localStorage.setItem("user_type", newRes?.user_data?.user_type);
     localStorage.removeItem("sub_user_list");
     localStorage.removeItem("selected_sub_user");
-    navigate("/manage-user");
+    // An admin goes back to Manage Users, an account manager to their account list.
+    navigate(homePathForUserType(newRes?.user_data?.user_type));
   };
 
   // Return from an agency "log in as client" session back to the agency's own
@@ -364,7 +373,7 @@ const Header = (props) => {
 
             {contextValue?.data?.isAdmin == 1 && (
               <div className="d-flex align-items-center ms-3 ms-lg-4">
-                <Tooltip title="Back to admin" placement="left">
+                <Tooltip title={isAccountManagerSession() ? "Back to my accounts" : "Back to admin"} placement="left">
                   <span
                     onClick={() => {
                       backToAdmin();
@@ -381,6 +390,7 @@ const Header = (props) => {
               <AiPill />
             </div>
 
+            {!isManagerPortal && (
             <div className="d-flex align-items-center ms-3 ms-lg-4">
               <Tooltip title="Recommendations & Alerts" placement="left">
                 <Button
@@ -401,6 +411,9 @@ const Header = (props) => {
               </Tooltip>
             </div>
 
+            )}
+
+            {!hideAccountSettings && (
             <div className="d-flex align-items-center ms-3 ms-lg-4">
               <Tooltip title="Profile & Settings" placement="left">
                 <Button
@@ -420,6 +433,7 @@ const Header = (props) => {
                 />
               </Tooltip>
             </div>
+            )}
 
             <div className="d-flex align-items-center ms-3 ms-lg-4">
               <Tooltip

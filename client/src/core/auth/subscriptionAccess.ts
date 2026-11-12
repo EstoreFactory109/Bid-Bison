@@ -1,4 +1,5 @@
 import { safeJsonParse } from "../../config";
+import { isNonSellerUserType } from "./userTypes";
 
 /**
  * Subscription access rules, in one place.
@@ -108,7 +109,7 @@ function isExemptFromSubscriptionGates(): boolean {
   if (localStorage.getItem("isAdmin") === "1") return true;
 
   const userType = localStorage.getItem("user_type");
-  if (userType === "1" || userType === "2") return true;
+  if (isNonSellerUserType(userType)) return true;
 
   const userData = safeJsonParse(localStorage.getItem("user_data"));
   if (userData?.login_source === "switch_user") return true;

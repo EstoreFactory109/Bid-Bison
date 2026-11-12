@@ -3010,3 +3010,41 @@ function escapeHtml(raw: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
+
+// ─── Account manager invitation ──────────────────────────────────────────────
+
+/** Base URL of the web app (APP_URL points at /dashboard by default). */
+export function appBaseUrl(): string {
+  return appUrl.replace(/\/dashboard\/?$/, '');
+}
+
+export async function sendAccountManagerInviteEmail(input: {
+  to: string;
+  name: string;
+  inviterName: string;
+  link: string;
+  expiresInDays: number;
+}): Promise<void> {
+  const firstName = escapeHtml(input.name.split(' ')[0] || input.name);
+  const inviter = escapeHtml(input.inviterName || 'The Bid Bison team');
+  const body = `
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">You're invited as an Account Manager</h1>
+    <p style="margin:0 0 16px;font-size:15px;color:#64748B;line-height:1.7;">Hi ${firstName}, ${inviter} has invited you to manage Amazon advertising accounts on Bid Bison.</p>
+    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Accept the invitation to set your password. After that you can sign in with this email address and open the accounts assigned to you.</p>
+    ${ctaButton('Accept invitation &#8594;', input.link)}
+    <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">This link works once and expires in ${input.expiresInDays} days. If you were not expecting it, you can ignore this email.</p>`;
+
+  try {
+    const info = await send({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      input.to,
+      logAs:   'Account manager invite',
+      subject: 'You have been invited to Bid Bison as an Account Manager',
+      html:    sequenceBase('Account Manager Invitation', body),
+    });
+    console.log(`[mail] account-manager invite sent to ${input.to} - ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] account-manager invite failed for ${input.to}:`, err);
+    throw err;
+  }
+}

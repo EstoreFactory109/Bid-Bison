@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { storeStaffSwitch } from "../../../../core/auth/enterAccount";
 import { useNavigate } from "react-router-dom";
 import { Input, Popconfirm, Switch, message } from "antd";
 import moment from "moment";
@@ -12,11 +13,6 @@ import {
 } from "../../../../config";
 import NoData from "../../../../component/no-data";
 import Pagination from "../../../../component/esf-table/lib/pagination";
-import {
-  getAuthToken,
-  setAuthToken,
-  setSubUserToken,
-} from "../../../../core/auth/tokenStorage";
 import { Wrapper } from "../manage-user/style";
 import AddAgency from "./lib/add-agency";
 
@@ -85,35 +81,7 @@ const ManageAgencies = () => {
     };
   }, [searchInput]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Switch Account (admin impersonation) ─────────────────────────────────
-  const SetUserInformation = (ctx: any, response: any) => {
-    const { token: adminToken } = getAuthToken();
-    const adminData = localStorage.getItem("user_data");
-    const data = { token: adminToken, user_data: adminData };
-    ctx?.updateCommonGlobalVal({
-      admin_data: JSON.stringify(data),
-      isAdmin: 1,
-      user_data: JSON.stringify(response?.user_data),
-      user_type: response?.user_data?.user_type,
-      primary_marketplace: response?.user_data?.default_marketplace || null,
-      selected_sub_user: response?.user_data?.sub_user?.name || null,
-    });
-    localStorage.setItem("admin_data", JSON.stringify(data));
-    localStorage.setItem("isAdmin", "1");
-    localStorage.setItem(
-      "primary_marketplace",
-      response?.user_data?.default_marketplace || null
-    );
-    localStorage.setItem("user_data", JSON.stringify(response?.user_data));
-    setAuthToken(response?.auth_token);
-    localStorage.setItem("user_type", response?.user_data?.user_type);
-    setSubUserToken(response?.user_data?.sub_user?.auth_token);
-    localStorage.setItem(
-      "selected_sub_user",
-      response?.user_data?.sub_user?.name || null
-    );
-    sessionStorage.setItem("onboarding_credentials_ok", "1");
-  };
+  const SetUserInformation = storeStaffSwitch;
 
   const GetSubUserList = async () => {
     localStorage.setItem("token_type", "main_token");

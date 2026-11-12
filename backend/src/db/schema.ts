@@ -618,3 +618,37 @@ export const accountNotices = mysqlTable('account_notices', {
 }, (t) => [
   index('idx-account_notices-user').on(t.user_id, t.seen_at),
 ]);
+
+/**
+ * Which seller accounts each account manager (users.user_type = 5) may open. Set by the
+ * super admin on the Account Managers page; removing a row cuts the manager's access on
+ * their next request (authMiddleware checks it, cached for a minute).
+ */
+export const accountManagerAccounts = mysqlTable('account_manager_accounts', {
+  id:         int('id').primaryKey().autoincrement(),
+  manager_id: int('manager_id').notNull(),
+  seller_id:  int('seller_id').notNull(),
+  created_by: int('created_by'),
+  created_at: bigint('created_at', { mode: 'number' }).notNull(),
+}, (t) => [
+  uniqueIndex('uq-account_manager_accounts-pair').on(t.manager_id, t.seller_id),
+  index('idx-account_manager_accounts-seller').on(t.seller_id),
+]);
+
+/**
+ * Account manager invitations. Only the sha256 of the emailed token is stored; a token
+ * works once (`accepted_at`) and until `expires_at`. Sending a new invite expires the
+ * older ones for that manager.
+ */
+export const accountManagerInvites = mysqlTable('account_manager_invites', {
+  id:          int('id').primaryKey().autoincrement(),
+  user_id:     int('user_id').notNull(),
+  token_hash:  varchar('token_hash', { length: 64 }).notNull(),
+  expires_at:  bigint('expires_at', { mode: 'number' }).notNull(),
+  accepted_at: bigint('accepted_at', { mode: 'number' }),
+  created_by:  int('created_by'),
+  created_at:  bigint('created_at', { mode: 'number' }).notNull(),
+}, (t) => [
+  uniqueIndex('uq-account_manager_invites-token').on(t.token_hash),
+  index('idx-account_manager_invites-user').on(t.user_id),
+]);

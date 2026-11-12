@@ -35,4 +35,29 @@ describe('switchedAdminMiddleware', () => {
     expect(next).not.toHaveBeenCalled();
     expect(res.statusCode).toBe(403);
   });
+
+  it('lets an account manager in an assigned account through', async () => {
+    vi.mocked(userRepository.findById).mockResolvedValue({ id: 9, user_type: 5 } as never);
+    const { next } = await run({
+      impersonated: true, impersonatorId: '9', impersonatorRole: 'account_manager',
+      accountManagerAccessChecked: true, user: { id: '593' },
+    });
+    expect(next).toHaveBeenCalled();
+  });
+
+  it('refuses an account manager whose access was not confirmed', async () => {
+    vi.mocked(userRepository.findById).mockResolvedValue({ id: 9, user_type: 5 } as never);
+    const { res, next } = await run({
+      impersonated: true, impersonatorId: '9', impersonatorRole: 'account_manager', user: { id: '593' },
+    });
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('refuses an admin-role token whose impersonator is an account manager', async () => {
+    vi.mocked(userRepository.findById).mockResolvedValue({ id: 9, user_type: 5 } as never);
+    const { res, next } = await run({ impersonated: true, impersonatorId: '9', impersonatorRole: 'admin', user: { id: '593' } });
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(403);
+  });
 });

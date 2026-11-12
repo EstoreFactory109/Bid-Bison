@@ -7,6 +7,8 @@ import { GlobalContext } from "../../../commonContext";
 import { PhotoUrl, safeJsonParse } from "../../../config";
 import { useTheme } from "../../../app/theme/ThemeContext";
 import { clearSession } from "../../../core/auth/tokenStorage";
+import { isAccountManagerSession } from "../../../core/auth/adminSession";
+import { isAccountManagerUserType } from "../../../core/auth/userTypes";
 
 const { useToken } = theme;
 
@@ -51,6 +53,8 @@ const Sidebar = (props) => {
       ? payload.admin
       : contextValue?.data?.user_type == 2
       ? payload.agency
+      : isAccountManagerUserType(contextValue?.data?.user_type)
+      ? payload.accountManager
       : [...getUerTypeMenus(payload.users, contextValue?.data?.user_type)];
 
   // Paths that are a different address for the same menu entry. Automation's three
@@ -228,7 +232,9 @@ const Sidebar = (props) => {
                           </div>
                         </div>
                       </div>
-                      {contextValue?.data?.user_type != 1 && (
+                      {contextValue?.data?.user_type != 1 &&
+                        !isAccountManagerUserType(contextValue?.data?.user_type) &&
+                        !isAccountManagerSession() && (
                         <>
                           <div className="separator my-2" />
                           <div

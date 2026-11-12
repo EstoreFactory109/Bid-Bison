@@ -2,7 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { userManagementRepository } from '../repositories/user-management.repository.js';
 import { agencyAccessService } from '../services/agency-access.service.js';
 import { isSubscriptionActive } from '../services/subscription.service.js';
-import { USER_TYPE, isAgencyUserType } from '../constants/user-types.js';
+import { INTERNAL_USER_TYPES, isAgencyUserType } from '../constants/user-types.js';
 
 /**
  * subscriptionStatusMiddleware — must run AFTER authMiddleware and
@@ -50,7 +50,8 @@ export async function subscriptionStatusMiddleware(
       return;
     }
 
-    if (user.user_type === USER_TYPE.ROLE_SUPER_ADMIN || isAgencyUserType(user.user_type)) {
+    // Bid Bison staff (admins, account managers) and agencies have no subscription of their own.
+    if (INTERNAL_USER_TYPES.includes(Number(user.user_type)) || isAgencyUserType(user.user_type)) {
       next();
       return;
     }

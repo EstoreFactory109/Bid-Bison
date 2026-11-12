@@ -142,7 +142,10 @@ export const authController = {
     }
 
     try {
-      const result = await authService.refreshToken(userId);
+      const impersonation = req.impersonated && req.impersonatorId
+        ? { by: req.impersonatorId, role: req.impersonatorRole }
+        : undefined;
+      const result = await authService.refreshToken(userId, impersonation);
       res.status(200).json({ success: true, ...result });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Token refresh failed';

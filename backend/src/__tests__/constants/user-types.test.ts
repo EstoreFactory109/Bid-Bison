@@ -18,6 +18,7 @@ import {
   isAgencyUserType,
   isSellerOrOrganization,
   userTypeFromBody,
+  INTERNAL_USER_TYPES,
 } from '../../constants/user-types.js';
 
 describe('USER_TYPE', () => {
@@ -27,6 +28,7 @@ describe('USER_TYPE', () => {
       ROLE_USER: 2,
       ROLE_SELLER: 3,
       ROLE_ORGANIZATION: 4,
+      ROLE_ACCOUNT_MANAGER: 5,
     });
   });
 
@@ -236,14 +238,14 @@ describe('isSellerOrOrganization', () => {
     expect(isSellerOrOrganization(99)).toBe(false);
   });
 
-  it('partitions the four roles with isAgencyUserType, leaving only admin uncovered', () => {
-    // Every role is agency, seller/org, or admin — no role falls through all
-    // three predicates unclassified.
+  it('partitions the roles with isAgencyUserType, leaving only staff (admin, account manager) uncovered', () => {
+    // Every role is agency, seller/org, or internal staff — no role falls through all
+    // the predicates unclassified.
     for (const code of Object.values(USER_TYPE)) {
       const classified =
         isAgencyUserType(code) ||
         isSellerOrOrganization(code) ||
-        code === USER_TYPE.ROLE_SUPER_ADMIN;
+        INTERNAL_USER_TYPES.includes(code);
       expect(classified, `code ${code}`).toBe(true);
     }
   });

@@ -1,5 +1,5 @@
 import { userManagementRepository } from '../repositories/user-management.repository.js';
-import { USER_TYPE, isAgencyUserType } from '../constants/user-types.js';
+import { INTERNAL_USER_TYPES, isAgencyUserType } from '../constants/user-types.js';
 import type { User } from '../models/user.model.js';
 
 /**
@@ -19,8 +19,8 @@ function isInactive(status: string | null | undefined): boolean {
 }
 
 async function resolveAccessStateForUser(user: User): Promise<AccessState> {
-  // Admins are never gated.
-  if (user.user_type === USER_TYPE.ROLE_SUPER_ADMIN) return null;
+  // Admins and account managers (Bid Bison staff) are never gated.
+  if (INTERNAL_USER_TYPES.includes(Number(user.user_type))) return null;
 
   // Agencies are gated by their own status.
   if (isAgencyUserType(user.user_type)) {

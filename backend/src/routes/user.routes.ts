@@ -3,6 +3,7 @@ import { userController } from '../controllers/user.controller.js';
 import { authMiddleware } from '../middleware/auth.middleware.js';
 import { adminMiddleware } from '../middleware/admin.middleware.js';
 import { agencyStatusMiddleware } from '../middleware/agency-status.middleware.js';
+import { blockAccountManagerMiddleware } from '../middleware/account-manager.middleware.js';
 
 const router = Router();
 
@@ -17,8 +18,8 @@ router.get('/get-all-seller',                (req, res) => userController.getAll
 router.get('/switch-sub-user/:id',           agencyStatusMiddleware, (req, res) => userController.switchSubUser(req, res));
 router.get('/client-invitation-mail/:id',    (req, res) => userController.sendClientInvitationMail(req, res));
 router.put('/default-marketplace',           (req, res) => userController.setDefaultMarketplace(req, res));
-router.put('/update-profile',                (req, res) => userController.updateSelfProfile(req, res));
-router.put('/change-password',               (req, res) => userController.changeOwnPassword(req, res));
+router.put('/update-profile',                blockAccountManagerMiddleware, (req, res) => userController.updateSelfProfile(req, res));
+router.put('/change-password',               blockAccountManagerMiddleware, (req, res) => userController.changeOwnPassword(req, res));
 router.post('/check-email',                  (req, res) => userController.checkEmail(req, res));
 
 // ── Agency portal: self-service client management (active agencies only) ─────

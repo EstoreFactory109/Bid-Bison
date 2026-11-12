@@ -29,6 +29,7 @@ import SubscriptionPausedModal from "./subscription-paused-modal";
 import { isSetupIncomplete } from "../../core/auth/setupStatus";
 import { rememberReturnTo } from "../../core/auth/returnTo";
 import { trackAmazonConnected } from "../../core/tracking/track";
+import { homePathForUserType, isAccountManagerUserType, isNonSellerUserType } from "../../core/auth/userTypes";
 
 /** Browser copy of the connect_amazon conversion; the server sends its own to Meta. */
 function reportAmazonConnected(connectedAt: number | null | undefined): void {
@@ -50,7 +51,8 @@ function isAgencyBlocked(): boolean {
   if (localStorage.getItem("isAdmin") === "1") return false;
   const userData = safeJsonParse(localStorage.getItem("user_data"));
   if (userData?.login_source === "switch_user") return false;
-  if (localStorage.getItem("user_type") === "1") return false;
+  const userType = localStorage.getItem("user_type");
+  if (userType === "1" || isAccountManagerUserType(userType)) return false;
   return String(userData?.agency_state ?? "").toLowerCase() === "inactive";
 }
 
@@ -109,8 +111,7 @@ const PageIndex = () => {
       localStorage.getItem("isAdmin") === "1" ||
       !!safeJsonParse(localStorage.getItem("agency_parent_data"));
     if (
-      userType !== "1" &&
-      userType !== "2" &&
+      !isNonSellerUserType(userType) &&
       !isSwitchSession &&
       isSetupIncomplete(userData)
     ) {
@@ -123,8 +124,7 @@ const PageIndex = () => {
     const isOnOnboarding =
       location.pathname === '/onboarding-user' && !isOnboardingInProgress();
     // Agencies have no dashboard of their own — they land on their client list.
-    const homePath =
-      userType === "1" ? "/manage-user" : userType === "2" ? "/user-accounts" : "/dashboard";
+    const homePath = homePathForUserType(userType);
     const intendedPath =
       location?.pathname === "/" || isOnOnboarding
         ? homePath
@@ -149,8 +149,7 @@ const PageIndex = () => {
 
     // Admins, agency users, admin switch sessions, and OAuth callback paths skip the credentials check
     if (
-      userType === "1" ||
-      userType === "2" ||
+      isNonSellerUserType(userType) ||
       shouldSkipOnboardingCheck() ||
       ONBOARDING_BYPASS.has(location.pathname)
     ) {
@@ -248,7 +247,7 @@ const PageIndex = () => {
     if (ONBOARDING_BYPASS.has(location.pathname)) return;
 
     const userType = localStorage.getItem('user_type');
-    if (userType === '1' || userType === '2' || shouldSkipOnboardingCheck()) return;
+    if (isNonSellerUserType(userType) || shouldSkipOnboardingCheck()) return;
 
     // A wizard run still in progress owns /onboarding-user — the credentials
     // check passes from step 4 onward, but the plan step comes after it.

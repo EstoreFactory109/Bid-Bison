@@ -42,7 +42,7 @@ import { lifecycleRepository } from '../repositories/lifecycle.repository.js';
 import { fetchIntegrationSummary } from '../services/integration-complete-email.service.js';
 import { getTenantConnectionState } from '../lib/tenant-connection.js';
 import { stripeClient } from '../lib/stripe.client.js';
-import { USER_TYPE } from '../constants/user-types.js';
+import { INTERNAL_USER_TYPES } from '../constants/user-types.js';
 import {
   fetchWeeklyReportData,
   generateWeeklyReportPdf,
@@ -591,7 +591,7 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
         logger.info(`email-worker: skipping card-not-connected for userId=${userId} (missing or deleted)`);
         return;
       }
-      if (user.user_type === USER_TYPE.ROLE_SUPER_ADMIN) return;
+      if (INTERNAL_USER_TYPES.includes(Number(user.user_type))) return;
       // Agency-managed clients are billed through their agency, never directly.
       if (user.parent) {
         logger.info(`email-worker: skipping card-not-connected for userId=${userId} (agency-managed)`);

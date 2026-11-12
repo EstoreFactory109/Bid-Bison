@@ -2,6 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import authRoutes from '../routes/auth.routes.js';
+import accountManagerRoutes from '../routes/account-manager.routes.js';
 import userRoutes from '../routes/user.routes.js';
 import marketplaceRoutes from '../routes/marketplace.routes.js';
 import systemLogRoutes from '../routes/system-log.routes.js';
@@ -152,6 +153,9 @@ app.use('/api/v1', lifecycleActionRoutes); // one-click cancel-flow email links 
 
 // ── Auth & shared ─────────────────────────────────────────────────────────
 app.use('/api/v1', authRoutes);
+// Account managers: admin management, the public invite acceptance, and the manager's own
+// portal. Guards are per route; it must stay above routers that apply auth to every path.
+app.use('/api/v1', accountManagerRoutes);
 
 // ── Subscription (public endpoints first) ─────────────────────────────────
 // Must register before any `app.use('/api/v1', router)` that calls `router.use(authMiddleware)`

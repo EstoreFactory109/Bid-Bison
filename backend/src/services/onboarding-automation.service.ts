@@ -32,7 +32,7 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { summarizeStockRule } from '../utils/stock-rule.util.js';
 import { logger } from '../utils/logger.js';
-import { USER_TYPE } from '../constants/user-types.js';
+import { INTERNAL_USER_TYPES, USER_TYPE } from '../constants/user-types.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 
 /**
@@ -113,7 +113,7 @@ export const onboardingAutomationService = {
     // own marketplace rather than its clients'. Both are nonsense, and both are the kind of
     // dialog people learn to dismiss without reading.
     const type = Number(user.user_type ?? 0);
-    if (type === USER_TYPE.ROLE_SUPER_ADMIN || type === USER_TYPE.ROLE_USER) return false;
+    if (INTERNAL_USER_TYPES.includes(type) || type === USER_TYPE.ROLE_USER) return false;
 
     // Nor a client an agency manages. Their rules and strategies are broadcast to them from
     // the agency's console, so a client switching Autopilot on for themselves would put two

@@ -12,6 +12,8 @@ import { appSettingsRepository } from '../repositories/app-settings.repository.j
 import { isLifecycleFlowEnabled } from '../config/lifecycle-flows.js';
 import { lifecycleEventService } from './lifecycle-event.service.js';
 import { logger } from '../utils/logger.js';
+import { isAccountManager } from '../constants/user-types.js';
+import { generateUserToken, type ImpersonatorRole } from '../utils/auth-token.js';
 import { toAcquisitionColumns } from '../utils/acquisition.util.js';
 import { conversionTrackingService } from './conversion-tracking.service.js';
 import { jwtConfig } from '../config/jwt.config.js';
@@ -336,6 +338,13 @@ export const authService = {
   async login(input: LoginInput): Promise<AuthResponse> {
     const user = await userRepository.findByEmail(input.email);
     if (!user) throw new Error('Invalid credentials');
+    if (isAccountManager(user.user_type)) {
+      // A manager is created by an admin invite: until it is accepted there is no password
+      // they know, and a disabled or removed manager must not get back in.
+      if (user.deleted_at) throw new Error('Invalid credentials');
+      if (!isEmailVerified(user)) throw new Error('Please accept the invitation email first to set your password.');
+      if (Number(user.status) !== 1) throw new Error('This account has been disabled. Please contact your Bid Bison admin.');
+    }
     if (!isEmailVerified(user)) throw new Error('Email is not verified');
 
     const valid = await comparePassword(input.password, user.password);
@@ -354,7 +363,16 @@ export const authService = {
     };
   },
 
-  async refreshToken(userId: string | number): Promise<AuthResponse> {
+  /**
+   * `impersonation` carries the caller's `imp` / `imp_role` claims over to the new token.
+   * Without it, refreshing an admin's or account manager's "inside the account" token
+   * would hand back a plain seller token: no longer recognisable as staff, so it would
+   * slip past the account manager revocation check and the account-settings block.
+   */
+  async refreshToken(
+    userId: string | number,
+    impersonation?: { by: string; role?: ImpersonatorRole },
+  ): Promise<AuthResponse> {
     const user = await userRepository.findById(userId);
     if (!user) throw new Error('User not found');
 
@@ -370,8 +388,12 @@ export const authService = {
     // inspecting a pilot seller sees exactly what that seller sees.
     const autopilotEnabled = await appSettingsRepository.getAutopilotEnabled().catch(() => false);
 
+    const authToken = impersonation
+      ? generateUserToken(user, { impersonatedBy: impersonation.by, impRole: impersonation.role })
+      : generateToken(user);
+
     return {
-      auth_token: generateToken(user),
+      auth_token: authToken,
       user_data:  {
         ...toPublic(user),
         login_source: 'token_refresh',

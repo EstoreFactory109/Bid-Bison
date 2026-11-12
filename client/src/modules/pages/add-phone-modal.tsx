@@ -3,6 +3,8 @@ import { Input, Modal, Select } from "antd";
 import { GlobalContext } from "../../commonContext";
 import { MakeApiCall } from "../../apis/make-api-call";
 import { DisplayNotification, safeJsonParse } from "../../config";
+import { isAccountManagerUserType } from "../../core/auth/userTypes";
+import { isAccountManagerSession } from "../../core/auth/adminSession";
 
 /**
  * App-wide popup that prompts any logged-in user WITHOUT a phone number on file to
@@ -17,7 +19,10 @@ export default function AddPhoneModal() {
 
   // Missing phone → eligible for the popup. Derived from stored user_data so the
   // popup naturally reappears next load until a phone is saved.
-  const isAdmin  = userData?.user_type === 1 || localStorage.getItem("user_type") === "1";
+  // Not asked of admins or account managers (their own login, or a manager inside an
+  // account: the owner's profile is not theirs to change).
+  const isAdmin  = userData?.user_type === 1 || localStorage.getItem("user_type") === "1"
+    || isAccountManagerUserType(localStorage.getItem("user_type")) || isAccountManagerSession();
   const hasPhone = Boolean(String(userData?.contact_no ?? "").trim());
   const [open, setOpen] = useState(!hasPhone && !isAdmin);
   const [allCountry, setAllCountry] = useState<any[]>([]);

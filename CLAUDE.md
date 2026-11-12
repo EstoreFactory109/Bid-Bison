@@ -118,6 +118,10 @@ Drizzle ORM table definitions for the shared (`esf`) main database:
 - `from_address`, `body_html` (the exact HTML sent; a text-only email as escaped `<pre>`), `attachment_names`: shown by the page's View button (`GET /admin/email-logs/:id`, sandboxed iframe, links switched off so the preview never counts as the user's click). Logs from before these columns have no body.
 - Deleted after 30 days (`EMAIL_LOG_RETENTION_DAYS`) by the nightly `log-retention` job
 
+**`account_manager_accounts`** — which seller accounts each account manager may open: `manager_id`, `seller_id`, `created_by`, `created_at`; UNIQUE (`manager_id`, `seller_id`). See 4.10.
+
+**`account_manager_invites`** — invite links: `user_id`, `token_hash` (sha256 of the emailed token; the token itself is never stored), `expires_at` (7 days), `accepted_at`, `created_by`, `created_at`. A new invite expires the older ones.
+
 ### 1.5 Middleware — `backend/src/middleware/`
 
 | File | Purpose |
@@ -189,6 +193,7 @@ All routes prefixed `/api/v1` (health routes at root `/`).
 | `ai.routes.ts` | `/ai/campaigns/health`, `/ai/recommendations`, `/ai/anomalies`, `/ai/simulate`, `/ai/insights`, `/ai/history`, `/ai/trends/:campaignId/:metric` |
 | `subscription.routes.ts` | `/subscription/plans` (public), checkout, billing-portal, status, usage, capabilities, cancel, reactivate, details, upcoming-invoice, change-plan, invoices, update-payment-method, add-plan, webhook |
 | `user-setting.routes.ts` | `/user-credentials`, credential generate/update/delete endpoints |
+| `account-manager.routes.ts` | Admin: `GET/POST /admin/account-managers[/invite]`, `/:id/resend-invite`, `GET/PUT /:id/accounts`, `/:id/status`, `DELETE /:id`, `/assignable-accounts`. Public (auth-limited): `GET /account-manager/invite?token=`, `POST /account-manager/invite/accept`. Manager: `GET /account-manager/accounts`, `GET /account-manager/accounts/:id/switch`. Guards per route; mounted right after auth routes |
 | `admin.routes.ts` | Queue health/management, sync triggers, tenant diagnostics, metrics, circuit breakers, worker status, payment settings toggle, `GET /admin/email-logs` (search, from/to unix seconds, status, paging) |
 | `agency-broadcast.routes.ts` | `GET /agency/broadcast/marketplaces`, `POST /agency/broadcast/ai-strategy`, `POST /agency/broadcast/rule`, `POST /agency/broadcast/day-parting` |
 | `email-preference.routes.ts` | `GET /unsubscribe?token=` (public, registered before auth) |
@@ -253,9 +258,10 @@ ROLE_SUPER_ADMIN = 1
 ROLE_USER        = 2  (Agency)
 ROLE_SELLER      = 3
 ROLE_ORGANIZATION = 4
+ROLE_ACCOUNT_MANAGER = 5  (Bid Bison staff, invite only)
 ```
 String aliases: `user`/`agency` → 2, `seller` → 3, `organization` → 4.
-Exports `isAgencyUserType()` (type === 2) and `isSellerOrOrganization()`.
+Exports `isAgencyUserType()` (type === 2), `isSellerOrOrganization()`, `isAccountManager()` and `INTERNAL_USER_TYPES` ([1, 5]: staff, left out of customer lists, stats, the sales snapshot, digests, the no-card alert and the agency/subscription gates). Type 5 is deliberately not in the body aliases: a manager is only created by the invite flow.
 
 ### 1.13 Workers — `backend/src/workers/`
 
@@ -391,6 +397,12 @@ Route table selected at runtime by `localStorage.getItem("user_type")`:
 - `/manage-agencies` → ManageAgencies
 - `/email-logs` → EmailLogs (every email sent to a user: search, date range, status; 30-day retention)
 - `/ai-health` → AiHealth (every account the AI manages, problems first, "Measure" = impact against untouched keywords)
+- `/account-managers` → AccountManagers (invite, assign accounts, resend, disable, remove)
+
+**Account manager routes (`account-manager-route.tsx`, user_type=5):**
+- `/my-accounts` → MyAccounts (assigned sellers, "Open account")
+
+Public: `/accept-invite?token=` → set password, then `/sign-in?email=`.
 
 **Agency routes (`agency-route.tsx`, user_type=2):**
 - `/user-accounts`, `/setting`, `/profile`, `/support`, `/book-a-call`, `/subscription-plan`
@@ -558,6 +570,7 @@ Every user gets their own MySQL database named `esf_db_<10hex>_<slug>` (e.g. `es
 | 2 | ROLE_USER (Agency) | Agency account. Manages multiple seller clients. Home `/user-accounts`. Can broadcast rules/strategies. Access gated by `stripe_status` (inactive = locked). |
 | 3 | ROLE_SELLER | Individual Amazon seller. Full product app. Has own tenant DB. |
 | 4 | ROLE_ORGANIZATION | Same as seller, organizational account. |
+| 5 | ROLE_ACCOUNT_MANAGER | Bid Bison staff invited by the super admin. Home `/my-accounts`. Opens only the seller accounts assigned to them, with full access except account settings. No tenant DB, no Stripe. See 4.10. |
 
 ### 4.4 Subscription / Plan System
 
@@ -942,6 +955,15 @@ Protected by `adminMiddleware`. Key capabilities:
 - User connection status, agency client listing
 - "Switch Account" impersonation (JWT with `imp: true`)
 - User CRUD with tenant DB provisioning
+
+### 4.10 Account managers (user_type 5)
+
+Super admin → Account Managers page → invite (name, email). `accountManagerService.invite` creates a `users` row (type 5, `email_verify 0`, `status 0`, random password hash, `migration_status 1`, no `db_name`) and emails `sendAccountManagerInviteEmail` (`logAs: 'Account manager invite'`) with `${APP_URL base}/accept-invite?token=`. Accepting sets the password, `email_verify = 1`, `status = 1`; the invite is claimed atomically (one use). Login refuses a type 5 that is pending, disabled or deleted. Forgot/reset password works as for anyone.
+- **Entering an account:** `GET /account-manager/accounts/:id/switch` checks the assignment, then `userManagementService.switchUser(sellerId, managerId, { impRole: 'account_manager' })`: the admin "Login as user" token with `imp = managerId` and `imp_role = 'account_manager'` (admin tokens now carry `imp_role: 'admin'`; a token without it is an admin's). Everything that relaxes for `imp` relaxes for managers too (agency/subscription gates, notices not marked seen, client switch-session exemptions). The client stores it with `core/auth/enterAccount.ts` `storeStaffSwitch` (shared with both admin switch buttons); the header's back button returns to `/my-accounts`.
+- **Access ends at once:** `authMiddleware` checks every `account_manager` token with `accountManagerService.canAccess` (manager active and account still assigned; cached 60 s, cleared on change; errors deny) and answers `401 ACCOUNT_ACCESS_REMOVED`, which the client turns into a return to `/my-accounts`. `POST /user-token` keeps `imp`/`imp_role` on refresh, so a manager (or admin) token can never be traded for a plain seller token.
+- **Account settings are the owner's:** `blockAccountManagerMiddleware` (`403 NOT_ALLOWED_FOR_ACCOUNT_MANAGER`) on every Amazon credential write (`user-setting.routes.ts`; `GET /user-credentials` stays open for the header account picker), every billing action in `subscription.routes.ts` (reads `status` / `details` / `capabilities` / `usage` stay open), `PUT /user/update-profile` and `PUT /user/change-password`. The client hides `ACCOUNT_SETTINGS_PATHS` (`/setting`, `/profile`, `/subscription-plan`, `/support`, `/callbacksp`, `/callbackads`, `/add-amazon-account`) from the route table, the sidebar Settings item, the footer profile links, the header Settings icon and the phone popup (`isAccountManagerSession()` in `core/auth/adminSession.ts`).
+- **B Mate:** allowed (`switchedAdminMiddleware` accepts a confirmed account manager); conversations and actions record the manager's id as the actor.
+- Only live seller/organization accounts (agency-managed clients included) can be assigned. Removing a manager soft-deletes the row, deletes the assignments and expires pending invites.
 
 ---
 

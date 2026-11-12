@@ -7,6 +7,7 @@ import React, {
   useState,
 } from "react";
 import ReactApexChart from "react-apexcharts";
+import { storeStaffSwitch } from "../../../../core/auth/enterAccount";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { GlobalContext } from "../../../../commonContext";
 import {
@@ -28,11 +29,6 @@ import CancelSubscriptionModal from "./lib/cancel-subscription-modal";
 import NoData from "../../../../component/no-data";
 import Pagination from "../../../../component/esf-table/lib/pagination";
 import { Wrapper } from "./style";
-import {
-  getAuthToken,
-  setAuthToken,
-  setSubUserToken,
-} from "../../../../core/auth/tokenStorage";
 
 // ── Phone code lookup (ISO → dial prefix) ─────────────────────────────────
 const PHONE_CODES: Record<string, string> = {
@@ -593,34 +589,7 @@ const ManageUser = () => {
     }
   };
 
-  const SetUserInformation = (ctx: any, response: any) => {
-    const { token: adminToken } = getAuthToken();
-    const adminData = localStorage.getItem("user_data");
-    const data = { token: adminToken, user_data: adminData };
-    ctx?.updateCommonGlobalVal({
-      admin_data: JSON.stringify(data),
-      isAdmin: 1,
-      user_data: JSON.stringify(response?.user_data),
-      user_type: response?.user_data?.user_type,
-      primary_marketplace: response?.user_data?.default_marketplace || null,
-      selected_sub_user: response?.user_data?.sub_user?.name || null,
-    });
-    localStorage.setItem("admin_data", JSON.stringify(data));
-    localStorage.setItem("isAdmin", "1");
-    localStorage.setItem(
-      "primary_marketplace",
-      response?.user_data?.default_marketplace || null
-    );
-    localStorage.setItem("user_data", JSON.stringify(response?.user_data));
-    setAuthToken(response?.auth_token);
-    localStorage.setItem("user_type", response?.user_data?.user_type);
-    setSubUserToken(response?.user_data?.sub_user?.auth_token);
-    localStorage.setItem(
-      "selected_sub_user",
-      response?.user_data?.sub_user?.name || null
-    );
-    sessionStorage.setItem("onboarding_credentials_ok", "1");
-  };
+  const SetUserInformation = storeStaffSwitch;
 
   // ── Pagination -----------------------------------------------------------
 

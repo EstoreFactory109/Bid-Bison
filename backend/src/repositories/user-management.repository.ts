@@ -1,9 +1,9 @@
-import { asc, desc, and, eq, gte, inArray, isNotNull, isNull, like, lte, ne, or, sql } from 'drizzle-orm';
+import { asc, desc, and, eq, gte, inArray, isNotNull, isNull, like, lte, ne, notInArray, or, sql } from 'drizzle-orm';
 import { db } from '../config/db.js';
 import { agencySellerMapping, users } from '../db/schema.js';
 import type { User } from '../models/user.model.js';
 import { parseUserId } from '../lib/user-id.js';
-import { USER_TYPE, userTypeFromBody } from '../constants/user-types.js';
+import { INTERNAL_USER_TYPES, USER_TYPE, userTypeFromBody } from '../constants/user-types.js';
 
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
@@ -125,7 +125,7 @@ export const userManagementRepository = {
     const size   = clampSize(opts.pageSize ?? DEFAULT_PAGE_SIZE);
     const offset = (page - 1) * size;
 
-    const conditions = [isNull(users.deleted_at), ne(users.user_type, USER_TYPE.ROLE_SUPER_ADMIN)];
+    const conditions = [isNull(users.deleted_at), notInArray(users.user_type, INTERNAL_USER_TYPES)];
     if (opts.userType !== undefined) {
       conditions.push(eq(users.user_type, opts.userType));
     }
@@ -201,7 +201,7 @@ export const userManagementRepository = {
     /** Acquisition source (users.acq_source). 'unknown' = signed up before tracking existed. */
     source?: string;
   }): Promise<User[]> {
-    const conditions = [isNull(users.deleted_at), ne(users.user_type, USER_TYPE.ROLE_SUPER_ADMIN)];
+    const conditions = [isNull(users.deleted_at), notInArray(users.user_type, INTERNAL_USER_TYPES)];
     if (opts.userType !== undefined) {
       conditions.push(eq(users.user_type, opts.userType));
     }
@@ -260,7 +260,7 @@ export const userManagementRepository = {
       .from(users)
       .where(and(
         isNull(users.deleted_at),
-        ne(users.user_type, USER_TYPE.ROLE_SUPER_ADMIN),
+        notInArray(users.user_type, INTERNAL_USER_TYPES),
         eq(users.migration_status, 1),
         isNotNull(users.db_name),
       ));
@@ -539,7 +539,7 @@ export const userManagementRepository = {
           esf: sql<number>`SUM(${users.managed_plan_at} IS NOT NULL)`,
         })
         .from(users)
-        .where(and(isNull(users.deleted_at), ne(users.user_type, USER_TYPE.ROLE_SUPER_ADMIN)))
+        .where(and(isNull(users.deleted_at), notInArray(users.user_type, INTERNAL_USER_TYPES)))
         .catch(() => [{ autopilot: 0, esf: 0 }]),
     ]);
 
@@ -566,7 +566,7 @@ export const userManagementRepository = {
     const rows = await db
       .select({ source: sourceExpr, count: sql<number>`COUNT(*)` })
       .from(users)
-      .where(and(isNull(users.deleted_at), ne(users.user_type, USER_TYPE.ROLE_SUPER_ADMIN)))
+      .where(and(isNull(users.deleted_at), notInArray(users.user_type, INTERNAL_USER_TYPES)))
       .groupBy(sourceExpr)
       .orderBy(desc(sql<number>`COUNT(*)`));
     return rows.map(r => ({ source: String(r.source), count: Number(r.count ?? 0) }));

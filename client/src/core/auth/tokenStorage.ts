@@ -4,7 +4,7 @@ import { STORAGE_KEYS } from "../storage/storageKeys";
 // ── Readers ───────────────────────────────────────────────────────────────────
 // Tokens live in cookies; all other session data stays in localStorage.
 
-// admin=1, user=2, seller=3, sub_user=4
+// admin=1, user=2, seller=3, sub_user=4, account manager=5
 export const getAuthToken = (): { userType: string | null; tokenType: string | null; token: string | null } => {
   const userType  = safeLocal.get(STORAGE_KEYS.USER_TYPE);
   const tokenType = safeLocal.get(STORAGE_KEYS.TOKEN_TYPE);
@@ -12,6 +12,7 @@ export const getAuthToken = (): { userType: string | null; tokenType: string | n
   const isMainToken =
     userType === "1" ||
     userType === "3" ||
+    userType === "5" ||
     userType === "4" ||
     (userType === "2" && tokenType === "main_token");
 
