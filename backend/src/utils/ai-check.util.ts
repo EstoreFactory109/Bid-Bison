@@ -58,6 +58,39 @@ export interface JudgeInput {
   after: WindowStats;
   /** The strategy's target ACoS as a percentage, when it has one. */
   targetAcos: number | null;
+  /**
+   * How the OTHER keywords in the same campaign moved over the same days (peerTrend). A whole
+   * account can fall or rise (Jack, Nov 2026: untouched keywords -37% sales), and judging a
+   * change against its own past alone called that the change's fault. Absent = no adjustment.
+   */
+  peer?: PeerTrend;
+}
+
+export interface PeerTrend {
+  /** Their sales per day after / before; null when they had too little to say. */
+  salesRatio: number | null;
+  /** Their ACoS after / before; null when either side had no sales. */
+  acosRatio: number | null;
+  /** Whose trend: the campaign's untouched keywords, or the account's when the campaign had too few. */
+  scope?: 'campaign' | 'account';
+}
+
+/** Peers need this many clicks on EACH side before their trend is used. */
+export const PEER_MIN_CLICKS = 50;
+const clamp = (n: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, n));
+
+/** The campaign's own trend from its untouched keywords. Clamped so one odd week cannot excuse everything. */
+export function peerTrend(before: WindowStats, after: WindowStats): PeerTrend {
+  if (before.clicks < PEER_MIN_CLICKS || after.clicks < PEER_MIN_CLICKS || before.days <= 0 || after.days <= 0) {
+    return { salesRatio: null, acosRatio: null };
+  }
+  const sb = before.sales / before.days;
+  const sa = after.sales / after.days;
+  const salesRatio = sb > 0 ? clamp(sa / sb, 0.33, 3) : null;
+  const ab = acosOf(before);
+  const aa = acosOf(after);
+  const acosRatio = ab !== null && aa !== null && ab > 0 ? clamp(aa / ab, 0.5, 2) : null;
+  return { salesRatio, acosRatio };
 }
 
 export interface Judgement {
@@ -105,20 +138,36 @@ export function judgeChange(i: JudgeInput): Judgement {
     };
   }
 
+  const sr = i.peer?.salesRatio ?? 1;
+  const ar = i.peer?.acosRatio ?? 1;
+  const peerNote = i.peer?.salesRatio != null
+    ? ` (other keywords in the ${i.peer.scope ?? 'campaign'}: sales ${i.peer.salesRatio >= 1 ? '+' : ''}${Math.round((i.peer.salesRatio - 1) * 100)}%)`
+    : '';
   const hadBeforeData = i.before.spend > 0 || i.before.sales > 0;
-  const salesDropped = hadBeforeData && spdBefore > 0 && spdAfter < spdBefore * (1 - SALES_DROP_LIMIT);
+  // Sales are judged against what the campaign's other keywords did over the same days.
+  const salesDropped = hadBeforeData && spdBefore > 0 && spdAfter < spdBefore * sr * (1 - SALES_DROP_LIMIT);
   const lostAllOrders = i.before.orders > 0 && i.after.orders === 0;
   const target = i.targetAcos && i.targetAcos > 0 ? i.targetAcos : null;
 
   if (i.direction === 'lower') {
-    const acosBetter = acosAfter !== null && (acosBefore === null || acosAfter < acosBefore);
+    const acosBetter = acosAfter !== null && (acosBefore === null || acosAfter < acosBefore * ar);
     if (acosBetter && !salesDropped && !lostAllOrders) {
-      return { verdict: 'worked', reason: `Lowering the bid worked: ACoS ${pct(acosBefore)} → ${pct(acosAfter)} and sales held.`, ...base };
+      return { verdict: 'worked', reason: `Lowering the bid worked: ACoS ${pct(acosBefore)} → ${pct(acosAfter)} and sales held${peerNote}.`, ...base };
+    }
+    // A keyword that sold nothing before: the cut was about wasted spend, so less spend IS the result.
+    const spendPerDay = (w: WindowStats): number => (w.days > 0 ? w.spend / w.days : 0);
+    if (i.before.sales <= 0 && i.after.sales <= 0 && spendPerDay(i.before) > 0 &&
+        spendPerDay(i.after) < spendPerDay(i.before) * (1 - SALES_DROP_LIMIT)) {
+      return {
+        verdict: 'worked',
+        reason: `Lowering the bid cut wasted spend: ${spendPerDay(i.before).toFixed(2)} → ${spendPerDay(i.after).toFixed(2)} a day with no sales either side.`,
+        ...base,
+      };
     }
     if (salesDropped || lostAllOrders) {
       return {
         verdict: 'worse',
-        reason: `Lowering the bid cost sales (${spdBefore.toFixed(2)} → ${spdAfter.toFixed(2)} a day) without a better ACoS.`,
+        reason: `Lowering the bid cost sales (${spdBefore.toFixed(2)} → ${spdAfter.toFixed(2)} a day, ACoS ${pct(acosBefore)} → ${pct(acosAfter)})${peerNote}.`,
         ...base,
       };
     }
@@ -126,16 +175,16 @@ export function judgeChange(i: JudgeInput): Judgement {
   }
 
   // raise
-  const gained = spdBefore <= 0 ? spdAfter > 0 : spdAfter >= spdBefore * (1 + RAISE_MIN_SALES_GAIN);
+  const gained = spdBefore <= 0 ? spdAfter > 0 : spdAfter >= spdBefore * sr * (1 + RAISE_MIN_SALES_GAIN);
   const acosOk = acosAfter !== null && (target === null || acosAfter <= target * RAISE_ACOS_TOLERANCE);
   if (gained && acosOk) {
-    return { verdict: 'worked', reason: `Raising the bid worked: sales up to ${spdAfter.toFixed(2)} a day with ACoS at ${pct(acosAfter)}.`, ...base };
+    return { verdict: 'worked', reason: `Raising the bid worked: sales up to ${spdAfter.toFixed(2)} a day with ACoS at ${pct(acosAfter)}${peerNote}.`, ...base };
   }
   const overspent = acosAfter === null
     ? i.after.spend > 0
     : target !== null && acosAfter > target * RAISE_ACOS_FAIL;
   if (overspent && !gained) {
-    return { verdict: 'worse', reason: `Raising the bid brought spend without enough sales: ACoS ${pct(acosAfter)}.`, ...base };
+    return { verdict: 'worse', reason: `Raising the bid brought spend without enough sales: ACoS ${pct(acosAfter)}${peerNote}.`, ...base };
   }
   return { verdict: 'flat', reason: `Raising the bid made little difference: sales ${spdBefore.toFixed(2)} → ${spdAfter.toFixed(2)} a day.`, ...base };
 }
@@ -220,7 +269,9 @@ export interface CheckCounts {
   holdout?: number;
   /** Raises the AI wanted but held back or made smaller (utils/ai-raise.util.ts). */
   raise_held?: number;
-  /** Earlier raises judged worse and taken back in this check (counted in `lowered` too). */
+  /** Cuts on keywords that still sell, refused for thin evidence or after a cut that cost sales. */
+  cut_held?: number;
+  /** Earlier changes judged worse and taken back in this check (counted in `raised`/`lowered` too). */
   rolled_back?: number;
   judged_worked: number;
   judged_flat: number;
@@ -240,9 +291,10 @@ export function headlineFor(c: CheckCounts): string {
   if (c.left_alone > 0) parts.push(`${c.left_alone.toLocaleString('en-US')} already fine and left alone`);
   if (changed > 0) {
     const rb = c.rolled_back ?? 0;
-    parts.push(`${plural(changed, 'bid')} adjusted${rb > 0 ? ` (${rb.toLocaleString('en-US')} of them taking back an earlier raise that did not pay off)` : ''}`);
+    parts.push(`${plural(changed, 'bid')} adjusted${rb > 0 ? ` (${rb.toLocaleString('en-US')} of them taking back an earlier change that did not pay off)` : ''}`);
   }
   if ((c.raise_held ?? 0) > 0) parts.push(`${plural(c.raise_held!, 'raise')} held back until there is more evidence`);
+  if ((c.cut_held ?? 0) > 0) parts.push(`${plural(c.cut_held!, 'cut')} held back because the keyword still sells`);
   if (c.kept > 0) parts.push(`${c.kept.toLocaleString('en-US')} kept because the last change worked`);
   if (c.measuring > 0) parts.push(`${c.measuring.toLocaleString('en-US')} still being measured`);
   if ((c.holdout ?? 0) > 0) parts.push(`${c.holdout!.toLocaleString('en-US')} held back unchanged as a comparison group`);

@@ -28,12 +28,15 @@ import {
   LOOKBACK_DAYS,
   headlineFor, headlineWithContext, dataIsStale,
   judgeChange,
+  peerTrend,
   planFor,
+  type PeerTrend,
   type CheckCounts,
   type Direction,
   type Judgement,
   type WindowStats,
 } from '../utils/ai-check.util.js';
+import { ROLLBACK_PREFIX } from '../utils/ai-raise.util.js';
 
 export type AdTypeKey = 'SP' | 'SB' | 'SD';
 
@@ -86,6 +89,8 @@ interface PriorChange {
   campaignId: string;
   campaignName: string;
   masterId: number;
+  /** The change was itself a rollback (never rolled back again). */
+  rollback: boolean;
 }
 
 export interface MasterScope {
@@ -141,10 +146,18 @@ export class AiCheck {
   private judgedFlat = 0;
   private judgedWorse = 0;
   /** What the AI concluded about each keyword's previous change, for the next reason line. */
-  readonly prior = new Map<string, Judgement & { date: string; direction: Direction; oldBid: number; newBid: number }>();
+  readonly prior = new Map<string, Judgement & { date: string; direction: Direction; oldBid: number; newBid: number; rollback?: boolean }>();
   /** Raises refused or made smaller by utils/ai-raise.util.ts, and raises taken back. */
   readonly raiseHeld = new Map<string, string>();
+  /** Cuts refused or made smaller on keywords that still sell (utils/ai-raise.util.ts cautiousCut). */
+  readonly cutHeld = new Map<string, string>();
   readonly rolledBack = new Set<string>();
+  /**
+   * Everything a tier of this check already changed or sent: the next tiers leave it alone.
+   * The report's bid does not move within a run, so a second tier used to act on the old bid
+   * (the same rollback sent twice, a cut on top of a raise, Nov 2026).
+   */
+  readonly touched = new Set<string>();
 
   private constructor(
     private readonly pool: Pool,
@@ -234,7 +247,7 @@ export class AiCheck {
   }
 
   counts(): CheckCounts {
-    const acted = new Set<string>([...this.raised, ...this.lowered, ...this.measuring, ...this.kept, ...this.holdout, ...this.raiseHeld.keys()]);
+    const acted = new Set<string>([...this.raised, ...this.lowered, ...this.measuring, ...this.kept, ...this.holdout, ...this.raiseHeld.keys(), ...this.cutHeld.keys()]);
     let left = 0;
     for (const id of this.seen) if (!acted.has(id)) left++;
     return {
@@ -248,7 +261,8 @@ export class AiCheck {
       left_alone: left,
       holdout: this.holdout.size,
       raise_held: [...this.raiseHeld.keys()].filter((id) => !this.raised.has(id)).length,
-      rolled_back: [...this.rolledBack].filter((id) => this.lowered.has(id)).length,
+      cut_held: [...this.cutHeld.keys()].filter((id) => !this.lowered.has(id)).length,
+      rolled_back: [...this.rolledBack].filter((id) => this.lowered.has(id) || this.raised.has(id)).length,
       judged_worked: this.judgedWorked,
       judged_flat: this.judgedFlat,
       judged_worse: this.judgedWorse,
@@ -410,7 +424,7 @@ async function loadPriorChanges(pool: Pool, scope: MasterScope, scopeIds: string
   const since = addDaysYmd(scope.windowEnd, -LOOKBACK_DAYS);
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT keyword_id, keyword_text, match_type, campaign_id, campaign_name, master_rule_id, old_bid, new_bid,
-            DATE_FORMAT(date, '%Y-%m-%d') AS d
+            LEFT(display_change_text, 20) AS txt, DATE_FORMAT(date, '%Y-%m-%d') AS d
        FROM adv_applied_rule_logs
       WHERE marketplace_id = ? AND status = 'success' AND rule_type = 'bid' AND advertising_type = ?
         AND master_rule_id IN (${check.aiMasterIds.map(() => '?').join(',')})
@@ -430,6 +444,7 @@ async function loadPriorChanges(pool: Pool, scope: MasterScope, scopeIds: string
       label: String(r['keyword_text'] ?? ''), matchType: String(r['match_type'] ?? ''),
       campaignId: String(r['campaign_id'] ?? ''), campaignName: String(r['campaign_name'] ?? ''),
       masterId: Number(r['master_rule_id']),
+      rollback: String(r['txt'] ?? '').startsWith(ROLLBACK_PREFIX),
     });
   }
   return [...last.values()];
@@ -437,16 +452,24 @@ async function loadPriorChanges(pool: Pool, scope: MasterScope, scopeIds: string
 
 const EMPTY: WindowStats = { days: 0, clicks: 0, spend: 0, sales: 0, orders: 0 };
 
+/** Most changed ids left out of the campaign-trend query (a NOT IN list). */
+const PEER_EXCLUDE_MAX = 3000;
+
 /** Before/after numbers for each change, one query per change date (runs are two days apart). */
 async function loadWindows(
   pool: Pool,
   scope: MasterScope,
   changes: PriorChange[],
-): Promise<Map<string, { before: WindowStats; after: WindowStats }>> {
+): Promise<Map<string, { before: WindowStats; after: WindowStats; peer?: PeerTrend }>> {
   const t = REPORT[scope.adType];
-  const out = new Map<string, { before: WindowStats; after: WindowStats }>();
+  const out = new Map<string, { before: WindowStats; after: WindowStats; peer?: PeerTrend }>();
   const byDate = new Map<string, string[]>();
   for (const c of changes) byDate.set(c.date, [...(byDate.get(c.date) ?? []), c.entityId]);
+  const campaignOf = new Map(changes.map((c) => [c.entityId, c.campaignId]));
+  // Peers leave out every keyword the AI changed in the lookback, so they show the campaign's
+  // own trend. Past PEER_EXCLUDE_MAX ids the list is not sent (peers then include them: weaker).
+  const changedIds = [...new Set(changes.map((c) => c.entityId))];
+  const exclude = changedIds.length <= PEER_EXCLUDE_MAX ? changedIds : [];
 
   for (const [date, ids] of byDate) {
     const afterDays = Math.max(0, daysBetweenYmd(date, scope.windowEnd));
@@ -481,6 +504,47 @@ async function loadWindows(
         });
       }
     }
+
+    // The same windows for the untouched keywords of each campaign, and of the whole account
+    // as the fallback when a campaign has too few left (the AI often changes most of them).
+    // Best-effort: no peers = no adjustment.
+    const campaigns = [...new Set(ids.map((id) => campaignOf.get(id)).filter((c): c is string => !!c))];
+    if (!campaigns.length) continue;
+    try {
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT COALESCE(campaign_id, '') AS cid,
+                SUM(CASE WHEN report_date < ? THEN clicks ELSE 0 END)          AS b_clicks,
+                SUM(CASE WHEN report_date < ? THEN cost ELSE 0 END)            AS b_spend,
+                SUM(CASE WHEN report_date < ? THEN ${t.sales} ELSE 0 END)      AS b_sales,
+                SUM(CASE WHEN report_date > ? THEN clicks ELSE 0 END)          AS a_clicks,
+                SUM(CASE WHEN report_date > ? THEN cost ELSE 0 END)            AS a_spend,
+                SUM(CASE WHEN report_date > ? THEN ${t.sales} ELSE 0 END)      AS a_sales
+           FROM ${t.table}
+          WHERE marketplace_id = ?
+            AND report_date BETWEEN ? AND ?
+            ${exclude.length ? `AND (${t.id} IS NULL OR ${t.id} NOT IN (${exclude.map(() => '?').join(',')}))` : ''}
+          GROUP BY campaign_id`,
+        [date, date, date, date, date, date, scope.check.marketplaceId, from, scope.windowEnd, ...exclude],
+      );
+      const peers = new Map<string, PeerTrend>();
+      const sum = { b: { ...EMPTY, days: COMPARE_WINDOW_DAYS }, a: { ...EMPTY, days: afterDays } };
+      for (const r of rows) {
+        const b: WindowStats = { days: COMPARE_WINDOW_DAYS, clicks: Number(r['b_clicks']) || 0, spend: Number(r['b_spend']) || 0, sales: Number(r['b_sales']) || 0, orders: 0 };
+        const a: WindowStats = { days: afterDays, clicks: Number(r['a_clicks']) || 0, spend: Number(r['a_spend']) || 0, sales: Number(r['a_sales']) || 0, orders: 0 };
+        peers.set(String(r['cid']), peerTrend(b, a));
+        sum.b.clicks += b.clicks; sum.b.spend += b.spend; sum.b.sales += b.sales;
+        sum.a.clicks += a.clicks; sum.a.spend += a.spend; sum.a.sales += a.sales;
+      }
+      const account: PeerTrend = { ...peerTrend(sum.b, sum.a), scope: 'account' };
+      for (const id of ids) {
+        const w = out.get(id);
+        const own = peers.get(campaignOf.get(id) ?? '');
+        const peer: PeerTrend = own && own.salesRatio != null ? { ...own, scope: 'campaign' } : account;
+        if (w && (peer.salesRatio != null || peer.acosRatio != null)) w.peer = peer;
+      }
+    } catch (err) {
+      logger.warn(`ai-check: could not read campaign trends for ${date}, judging without them: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
   return out;
 }
@@ -510,9 +574,10 @@ export function aiHoldSet(pool: Pool, scope: MasterScope, scopeIds: string[]): P
         const w = windows.get(c.entityId) ?? { before: EMPTY, after: { ...EMPTY, days: daysSince } };
         const j = judgeChange({
           direction: c.direction, daysSince, before: w.before, after: w.after, targetAcos: scope.targetAcos,
+          peer: (w as { peer?: PeerTrend }).peer,
         });
         const plan = planFor(j, daysSince);
-        scope.check.prior.set(c.entityId, { ...j, date: c.date, direction: c.direction, oldBid: c.oldBid, newBid: c.newBid });
+        scope.check.prior.set(c.entityId, { ...j, date: c.date, direction: c.direction, oldBid: c.oldBid, newBid: c.newBid, rollback: c.rollback });
         if (j.verdict !== 'measuring') await scope.check.recordOutcome(scope, c, j);
         if (plan.action === 'free') continue;
         holds.add(c.entityId);

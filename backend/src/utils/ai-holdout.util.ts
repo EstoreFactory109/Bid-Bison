@@ -12,7 +12,7 @@
  * Share held back, in percent. Change this number here to set it in code (0 = off).
  * `AI_HOLDOUT_PCT` on the server, when set, wins over it; leave it unset to use this one.
  */
-export const DEFAULT_HOLDOUT_PCT = 5;
+export const DEFAULT_HOLDOUT_PCT = 10;
 /** Never more than this: the group exists to measure, not to leave the account unmanaged. */
 export const MAX_HOLDOUT_PCT = 20;
 

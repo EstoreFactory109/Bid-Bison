@@ -19,6 +19,7 @@ import {
   successRate,
   headlineFor,
   judgeChange,
+  peerTrend,
   planFor,
   type CheckCounts,
   type WindowStats,
@@ -218,5 +219,92 @@ describe('timeline lines', () => {
     expect(resultsLine({ worked: 9, flat: 2, worse: 1 }))
       .toBe('Results are in for 12 earlier changes: 9 worked, 2 made little difference, 1 did not help and will be tried again.');
     expect(resultsLine({ worked: 1, flat: 0, worse: 0 })).toBe('Results are in for 1 earlier change: 1 worked.');
+  });
+});
+
+describe('judgeChange against the campaign trend (peer)', () => {
+  it('does not blame a cut for a fall the whole campaign had (Jack, Nov 2026: untouched keywords -37%)', () => {
+    const input = {
+      direction: 'lower' as const, daysSince: 8,
+      before: w({ spend: 20, sales: 140 }), after: w({ spend: 20, sales: 60, days: 8 }), targetAcos: 30,
+    };
+    expect(judgeChange(input).verdict).toBe('worse');
+    expect(judgeChange({ ...input, peer: { salesRatio: 0.6, acosRatio: 1 } }).verdict).not.toBe('worse');
+  });
+
+  it('calls a cut worse when the campaign grew and this keyword did not', () => {
+    const j = judgeChange({
+      direction: 'lower', daysSince: 8,
+      before: w({ spend: 40, sales: 100 }), after: w({ spend: 15, sales: 57, days: 8 }), targetAcos: 30,
+      peer: { salesRatio: 1.5, acosRatio: 1 },
+    });
+    expect(j.verdict).toBe('worse');
+    expect(j.reason).toContain('other keywords in the campaign: sales +50%');
+    const acct = judgeChange({
+      direction: 'lower', daysSince: 8,
+      before: w({ spend: 40, sales: 100 }), after: w({ spend: 15, sales: 57, days: 8 }), targetAcos: 30,
+      peer: { salesRatio: 1.5, acosRatio: 1, scope: 'account' },
+    });
+    expect(acct.reason).toContain('other keywords in the account: sales +50%');
+  });
+
+  it('needs ACoS to beat the campaign ACoS move to count as worked', () => {
+    const input = {
+      direction: 'lower' as const, daysSince: 8,
+      before: w({ spend: 40, sales: 100 }), after: w({ spend: 20, sales: 60, days: 8 }), targetAcos: 30,
+    };
+    expect(judgeChange(input).verdict).toBe('worked');
+    expect(judgeChange({ ...input, peer: { salesRatio: 1, acosRatio: 0.7 } }).verdict).toBe('flat');
+  });
+
+  it('a raise must beat the campaign sales trend to count as worked', () => {
+    const input = {
+      direction: 'raise' as const, daysSince: 8,
+      before: w({ spend: 20, sales: 100 }), after: w({ spend: 15, sales: 64, days: 8 }), targetAcos: 30,
+    };
+    expect(judgeChange(input).verdict).toBe('worked');
+    expect(judgeChange({ ...input, peer: { salesRatio: 1.4, acosRatio: 1 } }).verdict).not.toBe('worked');
+  });
+
+  it('no peer data means the old judgement exactly', () => {
+    const input = {
+      direction: 'lower' as const, daysSince: 8,
+      before: w({ spend: 20, sales: 140 }), after: w({ spend: 20, sales: 60, days: 8 }), targetAcos: 30,
+    };
+    expect(judgeChange({ ...input, peer: { salesRatio: null, acosRatio: null } })).toEqual(judgeChange(input));
+  });
+});
+
+describe('judgeChange, a cut on a keyword with no sales', () => {
+  it('worked when the wasted spend came down', () => {
+    const j = judgeChange({
+      direction: 'lower', daysSince: 8,
+      before: w({ spend: 28, sales: 0, orders: 0 }), after: w({ spend: 4, sales: 0, orders: 0, clicks: 22, days: 8 }), targetAcos: 30,
+    });
+    expect(j.verdict).toBe('worked');
+    expect(j.reason).toContain('cut wasted spend');
+  });
+  it('flat when the spend did not come down', () => {
+    const j = judgeChange({
+      direction: 'lower', daysSince: 8,
+      before: w({ spend: 14, sales: 0, orders: 0 }), after: w({ spend: 8, sales: 0, orders: 0, clicks: 22, days: 8 }), targetAcos: 30,
+    });
+    expect(j.verdict).toBe('flat');
+  });
+});
+
+describe('peerTrend', () => {
+  it('says nothing from too few clicks', () => {
+    expect(peerTrend(w({ clicks: 30 }), w({ clicks: 200 }))).toEqual({ salesRatio: null, acosRatio: null });
+  });
+  it('reads sales per day and ACoS moves', () => {
+    const t = peerTrend(w({ clicks: 100, sales: 140, spend: 28 }), w({ clicks: 80, sales: 40, spend: 12, days: 8 }));
+    expect(t.salesRatio).toBeCloseTo(0.5, 2);
+    expect(t.acosRatio).toBeCloseTo(1.5, 2);
+  });
+  it('is clamped so one odd week cannot excuse everything', () => {
+    const t = peerTrend(w({ clicks: 100, sales: 1000, spend: 10 }), w({ clicks: 100, sales: 10, spend: 100 }));
+    expect(t.salesRatio).toBe(0.33);
+    expect(t.acosRatio).toBe(2);
   });
 });
