@@ -1,4 +1,5 @@
 import { Worker } from 'bullmq';
+import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import { redisConnection } from '../queues/redis.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { logRetentionService, LOG_RETENTION_DAYS } from '../services/log-retention.service.js';
@@ -13,7 +14,7 @@ import { logger } from '../utils/logger.js';
  * running several tenants' deletes at once would put avoidable pressure on the same
  * database for a job that has all night to finish.
  */
-const logRetentionWorker = new Worker(
+const logRetentionWorker = registerWorker(new Worker(
   QUEUE_NAMES.LOG_RETENTION,
   async (job) => {
     logger.info(`log-retention: sweep starting jobId=${job.id} (keeping ${LOG_RETENTION_DAYS} days)`);
@@ -28,7 +29,7 @@ const logRetentionWorker = new Worker(
     logger.info(`log-retention: sweep done jobId=${job.id}`);
   },
   { connection: redisConnection, concurrency: 1, autorun: false },
-);
+));
 
 logRetentionWorker.on('failed', (job, err) => {
   logger.error(`log-retention: sweep failed jobId=${job?.id}: ${err.message}`);

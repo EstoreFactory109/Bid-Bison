@@ -16,6 +16,8 @@ import { conversionTrackingService } from './conversion-tracking.service.js';
 import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
 import { lifecycleEventService } from './lifecycle-event.service.js';
 import { amsSubscriptionService } from './ams-subscription.service.js';
+import { logger } from '../utils/logger.js';
+import { requireTenantDbName } from '../repositories/tenant-lookup.repository.js';
 
 function credentialsFullyConnected(rows: { [key: string]: unknown }[]): boolean {
   const types = new Set(rows.map((r) => String(r['credential_type'])));
@@ -116,9 +118,7 @@ function resolveAppConfig(cfg: Record<string, string | undefined>) {
 }
 
 async function requireUserDb(userId: string): Promise<{ dbName: string }> {
-  const user = await userRepository.findById(userId);
-  if (!user?.db_name) throw new Error('User database not configured. Please re-login.');
-  return { dbName: user.db_name };
+  return { dbName: await requireTenantDbName(userId) };
 }
 
 async function saveSpCredential(
@@ -244,7 +244,7 @@ export const userSettingService = {
     await eventSeederService.seedDefaultConfigs(
       userId, dbName, 'SP-API',
       input.marketplace_id, _mktPrimary?.name ?? null, _mktPrimary?.region_name ?? null,
-    ).catch(() => {});
+    ).catch((err: unknown) => logger.warn(`user-setting: seedDefaultConfigs failed userId=${userId}: ${err instanceof Error ? err.message : String(err)}`));
 
     for (const otherId of (input.other_marketplace_ids ?? [])) {
       await saveSpCredential(
@@ -256,7 +256,7 @@ export const userSettingService = {
       await eventSeederService.seedDefaultConfigs(
         userId, dbName, 'SP-API',
         otherId, _mktOther?.name ?? null, _mktOther?.region_name ?? null,
-      ).catch(() => {});
+      ).catch((err: unknown) => logger.warn(`user-setting: seedDefaultConfigs failed userId=${userId}: ${err instanceof Error ? err.message : String(err)}`));
     }
 
     const primaryMkt = getMarketplaceById(input.marketplace_id);
@@ -304,7 +304,7 @@ export const userSettingService = {
       await eventSeederService.seedDefaultConfigs(
         userId, dbName, 'SP-API',
         marketplaceId, _mkt?.name ?? null, _mkt?.region_name ?? null,
-      ).catch(() => {});
+      ).catch((err: unknown) => logger.warn(`user-setting: seedDefaultConfigs failed userId=${userId}: ${err instanceof Error ? err.message : String(err)}`));
     }
   },
 
@@ -476,7 +476,7 @@ export const userSettingService = {
         await eventSeederService.seedDefaultConfigs(
           userId, user.db_name, 'Advertising-API',
           marketplaceId, mkt?.name ?? null, mkt?.region_name ?? null, profileId,
-        ).catch(() => {});
+        ).catch((err: unknown) => logger.warn(`user-setting: seedDefaultConfigs failed userId=${userId}: ${err instanceof Error ? err.message : String(err)}`));
       }
 
       if (marketplaceId) connectedProfiles.push({ marketplaceId, profileId });
@@ -499,7 +499,7 @@ export const userSettingService = {
     // Trigger an immediate campaign sync (and register all recurring BullMQ jobs)
     // for every marketplace that was just connected. Without this, the user would
     // have to log out and back in before the first sync fires.
-    schedulerService.registerForUser(userId, user.db_name).catch(() => {});
+    schedulerService.registerForUser(userId, user.db_name).catch((err: unknown) => logger.warn(`user-setting: registerForUser failed userId=${userId}: ${err instanceof Error ? err.message : String(err)}`));
 
     // Hourly Marketing Stream feed (day-parting autopilot). Gated and non-throwing inside.
     for (const p of connectedProfiles) {
@@ -532,7 +532,7 @@ export const userSettingService = {
       const amsMarketplaceId = String(credential['marketplace_id'] ?? '');
       if (amsProfileId && amsMarketplaceId) {
         await amsSubscriptionService.archiveForProfile(userId, dbName, amsMarketplaceId, amsProfileId)
-          .catch(() => {});
+          .catch((err: unknown) => logger.warn(`user-setting: AMS archive failed userId=${userId}: ${err instanceof Error ? err.message : String(err)}`));
       }
     }
 

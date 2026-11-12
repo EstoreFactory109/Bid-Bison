@@ -21,9 +21,9 @@ import { isLifecycleAccount } from './lifecycle-account.service.js';
 import { tickUser } from './lifecycle-activation.service.js';
 import { verifyActionToken } from '../utils/lifecycle-action-token.util.js';
 import { logger } from '../utils/logger.js';
+import { nowSec as nowUnix } from '../utils/time.util.js';
 
 const CANCEL_FLOW = 4;
-const nowUnix = () => Math.floor(Date.now() / 1000);
 
 export type ActionResult =
   | { ok: true; cancelDate: number | null }

@@ -27,6 +27,8 @@ import { logger } from '../utils/logger.js';
 import type { Coverage } from '../utils/bmate-data-quality.util.js';
 import { normalizeKeywordText } from '../repositories/keyword-entity.repository.js';
 import { asinFromSearchTerm } from '../repositories/product-target-entity.repository.js';
+import { nowSec } from '../utils/time.util.js';
+import { round2 as r2 } from '../utils/number.util.js';
 
 export const ANALYSIS_INTENT = 'performance_analysis';
 /** A keyword is suggested for pausing only with this many clicks and no sale in the period. */
@@ -35,9 +37,7 @@ const MAX_PAUSE_CARD = 20;
 const DAY = 86_400_000;
 
 type Row = Record<string, unknown>;
-const nowSec = (): number => Math.floor(Date.now() / 1000);
 const n = (v: unknown): number => (Number.isFinite(Number(v)) ? Number(v) : 0);
-const r2 = (v: number): number => Math.round(v * 100) / 100;
 const daysIn = (from: string, to: string): number => Math.round((Date.parse(to) - Date.parse(from)) / DAY) + 1;
 
 export interface ListTotals { rows: number; spend: number; sales?: number | null }

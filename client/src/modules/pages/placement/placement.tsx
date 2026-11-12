@@ -24,14 +24,12 @@ import {
 } from "../../../config";
 import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 import { AdjustmentCell, BulkAdjustment, MaxCpcCell, PlacementSpendSummary, type ByPlacement, type PlacementRow } from "./lib/placement-adjustment";
+import { advertisingProfileId } from "../../../utils/profile-id";
 
 const PlacementReport = () => {
   const contextValue = useContext(GlobalContext);
 
-  const getProfileId = () => {
-    const acc = safeJsonParse(contextValue?.data?.selected_account);
-    return acc?.credential_type === "Advertising-API" ? (acc?.profile_id ?? undefined) : undefined;
-  };
+  const getProfileId = () => advertisingProfileId(contextValue?.data?.selected_account);
   const [loading, setLoading] = useState(true);
   const [initialLoading, setInitialLoading] = useState(true);
   const [list, set_list] = useState([]);
@@ -99,7 +97,7 @@ const PlacementReport = () => {
   useEffect(() => {
     localStorage.setItem("token_type", "");
     const userDataRaw = localStorage.getItem("user_data");
-    const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
+    const userData = safeJsonParse(userDataRaw);
     const stripeStatus = userData?.stripe_status;
     const isAllowed = canLoadPageData(stripeStatus);
 

@@ -37,6 +37,9 @@ import {
   type WindowStats,
 } from '../utils/ai-check.util.js';
 import { ROLLBACK_PREFIX } from '../utils/ai-raise.util.js';
+import { ymd, nowSec as now, daysBetween as daysBetweenYmd, shiftYmdUtc as addDaysYmd } from '../utils/time.util.js';
+import { chunk } from '../utils/number.util.js';
+import { TARGETING_REPORT, type TargetingReportCols } from '../utils/targeting-report.util.js';
 
 export type AdTypeKey = 'SP' | 'SB' | 'SD';
 
@@ -52,31 +55,11 @@ const AD_TYPE_NAME: Record<AdTypeKey, string> = {
 };
 
 /** Where each ad type keeps its per-keyword daily numbers, and what the columns are called. */
-const REPORT: Record<AdTypeKey, { table: string; id: string; sales: string; orders: string }> = {
-  SP: { table: 'sp_targeting_report', id: 'keyword_id',   sales: 'sales14d', orders: 'purchases14d' },
-  SB: { table: 'sb_targeting_report', id: 'keyword_id',   sales: 'sales',    orders: 'purchases' },
-  SD: { table: 'sd_targeting_report', id: 'targeting_id', sales: 'sales',    orders: 'purchases' },
-};
+const REPORT: Record<AdTypeKey, TargetingReportCols> = TARGETING_REPORT;
 
-const ymd = (d: Date): string => d.toISOString().slice(0, 10);
+export { addDaysYmd };
 
-export function addDaysYmd(date: string, n: number): string {
-  const d = new Date(`${date}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + n);
-  return ymd(d);
-}
-
-export function daysBetweenYmd(from: string, to: string): number {
-  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
-}
-
-const chunk = <T>(items: T[], size: number): T[][] => {
-  const out: T[][] = [];
-  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
-  return out;
-};
-
-const now = (): number => Math.floor(Date.now() / 1000);
+export { daysBetweenYmd };
 
 interface PriorChange {
   entityId: string;

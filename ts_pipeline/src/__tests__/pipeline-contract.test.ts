@@ -134,11 +134,11 @@ describe('the two AD_PRODUCT_MAPs normalise DIFFERENTLY, on purpose', () => {
 
   it('every ad-product spelling either resolves on BOTH sides or on NEITHER', () => {
     // The asymmetry that would actually hurt: a spelling one side accepts and
-    // the other rejects. Below, `SPONSORED_BRANDS_VIDEO` is the one real
-    // divergence — see the dedicated test that follows.
+    // the other rejects.
     const spellings = [
       'SPONSORED_PRODUCTS', 'sponsoredProducts',
       'SPONSORED_BRANDS', 'sponsoredBrands',
+      'SPONSORED_BRANDS_VIDEO', 'sponsoredBrandsVideo',
       'SPONSORED_DISPLAY', 'sponsoredDisplay',
       'SPONSORED_TV', 'SPONSORED_TELEVISION', 'sponsoredTelevision',
     ];
@@ -152,35 +152,25 @@ describe('the two AD_PRODUCT_MAPs normalise DIFFERENTLY, on purpose', () => {
     expect(asymmetric).toEqual([]);
   });
 
-  it('GAP: the SCREAMING_SNAKE SBV spelling resolves for the requester but NOT the saver', () => {
-    // advApi's map has BOTH `sponsoredBrandsVideo` and `SPONSORED_BRANDS_VIDEO`;
-    // advSaver's map has only the camelCase one. So a
-    // `campaign_type: 'SPONSORED_BRANDS_VIDEO'` event would be requested from
-    // Amazon, downloaded, and then DISCARDED because the saver cannot resolve a
-    // table.
-    //
-    // NOT reachable today: the event-seeder emits no SBV pair at all (see
-    // SEEDER_PAIRS above), so neither map is consulted with either spelling.
-    // Pinned so that adding SBV to the seeder — the obvious next step for SBV
-    // support — cannot silently drop every row.
-    //
-    // The fix is one line: add `SPONSORED_BRANDS_VIDEO: 'SPONSORED_BRANDS_VIDEO'`
-    // to AD_PRODUCT_MAP in savers/advSaver.ts.
-    expect(
-      buildAdvReportBody('SPONSORED_BRANDS_VIDEO', 'campaigns', '2026-09-01', '2026-09-07'),
-    ).not.toBeNull();
-    expect(getTableConfig('SPONSORED_BRANDS_VIDEO', 'campaigns')).toBeNull();
-
-    // The camelCase spelling works on both sides, which is why SBV is usable at
-    // all today.
-    expect(
-      buildAdvReportBody('sponsoredBrandsVideo', 'campaigns', '2026-09-01', '2026-09-07'),
-    ).not.toBeNull();
-    expect(getTableConfig('sponsoredBrandsVideo', 'campaigns')).not.toBeNull();
+  it('both SBV spellings resolve on BOTH sides (the saver used to miss SPONSORED_BRANDS_VIDEO)', () => {
+    // advApi's map has `sponsoredBrandsVideo` and `SPONSORED_BRANDS_VIDEO`; the
+    // saver had only the camelCase one, so a `campaign_type:
+    // 'SPONSORED_BRANDS_VIDEO'` event would be requested from Amazon,
+    // downloaded, and then discarded as NO_DATA. Both now resolve on both sides.
+    for (const spelling of ['SPONSORED_BRANDS_VIDEO', 'sponsoredBrandsVideo']) {
+      expect(
+        buildAdvReportBody(spelling, 'campaigns', '2026-09-01', '2026-09-07'),
+        `${spelling} → requester`,
+      ).not.toBeNull();
+      expect(getTableConfig(spelling, 'campaigns'), `${spelling} → saver`).toEqual(
+        getTableConfig('sponsoredBrandsVideo', 'campaigns'),
+      );
+      expect(getTableConfig(spelling, 'campaigns')!.table).toBe('sbv_campaigns_report');
+    }
   });
 
-  it('SBV is absent from the seeder, which is what keeps the gap latent', () => {
-    // The reachability claim above, asserted rather than assumed.
+  it('SBV is absent from the seeder (so the saver gap above was never hit in production)', () => {
+    // Asserted rather than assumed.
     expect(SEEDER_PAIRS.filter(([c]) => c.toUpperCase().includes('VIDEO'))).toEqual([]);
     expect(SEEDER_PAIRS.filter(([c]) => c === 'sponsoredBrandsVideo')).toEqual([]);
   });

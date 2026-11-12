@@ -323,21 +323,47 @@ async function ensureTenantTables(dbName: string): Promise<void> {
   tenantTablesEnsured.add(dbName);
 }
 
-async function getSubscription(
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** ensureTenantTables is best-effort everywhere; a failure is logged, never thrown. */
+async function ensureTablesQuietly(dbName: string): Promise<void> {
+  await ensureTenantTables(dbName).catch((err: unknown) => {
+    logger.warn(`subscription: ensureTenantTables failed db=${dbName}: ${errText(err)}`);
+  });
+}
+
+/**
+ * Reads the newest tenant subscription row and says whether the read itself failed,
+ * so a caller that must not mistake "DB error" for "no subscription" (checkout's
+ * double-subscription guard) can tell the two apart.
+ */
+async function readSubscription(
   dbName: string,
   userId: string,
-): Promise<UserSubscriptionRecord | null> {
-  await ensureTenantTables(dbName).catch(() => {});
+): Promise<{ record: UserSubscriptionRecord | null; readFailed: boolean }> {
+  await ensureTablesQuietly(dbName);
   const pool = getTenantPool(dbName);
   const result = await pool
     .query<RowDataPacket[]>(
       `SELECT * FROM user_subscriptions WHERE user_id = ? ORDER BY created_at DESC LIMIT 1`,
       [userId],
     )
-    .catch(() => null);
-  if (!result) return null;
+    .catch((err: unknown) => {
+      logger.error(`subscription: read failed db=${dbName} userId=${userId}: ${errText(err)}`);
+      return null;
+    });
+  if (!result) return { record: null, readFailed: true };
   const row = result[0][0];
-  return (row as UserSubscriptionRecord) ?? null;
+  return { record: (row as UserSubscriptionRecord) ?? null, readFailed: false };
+}
+
+async function getSubscription(
+  dbName: string,
+  userId: string,
+): Promise<UserSubscriptionRecord | null> {
+  return (await readSubscription(dbName, userId)).record;
 }
 
 /**
@@ -351,7 +377,7 @@ async function setSubscriptionRowStatus(
   status: SubscriptionStatus,
   makeCurrent = false,
 ): Promise<void> {
-  await ensureTenantTables(dbName).catch(() => {});
+  await ensureTablesQuietly(dbName);
   const now = Math.floor(Date.now() / 1000);
   await getTenantPool(dbName).query(
     `UPDATE user_subscriptions
@@ -380,7 +406,7 @@ async function upsertSubscription(
     metadata?: string | null;
   },
 ): Promise<number | null> {
-  await ensureTenantTables(dbName).catch(() => {});
+  await ensureTablesQuietly(dbName);
   const pool = getTenantPool(dbName);
   const now = Math.floor(Date.now() / 1000);
   const result = await pool
@@ -451,14 +477,20 @@ async function updateSubscriptionStatus(
           stripeSubscriptionId,
         ],
       )
-      .catch(() => null);
+      .catch((err: unknown) => {
+        logger.error(`subscription: status update failed db=${dbName} sub=${stripeSubscriptionId}: ${errText(err)}`);
+        return null;
+      });
   } else {
     await pool
       .query(
         `UPDATE user_subscriptions SET status = ?, updated_at = ? WHERE stripe_subscription_id = ?`,
         [status, now, stripeSubscriptionId],
       )
-      .catch(() => null);
+      .catch((err: unknown) => {
+        logger.error(`subscription: status update failed db=${dbName} sub=${stripeSubscriptionId}: ${errText(err)}`);
+        return null;
+      });
   }
 }
 
@@ -480,7 +512,7 @@ async function saveInvoice(
     metadata?: string | null;
   },
 ): Promise<void> {
-  await ensureTenantTables(dbName).catch(() => {});
+  await ensureTablesQuietly(dbName);
   const pool = getTenantPool(dbName);
   const now = Math.floor(Date.now() / 1000);
   await pool
@@ -513,7 +545,10 @@ async function saveInvoice(
         now,
       ],
     )
-    .catch(() => null);
+    .catch((err: unknown) => {
+      logger.error(`subscription: invoice save failed db=${dbName} invoice=${data.stripe_invoice_id}: ${errText(err)}`);
+      return null;
+    });
 }
 
 async function getUsageRows(
@@ -527,7 +562,10 @@ async function getUsageRows(
        FROM subscription_usage WHERE user_id = ?`,
       [userId],
     )
-    .catch(() => null);
+    .catch((err: unknown) => {
+      logger.warn(`subscription: usage read failed db=${dbName}: ${errText(err)}`);
+      return null;
+    });
   return result ? (result[0] as RowDataPacket[]) : [];
 }
 
@@ -543,7 +581,7 @@ async function upsertUsage(
     period_end: number;
   },
 ): Promise<void> {
-  await ensureTenantTables(dbName).catch(() => {});
+  await ensureTablesQuietly(dbName);
   const pool = getTenantPool(dbName);
   const now = Math.floor(Date.now() / 1000);
   await pool
@@ -570,7 +608,10 @@ async function upsertUsage(
         now,
       ],
     )
-    .catch(() => null);
+    .catch((err: unknown) => {
+      logger.warn(`subscription: usage upsert failed db=${dbName} feature=${data.feature}: ${errText(err)}`);
+      return null;
+    });
 }
 
 async function incrementUsage(
@@ -587,7 +628,10 @@ async function incrementUsage(
        WHERE user_id = ? AND feature = ?`,
       [amount, now, userId, feature],
     )
-    .catch(() => null);
+    .catch((err: unknown) => {
+      logger.warn(`subscription: usage increment failed db=${dbName} feature=${feature}: ${errText(err)}`);
+      return null;
+    });
 }
 
 async function insertPlan(data: {
@@ -652,6 +696,7 @@ export const subscriptionRepository = {
   setUserPausedUntil,
   // Tenant DB
   getSubscription,
+  readSubscription,
   upsertSubscription,
   setSubscriptionRowStatus,
   setManagedPlanAt,

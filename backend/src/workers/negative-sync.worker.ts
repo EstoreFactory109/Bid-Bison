@@ -1,5 +1,5 @@
 import { Worker } from 'bullmq';
-import type { RowDataPacket } from 'mysql2/promise';
+import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import { redisConnection } from '../queues/redis.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
@@ -8,6 +8,7 @@ import { advertisingRepository } from '../repositories/advertising.repository.js
 import { logger } from '../utils/logger.js';
 import { dataFetchGate } from '../services/data-fetch-gate.service.js';
 import type { AmazonNegativeRow, NegativeEntity, NegativeResourceKey } from '../types/advertising.types.js';
+import { userSettingRepository } from '../repositories/user-setting.repository.js';
 
 interface NegativeSyncJobData {
   userId: string;
@@ -49,15 +50,9 @@ async function syncNegatives(data: NegativeSyncJobData): Promise<void> {
   const pool = getTenantPool(dbName);
   const syncedAt = Math.floor(Date.now() / 1000);
 
-  // COALESCE mirrors campaign-sync: legacy credential rows keep profile_id only inside
+  // Same lookup as campaign-sync: legacy credential rows keep profile_id only inside
   // the credential_details JSON.
-  const [credRows] = await pool.query<RowDataPacket[]>(
-    `SELECT COALESCE(profile_id, JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.profile_id'))) AS profile_id
-     FROM user_credentials
-     WHERE status=1 AND credential_type='Advertising-API' AND marketplace_id=?`,
-    [marketplaceId],
-  );
-  const profiles = [...new Set(credRows.map(r => String(r['profile_id'] ?? '')).filter(Boolean))];
+  const profiles = await userSettingRepository.listAdvertisingProfileIds(pool, marketplaceId);
 
   if (!profiles.length) {
     logger.info(`negative-sync: no Advertising-API credentials for marketplace=${marketplaceId} userId=${userId}`);
@@ -162,7 +157,7 @@ async function syncNegatives(data: NegativeSyncJobData): Promise<void> {
 
 let lastError = '';
 
-const negativeSyncWorker = new Worker<NegativeSyncJobData>(
+const negativeSyncWorker = registerWorker(new Worker<NegativeSyncJobData>(
   QUEUE_NAMES.NEGATIVE_SYNC,
   async (job) => {
     if (await dataFetchGate.shouldSkip(job.data.userId, 'negative-sync')) return;
@@ -173,7 +168,7 @@ const negativeSyncWorker = new Worker<NegativeSyncJobData>(
     concurrency: 1,
     autorun: false,
   },
-);
+));
 
 negativeSyncWorker.on('completed', (job) => {
   logger.info(`negative-sync completed jobId=${job.id} userId=${job.data.userId}`);

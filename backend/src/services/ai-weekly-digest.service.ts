@@ -33,8 +33,9 @@ import {
   weekStartOf,
 } from '../repositories/change-history.repository.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
-import { currencySymbolFor, MARKETPLACE_LIST } from '../utils/marketplace.data.js';
+import { currencySymbolFor, getMarketplaceById } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
+import { ymd } from '../utils/time.util.js';
 
 /** How far back a negated term's wasted spend is counted. */
 const WASTE_LOOKBACK_DAYS = 30;
@@ -320,8 +321,6 @@ async function weekOnWeekSales(
 
 // ── small helpers ────────────────────────────────────────────────────────────
 
-const ymd = (d: Date): string => d.toISOString().slice(0, 10);
-
 function shiftWeek(weekStart: string, weeks: number): string {
   const d = new Date(`${weekStart}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + weeks * 7);
@@ -330,5 +329,5 @@ function shiftWeek(weekStart: string, weeks: number): string {
 
 /** What the rest of the product calls this marketplace; the id itself if it is unknown. */
 function marketplaceNameOf(marketplaceId: string): string {
-  return MARKETPLACE_LIST.find((m) => m.id === marketplaceId)?.name ?? marketplaceId;
+  return getMarketplaceById(marketplaceId)?.name ?? marketplaceId;
 }

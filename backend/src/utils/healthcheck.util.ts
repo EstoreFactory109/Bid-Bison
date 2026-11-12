@@ -3,16 +3,12 @@ import { redisConnection } from '../queues/redis.js';
 import { pool } from '../config/db.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { recordLatency, METRICS } from './op-metrics.util.js';
+import { raceTimeout } from './timeout.util.js';
 
 const TIMEOUT_MS = 5_000;
 
 async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error(`Timed out after ${ms}ms`)), ms),
-    ),
-  ]);
+  return raceTimeout(promise, ms, `Timed out after ${ms}ms`);
 }
 
 async function timed(fn: () => Promise<void>): Promise<{ latencyMs: number; error?: string }> {

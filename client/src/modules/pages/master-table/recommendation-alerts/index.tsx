@@ -7,6 +7,7 @@ import {
   GetMarketplaceDropdown,
   getPreferredMarketplaceId,
   GetMarketplaceList,
+  safeJsonParse,
 } from "../../../../config";
 import { RecommendationStyle } from "./style";
 import {
@@ -57,7 +58,7 @@ const RecommendationAndAlerts = () => {
   useEffect(() => {
     localStorage.setItem("token_type", "");
     const userDataRaw = localStorage.getItem("user_data");
-    const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
+    const userData = safeJsonParse(userDataRaw);
     const stripeStatus = userData?.stripe_status;
     const isAllowed = canLoadPageData(stripeStatus);
 

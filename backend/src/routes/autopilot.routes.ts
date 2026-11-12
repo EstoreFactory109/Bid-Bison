@@ -14,7 +14,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth.middleware.js';
-import { validate } from '../middleware/validate.middleware.js';
+import { MarketplaceParamSchema, validate } from '../middleware/validate.middleware.js';
 import { autopilotController } from '../controllers/autopilot.controller.js';
 
 /**
@@ -55,9 +55,7 @@ const SettingsSchema = z.object({
   dayparting_max_mult: z.number().min(1).max(3).optional(),
 });
 
-const MarketplaceBodySchema = z.object({
-  marketplace_id: z.string().min(1, 'marketplace_id is required'),
-});
+const MarketplaceBodySchema = MarketplaceParamSchema;
 
 const router = Router();
 

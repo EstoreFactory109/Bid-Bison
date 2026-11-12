@@ -34,6 +34,7 @@ import Pagination from "../../../component/esf-table/lib/pagination";
 import { metrics_filter } from "../../../config";
 import AdGroupBulkActionModal from "./lib/ad-group-bulk-action";
 import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
+import { advertisingProfileId } from "../../../utils/profile-id";
 
 const AdGroupList = (props) => {
   const { selctedCampaignData, isVisible, setIsVisible } = props;
@@ -100,7 +101,7 @@ const AdGroupList = (props) => {
   useEffect(() => {
     localStorage.setItem("token_type", "");
     const userDataRaw = localStorage.getItem("user_data");
-    const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
+    const userData = safeJsonParse(userDataRaw);
     const stripeStatus = userData?.stripe_status;
     const isAllowed = canLoadPageData(stripeStatus);
 
@@ -123,10 +124,7 @@ const AdGroupList = (props) => {
     }
   }, [contextValue?.data?.selected_sub_user, contextValue?.data?.selected_account]);
 
-  const getProfileId = () => {
-    const acc = safeJsonParse(contextValue?.data?.selected_account);
-    return acc?.credential_type === "Advertising-API" ? (acc?.profile_id ?? undefined) : undefined;
-  };
+  const getProfileId = () => advertisingProfileId(contextValue?.data?.selected_account);
 
   // Attribution window changed (AttributionToggle): refetch on the current filters,
   // page, sort and metric filters. The request interceptor adds the window itself.

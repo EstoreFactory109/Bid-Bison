@@ -36,6 +36,7 @@ import {
   getArrayPayload,
   isNot2000SeriesYear,
   NumberWithCommas,
+  safeJsonParse,
 } from "../../../../config";
 import { CampaignWrapper } from "../style";
 import CampaignEdit from "./lib/campaign-edit";
@@ -45,6 +46,7 @@ import { OffAmazonReachModal, ReachCell, reachCampaignIds } from "./lib/off-amaz
 import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
 import { useAttributionWindow } from "../../../../core/attribution/attributionWindow";
 import AttributionToggle from "../../../../component/attribution-toggle";
+import { advertisingProfileId } from "../../../../utils/profile-id";
 const { useToken } = theme;
 
 // Module-level sorters so useMemo deps stay stable
@@ -113,12 +115,7 @@ const CampaignList = (props) => {
 
   // Derive profile_id from the global account switcher.
   // Only Advertising-API accounts carry a profile_id — SP-API accounts don't have one.
-  const selected_profile_id: string | undefined = (() => {
-    try {
-      const acc = JSON.parse((contextValue as any)?.data?.selected_account ?? "null");
-      return acc?.credential_type === "Advertising-API" ? (acc?.profile_id ?? undefined) : undefined;
-    } catch { return undefined; }
-  })();
+  const selected_profile_id: string | undefined = advertisingProfileId((contextValue as any)?.data?.selected_account);
 
   const SYNC_COOLDOWN_KEY = "campaign_sync_until";
   const SYNC_COOLDOWN_MS = 60_000; // 60 seconds
@@ -287,7 +284,7 @@ const CampaignList = (props) => {
     // Determine if API calls are allowed based on user_data.stripe_status
 
     const userDataRaw = localStorage.getItem("user_data");
-    const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
+    const userData = safeJsonParse(userDataRaw);
     const stripeStatus = userData?.stripe_status;
     const isAllowed = canLoadPageData(stripeStatus);
 
@@ -1477,60 +1474,6 @@ const CampaignList = (props) => {
     label: d?.title,
     value: d?.dataIndex,
   }));
-  // function downloadXlsxFile(url) {
-  //   fetch(url)
-  //     .then((response) => {
-  //       return response.blob();
-  //     })
-  //     .then((blob) => {
-  //       console.log(blob, "-----------------");
-  //       if (validateBlobFile(blob)) {
-  //         // Create a temporary URL for the blob
-  //         const fileURL = URL.createObjectURL(blob);
-  //         console.log(fileURL, "blob");
-
-  //         // Create a link element
-  //         const link = document.createElement("a");
-  //         link.href = fileURL;
-  //         link.download = `campaign_list.xlsx`; // Specify the desired filename
-
-  //         // Simulate a click on the link to initiate the download
-  //         message.destroy();
-  //         link.click();
-  //         // Clean up the temporary URL
-  //         URL.revokeObjectURL(fileURL);
-  //       } else {
-  //         message.destroy();
-  //         handleBlobError(blob);
-  //       }
-  //     })
-  //     .catch((error) => {
-  //       message.destroy();
-  //       message.error("Error in file");
-  //     });
-  // }
-
-  // function validateBlobFile(blob) {
-  //   if (
-  //     blob.type !==
-  //     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-  //   ) {
-  //     return false;
-  //   }
-  //   return true;
-  // }
-
-  // const handleBlobError = async (blob) => {
-  //   try {
-  //     console.log(blob, "blob");
-  //     const newBlob = await blob.text();
-  //     message.destroy();
-  //     message.error(newBlob.split(".")?.[0]);
-  //   } catch (error) {
-  //     return "Invalid File";
-  //     // Handle the error accordingly
-  //   }
-  // };
   const SaveCampaignColumnConfig = async () => {
     try { localStorage.setItem("campaign_list_columns", JSON.stringify(selectedFilterCheckbox)); } catch { /* ignore */ }
     message.loading("Saving...", 0);

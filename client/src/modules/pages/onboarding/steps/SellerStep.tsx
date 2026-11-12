@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Button } from 'antd';
 import { DisplayNotification } from '../../../../config';
+import { getUserData } from '../../../../core/auth/tokenStorage';
 import TrustBadges from '../../../../component/trust-badges';
 
 const SELLER_CENTRAL_URLS: Record<string, string> = {
@@ -42,7 +43,7 @@ export default function SellerStep({ cred, marketplaceId, marketplaceName, conne
       DisplayNotification('error', 'Error', 'Seller Central application ID is not configured.');
       return;
     }
-    const userData = JSON.parse(localStorage.getItem('user_data') || '{}');
+    const userData = (getUserData<Record<string, any>>() ?? {});
     const email = userData?.email ?? '';
     const name = (userData?.name ?? '').replace(/\s/g, '');
     const base = SELLER_CENTRAL_URLS[marketplaceId] ?? 'https://sellercentral.amazon.com';

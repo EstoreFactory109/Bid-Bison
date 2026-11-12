@@ -21,6 +21,7 @@ import { userRepository } from '../repositories/user.repository.js';
 import { TIMEZONE_BY_MARKETPLACE, currencySymbolFor } from '../utils/marketplace.data.js';
 import { buildHeatmap, orderHourIso, type HeatPoint, type Heatmap } from '../utils/sales-heatmap.util.js';
 import { logger } from '../utils/logger.js';
+import { ymd } from '../utils/time.util.js';
 
 export type HeatSource = 'ads' | 'orders_products' | 'orders_store';
 
@@ -41,8 +42,6 @@ export const MAX_DAYS = 90;
 export const ADS_MIN_DAYS = 14;
 const CACHE_MS = 30 * 60_000;
 const cache = new Map<string, { at: number; value: SalesHeatmap }>();
-
-const ymd = (d: Date): string => d.toISOString().slice(0, 10);
 
 async function orderPoints(dbName: string, mkt: string, from: string, to: string, asins: string[] | null): Promise<HeatPoint[]> {
   const asinSql = asins ? 'AND asin IN (?)' : '';

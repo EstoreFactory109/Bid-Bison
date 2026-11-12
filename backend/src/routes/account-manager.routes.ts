@@ -4,7 +4,7 @@ import { authMiddleware } from '../middleware/auth.middleware.js';
 import { adminMiddleware } from '../middleware/admin.middleware.js';
 import { accountManagerMiddleware } from '../middleware/account-manager.middleware.js';
 import { authLimiter } from '../middleware/rate-limit.middleware.js';
-import { validate } from '../middleware/validate.middleware.js';
+import { IdParamSchema, validate } from '../middleware/validate.middleware.js';
 import { accountManagerController as c } from '../controllers/account-manager.controller.js';
 
 /**
@@ -17,7 +17,7 @@ const router = Router();
 const admin = [authMiddleware, adminMiddleware] as const;
 const manager = [authMiddleware, accountManagerMiddleware] as const;
 
-const IdParams = z.object({ id: z.coerce.number().int().positive() });
+const IdParams = IdParamSchema;
 const InviteBody = z.object({
   name:  z.string().trim().min(1, 'Name is required').max(255),
   email: z.string().trim().email('Enter a valid email address').max(255),

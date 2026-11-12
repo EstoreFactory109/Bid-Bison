@@ -1,4 +1,5 @@
 import { Queue } from 'bullmq';
+import { trackQueue } from '../lib/bullmq-lifecycle.js';
 import { redisConnection } from './redis.js';
 
 export interface UserDbMigrationJobData {
@@ -6,7 +7,7 @@ export interface UserDbMigrationJobData {
   dbName: string;
 }
 
-export const userDbMigrationQueue = new Queue<UserDbMigrationJobData>('user-db-migration', {
+export const userDbMigrationQueue = trackQueue(new Queue<UserDbMigrationJobData>('user-db-migration', {
   connection: redisConnection,
   defaultJobOptions: {
     attempts: 5,
@@ -16,4 +17,4 @@ export const userDbMigrationQueue = new Queue<UserDbMigrationJobData>('user-db-m
     removeOnComplete: { count: 100 },
     removeOnFail:    { count: 100 },
   },
-});
+}));

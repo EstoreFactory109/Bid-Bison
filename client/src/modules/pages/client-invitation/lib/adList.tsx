@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Modal } from "react-bootstrap";
 import { Table, message } from "antd";
 import { TempMakeApiCall } from "../../../../apis/temp-make-api-call";
+import { numberWithCommas } from "../../../../utils/format";
 
 const marketplaceObj = {
   A2Q3Y263D00KWC: "Amazon.com.br",
@@ -21,15 +22,6 @@ const marketplaceObj = {
   A19VAU5U5O7RUS: "Amazon.sg",
   A1VC38T7YXB528: "Amazon.jp",
   AAHKV2X7AFYLW: "Amazon.cn",
-};
-const numberWithCommas = (x) => {
-  if (x) {
-    if (x) {
-      return x.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-    }
-    return x;
-  }
-  return x;
 };
 const columns = [
   {

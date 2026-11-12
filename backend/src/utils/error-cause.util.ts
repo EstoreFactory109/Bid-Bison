@@ -64,3 +64,8 @@ export function describeError(err: unknown, depth = 0): string {
   const shortHead = head.split('\n')[0]!.slice(0, 300);
   return `${shortHead} ← caused by: ${describeError(cause, depth + 1)}`;
 }
+
+/** DB or network host unreachable: an infrastructure problem, not an app bug. */
+export function isInfraFailure(message: string): boolean {
+  return message.includes('ENOTFOUND') || message.includes('ECONNREFUSED');
+}

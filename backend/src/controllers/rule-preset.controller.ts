@@ -6,6 +6,7 @@
 import type { Request, Response } from 'express';
 import { rulePresetService, type ApplyPresetInput, type BulkApplyPresetInput } from '../services/rule-preset.service.js';
 import { logger } from '../utils/logger.js';
+import { clientErrorMessage } from '../utils/client-error.util.js';
 
 export const rulePresetController = {
   // GET /api/v1/rule-presets
@@ -14,7 +15,7 @@ export const rulePresetController = {
       const data = rulePresetService.listPresets();
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -41,7 +42,7 @@ export const rulePresetController = {
       });
       res.status(201).json({ success: true, message: data.message, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       const status = /already run by the AI strategy/.test(msg) ? 409 : /required|unknown preset|greater than|valid/i.test(msg) ? 400 : 500;
       const b = req.body as Partial<ApplyPresetInput>;
       logger.error(`applyPreset: failed for user ${req.user!.id}`, {
@@ -63,7 +64,7 @@ export const rulePresetController = {
       const data = await rulePresetService.previewStrategy(req.user!.id, masterRuleId, marketplace_id);
       res.status(202).json({ success: true, message: data.message, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -76,7 +77,7 @@ export const rulePresetController = {
       const data = await rulePresetService.listActiveStrategies(req.user!.id, marketplace_id ?? 'ALL', { hideReplaced: true });
       res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -89,7 +90,7 @@ export const rulePresetController = {
       const data = await rulePresetService.getInsights(req.user!.id, masterRuleId);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       const status = msg.includes('not found') ? 404 : 500;
       if (status === 500) logger.error(`strategy insights: failed for user ${req.user!.id}: ${msg}`);
       res.status(status).json({ success: false, message: msg });
@@ -119,7 +120,7 @@ export const rulePresetController = {
       });
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       const status = msg.includes('not found') ? 404
         : /required|unknown preset|greater than|valid|different kind|already|Autopilot/i.test(msg) ? 400 : 500;
       if (status === 500) logger.error(`changeStrategy: failed for user ${req.user!.id}: ${msg}`);
@@ -141,7 +142,7 @@ export const rulePresetController = {
       logger.info(`setStatus: applied for user ${req.user!.id}`, { rule_id: masterRuleId, rule_status: normalized });
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       const status = msg.includes('not found') ? 404 : /already run by the AI strategy/.test(msg) ? 409 : 500;
       logger.error(`setStatus: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(status).json({ success: false, message: msg });
@@ -160,7 +161,7 @@ export const rulePresetController = {
       logger.info(`deleteStrategy: applied for user ${req.user!.id}`, { rule_id: masterRuleId });
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       const status = msg.includes('not found') ? 404 : 500;
       logger.error(`deleteStrategy: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(status).json({ success: false, message: msg });
@@ -189,7 +190,7 @@ export const rulePresetController = {
       });
       res.status(201).json({ success: true, message: data.message, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       const b = req.body as Partial<BulkApplyPresetInput>;
       logger.error(`bulkApplyPreset: failed for user ${req.user!.id}`, {
         preset_key: b?.preset_key, marketplace_id: b?.marketplace_id, error: msg,

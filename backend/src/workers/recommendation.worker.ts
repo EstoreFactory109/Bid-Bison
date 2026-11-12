@@ -1,4 +1,5 @@
 import { Worker } from 'bullmq';
+import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import { redisConnection } from '../queues/redis.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
@@ -781,7 +782,7 @@ async function runRecommendations(data: RecommendationJobData): Promise<void> {
 
 let lastError = '';
 
-const recommendationWorker = new Worker<RecommendationJobData>(
+const recommendationWorker = registerWorker(new Worker<RecommendationJobData>(
   QUEUE_NAMES.RECOMMENDATION,
   async (job) => {
     if (await dataFetchGate.shouldSkip(job.data.userId, 'recommendation')) return;
@@ -792,7 +793,7 @@ const recommendationWorker = new Worker<RecommendationJobData>(
     concurrency: 4,
     autorun: false,
   },
-);
+));
 
 recommendationWorker.on('completed', (job) => {
   logger.info(`recommendation completed jobId=${job.id} userId=${job.data.userId}`);

@@ -41,6 +41,8 @@ import { spCols } from '../utils/attribution-window.util.js';
 import { normalizedSql } from '../repositories/keyword-entity.repository.js';
 import { searchTermTargeting } from './search-term-targeting.service.js';
 import { looksLikeTarget, targetLabel } from '../utils/target-label.util.js';
+import { ymd } from '../utils/time.util.js';
+import { round2 as r2, finiteOrNull } from '../utils/number.util.js';
 
 export interface ToolContext {
   userId: string;
@@ -65,8 +67,6 @@ export interface ToolDef {
 }
 
 const DAY = 86_400_000;
-const ymd = (d: Date): string => d.toISOString().slice(0, 10);
-const r2 = (n: number): number => Math.round(n * 100) / 100;
 const yesterday = (): string => ymd(new Date(Date.now() - DAY));
 const daysAgo = (n: number): string => ymd(new Date(Date.now() - n * DAY));
 const clampInt = (v: unknown, lo: number, hi: number, dflt: number): number => {
@@ -928,8 +928,7 @@ async function targetMeta(ctx: ToolContext, ids: string[]): Promise<Map<string, 
 /** Live bid and state for synced keywords/targets (best-effort; missing = could not read). */
 async function liveFor(ctx: ToolContext, meta: Map<string, RowDataPacket>): Promise<Map<string, LiveTarget>> {
   const items = [...meta.entries()].map(([id, m]) => {
-    const t = String(m['campaign_type'] ?? '').toUpperCase();
-    return { id, adType: (t.includes('BRAND') ? 'SB' : t.includes('DISPLAY') ? 'SD' : 'SP') as LiveAdType };
+    return { id, adType: adTypeFromUpper(String(m['campaign_type'] ?? '').toUpperCase()) };
   });
   return liveTargetsByIds(ctx.dbName, ctx.marketplaceId, items).catch(() => new Map<string, LiveTarget>());
 }
@@ -1078,7 +1077,7 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     const meta = await advertisingRepository.listAllCampaignsMeta(ctx.dbName, { marketplace_id: ctx.marketplaceId });
     const metaById = new Map<string, RowDataPacket>();
     for (const m of meta) if (!metaById.has(String(m['campaign_id']))) metaById.set(String(m['campaign_id']), m);
-    const typeOf = (t: string): string => (t.includes('BRAND') ? 'SB' : t.includes('DISPLAY') ? 'SD' : 'SP');
+    const typeOf = (t: string): string => adTypeFromUpper(t);
     let rows = [...metaById.values()]
       .filter((m) => String(m['state'] ?? '').toUpperCase() !== 'ARCHIVED')
       .map((m) => {
@@ -1210,8 +1209,7 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
       advertisingRepository.listAllCampaignsMeta(ctx.dbName, { marketplace_id: ctx.marketplaceId }),
     ]);
     const names = new Map(meta.map((m) => [String(m['campaign_id']), String(m['campaign_name'] ?? '')]));
-    const num = (v: unknown): number | null => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
-    const hits = filterLive(rows, { state: String(a['state'] ?? 'ALL'), bid_above: num(a['bid_above']), bid_below: num(a['bid_below']), campaigns: enabled });
+    const hits = filterLive(rows, { state: String(a['state'] ?? 'ALL'), bid_above: finiteOrNull(a['bid_above']), bid_below: finiteOrNull(a['bid_below']), campaigns: enabled });
     const limit = clampInt(a['limit'], 1, 200, 100);
     return {
       source: `live from Amazon, read ${asOf.slice(0, 16).replace('T', ' ')} UTC`,
@@ -2802,9 +2800,16 @@ const PLACEMENT_WORDS: Record<string, string> = {
 };
 const TYPE_OF_AD: Record<string, string> = { SPONSORED_PRODUCTS: 'SP', SPONSORED_BRANDS: 'SB', SPONSORED_DISPLAY: 'SD' };
 
-function adTypeOfCampaign(m: RowDataPacket | Record<string, unknown>): string {
-  const t = String(m['ad_type'] ?? '').toUpperCase();
+/**
+ * SB / SD / SP from an upper-cased campaign or ad type: any BRAND is SB, any DISPLAY is SD,
+ * everything else SP. Unlike change-event's `adTypeOf`, a bare 'SB' or 'SD' gives SP here.
+ */
+function adTypeFromUpper(t: string): LiveAdType {
   return t.includes('BRAND') ? 'SB' : t.includes('DISPLAY') ? 'SD' : 'SP';
+}
+
+function adTypeOfCampaign(m: RowDataPacket | Record<string, unknown>): string {
+  return adTypeFromUpper(String(m['ad_type'] ?? '').toUpperCase());
 }
 
 /** Amazon's portfolio reply ({ portfolios: { success, error } }) as a mutation summary. */
@@ -3086,8 +3091,7 @@ export async function verifyOnAmazon(ctx: ToolContext, tool: string, args: Recor
   if (tool === 'change_campaign') return verifyCampaigns(ctx, expected);
   const ups = ((args['updates'] as Array<Record<string, unknown>>) ?? []);
   const typeOf = new Map(ups.map((u) => {
-    const t = String(u['campaign_type'] ?? '').toUpperCase();
-    return [String(u['keyword_id']), (t.includes('BRAND') ? 'SB' : t.includes('DISPLAY') ? 'SD' : 'SP') as LiveAdType];
+    return [String(u['keyword_id']), adTypeFromUpper(String(u['campaign_type'] ?? '').toUpperCase())];
   }));
   const read = async (ids: string[]) => liveTargetsByIds(ctx.dbName, ctx.marketplaceId, ids.map((id) => ({ id, adType: typeOf.get(id) ?? 'SP' })))
     .catch(() => new Map<string, LiveTarget>());
@@ -3119,10 +3123,7 @@ export async function verifyOnAmazon(ctx: ToolContext, tool: string, args: Recor
 async function verifyCampaigns(ctx: ToolContext, expected: ExpectedValue[]): Promise<{ text: string; allShown: boolean; verdict: Verdict }> {
   const meta = await advertisingRepository.listAllCampaignsMeta(ctx.dbName, { marketplace_id: ctx.marketplaceId }).catch(() => [] as RowDataPacket[]);
   const byId = new Map(meta.map((m) => [String(m['campaign_id']), m]));
-  const typeOf = (id: string): LiveAdType => {
-    const t = String(byId.get(id)?.['ad_type'] ?? '').toUpperCase();
-    return t.includes('BRAND') ? 'SB' : t.includes('DISPLAY') ? 'SD' : 'SP';
-  };
+  const typeOf = (id: string): LiveAdType => adTypeFromUpper(String(byId.get(id)?.['ad_type'] ?? '').toUpperCase());
   // Sponsored TV is not read back: there is no reliable read of its budget here.
   const ids = [...new Set(expected.map((e) => e.id))].filter((id) => !String(byId.get(id)?.['ad_type'] ?? '').toUpperCase().includes('TV'));
   const read = async (want: string[]) => liveCampaignsByIds(ctx.dbName, ctx.marketplaceId, want.map((id) => ({ id, adType: typeOf(id) })))

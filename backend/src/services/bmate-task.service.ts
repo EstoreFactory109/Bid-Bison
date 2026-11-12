@@ -30,6 +30,7 @@ import { userRepository } from '../repositories/user.repository.js';
 import { bmateReadTools, toolKind, type ToolContext } from './bmate-tools.service.js';
 import { logger } from '../utils/logger.js';
 import { bmateTaskQueue } from '../lib/queue.js';
+import { nowSec } from '../utils/time.util.js';
 
 export type TaskStatus = 'planned' | 'running' | 'waiting' | 'done' | 'failed' | 'cancelled';
 export type StepStatus = 'pending' | 'running' | 'done' | 'failed' | 'uncertain' | 'skipped' | 'cancelled';
@@ -76,8 +77,6 @@ export const MAX_STEP_ATTEMPTS = 3;
 export const STALE_STEP_SECONDS = 15 * 60;
 
 export class TaskRefused extends Error {}
-
-const nowSec = (): number => Math.floor(Date.now() / 1000);
 
 /**
  * The task's status from its steps. `nextActionDecided` is whether the card behind the next
@@ -271,7 +270,18 @@ export const bmateTaskService = {
       } else {
         // `optional` (a task-level flag, not a tool argument): when this read finally fails, the
         // task goes on without it and the result records it as unavailable.
-        const { optional, ...args } = (step.args ? JSON.parse(step.args) : {}) as Record<string, unknown>;
+        // Parsed inside a guard: a corrupt args row fails this step, not the whole job.
+        let parsedArgs: Record<string, unknown>;
+        try {
+          parsedArgs = (step.args ? JSON.parse(step.args) : {}) as Record<string, unknown>;
+        } catch {
+          await this.finishStep(step, { status: 'failed', failure: 'permanent', result: { error: 'The step arguments could not be read.' } });
+          await this.setError(taskId, `${step.tool}: the step arguments could not be read.`);
+          const after = await this.refreshTask(taskId);
+          if (after === 'failed' || after === 'done' || after === 'cancelled') return after;
+          continue;
+        }
+        const { optional, ...args } = parsedArgs;
         try {
           const run = bmateReadTools[step.tool];
           if (!run) throw new TaskRefused(`Unknown read tool ${step.tool}.`);

@@ -6,6 +6,7 @@ import { hashPassword } from '../utils/hash.js';
 import { appBaseUrl, sendAccountManagerInviteEmail } from './mail.service.js';
 import { logger } from '../utils/logger.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
+import { nowSec as now } from '../utils/time.util.js';
 
 /**
  * Account managers: Bid Bison staff the super admin invites by email and gives a set of
@@ -24,7 +25,6 @@ export class AccountManagerError extends Error {
   }
 }
 
-const now = (): number => Math.floor(Date.now() / 1000);
 const hashToken = (token: string): string => createHash('sha256').update(token).digest('hex');
 const normaliseEmail = (email: string): string => email.trim().toLowerCase();
 

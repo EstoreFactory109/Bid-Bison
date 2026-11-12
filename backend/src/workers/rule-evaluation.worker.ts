@@ -19,6 +19,7 @@
  */
 
 import { Worker }                       from 'bullmq';
+import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import type { Pool, RowDataPacket }     from 'mysql2/promise';
 import { redisConnection }              from '../queues/redis.js';
 import { getTenantPool }                from '../lib/tenant-db.js';
@@ -52,6 +53,8 @@ import { aiCheckDueToday, aiScheduleOf } from '../utils/ai-check.util.js';
 import { maybeQueueFirstCheckEmail } from '../services/ai-check-email.service.js';
 import { aiCheckSchemaService } from '../services/user-db-migration.service.js';
 import type { RuleEvaluationJobData }   from '../types/advertising.types.js';
+import { dateValueToYmd as toYmd, shiftYmdUtc as shiftYmdDays, todayYmd as today } from '../utils/time.util.js';
+import { chunk as chunked } from '../utils/number.util.js';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -149,24 +152,10 @@ function safeJson<T>(v: unknown, fb: T): T {
   try { return JSON.parse(v) as T; } catch { return fb; }
 }
 
-function today(): string { return new Date().toISOString().slice(0, 10); }
-function shiftYmdDays(ymd: string, days: number): string {
-  const d = new Date(`${ymd}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
-
 // Normalize a value that may be a JS Date (mysql2 returns DATE columns as Date objects — the
 // tenant pool has no dateStrings), an ISO string, or a YYYY-MM-DD string into YYYY-MM-DD.
 // Returns undefined for empty/invalid input.
-export function toYmd(v: unknown): string | undefined {
-  if (v == null || v === '') return undefined;
-  if (v instanceof Date) return Number.isNaN(v.getTime()) ? undefined : v.toISOString().slice(0, 10);
-  const s = String(v);
-  const d = new Date(s);
-  if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
-  return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : undefined;
-}
+export { toYmd };
 
 // ─── dedup / retry guard ────────────────────────────────────────────────────
 
@@ -980,7 +969,10 @@ async function executeBudgetRule(
           `UPDATE all_campaign_list SET budget_amount = ?, updated_at = UNIX_TIMESTAMP()
            WHERE campaign_id = ? AND marketplace_id = ?`,
           [newBudget, campaignId, data.marketplaceId],
-        ).catch(() => null);
+        ).catch((err: unknown) => {
+          logger.warn(`rule-eval: local budget copy not updated campaign=${campaignId}: ${err instanceof Error ? err.message : String(err)}`);
+          return null;
+        });
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
         logger.error(`rule-eval: budget update failed campaign=${campaignId}: ${reason}`);
@@ -1137,7 +1129,10 @@ async function executePortfolioBudgetRule(
           await pool.query(
             `UPDATE campaign_portfolios SET amount = ?, updated_at = UNIX_TIMESTAMP() WHERE portfolio_id = ? AND marketplace_id = ?`,
             [newCap, pid, data.marketplaceId],
-          ).catch(() => null);
+          ).catch((err: unknown) => {
+            logger.warn(`rule-eval: local portfolio cap not updated portfolio=${pid}: ${err instanceof Error ? err.message : String(err)}`);
+            return null;
+          });
         }
       } catch (err) { status = 'failed'; remark = err instanceof Error ? err.message : String(err); }
     }
@@ -1385,12 +1380,6 @@ type GuardStateRow = {
   pausedAds: PausedAd[];
   pausedDates: string[];
 };
-
-function chunked<T>(items: T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
-  return out;
-}
 
 /**
  * ASINs a sub-rule was scoped to. Accepts every shape the form and the older rows
@@ -3243,7 +3232,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
 
 let lastError = '';
 
-const ruleEvaluationWorker = new Worker<RuleEvaluationJobData>(
+const ruleEvaluationWorker = registerWorker(new Worker<RuleEvaluationJobData>(
   QUEUE_NAMES.RULE_EVALUATION,
   async (job) => {
     if (await dataFetchGate.shouldSkip(job.data.userId, 'rule-evaluation')) return;
@@ -3251,7 +3240,7 @@ const ruleEvaluationWorker = new Worker<RuleEvaluationJobData>(
     await runRuleEvaluation(job.data);
   },
   { connection: redisConnection, concurrency: 2, autorun: false },
-);
+));
 
 ruleEvaluationWorker.on('completed', (job) => {
   logger.info(`rule-evaluation completed jobId=${job.id} userId=${job.data.userId} mode=${job.data.mode}`);

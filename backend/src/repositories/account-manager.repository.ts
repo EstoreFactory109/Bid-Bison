@@ -2,8 +2,7 @@ import { and, asc, desc, eq, gt, inArray, isNull, like, or, sql } from 'drizzle-
 import { db } from '../config/db.js';
 import { accountManagerAccounts, accountManagerInvites, users } from '../db/schema.js';
 import { USER_TYPE } from '../constants/user-types.js';
-
-const now = (): number => Math.floor(Date.now() / 1000);
+import { nowSec as now } from '../utils/time.util.js';
 
 const SELLER_TYPES = [USER_TYPE.ROLE_SELLER, USER_TYPE.ROLE_ORGANIZATION];
 

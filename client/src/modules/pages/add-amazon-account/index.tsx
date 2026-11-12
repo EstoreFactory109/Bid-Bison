@@ -19,6 +19,16 @@ const ADD_ACCOUNT_KEYS = [
   'add_account_oauth_in_progress',
 ];
 
+// Profiles saved by the Ads OAuth callback. A corrupt value reads as no profiles instead of crashing the page.
+function readAddAccountProfiles(): any[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem('add_account_profiles') || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 function clearKeys() {
   ADD_ACCOUNT_KEYS.forEach((k) => localStorage.removeItem(k));
   sessionStorage.removeItem('add_account_oauth_in_progress');
@@ -123,7 +133,7 @@ export default function AddAmazonAccount() {
   useEffect(() => {
     if (step === 3 && profiles.length === 0) {
       const mktId = marketplaceId || localStorage.getItem('add_account_marketplace') || '';
-      const raw: any[] = JSON.parse(localStorage.getItem('add_account_profiles') || '[]');
+      const raw: any[] = readAddAccountProfiles();
       const filtered = raw.filter(
         (p) => p?.accountInfo?.marketplaceStringId === mktId
       );
@@ -168,7 +178,7 @@ export default function AddAmazonAccount() {
     }
     if (step === 2) {
       const mktId = marketplaceId || localStorage.getItem('add_account_marketplace') || '';
-      const raw: any[] = JSON.parse(localStorage.getItem('add_account_profiles') || '[]');
+      const raw: any[] = readAddAccountProfiles();
       const filtered = raw.filter((p) => p?.accountInfo?.marketplaceStringId === mktId);
       setProfiles(filtered);
       if (filtered.length === 1) setSelectedProfileId(filtered[0].profileId);

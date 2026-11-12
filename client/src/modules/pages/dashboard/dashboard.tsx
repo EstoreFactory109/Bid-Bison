@@ -23,12 +23,9 @@ import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 import AttributionToggle from "../../../component/attribution-toggle";
 import { useAttributionWindow } from "../../../core/attribution/attributionWindow";
 import CheckReportCard from "../../../component/ai-activity/check-report-card";
-const getSelectedProfileId = (contextValue: any): string | undefined => {
-  try {
-    const acc = JSON.parse(contextValue?.data?.selected_account ?? "null");
-    return acc?.credential_type === "Advertising-API" ? (acc?.profile_id ?? undefined) : undefined;
-  } catch { return undefined; }
-};
+import { advertisingProfileId } from "../../../utils/profile-id";
+const getSelectedProfileId = (contextValue: any): string | undefined =>
+  advertisingProfileId(contextValue?.data?.selected_account);
 
 const Dashboard = () => {
   const chartRef = useRef(null);

@@ -76,7 +76,7 @@ const AdvertisementReport = () => {
     return acc?.credential_type === "Advertising-API" ? acc?.profile_id : undefined;
   };
 
-  const { user_data } = contextValue?.data;
+  const { user_data } = contextValue?.data ?? {};
 
   const [list, setList] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -109,7 +109,7 @@ const AdvertisementReport = () => {
   useEffect(() => {
     localStorage.setItem("token_type", "");
     const userDataRaw = localStorage.getItem("user_data");
-    const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
+    const userData = safeJsonParse(userDataRaw);
     const stripeStatus = userData?.stripe_status;
     const isAllowed = canLoadPageData(stripeStatus);
 

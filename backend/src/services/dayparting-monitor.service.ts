@@ -14,15 +14,10 @@ import { TIMEZONE_BY_MARKETPLACE, getMarketplaceById } from '../utils/marketplac
 import { dailyHealth, outcomeByClass, type HealthRow, type Outcome } from '../utils/dayparting-monitor.util.js';
 import { isAmsAllowedForUser } from '../config/ams.config.js';
 import { REQUIRED_DATA_DAYS } from './dayparting-autopilot.service.js';
+import { requireTenantDbName as requireDb } from '../repositories/tenant-lookup.repository.js';
 
 const HEALTH_DAYS = 28;
 const OUTCOME_WINDOW_DAYS = 14;
-
-async function requireDb(userId: string): Promise<string> {
-  const user = await userRepository.findById(userId);
-  if (!user?.db_name) throw new Error('User database not configured. Please re-login.');
-  return user.db_name;
-}
 
 export interface CampaignOutcome {
   campaignId: string;

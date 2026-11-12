@@ -10,6 +10,7 @@
 
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { logger } from '../utils/logger.js';
+import { finiteOrNull as num } from '../utils/number.util.js';
 
 export type LiveAdType = 'SP' | 'SB' | 'SD';
 
@@ -73,7 +74,6 @@ export function filterLive(
 }
 
 const str = (v: unknown): string => (v == null ? '' : String(v));
-const num = (v: unknown): number | null => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 
 async function pagedPost(c: AmazonAdvertisingClient, path: string, body: Record<string, unknown>, media: string, key: string): Promise<Array<Record<string, unknown>>> {
   const out: Array<Record<string, unknown>> = [];

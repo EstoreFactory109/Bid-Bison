@@ -1,5 +1,6 @@
 import mysql from 'mysql2/promise';
 import { logger } from '../utils/logger';
+import { toSql, getTableColumns, safeRollback } from '../utils/sql';
 
 // ─── Key mapping (mirrors helper.py key_mapping) ─────────────────────────────
 
@@ -34,21 +35,17 @@ export function toColumnName(key: string): string {
 
 // ─── Table + delete-key config per (adProduct, recordType/reportTypeId) ───────
 
-type SqlValue = string | number | boolean | null | Date | Buffer;
-
-export function toSql(v: unknown): SqlValue {
-  if (v === null || v === undefined) return null;
-  if (typeof v === 'string')  return v;
-  if (typeof v === 'number')  return v;
-  if (typeof v === 'boolean') return v;
-  if (v instanceof Date)   return v;
-  if (v instanceof Buffer) return v;
-  return String(v);
-}
+export { toSql };
 
 interface TableConfig {
   table:      string;
   deleteKeys: string[];
+  /**
+   * Also replace rows whose marketplace_id / profile_id is NULL. Only for the tables
+   * whose delete used to be by report_date alone (so it already removed those rows);
+   * every other table keeps its exact old `col = ?` delete.
+   */
+  replaceNullScope?: boolean;
 }
 
 const AD_PRODUCT_MAP: Record<string, string> = {
@@ -57,6 +54,9 @@ const AD_PRODUCT_MAP: Record<string, string> = {
   sponsoredBrands:      'SPONSORED_BRANDS',
   SPONSORED_BRANDS:     'SPONSORED_BRANDS',
   sponsoredBrandsVideo: 'SPONSORED_BRANDS_VIDEO',
+  // The requester (api/advApi.ts) accepts this spelling too; without it a
+  // requested SBV report was downloaded and then thrown away as NO_DATA.
+  SPONSORED_BRANDS_VIDEO: 'SPONSORED_BRANDS_VIDEO',
   sponsoredDisplay:     'SPONSORED_DISPLAY',
   SPONSORED_DISPLAY:    'SPONSORED_DISPLAY',
   sponsoredTelevision:  'SPONSORED_TV',
@@ -89,9 +89,11 @@ export function getTableConfig(campaignType: string, recordType: string): TableC
     'SPONSORED_BRANDS/campaigns':              { table: 'sb_campaigns_report',           deleteKeys: ['report_date', 'campaign_id', 'marketplace_id', 'profile_id'] },
     'SPONSORED_BRANDS/sbAdGroup':              { table: 'sb_ad_group_report',            deleteKeys: ['report_date', 'campaign_id', 'ad_group_id'] },
     'SPONSORED_BRANDS/asins':                  { table: 'sb_ad_group_report',            deleteKeys: ['report_date', 'campaign_id', 'ad_group_id'] },
-    'SPONSORED_BRANDS/keywords':               { table: 'sb_keywords_report',            deleteKeys: ['report_date'] },
-    'SPONSORED_BRANDS/sbSearchTerm':           { table: 'sb_search_term_report',         deleteKeys: ['report_date'] },
-    'SPONSORED_BRANDS/search_term':            { table: 'sb_search_term_report',         deleteKeys: ['report_date'] },
+    // Scoped to the profile: on report_date alone, saving one profile's day wiped
+    // every other profile's (and marketplace's) rows for that day.
+    'SPONSORED_BRANDS/keywords':               { table: 'sb_keywords_report',            deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] , replaceNullScope: true },
+    'SPONSORED_BRANDS/sbSearchTerm':           { table: 'sb_search_term_report',         deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] , replaceNullScope: true },
+    'SPONSORED_BRANDS/search_term':            { table: 'sb_search_term_report',         deleteKeys: ['report_date', 'marketplace_id', 'profile_id'] , replaceNullScope: true },
     'SPONSORED_BRANDS/sbTargeting':            { table: 'sb_targeting_report',           deleteKeys: ['report_date', 'campaign_id'] },
     'SPONSORED_BRANDS/sbCampaignPlacement':    { table: 'sb_campaign_placement_report',  deleteKeys: ['report_date', 'campaign_id'] },
     'SPONSORED_BRANDS/sbPurchasedProduct':     { table: 'sb_purchased_product_report',   deleteKeys: ['report_date', 'campaign_name', 'ad_group_name'] },
@@ -149,13 +151,38 @@ export function transformRecord(
 
 // ─── Bulk delete + insert in one transaction ──────────────────────────────────
 
-async function getTableColumns(conn: mysql.Connection, table: string): Promise<Set<string>> {
-  const [rows] = await conn.execute<mysql.RowDataPacket[]>(
-    `SELECT COLUMN_NAME FROM information_schema.COLUMNS
-     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
-    [table],
-  );
-  return new Set(rows.map(r => r.COLUMN_NAME as string));
+/**
+ * Scope columns a row written before they were filled carries as NULL. Such a
+ * row belongs to no profile, so a save for the same day also replaces it
+ * (`col = ? OR col IS NULL`); a plain `col = ?` never matches NULL and left it
+ * behind beside the fresh copy.
+ */
+const NULLABLE_SCOPE_KEYS = new Set(['marketplace_id', 'profile_id']);
+
+/** The WHERE clause and its values that select the rows one save replaces. */
+export function deleteWhere(
+  deleteKeys: string[],
+  vals: unknown[],
+  replaceNullScope = false,
+): { where: string; params: ReturnType<typeof toSql>[] } {
+  const parts: string[] = [];
+  const params: ReturnType<typeof toSql>[] = [];
+  deleteKeys.forEach((k, i) => {
+    const v = toSql(vals[i]);
+    if (!replaceNullScope) {
+      parts.push(`\`${k}\` = ?`);
+      params.push(v);
+    } else if (NULLABLE_SCOPE_KEYS.has(k) && v === null) {
+      parts.push(`\`${k}\` IS NULL`);
+    } else if (NULLABLE_SCOPE_KEYS.has(k)) {
+      parts.push(`(\`${k}\` = ? OR \`${k}\` IS NULL)`);
+      params.push(v);
+    } else {
+      parts.push(`\`${k}\` = ?`);
+      params.push(v);
+    }
+  });
+  return { where: parts.join(' AND '), params };
 }
 
 async function bulkUpsert(
@@ -163,12 +190,13 @@ async function bulkUpsert(
   table: string,
   rows: Record<string, unknown>[],
   deleteKeys: string[],
+  replaceNullScope = false,
 ): Promise<void> {
   if (!rows.length) return;
 
   // Only insert columns that actually exist in the table — avoids "Unknown column" errors
   // Build column set from ALL rows (not just rows[0]) to avoid data loss for sparse records
-  const tableColumns = await getTableColumns(conn, table);
+  const tableColumns = await getTableColumns(conn, table, 'throw');
   const allKeys = new Set(rows.flatMap(r => Object.keys(r)));
   const cols = [...allKeys].filter(c => tableColumns.has(c));
   if (!cols.length) {
@@ -186,9 +214,9 @@ async function bulkUpsert(
   await conn.beginTransaction();
   try {
     // DELETE existing rows for each unique key combo
-    const whereCols = deleteKeys.map(k => `\`${k}\` = ?`).join(' AND ');
     for (const vals of deleteSets.values()) {
-      await conn.execute(`DELETE FROM \`${table}\` WHERE ${whereCols}`, vals.map(toSql));
+      const { where, params } = deleteWhere(deleteKeys, vals, replaceNullScope);
+      await conn.execute(`DELETE FROM \`${table}\` WHERE ${where}`, params);
     }
 
     // INSERT only columns that exist in the table
@@ -201,7 +229,7 @@ async function bulkUpsert(
 
     await conn.commit();
   } catch (err) {
-    await conn.rollback();
+    await safeRollback(conn);
     throw err;
   }
 }
@@ -242,7 +270,7 @@ export async function saveAdvData(
     ),
   );
 
-  await bulkUpsert(conn, config.table, rows, config.deleteKeys);
+  await bulkUpsert(conn, config.table, rows, config.deleteKeys, config.replaceNullScope === true);
 
   logger.info('ADV data saved', {
     action: 'adv_save',

@@ -13,6 +13,7 @@ import {
 } from '../utils/google-keywords.util.js';
 import { normalizeKeyword } from '../utils/keyword-research.util.js';
 import { logger } from '../utils/logger.js';
+import { nowSec } from '../utils/time.util.js';
 
 export const CACHE_DAYS = 30;
 const IDEAS_CACHE_MS = 24 * 3600 * 1000;
@@ -20,7 +21,6 @@ const IDEAS_CACHE_MAX = 300;
 
 export type GoogleStatus = 'not_connected' | 'not_available_here' | 'unavailable' | 'ok';
 
-const nowSec = () => Math.floor(Date.now() / 1000);
 const ideasCache = new Map<string, { at: number; value: Array<{ keyword: string } & GoogleMetrics> }>();
 
 async function readCache(geo: number, lang: number, keys: string[]): Promise<Map<string, GoogleMetrics>> {

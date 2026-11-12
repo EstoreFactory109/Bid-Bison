@@ -11,9 +11,9 @@
  * same way the report tables are queried everywhere else.
  */
 import { DEFAULT_ATTRIBUTION_WINDOW, parseAttributionWindow, type AttributionWindow } from './attribution-window.util.js';
+import { ymd } from './time.util.js';
 
 const DAY = 86_400_000;
-const ymd = (d: Date): string => d.toISOString().slice(0, 10);
 const addDays = (date: string, n: number): string => ymd(new Date(Date.parse(date) + n * DAY));
 export const daysBetween = (from: string, to: string): number => Math.round((Date.parse(to) - Date.parse(from)) / DAY) + 1;
 

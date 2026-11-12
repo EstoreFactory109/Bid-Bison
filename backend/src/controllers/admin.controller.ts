@@ -14,6 +14,7 @@ import { amsSubscriptionRepository } from "../repositories/ams-subscription.repo
 import { amsSubscriptionService } from "../services/ams-subscription.service.js";
 import { daypartingMonitorService } from "../services/dayparting-monitor.service.js";
 import { getAmsDestinations, isAmsAllowedForUser, isAmsEnabled } from "../config/ams.config.js";
+import { clientErrorMessage } from '../utils/client-error.util.js';
 
 export class AdminController {
   // GET /api/v1/admin/queues
@@ -39,7 +40,7 @@ export class AdminController {
       const jobs = await adminService.getFailedJobs(queueName, limit);
       res.json({ queue: queueName, count: jobs.length, jobs });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = clientErrorMessage(err);
       logger.error(
         "admin: getFailedJobs failed",
         { error: msg },
@@ -61,7 +62,7 @@ export class AdminController {
       await adminService.replayJob(queueName, jobId);
       res.json({ success: true, queue: queueName, jobId });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = clientErrorMessage(err);
       logger.error(
         "admin: replayJob failed",
         { error: msg },
@@ -81,7 +82,7 @@ export class AdminController {
       const details = await adminService.getJobDetails(queueName, jobId);
       res.json(details);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = clientErrorMessage(err);
       res.status(msg.includes("not found") ? 404 : 500).json({ error: msg });
     }
   }
@@ -93,7 +94,7 @@ export class AdminController {
       await adminService.pauseQueue(queueName);
       res.json({ success: true, queue: queueName, action: "paused" });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = clientErrorMessage(err);
       res
         .status(msg.includes("Unknown queue") ? 400 : 500)
         .json({ error: msg });
@@ -107,7 +108,7 @@ export class AdminController {
       await adminService.resumeQueue(queueName);
       res.json({ success: true, queue: queueName, action: "resumed" });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = clientErrorMessage(err);
       res
         .status(msg.includes("Unknown queue") ? 400 : 500)
         .json({ error: msg });
@@ -121,7 +122,7 @@ export class AdminController {
       await adminService.drainQueue(queueName);
       res.json({ success: true, queue: queueName, action: "drained" });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = clientErrorMessage(err);
       res
         .status(msg.includes("Unknown queue") ? 400 : 500)
         .json({ error: msg });
@@ -150,7 +151,7 @@ export class AdminController {
       );
       res.status(202).json({ success: true, ...result });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = clientErrorMessage(err);
       logger.error(
         "admin: triggerSync failed",
         { error: msg },
@@ -189,7 +190,7 @@ export class AdminController {
       const stats = await adminService.getTenantStats(dbName);
       res.json(stats);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = clientErrorMessage(err);
       res.status(msg.includes("Unsafe") ? 400 : 500).json({ error: msg });
     }
   }
@@ -469,7 +470,7 @@ export class AdminController {
         return;
       }
       logger.error("admin: setManagedPlan failed", { userId: id, enabled, error: String(err) }, req.correlationId);
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : "Failed to update the plan" });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, "Failed to update the plan") });
     }
   }
 
@@ -497,7 +498,7 @@ export class AdminController {
         return;
       }
       logger.error("admin: cancelUserSubscription failed", { userId: id, when, error: String(err) }, req.correlationId);
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : "Failed to cancel the subscription" });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, "Failed to cancel the subscription") });
     }
   }
 

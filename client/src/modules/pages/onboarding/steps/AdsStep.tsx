@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Button } from 'antd';
 import { DisplayNotification } from '../../../../config';
+import { getUserData } from '../../../../core/auth/tokenStorage';
 import TrustBadges from '../../../../component/trust-badges';
 
 interface Props {
@@ -20,7 +21,7 @@ export default function AdsStep({ cred, marketplaceId, marketplaceName, connecte
       DisplayNotification('error', 'Error', 'Advertising OAuth configuration is missing.');
       return;
     }
-    const userData = JSON.parse(localStorage.getItem('user_data') || '{}');
+    const userData = (getUserData<Record<string, any>>() ?? {});
     const sellerName = userData?.name ?? '';
     const statePayload = { marketplace_id: marketplaceId, seller_name: sellerName, ts: Date.now() };
     const encodedState = btoa(unescape(encodeURIComponent(JSON.stringify(statePayload))))

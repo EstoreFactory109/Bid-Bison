@@ -12,6 +12,7 @@
  */
 
 import { Worker } from 'bullmq';
+import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import { redisConnection } from '../queues/redis.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { eventSeederService } from '../services/event-seeder.service.js';
@@ -19,7 +20,7 @@ import { logger } from '../utils/logger.js';
 
 let lastError = '';
 
-const eventSeederWorker = new Worker(
+const eventSeederWorker = registerWorker(new Worker(
   QUEUE_NAMES.EVENT_SEEDER,
   async (job) => {
     logger.info(`event-seeder: starting seed run jobId=${job.id}`);
@@ -31,7 +32,7 @@ const eventSeederWorker = new Worker(
     concurrency: 1,       // serialise, one seeding pass at a time
     autorun:     false,   // explicit .run() below
   },
-);
+));
 
 eventSeederWorker.on('completed', (job) => {
   logger.info(`event-seeder worker: completed jobId=${job.id}`);

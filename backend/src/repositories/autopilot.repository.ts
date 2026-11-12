@@ -31,8 +31,7 @@ import type {
   PlanSource,
   PlanTrigger,
 } from '../types/autopilot.types.js';
-
-const nowSec = (): number => Math.floor(Date.now() / 1000);
+import { nowSec } from '../utils/time.util.js';
 
 function safeJsonArray(raw: unknown): string[] {
   if (!raw) return [];

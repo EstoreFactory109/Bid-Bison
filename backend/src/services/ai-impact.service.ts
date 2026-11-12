@@ -19,12 +19,13 @@ import {
   type Effect, type GroupMove, type ImpactVerdict, type Windows,
 } from '../utils/ai-impact.util.js';
 import { addDaysYmd } from './ai-check.service.js';
+import { TARGETING_REPORT } from '../utils/targeting-report.util.js';
 
 type AdTypeKey = 'SP' | 'SB' | 'SD';
 const AD_TYPES: Array<{ key: AdTypeKey; name: string; table: string; id: string; sales: string; orders: string }> = [
-  { key: 'SP', name: 'SPONSORED_PRODUCTS', table: 'sp_targeting_report', id: 'keyword_id', sales: 'sales14d', orders: 'purchases14d' },
-  { key: 'SB', name: 'SPONSORED_BRANDS', table: 'sb_targeting_report', id: 'keyword_id', sales: 'sales', orders: 'purchases' },
-  { key: 'SD', name: 'SPONSORED_DISPLAY', table: 'sd_targeting_report', id: 'targeting_id', sales: 'sales', orders: 'purchases' },
+  { key: 'SP', name: 'SPONSORED_PRODUCTS', ...TARGETING_REPORT.SP },
+  { key: 'SB', name: 'SPONSORED_BRANDS', ...TARGETING_REPORT.SB },
+  { key: 'SD', name: 'SPONSORED_DISPLAY', ...TARGETING_REPORT.SD },
 ];
 
 /** How far back changes are measured. */

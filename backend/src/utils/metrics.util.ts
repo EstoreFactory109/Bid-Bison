@@ -1,6 +1,4 @@
-function r2(n: number): number {
-  return Math.round(n * 100) / 100;
-}
+import { round2 as r2 } from './number.util.js';
 
 export function calcAcos(spend: number, sales: number): number {
   return sales > 0 ? r2((spend / sales) * 100) : 0;

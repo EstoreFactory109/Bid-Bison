@@ -38,6 +38,7 @@
  */
 
 import { Worker }                         from 'bullmq';
+import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import type { Pool, RowDataPacket }        from 'mysql2/promise';
 import { redisConnection }                 from '../queues/redis.js';
 import { getTenantPool }                   from '../lib/tenant-db.js';
@@ -55,6 +56,7 @@ import {
   daypartingRestoreService, pendingRestoreKeywordIds, writeDaypartingHistory, type HistoryEntry,
 } from '../services/dayparting-restore.service.js';
 import { subscriptionPauseGate }           from '../services/subscription-pause-gate.service.js';
+import { safeJson } from '../utils/json.util.js';
 
 // Fallback floor only, for a marketplace whose currency we do not record. The real floor
 // and precision come from getBidLimits(marketplaceId): 0.02 is a US cent, and a cent is
@@ -84,12 +86,6 @@ interface KeywordBid {
 }
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
-
-function safeJson<T>(v: unknown, fb: T): T {
-  if (!v) return fb;
-  if (typeof v !== 'string') return v as T;
-  try { return JSON.parse(v) as T; } catch { return fb; }
-}
 
 function nowHour(): string {
   const d = new Date();
@@ -587,14 +583,14 @@ async function runDaypartingExecution(data: DaypartingJobData, neutral: boolean)
 
 let lastError = '';
 
-const daypartingWorker = new Worker<DaypartingJobData>(
+const daypartingWorker = registerWorker(new Worker<DaypartingJobData>(
   QUEUE_NAMES.DAYPARTING_EXECUTION,
   async (job) => {
     if (await dataFetchGate.shouldSkip(job.data.userId, 'dayparting-execution')) return;
     await runDaypartingExecution(job.data, await subscriptionPauseGate.isPaused(job.data.userId));
   },
   { connection: redisConnection, concurrency: 2, autorun: false },
-);
+));
 
 daypartingWorker.on('completed', (job) => {
   logger.info(`dayparting-execution completed jobId=${job.id} userId=${job.data.userId}`);

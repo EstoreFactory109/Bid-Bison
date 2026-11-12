@@ -3,7 +3,7 @@ import { Alert, Modal, message } from "antd";
 import React, { useContext, useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { GlobalContext } from "../../../../commonContext";
-import { DisplayNotification, urlDecode } from "../../../../config";
+import { DisplayNotification, safeJsonParse, urlDecode } from "../../../../config";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import NoDataTable from "../../../../component/no-data-table";
 import EsfTable from "../../../../component/esf-table";
@@ -139,12 +139,12 @@ const SpApi = (props) => {
     {
       title: "Seller Name",
       render: (record) =>
-        JSON.parse(record.credential_details)?.seller_name || "-",
+        safeJsonParse(record.credential_details)?.seller_name || "-",
     },
     {
       title: "Region",
       render: (record) => {
-        const details = JSON.parse(record.credential_details);
+        const details = safeJsonParse(record.credential_details);
         return record?.region || details?.region || "-";
       },
     },

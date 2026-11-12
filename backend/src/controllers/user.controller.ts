@@ -12,6 +12,7 @@ import {
   notFound,
   serverError,
 } from '../utils/response.util.js';
+import { clientErrorMessage } from '../utils/client-error.util.js';
 
 export const userController = {
   // GET /api/v1/user/country-stats
@@ -254,7 +255,7 @@ export const userController = {
       void invalidateAdminUsersList();
       res.status(200).json(user);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Something went wrong on add user';
+      const message = clientErrorMessage(err, 'Something went wrong on add user');
       if (message === EMAIL_TAKEN) {
         conflict(res, message);
       } else {
@@ -287,7 +288,7 @@ export const userController = {
       void invalidateAdminUsersList();
       res.status(200).json({ status: true, message: 'User updated successfully.', data: user });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Something went wrong on update user';
+      const message = clientErrorMessage(err, 'Something went wrong on update user');
       if (message === 'User not found') {
         notFound(res, message);
       } else if (message.startsWith('Invalid status') || message === 'Invalid email address.') {
@@ -308,7 +309,7 @@ export const userController = {
       void invalidateAdminUsersList();
       res.status(200).json({ success: true, message: 'User Deleted.' });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Something went wrong on delete user';
+      const message = clientErrorMessage(err, 'Something went wrong on delete user');
       if (message === 'User not found') {
         notFound(res, message);
       } else {
@@ -325,7 +326,7 @@ export const userController = {
       const data = await userManagementService.updateSelfProfile(userId, { name, contact_no, country_code });
       res.status(200).json({ status: true, message: 'Profile updated successfully', data });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Something went wrong on profile update';
+      const message = clientErrorMessage(err, 'Something went wrong on profile update');
       serverError(res, message);
     }
   },
@@ -349,7 +350,7 @@ export const userController = {
       const result = await userManagementService.changeOwnPassword(userId, current_password, new_password);
       res.status(200).json({ status: true, ...result });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Something went wrong on password change';
+      const message = clientErrorMessage(err, 'Something went wrong on password change');
       if (message === 'Current password is incorrect') {
         res.status(400).json({ status: false, message });
       } else {
@@ -385,7 +386,7 @@ export const userController = {
       const result  = await userManagementService.switchUser(id, req.user?.id);
       res.status(200).json(result);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Something went wrong on switch user';
+      const message = clientErrorMessage(err, 'Something went wrong on switch user');
       if (message === 'User not found') {
         notFound(res, message);
       } else {
@@ -424,7 +425,7 @@ export const userController = {
       const result = await userManagementService.switchSubUser(id, parent_user_id, req.user?.id);
       res.status(200).json(result);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Something went wrong on switch sub user';
+      const message = clientErrorMessage(err, 'Something went wrong on switch sub user');
       if (message === 'Forbidden') {
         forbidden(res, 'You are not allowed to access this client.');
       } else if (
@@ -491,7 +492,7 @@ export const userController = {
       });
       res.status(200).json({ status: true, message: 'Client created successfully.', data: client });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Something went wrong on create client';
+      const message = clientErrorMessage(err, 'Something went wrong on create client');
       if (message === EMAIL_TAKEN) {
         conflict(res, message);
       } else if (message === 'Only agencies can manage clients' || message === 'Forbidden') {
@@ -513,7 +514,7 @@ export const userController = {
       const client = await userManagementService.updateAgencyClient(agencyId, id, body);
       res.status(200).json({ status: true, message: 'Client updated successfully.', data: client });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Something went wrong on update client';
+      const message = clientErrorMessage(err, 'Something went wrong on update client');
       if (message === 'Forbidden' || message === 'Only agencies can manage clients') {
         forbidden(res, 'You are not allowed to manage this client.');
       } else {
@@ -530,7 +531,7 @@ export const userController = {
       const result = await userManagementService.agencyLoginAsClient(agencyId, id);
       res.status(200).json(result);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Something went wrong on client login';
+      const message = clientErrorMessage(err, 'Something went wrong on client login');
       if (message === 'Forbidden' || message === 'Only agencies can manage clients') {
         forbidden(res, 'You are not allowed to access this client.');
       } else if (message === 'Client not found' || message === 'Agency not found') {
@@ -549,7 +550,7 @@ export const userController = {
       await userManagementService.deleteAgencyClient(agencyId, id);
       res.status(200).json({ status: true, message: 'Client deleted.' });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Something went wrong on delete client';
+      const message = clientErrorMessage(err, 'Something went wrong on delete client');
       if (message === 'Forbidden' || message === 'Only agencies can manage clients') {
         forbidden(res, 'You are not allowed to manage this client.');
       } else {
@@ -565,7 +566,7 @@ export const userController = {
       await userManagementService.sendClientInvitationMail(id);
       res.status(200).json({ success: true, message: 'Client invitation mail send successfully.' });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Something went wrong on client invitation';
+      const message = clientErrorMessage(err, 'Something went wrong on client invitation');
       if (message === 'User not found') {
         notFound(res, message);
       } else {

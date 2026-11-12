@@ -1,6 +1,7 @@
 import { Switch, Tooltip } from "antd";
 import React, { useEffect, useState } from "react";
 import { MakeApiCall } from "../../../../apis/make-api-call";
+import { formatMoney } from "../../../../utils/format";
 
 /**
  * "When do sales happen" highlight for the day-parting grid. Backend:
@@ -41,8 +42,7 @@ const HEAT = ["transparent", "rgba(59,130,246,0.12)", "rgba(59,130,246,0.26)", "
 
 const hourLabel = (h: number): string => (h === 0 ? "12am" : h < 12 ? `${h}am` : h === 12 ? "12pm" : `${h - 12}pm`);
 
-const money = (cur: string, v: number): string =>
-  `${cur}${v.toLocaleString(undefined, { maximumFractionDigits: v >= 100 ? 0 : 2 })}`;
+const money = (cur: string, v: number): string => formatMoney(v, cur);
 
 const SOURCE_TEXT: Record<SalesHeatmap["source"], string> = {
   ads: "ad sales of the selected campaigns",

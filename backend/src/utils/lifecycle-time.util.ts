@@ -140,15 +140,8 @@ export function localMonday(unix: number, tz: string, hour: number): { date: str
   };
 }
 
-/** Days from one YYYY-MM-DD date to another (positive when `to` is later). */
-export function daysBetween(from: string, to: string): number {
-  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
-}
-
-/** `date` shifted by `days`, YYYY-MM-DD. */
-export function addDays(date: string, days: number): string {
-  return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
-}
+// Days between / shift a YYYY-MM-DD date: shared with the rest of the backend.
+export { addDays, daysBetween } from './time.util.js';
 
 // ISO country → zone, for users who have not connected a marketplace yet. Built
 // from the marketplace list (each marketplace's main zone), plus the ISO code the

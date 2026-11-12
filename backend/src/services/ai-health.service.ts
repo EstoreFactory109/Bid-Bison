@@ -17,8 +17,10 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { logger } from '../utils/logger.js';
 import { isBreakerPause } from '../utils/autopilot-guard.util.js';
 import { problemsOf, sortRows, type AiHealthFacts, type AiHealthProblem } from '../utils/ai-health.util.js';
-import { MARKETPLACE_LIST } from '../utils/marketplace.data.js';
+import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { sendAiHealthAlert } from './mail.service.js';
+import { nowSec, todayYmd as todayUtc } from '../utils/time.util.js';
+import { NEWEST_REPORT_DAY_SQL } from '../utils/report-day-sql.util.js';
 
 export interface AiHealthRow extends AiHealthFacts {
   user_id: number;
@@ -41,10 +43,8 @@ const CACHE_MS = 10 * 60_000;
 const CONCURRENCY = 5;
 let cache: { at: number; value: AiHealthReport } | null = null;
 
-const nowSec = (): number => Math.floor(Date.now() / 1000);
-const todayUtc = (): string => new Date().toISOString().slice(0, 10);
 
-const marketplaceName = (id: string): string => MARKETPLACE_LIST.find((x) => x.id === id)?.name ?? id;
+const marketplaceName = (id: string): string => getMarketplaceById(id)?.name ?? id;
 
 type Q = [RowDataPacket[]];
 const none = [[]] as unknown as Q;
@@ -84,10 +84,7 @@ async function tenantRows(u: RowDataPacket): Promise<AiHealthRow[]> {
 
     const [newest, lastCheck, failed, sent, refusal, conn, verdicts] = await Promise.all([
       tp.query<RowDataPacket[]>(
-        `SELECT GREATEST(
-            COALESCE((SELECT DATE_FORMAT(MAX(report_date), '%Y-%m-%d') FROM sp_targeting_report WHERE marketplace_id = ?), ''),
-            COALESCE((SELECT DATE_FORMAT(MAX(report_date), '%Y-%m-%d') FROM sb_campaigns_report WHERE marketplace_id = ?), ''),
-            COALESCE((SELECT DATE_FORMAT(MAX(report_date), '%Y-%m-%d') FROM sd_campaigns_report WHERE marketplace_id = ?), '')) AS d`,
+        NEWEST_REPORT_DAY_SQL,
         [mkt, mkt, mkt]).catch(() => none),
       tp.query<RowDataPacket[]>(
         `SELECT MAX(finished_at) AS at FROM ai_check_runs WHERE marketplace_id = ? AND status = 'done' AND \`trigger\` = 'schedule'`,

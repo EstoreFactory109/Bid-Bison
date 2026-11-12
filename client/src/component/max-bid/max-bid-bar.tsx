@@ -68,6 +68,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null; onChanged?: () => void }) => {
   const [status, setStatus] = useState<Status | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [listOpen, setListOpen] = useState(false);
   const [campaignsOpen, setCampaignsOpen] = useState(false);
@@ -80,14 +81,23 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
   const load = useCallback(async () => {
     if (!marketplaceId) return;
     const res = await MakeApiCall(`max-bids?marketplace_id=${marketplaceId}`, "get", null, true);
-    if (res?.status) setStatus(((res.data as any)?.data ?? null) as Status | null);
+    if (res?.status) {
+      setStatus(((res.data as any)?.data ?? null) as Status | null);
+      setLoadFailed(false);
+    } else {
+      setLoadFailed(true);
+    }
   }, [marketplaceId]);
 
   useEffect(() => {
     setStatus(null);
+    setLoadFailed(false);
     load();
   }, [load]);
 
+  if (marketplaceId && !status && loadFailed) {
+    return <div className="text-muted fs-7 mb-4">Could not load your account limits. Please reload the page.</div>;
+  }
   if (!marketplaceId || !status) return null;
   const cur = status.currency || "";
   const money = (n: number | null | undefined) => (n == null ? "none" : `${cur}${Number(n).toFixed(2)}`);

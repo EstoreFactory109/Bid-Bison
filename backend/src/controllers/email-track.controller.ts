@@ -3,6 +3,7 @@ import { verifyClickToken, type ClickLinkType } from '../utils/click-track-token
 import { userRepository } from '../repositories/user.repository.js';
 import { emailClickEventRepository } from '../repositories/email-click-event.repository.js';
 import { appendUtm, isLifecycleSource, lifecycleUtm } from '../utils/lifecycle-links.util.js';
+import { logger } from '../utils/logger.js';
 
 const appUrl     = process.env['APP_URL'] ?? 'https://members.bidbison.com/dashboard';
 const demoCalUrl = process.env['DEMO_CALENDAR_URL'] ?? 'https://calendly.com/bidbison-support/30min';
@@ -43,7 +44,9 @@ export const emailTrackController = {
 
     // Fire-and-forget: never let a tracking-write failure block the user's navigation.
     void emailClickEventRepository.insert(payload.userId, payload.linkType, payload.sourceEmail);
-    void userRepository.recordFirstClick(payload.userId, payload.linkType === 'sample_data');
+    void userRepository.recordFirstClick(payload.userId, payload.linkType === 'sample_data').catch((err: unknown) => {
+      logger.warn(`email-track: recordFirstClick failed userId=${payload.userId}: ${err instanceof Error ? err.message : String(err)}`);
+    });
 
     res.redirect(302, destination);
   },

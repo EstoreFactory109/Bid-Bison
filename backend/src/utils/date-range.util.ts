@@ -1,6 +1,4 @@
-function formatDate(d: Date): string {
-  return d.toISOString().slice(0, 10);
-}
+import { ymd as formatDate } from './time.util.js';
 
 export function getDefaultDateRange(): { start_date: string; end_date: string } {
   const end = new Date();

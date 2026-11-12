@@ -1,9 +1,11 @@
 import { Worker } from 'bullmq';
+import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import type { Job } from 'bullmq';
 import { redisConnection } from '../queues/redis.js';
 import { EMAIL_SEQUENCE_QUEUE, emailSequenceQueue, DAY_MS } from '../queues/email-sequence.queue.js';
 import type { EmailJobData } from '../queues/email-sequence.queue.js';
 import { userRepository } from '../repositories/user.repository.js';
+import { userSettingRepository } from '../repositories/user-setting.repository.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { onboardingAutomationService } from '../services/onboarding-automation.service.js';
 import { aiWeeklyDigestService } from '../services/ai-weekly-digest.service.js';
@@ -55,17 +57,13 @@ const NOTIFY_EMAILS = (process.env['NOTIFY_EMAILS'] ?? '')
   .map((e) => e.trim())
   .filter(Boolean);
 
+/**
+ * Throws when the tenant cannot be read (the job fails and BullMQ retries it). It used to
+ * return false, which sent the "connect your Amazon account" emails to sellers who were
+ * already connected whenever their database hiccupped.
+ */
 async function hasAllCredentials(dbName: string): Promise<boolean> {
-  try {
-    const pool = getTenantPool(dbName);
-    const [rows] = await pool.query<RowDataPacket[]>(
-      'SELECT DISTINCT credential_type FROM user_credentials WHERE status = 1',
-    );
-    const types = new Set((rows as RowDataPacket[]).map((r) => String(r['credential_type'])));
-    return types.has('SP-API') && types.has('Advertising-API');
-  } catch {
-    return false;
-  }
+  return userSettingRepository.hasBothApisConnected(dbName);
 }
 
 
@@ -651,7 +649,7 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
   }
 }
 
-const emailSequenceWorker = new Worker<EmailJobData>(
+const emailSequenceWorker = registerWorker(new Worker<EmailJobData>(
   EMAIL_SEQUENCE_QUEUE,
   processJob,
   {
@@ -659,7 +657,7 @@ const emailSequenceWorker = new Worker<EmailJobData>(
     concurrency: 5,
     autorun:     false,
   },
-);
+));
 
 emailSequenceWorker.on('completed', (job) => {
   logger.info(`email-worker: completed job=${job.id} type=${job.data.type} userId=${job.data.userId}`);

@@ -24,7 +24,6 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { HARVEST_RULE_NAME, HARVEST_RULE_NAMES, NEGATE_IN_SOURCE_CAMPAIGN, nameInClause } from '../constants/automation-rule-names.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
-import { userRepository } from '../repositories/user.repository.js';
 import { rulePresetService } from './rule-preset.service.js';
 import { aiProvider } from '../lib/ai-provider.js';
 import { autopilotQueue } from '../lib/queue.js';
@@ -52,6 +51,8 @@ import type {
   PlanStatus,
   Rejection,
 } from '../types/autopilot.types.js';
+import { nowSec, ymd } from '../utils/time.util.js';
+import { requireTenantDbName } from '../repositories/tenant-lookup.repository.js';
 
 const SECONDS_PER_DAY = 86_400;
 
@@ -76,8 +77,6 @@ const PLAN_MAX_TOKENS = 12_000;
  * answer each run is not judgement; it is noise.
  */
 const PLAN_TEMPERATURE = 0;
-
-const nowSec = (): number => Math.floor(Date.now() / 1000);
 
 /**
  * While a brand-new account's reports are still arriving, a plan finds nothing to plan on.
@@ -119,15 +118,9 @@ export function defaultBidLimits(
   return { bid_floor: floor, bid_ceiling: Math.round(ceiling * f) / f };
 }
 
-/** Same helper every service in this codebase carries; deliberately not shared. */
+/** The tenant DB, in the { dbName } shape this service passes around. */
 async function requireDb(userId: string): Promise<{ dbName: string }> {
-  const user = await userRepository.findById(userId);
-  if (!user?.db_name) throw new Error('User database not configured. Please re-login.');
-  return { dbName: user.db_name };
-}
-
-function ymd(d: Date): string {
-  return d.toISOString().slice(0, 10);
+  return { dbName: await requireTenantDbName(userId) };
 }
 
 /** A window of `days` ending yesterday, offset back by `endingDaysAgo`. */

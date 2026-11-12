@@ -1,6 +1,9 @@
 import { Worker } from 'bullmq';
+import { registerWorker } from '../lib/bullmq-lifecycle.js';
+import { isInfraFailure } from '../utils/error-cause.util.js';
 import { outsideChangeService, type CampaignSnapshotRow } from '../services/outside-change.service.js';
 import { placementsOf } from '../utils/outside-change.util.js';
+import { userSettingRepository } from '../repositories/user-setting.repository.js';
 
 /** Off-Amazon settings shapes already logged by this process (one line per new shape). */
 const offAmazonShapesSeen = new Set<string>();
@@ -566,19 +569,8 @@ async function runCampaignSync(
 ): Promise<void> {
   const nowSec = Math.floor(Date.now() / 1000);
 
-  // Fetch all Advertising-API profiles for this marketplace.
-  // COALESCE handles legacy rows where profile_id column is NULL but the value
-  // is stored inside credential_details JSON (saved before the column was populated).
-  const [credRows] = await pool.query<RowDataPacket[]>(
-    `SELECT COALESCE(profile_id, JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.profile_id'))) AS profile_id
-     FROM user_credentials
-     WHERE status=1 AND credential_type='Advertising-API' AND marketplace_id=?`,
-    [data.marketplaceId],
-  );
-
-  const profiles = [...new Set(
-    credRows.map(r => String(r['profile_id'] ?? '')).filter(Boolean),
-  )];
+  // Fetch all Advertising-API profiles for this marketplace (legacy rows included).
+  const profiles = await userSettingRepository.listAdvertisingProfileIds(pool, data.marketplaceId);
 
   if (!profiles.length) {
     logger.info(`campaign-sync: no Advertising-API credentials for marketplace=${data.marketplaceId} userId=${data.userId}`);
@@ -774,11 +766,8 @@ async function autoHealAgencyRulesOnFirstSync(userId: string): Promise<void> {
 
 let lastError = '';
 
-function isInfraFailure(message: string): boolean {
-  return message.includes('ENOTFOUND') || message.includes('ECONNREFUSED');
-}
 
-const campaignSyncWorker = new Worker<CampaignSyncJobData>(
+const campaignSyncWorker = registerWorker(new Worker<CampaignSyncJobData>(
   QUEUE_NAMES.CAMPAIGN_SYNC,
   async (job) => {
     if (await dataFetchGate.shouldSkip(job.data.userId, 'campaign-sync')) return;
@@ -789,7 +778,7 @@ const campaignSyncWorker = new Worker<CampaignSyncJobData>(
     concurrency: 2,
     autorun: false,
   },
-);
+));
 
 campaignSyncWorker.on('completed', (job) => {
   logger.info(`campaign-sync completed jobId=${job.id} userId=${job.data.userId}`);

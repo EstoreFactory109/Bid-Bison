@@ -1,4 +1,5 @@
 import https from 'node:https';
+import { lwaRefresh } from '../utils/lwa-refresh.util.js';
 import { toSdCampaignUpdate, toSpTargetType, toStCampaignUpdate } from '../utils/campaign-create.util.js';
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from './tenant-db.js';
@@ -26,8 +27,8 @@ import type {
   ProductAdRow,
 } from '../types/advertising.types.js';
 
-const LWA_TOKEN_URL = 'https://api.amazon.com/auth/o2/token';
 
+const ADS_REQUEST_TIMEOUT_MS = 120_000;
 const AD_API_BASE: Record<string, string> = {
   na: 'https://advertising-api.amazon.com',
   eu: 'https://advertising-api-eu.amazon.com',
@@ -468,7 +469,11 @@ export class AmazonAdvertisingClient {
     if (!rows.length) {
       throw new Error('Advertising credential not found. Please connect advertising first.');
     }
-    return JSON.parse(rows[0]['credential_details'] as string) as AdCredential;
+    try {
+      return JSON.parse(rows[0]['credential_details'] as string) as AdCredential;
+    } catch {
+      throw new Error('Advertising credential could not be read. Please reconnect advertising.');
+    }
   }
 
   // force=true bypasses the expiry/validity cache and always calls LWA.
@@ -501,53 +506,11 @@ export class AmazonAdvertisingClient {
       logger.info(`[token] refreshing expired token for marketplace=${this.marketplaceId}`);
     }
 
-    // Use node:https with agent:false (new TCP connection per request) to avoid the
-    // ECONNRESET that occurs when the shared undici/fetch pool reuses a connection that
-    // Amazon's server (or a NAT) silently closed during a long idle period between jobs.
-    const postData = new URLSearchParams({
-      grant_type: 'refresh_token',
-      refresh_token: cred.refresh_token,
-      client_id: cred.client_id,
-      client_secret: cred.client_secret,
-    }).toString();
-
-    const data = await new Promise<{ access_token: string; expires_in?: number }>((resolve, reject) => {
-      const [lwaHost, lwaPath] = [new URL(LWA_TOKEN_URL).hostname, new URL(LWA_TOKEN_URL).pathname];
-      const req = https.request(
-        {
-          hostname: lwaHost,
-          path: lwaPath,
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-            'Content-Length': Buffer.byteLength(postData),
-          },
-          agent: false,   // new TCP connection, avoids ECONNRESET on long-idle pools
-          timeout: 15_000,
-        },
-        (res) => {
-          let text = '';
-          res.setEncoding('utf8');
-          res.on('data', (chunk: string) => { text += chunk; });
-          res.on('end', () => {
-            const status = res.statusCode ?? 0;
-            if (status < 200 || status >= 300) {
-              reject(amazonRefreshError(status, text));
-              return;
-            }
-            try {
-              resolve(JSON.parse(text) as { access_token: string; expires_in?: number });
-            } catch {
-              reject(new Error('Advertising token refresh: invalid JSON in LWA response'));
-            }
-          });
-        },
-      );
-      req.on('timeout', () => req.destroy(new Error('Advertising token refresh request timed out')));
-      req.on('error', reject);
-      req.write(postData);
-      req.end();
-    });
+    // Shared LWA exchange (node:https, agent:false, 15 s timeout): see lwa-refresh.util.ts.
+    const data = await lwaRefresh(
+      { refresh_token: cred.refresh_token, client_id: cred.client_id, client_secret: cred.client_secret },
+      { label: 'Advertising token refresh', httpError: amazonRefreshError },
+    );
     const newExpiry = now + (data.expires_in ?? 3600);
 
     const updatedDetails = JSON.stringify({
@@ -618,7 +581,13 @@ export class AmazonAdvertisingClient {
     for (let attempt = 1; ; attempt++) {
       let resp: Response;
       try {
-        resp = await fetch(url.toString(), { method, headers: hdrs, ...(body !== undefined ? { body } : {}) });
+        // 120 s cap (undici's own default is 300 s): a hung answer must not hold a worker
+        // slot for minutes. A timeout is a "no answer" and goes through retryDecision below,
+        // so a change that timed out is still reported as ambiguous, never retried blindly.
+        resp = await fetch(url.toString(), {
+          method, headers: hdrs, ...(body !== undefined ? { body } : {}),
+          signal: AbortSignal.timeout(ADS_REQUEST_TIMEOUT_MS),
+        });
       } catch (err) {
         const d = retryDecision({ method, path: url.pathname, status: null, attempt, waitedMs: waited });
         if (!d.retry) {
@@ -638,7 +607,12 @@ export class AmazonAdvertisingClient {
         attempt--;
         continue;
       }
-      if (resp.ok || (o.ok207 && resp.status === 207)) return resp.json() as Promise<T>;
+      if (resp.ok || (o.ok207 && resp.status === 207)) {
+        // An empty 2xx body (Amazon applied the change and said nothing) is an answer,
+        // not a parse failure.
+        const text = await resp.text();
+        return (text.trim() ? JSON.parse(text) : {}) as T;
+      }
       const d = retryDecision({ method, path: url.pathname, status: resp.status, attempt, retryAfter: resp.headers.get('retry-after'), waitedMs: waited });
       if (!d.retry) {
         const text = await resp.text();

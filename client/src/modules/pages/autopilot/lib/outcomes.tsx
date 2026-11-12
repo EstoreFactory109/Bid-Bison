@@ -1,6 +1,7 @@
 import { Skeleton } from "antd";
 import { useEffect, useState } from "react";
 import { httpClient } from "../../../../core/api/httpClient";
+import { formatMoney as money } from "../../../../utils/format";
 
 /**
  * "What has Bid Bison done for me?" — the good things it did, in money where we can say it.
@@ -25,8 +26,6 @@ interface Outcomes {
   } | null;
 }
 
-const money = (n: number, c: string): string =>
-  `${c}${n.toLocaleString(undefined, { maximumFractionDigits: n < 100 ? 2 : 0 })}`;
 
 const Card = ({ emoji, title, value, text, empty }: { emoji: string; title: string; value: string; text: string; empty?: boolean }) => (
   <div className={`rounded border px-4 py-4 flex-grow-1 ${empty ? "border-dashed border-gray-300" : "border-gray-300"}`} style={{ minWidth: 220, flexBasis: 220 }}>

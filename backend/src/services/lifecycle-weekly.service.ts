@@ -50,11 +50,11 @@ import { lifecycleUtm } from '../utils/lifecycle-links.util.js';
 import { addDays, localMonday, resolveUserTimeZone, SECONDS } from '../utils/lifecycle-time.util.js';
 import type { User } from '../models/user.model.js';
 import { logger } from '../utils/logger.js';
+import { nowSec as nowUnix } from '../utils/time.util.js';
+import { LIVE_SUBSCRIPTION_STATUSES } from '../constants/subscription-status.js';
 
 const API_URL = process.env['API_URL'] ?? 'https://api.bidbison.com';
-const LIVE_STATUSES = new Set(['trialing', 'active', 'canceling']);
-
-const nowUnix = () => Math.floor(Date.now() / 1000);
+const LIVE_STATUSES = LIVE_SUBSCRIPTION_STATUSES;
 
 export interface Tip { key: string; title: string; body: string }
 

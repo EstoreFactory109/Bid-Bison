@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { httpClient } from "../../../../core/api/httpClient";
 import { describe, type HistoryItem } from "../../history/lib/describe";
+import { formatMoney as money } from "../../../../utils/format";
 
 /**
  * "How is this strategy doing?" — opened under a strategy's row on the AI Strategies page.
@@ -34,8 +35,6 @@ interface Insights {
   products: { total: number; items: Array<{ asin: string; title: string | null; image_url: string | null }> };
 }
 
-const money = (n: number, c: string): string =>
-  `${c}${n.toLocaleString(undefined, { maximumFractionDigits: n < 100 ? 2 : 0 })}`;
 const date = (iso: string): string =>
   new Date(`${iso}T00:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 const when = (unix: number | null): string => {
@@ -74,7 +73,8 @@ export default function StrategyInsights({ strategyId, name }: { strategyId: num
     (async () => {
       const res = await httpClient.get<any>(`rule-presets/${strategyId}/insights`, {}, true);
       if (!live) return;
-      if (res.status) setData((res.data as any)?.data ?? null);
+      const insights = res.status ? ((res.data as any)?.data ?? null) : null;
+      if (insights) setData(insights);
       else setFailed(true);
     })();
     return () => { live = false; };

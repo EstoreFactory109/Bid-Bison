@@ -3,6 +3,7 @@ import React, { useEffect, useState } from "react";
 import { Modal } from "react-bootstrap";
 import { DisplayNotification } from "../../../../config";
 import { MakeApiCall } from "../../../../apis/make-api-call";
+import { getUserData } from "../../../../core/auth/tokenStorage";
 
 const SELLER_CENTRAL_URLS = {
   // North America
@@ -150,12 +151,11 @@ export default function (props) {
                 SELLER_CENTRAL_URLS[selectedMarketplace] ||
                 "https://sellercentral.amazon.com";
               const redirectUri = encodeURIComponent(returnUrl);
+              const storedUser = getUserData<Record<string, any>>();
               window?.open(
                 `${sellerCentralBase}/apps/authorize/consent?application_id=${appId}&state=${
-                  JSON.parse(localStorage.getItem("user_data"))?.email
-                }!!${JSON.parse(
-                  localStorage.getItem("user_data")
-                )?.name.replace(
+                  storedUser?.email
+                }!!${String(storedUser?.name ?? "").replace(
                   /\s/g,
                   ""
                 )}!!${selectedMarketplace}&version=beta&redirect_uri=${redirectUri}`

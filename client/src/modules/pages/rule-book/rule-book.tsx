@@ -14,6 +14,7 @@ import {
   GetMarketplaceDropdown,
   getPreferredMarketplaceId,
   GetMarketplaceList,
+  safeJsonParse,
 } from "../../../config";
 import AddRuleBookModal from "./lib/add-rule";
 import RuleClientsModal from "./lib/rule-clients-modal";
@@ -112,7 +113,7 @@ const RuleBook = () => {
       localStorage.setItem("token_type", "");
     }
     const userDataRaw = localStorage.getItem("user_data");
-    const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
+    const userData = safeJsonParse(userDataRaw);
     const stripeStatus = userData?.stripe_status;
     const isAllowed = canLoadPageData(stripeStatus);
 

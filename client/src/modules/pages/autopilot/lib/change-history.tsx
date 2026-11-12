@@ -93,20 +93,27 @@ const n = (v: number | null | undefined): string => Number(v ?? 0).toLocaleStrin
 const PerformanceBlock = ({ marketplaceId }: { marketplaceId: string | null }) => {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     if (!marketplaceId) { setLoading(false); return; }
     let cancelled = false;
     setLoading(true);
+    setFailed(false);
     httpClient
       .get<any>("autopilot/history/performance", { marketplace_id: marketplaceId }, true)
-      .then((res: any) => { if (!cancelled) setData(res?.data?.data ?? null); })
+      .then((res: any) => {
+        if (cancelled) return;
+        setData(res?.status ? (res?.data?.data ?? null) : null);
+        setFailed(!res?.status);
+      })
       .catch(() => { /* the history below still works */ })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [marketplaceId]);
 
   if (loading) return <div className="text-center py-6"><Spin /></div>;
+  if (failed) return <div className="text-muted fs-7 py-3">Could not load the before and after comparison. Please reload the page.</div>;
   if (!data) return null;
 
   if (!data.available) {

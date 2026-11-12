@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { verifyUnsubscribeToken } from '../utils/unsubscribe-token.util.js';
 import { userRepository } from '../repositories/user.repository.js';
+import { escapeHtml } from '../utils/html.util.js';
 
 function unsubscribePage(title: string, message: string, success: boolean): string {
   const icon = success ? '&#10003;' : '&#10007;';
@@ -46,10 +47,6 @@ function unsubscribePage(title: string, message: string, success: boolean): stri
 /** `?list=weekly` scopes an unsubscribe to the weekly report (its own opt-out). */
 function isWeeklyList(req: Request): boolean {
   return req.query['list'] === 'weekly';
-}
-
-function escapeHtml(v: string): string {
-  return v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 /**

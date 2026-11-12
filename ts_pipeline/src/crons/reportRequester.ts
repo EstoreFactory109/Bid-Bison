@@ -1,21 +1,21 @@
 import mysql from 'mysql2/promise';
-import { getMasterPool } from '../db/masterDb';
 import { connectUserDb } from '../db/userDb';
 import {
-  getUsersWithPendingReports, resetStuckEvents,
-  getPhase1Events, getDistinctPendingProfiles, saveReportId, setEventFailed, setEventNoData, flagAdvProfileAccessLost, clearAdvProfileAccessFlag,
-  bumpRetryKeepPending, failPendingReportType, deferThrottledEvent,
+  resetStuckEvents,
+  getPhase1Events, saveReportId, setEventFailed, setEventNoData, flagAdvProfileAccessLost, clearAdvProfileAccessFlag,
+  bumpRetryKeepPending, failPendingReportType,
   getSpReportAccess, saveSpReportAccess,
-  updateMasterPendingReports, getPendingCount, getSpCredentials, getAdvCredentials, logError,
+  getPendingCount, getSpCredentials, getAdvCredentials, logError,
 } from '../db/queries';
 import { createSpReport } from '../api/spApi';
 import { createAdvReport, buildAdvReportBody } from '../api/advApi';
 import { evictLwaToken } from '../api/lwaAuth';
 import { SP_REPORT, ADVERTISING_REPORT, ParsedEventDetails, SpCredentials } from '../types';
 import { logger } from '../utils/logger';
-import { sleep, withWorkers } from '../utils/retry';
+import { sleep } from '../utils/retry';
+import { closeQuietly } from '../utils/sql';
 import { extractDuplicateReportId, spReportForbiddenMessage } from '../utils/amazonErrors';
-import { isRateLimited, SpRateLimitedError, MAX_THROTTLE_DEFERRALS } from '../utils/spRateLimiter';
+import { eventsForTick, advRecordType, deferSpThrottle, guardedWrite, runForPendingUsers } from './shared';
 import {
   ReportAccessMap, parseAccessMap, serializeAccessMap, tokenFingerprint,
   shouldAskAmazon, recordDenial, clearDenial, accessDeniedNote,
@@ -95,13 +95,7 @@ async function processUserRequester(
       // and Traffic: 3 per 5 minutes). Other report types can still go.
       const throttledSpReportTypes = new Set<string>();
 
-      let events: Awaited<ReturnType<typeof getPhase1Events>>;
-      if (eventType === ADVERTISING_REPORT) {
-        const profiles = await getDistinctPendingProfiles(conn!, eventType);
-        events = (await Promise.all(profiles.map(p => getPhase1Events(conn!, eventType, limit, p)))).flat();
-      } else {
-        events = await getPhase1Events(conn, eventType, limit);
-      }
+      const events = await eventsForTick(conn, eventType, limit, getPhase1Events);
       if (!events.length) continue;
 
       for (const event of events) {
@@ -111,9 +105,13 @@ async function processUserRequester(
         if (refusedSpReports.has(`${event.event_name}|${event.marketplace_id}`)) continue;
         if (eventType === SP_REPORT && throttledSpReportTypes.has((event.event_name ?? '').toUpperCase())) continue;
 
+        const meta = { userId, eventId: event.id };
         let details: ParsedEventDetails;
         try { details = JSON.parse(event.event_details || '{}'); }
-        catch { await setEventFailed(conn, event.id, 'Malformed event_details JSON'); continue; }
+        catch {
+          await guardedWrite('mark malformed event FAILED', () => setEventFailed(conn!, event.id, 'Malformed event_details JSON'), meta);
+          continue;
+        }
 
         let spCreds: SpCredentials | null = null;
 
@@ -146,7 +144,7 @@ async function processUserRequester(
               refusedSpReports.add(`${event.event_name}|${event.marketplace_id}`);
               const note = accessDeniedNote(spReportForbiddenMessage(reportType, denied.status), denied.amazon, true);
               const failed = await failPendingReportType(conn, SP_REPORT, event.event_name, event.marketplace_id, note)
-                .catch(async () => { await setEventFailed(conn!, event.id, note); return 1; });
+                .catch(async () => { await guardedWrite('mark event FAILED', () => setEventFailed(conn!, event.id, note), meta); return 1; });
               logger.info('SP report type refused earlier with this connection, not re-sent', {
                 userId, eventId: event.id, reportType, marketplaceId: event.marketplace_id,
                 eventsFailed: failed, deniedSince: denied.first_denied_at, nextCheckAt: denied.next_check_at,
@@ -196,9 +194,7 @@ async function processUserRequester(
             }
 
             // Explicit coercion — Python seeder may store 1, '1', or true
-            const isSearchTerm = details.is_search_term === true || details.is_search_term === 1
-              || details.is_search_term === 'true' || details.is_search_term === '1';
-            const recordType = isSearchTerm ? 'search_term' : details.record_type!;
+            const recordType = advRecordType(details);
 
             const body = buildAdvReportBody(
               details.campaign_type,
@@ -263,16 +259,14 @@ async function processUserRequester(
           // 429s are counted on the event; past MAX_THROTTLE_DEFERRALS of them it
           // falls through to the bounded transient handling below, so nothing is
           // deferred forever.
-          if (eventType === SP_REPORT && isRateLimited(err)) {
-            const rl         = err instanceof SpRateLimitedError ? err : null;
-            const fromAmazon = rl ? rl.fromAmazon : true;
-            const throttled  = (Number(details.throttled) || 0) + (fromAmazon ? 1 : 0);
-            if (throttled <= MAX_THROTTLE_DEFERRALS) {
-              if (fromAmazon) {
-                details.throttled = throttled;
-                await deferThrottledEvent(conn, event.id, details,
-                  `throttled by Amazon (429) ${throttled}x, waiting for quota`);
-              }
+          const throttle = eventType === SP_REPORT
+            ? await deferSpThrottle(conn, err, event.id, details, {
+              userId, noteContext: '', resetToPending: false,
+            })
+            : null;
+          if (throttle) {
+            const { rl, fromAmazon, throttled } = throttle;
+            if (throttle.deferred) {
               const logMeta = {
                 userId, eventId: event.id, eventType, reportType: details.report_name,
                 fromAmazon, retryInMs: rl?.retryInMs, throttled,
@@ -307,7 +301,7 @@ async function processUserRequester(
             const existingId = extractDuplicateReportId(body);
             if (existingId) {
               details.report_id = existingId;
-              await saveReportId(conn, event.id, details);
+              await guardedWrite('save the adopted report_id', () => saveReportId(conn!, event.id, details), meta);
               totalRequested++;
               logger.info('ADV report request is a duplicate — adopting the in-flight report', {
                 userId, eventId: event.id, action: 'adv_request_duplicate',
@@ -350,7 +344,7 @@ async function processUserRequester(
               }
             }
             const failed  = await failPendingReportType(conn, SP_REPORT, event.event_name, event.marketplace_id, note)
-              .catch(async () => { await setEventFailed(conn!, event.id, note); return 1; });
+              .catch(async () => { await guardedWrite('mark event FAILED', () => setEventFailed(conn!, event.id, note), meta); return 1; });
             logger.error('SP-API refused report type — failing its pending events', {
               userId, eventId: event.id, status, reportType,
               marketplaceId: event.marketplace_id, eventsFailed: failed,
@@ -414,14 +408,14 @@ async function processUserRequester(
               campaignType: details.campaign_type,
               amazonResponse: JSON.stringify(body).substring(0, 300),
             });
-            await setEventNoData(conn, event.id);
+            await guardedWrite('mark event NO_DATA', () => setEventNoData(conn!, event.id), meta);
           } else if (isPermanent) {
             // Log Amazon's actual response body to diagnose the real reason
             logger.error('Permanent error — marking FAILED', {
               userId, eventId: event.id, status, error: msg,
               amazonResponse: JSON.stringify(body).substring(0, 500),
             });
-            await setEventFailed(conn, event.id, detail);
+            await guardedWrite('mark event FAILED', () => setEventFailed(conn!, event.id, detail), meta);
           } else {
             // Genuinely transient (5xx, timeout, 425 too-early) — retry, but BOUNDED so a
             // persistent failure can't loop forever. Bump attempt count; give up (FAILED)
@@ -432,13 +426,13 @@ async function processUserRequester(
                 userId, eventId: event.id, status, attempts, error: msg,
                 amazonResponse: JSON.stringify(body ?? '').substring(0, 500),
               });
-              await setEventFailed(conn, event.id, `transient, gave up after ${attempts}: ${detail}`);
+              await guardedWrite('mark event FAILED', () => setEventFailed(conn!, event.id, `transient, gave up after ${attempts}: ${detail}`), meta);
             } else {
               logger.warn('Transient error — bumping retry, leaving PENDING', {
                 userId, eventId: event.id, status, attempts, error: msg,
                 amazonResponse: JSON.stringify(body ?? '').substring(0, 500),
               });
-              await bumpRetryKeepPending(conn, event.id, `transient ${detail}`.substring(0, 300));
+              await guardedWrite('bump the retry count', () => bumpRetryKeepPending(conn!, event.id, `transient ${detail}`.substring(0, 300)), meta);
             }
           }
 
@@ -452,54 +446,12 @@ async function processUserRequester(
     return await getPendingCount(conn);
 
   } finally {
-    if (conn) await conn.end();
+    await closeQuietly(conn);
   }
 }
 
 export async function runReportRequester(): Promise<void> {
-  logger.info('Requester cycle started', { action: 'requester_start' });
-
-  const masterPool = getMasterPool();
-  let users: Awaited<ReturnType<typeof getUsersWithPendingReports>>;
-
-  try {
-    users = await getUsersWithPendingReports(masterPool);
-  } catch (err) {
-    logger.error('Failed to fetch users from master DB', {
-      action: 'requester_start', error: String(err),
-    });
-    return;
-  }
-
-  if (!users.length) {
-    logger.info('No users with pending reports', { action: 'requester_start' });
-    return;
-  }
-
-  const masterHost = process.env.DB_HOST     || '';
-  const masterUser = process.env.DB_USER     || '';
-  const masterPass = process.env.DB_PASSWORD || '';
-
-  logger.info('Requester dispatching workers', {
-    users: users.length, workers: WORKER_COUNT,
+  await runForPendingUsers({
+    name: 'Requester', action: 'requester', workers: WORKER_COUNT, processUser: processUserRequester,
   });
-
-  await withWorkers(users, WORKER_COUNT, async (user) => {
-    const dbHost = user.hostname || masterHost;
-    const dbUser = user.username || masterUser;
-    const dbPass = user.password || masterPass;
-
-    try {
-      const pendingCount = await processUserRequester(
-        user.id, user.db_name, dbHost, dbUser, dbPass,
-      );
-      await updateMasterPendingReports(masterPool, user.id, pendingCount);
-    } catch (err) {
-      logger.error('Requester failed for user', {
-        userId: user.id, db: user.db_name, error: String(err),
-      });
-    }
-  });
-
-  logger.info('Requester cycle complete', { action: 'requester_done', users: users.length });
 }

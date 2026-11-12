@@ -9,6 +9,22 @@ import { getEnvPlans } from './lib/stripe-plans.js';
 import { startTenantPoolSweeper } from './lib/tenant-db.js';
 import { amsPollerService } from './services/ams-poller.service.js';
 import { startStaleActionSweeper } from './services/bmate.service.js';
+import { closeAllWorkers } from './lib/bullmq-lifecycle.js';
+
+// ── Last-resort error handlers ────────────────────────────────────────────────
+// The API and every BullMQ worker share this one process. On Node 20 an
+// unhandled promise rejection kills it, so one forgotten `.catch` on a
+// fire-and-forget write would take everything down. Log it and keep running.
+// A synchronous uncaught exception leaves the process in an unknown state:
+// log it and exit so the container restarts cleanly.
+process.on('unhandledRejection', (reason: unknown) => {
+  const text = reason instanceof Error ? (reason.stack ?? reason.message) : String(reason);
+  logger.error(`Unhandled promise rejection (kept running): ${text}`);
+});
+process.on('uncaughtException', (err: Error) => {
+  logger.error(`Uncaught exception, exiting: ${err.stack ?? err.message}`);
+  process.exit(1);
+});
 import './workers/user-db-migration.worker.js';
 import './workers/token-refresh.worker.js';
 import './workers/recommendation.worker.js';
@@ -195,16 +211,27 @@ mainDbMigrationService.syncSchema()
       // ── Graceful shutdown ───────────────────────────────────────────────────
       // On SIGTERM (Docker stop / Kubernetes pod eviction) or SIGINT (Ctrl-C) we
       // stop accepting new connections, let in-flight requests drain (up to 10 s).
+      // Workers stop taking new jobs and get the same window to finish the active ones;
+      // a job cut off mid-run would otherwise stall and be re-run (Amazon writes twice).
+      let shuttingDown = false;
       function gracefulShutdown(signal: string): void {
+        if (shuttingDown) return;
+        shuttingDown = true;
         logger.info(`${signal} received, gracefully shutting down...`);
-        void amsPollerService.stop();
+        void amsPollerService.stop().catch((err: unknown) => {
+          logger.error(`AMS poller stop failed: ${err instanceof Error ? err.message : String(err)}`);
+        });
+        const workersClosed = closeAllWorkers();
         server.close((err) => {
           if (err) {
             logger.error(`Error during shutdown: ${err.message}`);
             process.exit(1);
           }
-          logger.info('HTTP server closed. Exiting.');
-          process.exit(0);
+          logger.info('HTTP server closed, waiting for workers to finish active jobs...');
+          void workersClosed.then(() => {
+            logger.info('Workers closed. Exiting.');
+            process.exit(0);
+          });
         });
         setTimeout(() => {
           logger.error('Graceful shutdown timed out, forcing exit');

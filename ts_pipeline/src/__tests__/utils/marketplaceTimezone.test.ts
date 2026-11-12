@@ -125,6 +125,7 @@ describe('TIMEZONE_BY_MARKETPLACE — contract with the backend copy', () => {
     'A1F83G8C2ARO7P': 'Europe/London',
     'A13V1IB3VIYZZH': 'Europe/Berlin',
     'AMEN7PMS3EDWL':  'Europe/Brussels',
+    'A28R8C7NBKEWEA': 'Europe/Dublin', // Ireland: ts_pipeline only until the backend map gains it
     'A1805IZSGTT6HS': 'Europe/Berlin',
     'A1PA6795UKMFR9': 'Europe/Berlin',
     'APJ6JRA9NG5V4':  'Europe/Berlin',

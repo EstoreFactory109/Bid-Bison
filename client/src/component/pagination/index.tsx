@@ -2,6 +2,7 @@ import { Pagination, Select } from "antd";
 import React, { useCallback, useEffect, useState } from "react";
 import { DefaultPerPage, pageDropdown } from "../../config";
 import Wrapper from "./style";
+import { numberWithCommas } from "../../utils/format";
 
 export default function (props) {
   const {
@@ -32,10 +33,6 @@ export default function (props) {
     if (!loading) handleResize();
   }, [loading, handleResize]);
 
-  const numberWithCommas = (x) => {
-    if (!x) return x;
-    return x.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-  };
 
   if (loading) return null;
 

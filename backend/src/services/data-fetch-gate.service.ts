@@ -32,6 +32,7 @@
 import { userRepository } from '../repositories/user.repository.js';
 import { USER_TYPE } from '../constants/user-types.js';
 import { logger } from '../utils/logger.js';
+import { LIVE_SUBSCRIPTION_STATUSES } from '../constants/subscription-status.js';
 
 /** Days of normal background fetching a seller gets from signup without a card. */
 export const NO_CARD_FETCH_DAYS = 30;
@@ -51,7 +52,7 @@ export const RESUME_BACKFILL_DAYS = 60;
  * captured, so 'trialing' implies a card; with it OFF, 'trialing' is the 90-day
  * no-card trial, which keeps fetching until Stripe pauses it.
  */
-const LIVE_STATUSES = new Set(['trialing', 'active', 'canceling']);
+const LIVE_STATUSES = LIVE_SUBSCRIPTION_STATUSES;
 
 /**
  * A subscription that has ended (cancelled — at period end, or at once for a

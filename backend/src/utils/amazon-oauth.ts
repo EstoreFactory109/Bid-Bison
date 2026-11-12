@@ -41,9 +41,14 @@ export async function exchangeCodeForTokens(
     method:  'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body:    body.toString(),
+    signal:  AbortSignal.timeout(30_000),
   });
 
-  const data = await res.json() as Record<string, unknown>;
+  // Amazon answers some failures with an HTML page: read it as text first so the seller
+  // gets the LWA error below, not a JSON parse error.
+  const text = await res.text();
+  let data: Record<string, unknown> = {};
+  try { data = JSON.parse(text) as Record<string, unknown>; } catch { /* not JSON */ }
 
   if (!res.ok || !data['refresh_token']) {
     const error = (data['error'] as string) ?? 'unknown_error';
@@ -66,6 +71,7 @@ export async function listAdvertisingProfiles(
       'Amazon-Advertising-API-ClientId': clientId,
       'Content-Type':                   'application/json',
     },
+    signal: AbortSignal.timeout(30_000),
   });
 
   if (!res.ok) {

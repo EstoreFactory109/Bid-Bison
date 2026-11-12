@@ -1,4 +1,5 @@
 import { Worker } from 'bullmq';
+import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import { redisConnection } from '../queues/redis.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
@@ -251,7 +252,7 @@ async function syncTargetingLists(data: TargetingSyncJobData): Promise<void> {
 
 let lastError = '';
 
-const targetingSyncWorker = new Worker<TargetingSyncJobData>(
+const targetingSyncWorker = registerWorker(new Worker<TargetingSyncJobData>(
   QUEUE_NAMES.TARGETING_SYNC,
   async (job) => {
     if (await dataFetchGate.shouldSkip(job.data.userId, 'targeting-sync')) return;
@@ -262,7 +263,7 @@ const targetingSyncWorker = new Worker<TargetingSyncJobData>(
     concurrency: 2,
     autorun: false,
   },
-);
+));
 
 targetingSyncWorker.on('completed', (job) => {
   logger.info(`targeting-sync completed jobId=${job.id} userId=${job.data.userId}`);

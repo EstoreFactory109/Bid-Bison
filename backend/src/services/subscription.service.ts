@@ -271,7 +271,13 @@ async function createCheckoutSession(
   const userRow = await subscriptionRepository.getUserRow(userId);
   const dbName = (userRow?.['db_name'] as string | null) ?? null;
   if (dbName) {
-    const existing = await subscriptionRepository.getSubscription(dbName, userId);
+    const { record, readFailed } = await subscriptionRepository.readSubscription(dbName, userId);
+    // When the tenant row cannot be read, fall back to the users-table mirror rather
+    // than reading the error as "no subscription" and opening a second paid one.
+    const mirrored = readFailed ? ((userRow?.['stripe_status'] as string | null) ?? null) : null;
+    const existing = record ?? (mirrored
+      ? { status: mirrored === 'canceling' ? 'active' : mirrored } as { status: string }
+      : null);
     if (existing && (existing.status === 'active' || existing.status === 'trialing')) {
       throw Object.assign(
         new Error('You already have an active subscription. Use change plan instead.'),
@@ -542,7 +548,9 @@ async function grantManagedPlan(userId: string): Promise<void> {
   }
   await provisionManagedProPlan(userId, { source: 'admin', force: true });
   await subscriptionRepository.setUserPausedUntil(userId, null);
-  void eventSeederService.reconcileFetchState(userId);
+  void eventSeederService.reconcileFetchState(userId).catch((err: unknown) => {
+    logger.warn(`managed-plan: reconcileFetchState failed userId=${userId}: ${err instanceof Error ? err.message : String(err)}`);
+  });
 
   logger.info(
     `managed-plan: admin granted ESF Pro plan userId=${userId}` +
@@ -606,7 +614,9 @@ async function revokeManagedPlan(userId: string): Promise<void> {
   }
   await subscriptionRepository.updateUserStripeStatus(userId, 'canceled', null);
   await subscriptionRepository.setManagedPlanAt(userId, null);
-  void eventSeederService.reconcileFetchState(userId);
+  void eventSeederService.reconcileFetchState(userId).catch((err: unknown) => {
+    logger.warn(`managed-plan: reconcileFetchState failed userId=${userId}: ${err instanceof Error ? err.message : String(err)}`);
+  });
 
   logger.info(`managed-plan: admin removed ESF Pro plan userId=${userId}`);
 }

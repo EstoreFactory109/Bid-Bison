@@ -29,6 +29,8 @@ export const TIMEZONE_BY_MARKETPLACE: Record<string, string> = {
   'A1F83G8C2ARO7P': 'Europe/London',
   'A13V1IB3VIYZZH': 'Europe/Berlin',
   'AMEN7PMS3EDWL':  'Europe/Brussels',
+  // Ireland (also in the backend copy).
+  'A28R8C7NBKEWEA': 'Europe/Dublin',
   'A1805IZSGTT6HS': 'Europe/Berlin',
   'A1PA6795UKMFR9': 'Europe/Berlin',
   'APJ6JRA9NG5V4':  'Europe/Berlin',

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { getUserData } from "../../../core/auth/tokenStorage";
 import { MakeApiCall } from "../../../apis/make-api-call";
 
 type MigrationStatusResponse = {
@@ -14,7 +15,7 @@ function AccountSetup() {
   const [status, setStatus] = useState(0); // 0=pending, 1=completed, 2=failed
 
   useEffect(() => {
-    const userData = JSON.parse(localStorage.getItem("user_data") || "{}");
+    const userData = (getUserData<Record<string, any>>() ?? {});
     const userId = userData?.id;
 
     if (!userId) {
@@ -52,7 +53,7 @@ function AccountSetup() {
         stop();
         // Keep the stored session in step so PageIndex doesn't bounce back here.
         // Writing both keys covers the pre-split payload a session may still hold.
-        const storedData = JSON.parse(localStorage.getItem("user_data") || "{}");
+        const storedData = (getUserData<Record<string, any>>() ?? {});
         storedData.core_migration_status = 1;
         storedData.migration_status = 1;
         localStorage.setItem("user_data", JSON.stringify(storedData));

@@ -5,6 +5,8 @@
  * comparison group's move takes the season out. Pure, for the tests.
  */
 
+import { round1 } from './number.util.js';
+
 /** Both windows are this many complete report days: before the change, and after it. */
 export const IMPACT_WINDOW_DAYS = 14;
 /** Fewer clicks than this in a window (either side, either group) and the result is not shown as a finding. */
@@ -22,8 +24,6 @@ export function addTotals(a: Totals, b: Totals): Totals {
 export function addWindows(a: Windows, b: Windows): Windows {
   return { before: addTotals(a.before, b.before), after: addTotals(a.after, b.after) };
 }
-
-const round1 = (n: number): number => Math.round(n * 10) / 10;
 
 /** ACoS in percent, null without sales. */
 export function acosOf(t: Totals): number | null {

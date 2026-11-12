@@ -10,6 +10,7 @@ import {
   notFound,
   serverError,
 } from '../utils/response.util.js';
+import { clientErrorMessage } from '../utils/client-error.util.js';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD_LEN = 6;
@@ -60,7 +61,7 @@ export const authController = {
       });
       res.status(200).json({ success: true, ...result });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to send signup OTP';
+      const message = clientErrorMessage(err, 'Failed to send signup OTP');
       if (message === 'Email already exists') {
         conflict(res, message);
       } else {
@@ -87,7 +88,7 @@ export const authController = {
       const result = await authService.sendOtp({ email });
       res.status(200).json({ success: true, ...result });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to send OTP';
+      const message = clientErrorMessage(err, 'Failed to send OTP');
       serverError(res, message);
     }
   },
@@ -108,7 +109,7 @@ export const authController = {
       const result = await authService.forgotPassword({ email });
       res.status(200).json({ success: true, ...result });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to send OTP';
+      const message = clientErrorMessage(err, 'Failed to send OTP');
       serverError(res, message);
     }
   },
@@ -129,7 +130,7 @@ export const authController = {
       const result = await authService.login({ email, password });
       res.status(200).json({ success: true, ...result });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Login failed';
+      const message = clientErrorMessage(err, 'Login failed');
       unauthorized(res, message);
     }
   },
@@ -148,7 +149,7 @@ export const authController = {
       const result = await authService.refreshToken(userId, impersonation);
       res.status(200).json({ success: true, ...result });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Token refresh failed';
+      const message = clientErrorMessage(err, 'Token refresh failed');
       unauthorized(res, message);
     }
   },
@@ -165,7 +166,7 @@ export const authController = {
       const result = await authService.verifyOtp(email, otp, purpose);
       res.status(200).json({ success: true, ...result });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Verification failed';
+      const message = clientErrorMessage(err, 'Verification failed');
       badRequest(res, message);
     }
   },
@@ -196,7 +197,7 @@ export const authController = {
       const result = await authService.resetPassword(body.email, otp, body.new_password);
       res.status(200).json({ success: true, ...result });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Password reset failed';
+      const message = clientErrorMessage(err, 'Password reset failed');
       badRequest(res, message);
     }
   },

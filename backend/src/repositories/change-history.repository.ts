@@ -24,6 +24,7 @@
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { logger } from '../utils/logger.js';
+import { nowSec } from '../utils/time.util.js';
 
 export type HistoryFeature = 'bid' | 'dayparting' | 'harvesting' | 'stock';
 
@@ -76,8 +77,6 @@ export interface UndoCandidate {
   original_budget: number | null;
   original_state: string | null;
 }
-
-const nowSec = (): number => Math.floor(Date.now() / 1000);
 
 /**
  * A DATE column as YYYY-MM-DD. mysql2 hands DATE back as a JS Date (local midnight), and

@@ -30,6 +30,7 @@
 
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { Worker }                          from 'bullmq';
+import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import type { Pool, RowDataPacket }         from 'mysql2/promise';
 import { redisConnection }                  from '../queues/redis.js';
 import { getTenantPool }                    from '../lib/tenant-db.js';
@@ -59,14 +60,10 @@ import {
 } from '../repositories/product-target-entity.repository.js';
 import type { SpAsinTargetItem, SpNegativeAsinTargetItem } from '../lib/amazon-advertising.client.js';
 import { changeEventService, type ChangeEventInput } from '../services/change-event.service.js';
+import { safeJson } from '../utils/json.util.js';
+import { todayYmd as today } from '../utils/time.util.js';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
-
-function safeJson<T>(v: unknown, fb: T): T {
-  if (!v) return fb;
-  if (typeof v !== 'string') return v as T;
-  try { return JSON.parse(v) as T; } catch { return fb; }
-}
 
 /** Normalizes a value that may be a legacy raw scalar string (rules saved before multi-select
  * match-type support existed) or a JSON-stringified array (rules saved after) into a plain
@@ -96,7 +93,6 @@ export function lookback(days = 30): { start: string; end: string } {
   return { start: fmt(start), end: fmt(end) };
 }
 
-function today(): string { return new Date().toISOString().slice(0, 10); }
 
 // The Rule Book form stores criteria thresholds as strings and nests campaigns + the
 // harvested-keyword match type inside a `filtered_by` OBJECT. The rule engine wants numeric
@@ -838,7 +834,7 @@ const HARVEST_QUEUE = 'keyword-harvesting';
 
 let lastError = '';
 
-const keywordHarvestingWorker = new Worker<RuleEvaluationJobData>(
+const keywordHarvestingWorker = registerWorker(new Worker<RuleEvaluationJobData>(
   HARVEST_QUEUE,
   async (job) => {
     if (await dataFetchGate.shouldSkip(job.data.userId, 'keyword-harvesting')) return;
@@ -846,7 +842,7 @@ const keywordHarvestingWorker = new Worker<RuleEvaluationJobData>(
     await runKeywordHarvesting(job.data);
   },
   { connection: redisConnection, concurrency: 2, autorun: false },
-);
+));
 
 keywordHarvestingWorker.on('completed', (job) => {
   logger.info(`keyword-harvesting completed jobId=${job.id} userId=${job.data.userId} mode=${job.data.mode}`);

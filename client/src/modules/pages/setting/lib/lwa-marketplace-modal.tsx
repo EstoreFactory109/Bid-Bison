@@ -1,7 +1,7 @@
 import { Select } from "antd";
 import React, { useEffect, useState } from "react";
 import { Modal } from "react-bootstrap";
-import { DisplayNotification } from "../../../../config";
+import { DisplayNotification, safeJsonParse } from "../../../../config";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 
 export default function ({ show, onHide, cred, contextValue, connectedList = [] }) {
@@ -108,7 +108,7 @@ export default function ({ show, onHide, cred, contextValue, connectedList = [] 
               const clientId = cred?.advertising_client_id;
               const redirectUrl = cred?.advertising_return_url;
               const sellerName =
-                JSON.parse(contextValue?.data?.user_data)?.name || "";
+                safeJsonParse(contextValue?.data?.user_data)?.name || "";
               if (!clientId || !redirectUrl) {
                 DisplayNotification(
                   "error",

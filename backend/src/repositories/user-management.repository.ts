@@ -3,6 +3,7 @@ import { db } from '../config/db.js';
 import { agencySellerMapping, users } from '../db/schema.js';
 import type { User } from '../models/user.model.js';
 import { parseUserId } from '../lib/user-id.js';
+import { userRepository } from './user.repository.js';
 import { INTERNAL_USER_TYPES, USER_TYPE, userTypeFromBody } from '../constants/user-types.js';
 
 const DEFAULT_PAGE_SIZE = 20;
@@ -308,11 +309,9 @@ export const userManagementRepository = {
     return rows.length > 0;
   },
 
+  /** Same lookup as userRepository.findById (one copy of the query). */
   async findById(id: string | number): Promise<User | undefined> {
-    const n = parseUserId(id);
-    if (n === null) return undefined;
-    const rows = await db.select().from(users).where(eq(users.id, n)).limit(1);
-    return rows[0];
+    return userRepository.findById(id);
   },
 
   async findByEmailNotDeleted(email: string): Promise<User | undefined> {

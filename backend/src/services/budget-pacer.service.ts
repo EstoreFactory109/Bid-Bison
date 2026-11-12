@@ -35,6 +35,9 @@ import { flattenBuckets } from './autopilot.service.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
+import { ymd } from '../utils/time.util.js';
+import { round2 } from '../utils/number.util.js';
+import { NEWEST_REPORT_DAY_SQL } from '../utils/report-day-sql.util.js';
 
 /** Held back from the cap: reports arrive about a day late, so today's spend is unseen. */
 export const SAFETY_BUFFER_PCT = 5;
@@ -91,7 +94,6 @@ export function paceMonth(cap: number, spent: number, today: Date, bufferPct = S
     ? 'reached'
     : spentShare > elapsedShare + AHEAD_MARGIN_PCT ? 'ahead' : 'on_track';
 
-  const round2 = (n: number): number => Math.round(n * 100) / 100;
   return {
     cap, spent: round2(spent), remaining: round2(remaining), daysLeft, daysInMonth,
     allowedToday: round2(allowedToday), status,
@@ -148,17 +150,11 @@ export function minDailyBudget(marketplaceId: string): number {
   return getBidLimits(marketplaceId).decimals === 0 ? 100 : 1;
 }
 
-const ymd = (d: Date): string => d.toISOString().slice(0, 10);
-
 /** Newest report day across SP/SB/SD campaign reports (YYYY-MM-DD, formatted in SQL), or null. */
 async function newestReportDay(dbName: string, marketplaceId: string): Promise<string | null> {
   const { getTenantPool } = await import('../lib/tenant-db.js');
   const [rows] = await getTenantPool(dbName).query<import('mysql2/promise').RowDataPacket[]>(
-    `SELECT GREATEST(
-       COALESCE((SELECT DATE_FORMAT(MAX(report_date), '%Y-%m-%d') FROM sp_targeting_report WHERE marketplace_id = ?), ''),
-       COALESCE((SELECT DATE_FORMAT(MAX(report_date), '%Y-%m-%d') FROM sb_campaigns_report WHERE marketplace_id = ?), ''),
-       COALESCE((SELECT DATE_FORMAT(MAX(report_date), '%Y-%m-%d') FROM sd_campaigns_report WHERE marketplace_id = ?), '')
-     ) AS d`,
+    NEWEST_REPORT_DAY_SQL,
     [marketplaceId, marketplaceId, marketplaceId],
   ).catch(() => [[] as import('mysql2/promise').RowDataPacket[]]);
   const d = String((rows as import('mysql2/promise').RowDataPacket[])[0]?.['d'] ?? '');

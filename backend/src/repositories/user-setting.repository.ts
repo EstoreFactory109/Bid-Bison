@@ -1,4 +1,5 @@
 import type { RowDataPacket } from 'mysql2';
+import type { Pool } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { pool } from '../config/db.js';
 import { logger } from '../utils/logger.js';
@@ -42,6 +43,34 @@ export interface CredentialInsert {
 }
 
 export const userSettingRepository = {
+  /**
+   * The distinct Advertising-API profile ids active for a marketplace, read through the
+   * caller's tenant pool. COALESCE handles legacy rows where profile_id column is NULL but
+   * the value is stored inside credential_details JSON (saved before the column was populated).
+   */
+  async listAdvertisingProfileIds(pool: Pick<Pool, 'query'>, marketplaceId: string): Promise<string[]> {
+    const [credRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COALESCE(profile_id, JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.profile_id'))) AS profile_id
+       FROM user_credentials
+       WHERE status=1 AND credential_type='Advertising-API' AND marketplace_id=?`,
+      [marketplaceId],
+    );
+    return [...new Set(credRows.map(r => String(r['profile_id'] ?? '')).filter(Boolean))];
+  },
+
+  /**
+   * True when both Seller Central (SP-API) and Advertising API credentials are active.
+   * Throws on a DB error: callers decide whether "unknown" means skip or retry, so an
+   * outage is never read as "not connected" (which sent connect nudges to connected sellers).
+   */
+  async hasBothApisConnected(dbName: string): Promise<boolean> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      'SELECT DISTINCT credential_type FROM user_credentials WHERE status = 1',
+    );
+    const types = new Set((rows as RowDataPacket[]).map((r) => String(r['credential_type'])));
+    return types.has('SP-API') && types.has('Advertising-API');
+  },
+
   async getAppConfig(_dbName?: string): Promise<AppConfig> {
     // app_configuration lives in the master DB (esf), not in tenant DBs.
     // _dbName is kept for call-site compatibility but is intentionally unused.

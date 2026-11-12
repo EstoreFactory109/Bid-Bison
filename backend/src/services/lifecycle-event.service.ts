@@ -16,8 +16,7 @@ import { currencyFor, isActivated, isLifecycleAccount, primaryMarketplace, targe
 import { lifecycleSweepService } from './lifecycle-sweep.service.js';
 import { resolveUserTimeZone } from '../utils/lifecycle-time.util.js';
 import { logger } from '../utils/logger.js';
-
-const nowUnix = () => Math.floor(Date.now() / 1000);
+import { nowSec as nowUnix } from '../utils/time.util.js';
 
 export const lifecycleEventService = {
   async emit(userId: number | string, event: LifecycleEvent, payload?: Record<string, unknown>): Promise<void> {

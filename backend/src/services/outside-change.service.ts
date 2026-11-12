@@ -28,6 +28,7 @@ import {
   type AccountLimits, type AmazonEvent, type Observed, type OurChange, type OutsideRow,
 } from '../utils/outside-change.util.js';
 import { logger } from '../utils/logger.js';
+import { nowSec } from '../utils/time.util.js';
 
 /** Campaigns asked about in Amazon's change history per sync (10 per request). */
 export const MAX_TIMED_CAMPAIGNS = 30;
@@ -51,7 +52,6 @@ export interface OutsideSummary {
 }
 
 const EMPTY: OutsideSummary = { found: 0, recorded: 0, timed: 0, over_limit: [], restored: 0 };
-const nowSec = (): number => Math.floor(Date.now() / 1000);
 const chunks = <T>(a: T[], n: number): T[][] => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
 const str = (v: unknown): string | null => (v == null || v === '' ? null : String(v));
 const isKeyword = (matchType: unknown): boolean => ['EXACT', 'PHRASE', 'BROAD'].includes(String(matchType ?? '').toUpperCase());

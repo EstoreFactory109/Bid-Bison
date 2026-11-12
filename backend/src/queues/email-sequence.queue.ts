@@ -1,4 +1,5 @@
 import { Queue } from 'bullmq';
+import { trackQueue } from '../lib/bullmq-lifecycle.js';
 import { redisConnection } from './redis.js';
 import { logger } from '../utils/logger.js';
 
@@ -58,7 +59,7 @@ export type EmailJobData = {
   aiCheck?: { seen: number; left_alone: number; adjusted: number; measuring: number };
 };
 
-export const emailSequenceQueue = new Queue<EmailJobData>(EMAIL_SEQUENCE_QUEUE, {
+export const emailSequenceQueue = trackQueue(new Queue<EmailJobData>(EMAIL_SEQUENCE_QUEUE, {
   connection: redisConnection,
   defaultJobOptions: {
     removeOnComplete: { count: 200 },
@@ -66,7 +67,7 @@ export const emailSequenceQueue = new Queue<EmailJobData>(EMAIL_SEQUENCE_QUEUE, 
     attempts: 3,
     backoff: { type: 'exponential', delay: 60_000 },
   },
-});
+}));
 
 /**
  * Queue an alert email for a user. Call this from any worker/service when

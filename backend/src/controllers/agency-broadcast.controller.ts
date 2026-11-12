@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { agencyBroadcastService } from '../services/agency-broadcast.service.js';
 import { badRequest, serverError } from '../utils/response.util.js';
+import { clientErrorMessage } from '../utils/client-error.util.js';
 
 export const agencyBroadcastController = {
   // GET /api/v1/agency/broadcast/marketplaces
@@ -10,7 +11,7 @@ export const agencyBroadcastController = {
       const data = await agencyBroadcastService.getClientMarketplaces(agencyId);
       res.status(200).json({ status: true, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       serverError(res, msg);
     }
   },
@@ -52,7 +53,7 @@ export const agencyBroadcastController = {
 
       res.status(200).json({ status: true, data: summary });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       serverError(res, msg);
     }
   },
@@ -78,7 +79,7 @@ export const agencyBroadcastController = {
       const summary = await agencyBroadcastService.broadcastRule(agencyId, payload as any);
       res.status(200).json({ status: true, data: summary });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       serverError(res, msg);
     }
   },
@@ -95,7 +96,7 @@ export const agencyBroadcastController = {
       const data = await agencyBroadcastService.getAiStrategyClientDetails(agencyId, presetKey);
       res.status(200).json({ status: true, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       serverError(res, msg);
     }
   },
@@ -107,7 +108,7 @@ export const agencyBroadcastController = {
       const data = await agencyBroadcastService.getAppliedStrategies(agencyId);
       res.status(200).json({ status: true, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       serverError(res, msg);
     }
   },
@@ -124,7 +125,7 @@ export const agencyBroadcastController = {
       const data = await agencyBroadcastService.deleteAgencyStrategy(agencyId, presetKey);
       res.status(200).json({ status: true, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       serverError(res, msg);
     }
   },
@@ -135,7 +136,7 @@ export const agencyBroadcastController = {
       const data = await agencyBroadcastService.getAppliedRules(req.user!.id);
       res.status(200).json({ status: true, data });
     } catch (err) {
-      serverError(res, err instanceof Error ? err.message : 'Something went wrong');
+      serverError(res, clientErrorMessage(err, 'Something went wrong'));
     }
   },
 
@@ -148,7 +149,7 @@ export const agencyBroadcastController = {
       if (!data) { res.status(404).json({ status: false, message: 'Rule not found in any client' }); return; }
       res.status(200).json({ status: true, data });
     } catch (err) {
-      serverError(res, err instanceof Error ? err.message : 'Something went wrong');
+      serverError(res, clientErrorMessage(err, 'Something went wrong'));
     }
   },
 
@@ -160,7 +161,7 @@ export const agencyBroadcastController = {
       const data = await agencyBroadcastService.getRuleClientDetails(req.user!.id, ruleName);
       res.status(200).json({ status: true, data });
     } catch (err) {
-      serverError(res, err instanceof Error ? err.message : 'Something went wrong');
+      serverError(res, clientErrorMessage(err, 'Something went wrong'));
     }
   },
 
@@ -174,7 +175,7 @@ export const agencyBroadcastController = {
       const data = await agencyBroadcastService.updateAgencyRuleStatus(req.user!.id, ruleName, status as 'ACTIVE' | 'INACTIVE');
       res.status(200).json({ status: true, data });
     } catch (err) {
-      serverError(res, err instanceof Error ? err.message : 'Something went wrong');
+      serverError(res, clientErrorMessage(err, 'Something went wrong'));
     }
   },
 
@@ -186,7 +187,7 @@ export const agencyBroadcastController = {
       const data = await agencyBroadcastService.deleteAgencyRule(req.user!.id, ruleName);
       res.status(200).json({ status: true, data });
     } catch (err) {
-      serverError(res, err instanceof Error ? err.message : 'Something went wrong');
+      serverError(res, clientErrorMessage(err, 'Something went wrong'));
     }
   },
 
@@ -216,7 +217,7 @@ export const agencyBroadcastController = {
 
       res.status(200).json({ status: true, data: summary });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       serverError(res, msg);
     }
   },

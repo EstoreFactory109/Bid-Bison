@@ -1,20 +1,24 @@
 import mysql from 'mysql2/promise';
-import { getMasterPool } from '../db/masterDb';
 import { connectUserDb } from '../db/userDb';
 import {
-  getUsersWithPendingReports, getPhase2Events, getDistinctPendingProfiles,
+  getPhase2Events,
   setEventInProgress, setEventDone, setEventFailed, setEventPending, setEventNoData,
-  updateMasterPendingReports, getPendingCount, deferThrottledEvent,
+  getPendingCount,
   getSpCredentials, getAdvCredentials, logError,
 } from '../db/queries';
-import { isRateLimited, SpRateLimitedError, MAX_THROTTLE_DEFERRALS } from '../utils/spRateLimiter';
 import { getSpReportStatus, downloadSpReport } from '../api/spApi';
 import { getAdvReportStatus, downloadAdvReport } from '../api/advApi';
 import { saveAdvData } from '../savers/advSaver';
 import { saveSpApiReport, syncProductImagesAfterReport } from '../savers/spApiSaver';
 import { SP_REPORT, ADVERTISING_REPORT, ParsedEventDetails } from '../types';
 import { logger } from '../utils/logger';
-import { sleep, withWorkers } from '../utils/retry';
+import { sleep } from '../utils/retry';
+import { closeQuietly } from '../utils/sql';
+import { regionLabel } from '../utils/marketplaceRegion';
+import { eventsForTick, advRecordType, deferSpThrottle, guardedWrite, runForPendingUsers } from './shared';
+
+/** Work to run once this user's event loop is done, before the connection closes. */
+type AfterEvents = Array<{ label: string; run: () => Promise<void> }>;
 
 // Per profile (ADV) / per seller (SP) per tick. Each one is a cheap status GET
 // unless the report is ready. At 10 the nightly attribution re-sync alone (22
@@ -32,6 +36,7 @@ async function handleSpEvent(
   marketplaceId: string,
   _marketplace: string,
   details: ParsedEventDetails,
+  afterEvents: AfterEvents,
 ): Promise<void> {
   const creds = await getSpCredentials(conn, marketplaceId);
   if (!creds) {
@@ -51,9 +56,7 @@ async function handleSpEvent(
 
   if (status.processingStatus === 'DONE' && status.reportDocumentId) {
     const raw = await downloadSpReport(creds, marketplaceId, status.reportDocumentId);
-    const FE_IDS = new Set(['A19VAU5U5O7RUS','A1VC38T7YXB528','A39IBJ37TRP1C6']);
-    const NA_IDS = new Set(['ATVPDKIKX0DER','A2EUQ1WTGCTBG2','A1AM78C64UM0Y8','A2Q3Y263D00KWC']);
-    const region = NA_IDS.has(marketplaceId) ? 'NA' : FE_IDS.has(marketplaceId) ? 'FE' : 'EU';
+    const region = regionLabel(marketplaceId);
 
     const hasData = await saveSpApiReport(
       conn,
@@ -67,11 +70,15 @@ async function handleSpEvent(
     if (hasData) {
       await setEventDone(conn, eventId);
       logger.info('SP report downloaded and saved', { userId, eventId, action: 'sp_download' });
-      // After merchant listings saves, fill in any missing product images via Catalog API
+      // After merchant listings saves, fill in any missing product images via
+      // Catalog API. Not fired and forgotten: it shares this connection, which
+      // other savers' transactions use and the caller closes. It runs after the
+      // user's events, before the connection is closed.
       if (details.report_name?.toLowerCase() === 'get_merchant_listings_all_data') {
-        syncProductImagesAfterReport(conn, creds, marketplaceId).catch(err =>
-          logger.warn('Catalog image sync failed', { eventId, err }),
-        );
+        afterEvents.push({
+          label: `Catalog image sync (event ${eventId})`,
+          run:   () => syncProductImagesAfterReport(conn, creds, marketplaceId),
+        });
       }
     } else {
       await setEventNoData(conn, eventId);
@@ -125,9 +132,7 @@ async function handleAdvEvent(
 
     const data = await downloadAdvReport(downloadUrl);
 
-    const isSearchTerm = details.is_search_term === true || details.is_search_term === 1
-      || details.is_search_term === 'true' || details.is_search_term === '1';
-    const recordType = isSearchTerm ? 'search_term' : details.record_type!;
+    const recordType = advRecordType(details);
 
     const hasData = data.length > 0 && await saveAdvData(
       conn,
@@ -167,19 +172,14 @@ async function processUserDownloader(
   dbPass: string,
 ): Promise<number> {
   let conn: mysql.Connection | null = null;
+  const afterEvents: AfterEvents = [];
   try {
     conn = await connectUserDb(dbHost, dbUser, dbPass, dbName);
 
     const eventTypes = [SP_REPORT, ADVERTISING_REPORT];
 
     for (const eventType of eventTypes) {
-      let events: Awaited<ReturnType<typeof getPhase2Events>>;
-      if (eventType === ADVERTISING_REPORT) {
-        const profiles = await getDistinctPendingProfiles(conn!, eventType);
-        events = (await Promise.all(profiles.map(p => getPhase2Events(conn!, eventType, MAX_PER_USER, p)))).flat();
-      } else {
-        events = await getPhase2Events(conn, eventType, MAX_PER_USER);
-      }
+      const events = await eventsForTick(conn, eventType, MAX_PER_USER, getPhase2Events);
       if (!events.length) continue;
 
       for (const event of events) {
@@ -196,13 +196,21 @@ async function processUserDownloader(
           continue;
         }
 
-        await setEventInProgress(conn, event.id);
+        // A failed claim skips this event only; the rest still run.
+        try {
+          await setEventInProgress(conn, event.id);
+        } catch (err) {
+          logger.error('Could not mark event IN_PROGRESS, skipping it this cycle', {
+            userId, eventId: event.id, error: err instanceof Error ? err.message : String(err),
+          });
+          continue;
+        }
 
         try {
           if (eventType === SP_REPORT) {
             await handleSpEvent(
               conn, userId, event.id, event.event_name,
-              event.marketplace_id, event.marketplace, details,
+              event.marketplace_id, event.marketplace, details, afterEvents,
             );
           } else if (eventType === ADVERTISING_REPORT) {
             await handleAdvEvent(
@@ -220,100 +228,55 @@ async function processUserDownloader(
           // event back to PENDING with its report_id and no retry spent, and let
           // the rest of this seller's SP downloads wait for a later tick (the
           // quota is per seller). Only Amazon's 429s count towards the cap.
-          if (eventType === SP_REPORT && isRateLimited(err)) {
-            const rl         = err instanceof SpRateLimitedError ? err : null;
-            const fromAmazon = rl ? rl.fromAmazon : true;
-            const throttled  = (Number(details.throttled) || 0) + (fromAmazon ? 1 : 0);
-            if (throttled <= MAX_THROTTLE_DEFERRALS) {
-              try {
-                if (fromAmazon) {
-                  details.throttled = throttled;
-                  await deferThrottledEvent(conn, event.id, details,
-                    `throttled by Amazon (429) ${throttled}x while downloading, waiting for quota`);
-                } else {
-                  await setEventPending(conn, event.id);
-                }
-              } catch (deferErr) {
-                logger.error('Could not defer throttled event', { userId, eventId: event.id, error: String(deferErr) });
-              }
-              const logMeta = { userId, eventId: event.id, fromAmazon, retryInMs: rl?.retryInMs, throttled };
-              if (fromAmazon) logger.warn('SP-API quota spent, this seller\'s SP downloads wait for a later cycle', logMeta);
-              else logger.info('SP-API quota spent, this seller\'s SP downloads wait for a later cycle', logMeta);
-              break;
-            }
+          const throttle = eventType === SP_REPORT
+            ? await deferSpThrottle(conn, err, event.id, details, {
+              userId, noteContext: ' while downloading', resetToPending: true,
+            })
+            : null;
+          if (throttle?.deferred) {
+            const { fromAmazon, rl, throttled } = throttle;
+            const logMeta = { userId, eventId: event.id, fromAmazon, retryInMs: rl?.retryInMs, throttled };
+            if (fromAmazon) logger.warn('SP-API quota spent, this seller\'s SP downloads wait for a later cycle', logMeta);
+            else logger.info('SP-API quota spent, this seller\'s SP downloads wait for a later cycle', logMeta);
+            break;
           }
 
           const msg = err instanceof Error ? err.message : String(err);
           logger.error('Download handler threw', { userId, eventId: event.id, error: msg });
 
           // savers roll back their own transactions on error and rethrow — no manual ROLLBACK needed
-          try {
-            await setEventFailed(conn, event.id, msg.substring(0, 500));
-            await logError(conn, event.id, event.event_name, msg);
-          } catch (cleanupErr) {
-            logger.error('Cleanup after error also failed', {
-              userId, eventId: event.id, error: String(cleanupErr),
-            });
-          }
+          await guardedWrite('mark the failed download', async () => {
+            await setEventFailed(conn!, event.id, msg.substring(0, 500));
+            await logError(conn!, event.id, event.event_name, msg);
+          }, { userId, eventId: event.id });
         }
 
         await sleep(200);
       }
     }
 
+    // Deferred follow-ups (catalog image sync) run here, one at a time, on this
+    // connection while it is still open; a failure is logged and does not stop
+    // the pending count from being reported.
+    for (const task of afterEvents) {
+      try {
+        await task.run();
+      } catch (err) {
+        logger.warn(`${task.label} failed`, { userId, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+
     return await getPendingCount(conn);
 
   } finally {
-    if (conn) await conn.end();
+    await closeQuietly(conn);
   }
 }
 
 // ─── Public runner ────────────────────────────────────────────────────────────
 
 export async function runReportDownloader(): Promise<void> {
-  logger.info('Downloader cycle started', { action: 'downloader_start' });
-
-  const masterPool = getMasterPool();
-  let users: Awaited<ReturnType<typeof getUsersWithPendingReports>>;
-
-  try {
-    users = await getUsersWithPendingReports(masterPool);
-  } catch (err) {
-    logger.error('Failed to fetch users from master DB', {
-      action: 'downloader_start', error: String(err),
-    });
-    return;
-  }
-
-  if (!users.length) {
-    logger.info('No users with pending reports', { action: 'downloader_start' });
-    return;
-  }
-
-  const masterHost = process.env.DB_HOST     || '';
-  const masterUser = process.env.DB_USER     || '';
-  const masterPass = process.env.DB_PASSWORD || '';
-
-  logger.info('Downloader dispatching workers', {
-    users: users.length, workers: WORKER_COUNT,
+  await runForPendingUsers({
+    name: 'Downloader', action: 'downloader', workers: WORKER_COUNT, processUser: processUserDownloader,
   });
-
-  await withWorkers(users, WORKER_COUNT, async (user) => {
-    const dbHost = user.hostname || masterHost;
-    const dbUser = user.username || masterUser;
-    const dbPass = user.password || masterPass;
-
-    try {
-      const pendingCount = await processUserDownloader(
-        user.id, user.db_name, dbHost, dbUser, dbPass,
-      );
-      await updateMasterPendingReports(masterPool, user.id, pendingCount);
-    } catch (err) {
-      logger.error('Downloader failed for user', {
-        userId: user.id, db: user.db_name, error: String(err),
-      });
-    }
-  });
-
-  logger.info('Downloader cycle complete', { action: 'downloader_done', users: users.length });
 }

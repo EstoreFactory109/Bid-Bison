@@ -139,20 +139,27 @@ const AutomationStatus = ({
 }) => {
   const [data, setData] = useState<Summary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     if (!marketplaceId) { setLoading(false); return; }
     let cancelled = false;
     setLoading(true);
+    setFailed(false);
     httpClient
       .get<any>("autopilot/automation", { marketplace_id: marketplaceId }, true)
-      .then((res: any) => { if (!cancelled) setData(res?.data?.data ?? null); })
+      .then((res: any) => {
+        if (cancelled) return;
+        setData(res?.status ? (res?.data?.data ?? null) : null);
+        setFailed(!res?.status);
+      })
       .catch(() => { /* the rest of the page still works */ })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [marketplaceId, refreshKey]);
 
   if (loading) return <div className="text-center py-8"><Spin /></div>;
+  if (failed) return <div className="text-muted fs-7 py-4">Could not load what Autopilot is running. Please reload the page.</div>;
   if (!data) return null;
 
   const harvestOn = settings?.harvesting_enabled !== false;

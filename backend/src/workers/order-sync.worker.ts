@@ -1,4 +1,5 @@
 import { Worker } from 'bullmq';
+import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import { redisConnection } from '../queues/redis.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { pool as masterPool } from '../config/db.js';
@@ -106,7 +107,7 @@ async function syncOrders(data: OrderSyncJobData): Promise<void> {
 
 let lastError = '';
 
-const orderSyncWorker = new Worker<OrderSyncJobData>(
+const orderSyncWorker = registerWorker(new Worker<OrderSyncJobData>(
   QUEUE_NAMES.ORDER_SYNC,
   async (job) => {
     if (await dataFetchGate.shouldSkip(job.data.userId, 'order-sync')) return;
@@ -117,7 +118,7 @@ const orderSyncWorker = new Worker<OrderSyncJobData>(
     concurrency: 2,
     autorun: false,
   },
-);
+));
 
 orderSyncWorker.on('completed', (job) => {
   logger.info(`order-sync completed jobId=${job.id} userId=${job.data.userId}`);

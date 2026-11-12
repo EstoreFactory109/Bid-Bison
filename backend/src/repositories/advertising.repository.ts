@@ -364,6 +364,29 @@ function searchTermSource(
   return { from, fromParams };
 }
 
+export interface CampaignMetaFilter {
+  marketplace_id?: string; profile_id?: string; campaign_name?: string; ad_type?: string;
+  state?: string; targeting_settings?: string; budget_type?: string; portfolio_id?: string;
+}
+
+/**
+ * The campaign-list filters, shared by the paged list and the full list / export so the
+ * two cannot drift (the full list had silently lost budget_type and portfolio_id).
+ */
+function campaignMetaFilters(q: CampaignMetaFilter): { where: string; params: unknown[] } {
+  const conds: string[] = [];
+  const params: unknown[] = [];
+  if (q.marketplace_id)    { conds.push('marketplace_id = ?');     params.push(q.marketplace_id); }
+  if (q.profile_id)        { conds.push('profile_id = ?');         params.push(q.profile_id); }
+  if (q.campaign_name)     { conds.push('campaign_name LIKE ?');   params.push(`%${q.campaign_name}%`); }
+  if (q.ad_type)           { conds.push('ad_type = ?');            params.push(q.ad_type); }
+  if (q.state)             { conds.push('UPPER(state) = ?');       params.push(q.state.toUpperCase()); }
+  if (q.targeting_settings){ conds.push('targeting_settings = ?'); params.push(q.targeting_settings); }
+  if (q.budget_type)       { conds.push('budget_type = ?');        params.push(q.budget_type); }
+  if (q.portfolio_id)      { conds.push('portfolio_id LIKE ?');    params.push(`%${q.portfolio_id}%`); }
+  return { where: conds.length ? `WHERE ${conds.join(' AND ')}` : '', params };
+}
+
 export const advertisingRepository = {
 
   async listCampaigns(
@@ -1457,19 +1480,7 @@ export const advertisingRepository = {
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
     const pool = getTenantPool(dbName);
     const SAFE_COLS = new Set(['id','campaign_name','ad_type','state','budget_amount','budget_type','start_date','end_date','created_at']);
-    const conds: string[] = [];
-    const params: unknown[] = [];
-
-    if (q.marketplace_id)   { conds.push('marketplace_id = ?');          params.push(q.marketplace_id); }
-    if (q.profile_id)       { conds.push('profile_id = ?');              params.push(q.profile_id); }
-    if (q.campaign_name)    { conds.push('campaign_name LIKE ?');         params.push(`%${q.campaign_name}%`); }
-    if (q.ad_type)          { conds.push('ad_type = ?');                  params.push(q.ad_type); }
-    if (q.state)            { conds.push('UPPER(state) = ?');             params.push(q.state.toUpperCase()); }
-    if (q.targeting_settings){ conds.push('targeting_settings = ?');      params.push(q.targeting_settings); }
-    if (q.budget_type)      { conds.push('budget_type = ?');              params.push(q.budget_type); }
-    if (q.portfolio_id)     { conds.push('portfolio_id LIKE ?');          params.push(`%${q.portfolio_id}%`); }
-
-    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+    const { where, params } = campaignMetaFilters(q);
     const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'id';
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
@@ -1504,20 +1515,10 @@ export const advertisingRepository = {
   // All campaigns (no pagination) from all_campaign_list for the no_pagination=true case.
   async listAllCampaignsMeta(
     dbName: string,
-    q: { marketplace_id?: string; profile_id?: string; campaign_name?: string; ad_type?: string; state?: string; targeting_settings?: string },
+    q: CampaignMetaFilter,
   ): Promise<RowDataPacket[]> {
     const pool = getTenantPool(dbName);
-    const conds: string[] = [];
-    const params: unknown[] = [];
-
-    if (q.marketplace_id)    { conds.push('marketplace_id = ?');     params.push(q.marketplace_id); }
-    if (q.profile_id)        { conds.push('profile_id = ?');         params.push(q.profile_id); }
-    if (q.campaign_name)     { conds.push('campaign_name LIKE ?');   params.push(`%${q.campaign_name}%`); }
-    if (q.ad_type)           { conds.push('ad_type = ?');            params.push(q.ad_type); }
-    if (q.state)             { conds.push('UPPER(state) = ?');       params.push(q.state.toUpperCase()); }
-    if (q.targeting_settings){ conds.push('targeting_settings = ?'); params.push(q.targeting_settings); }
-
-    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+    const { where, params } = campaignMetaFilters(q);
     // all_campaign_list can hold multiple rows per campaign (no unique key; sync
     // appends rather than upserts). De-duplicate to one row per (campaign_id,
     // ad_type) keeping the newest (MAX(id)) — identical grain to the paginated
@@ -3891,7 +3892,7 @@ export const advertisingRepository = {
     // Switching off, or re-saving (which re-inserts the bridge rows), orphans the bids this
     // schedule moved. Put them back now rather than at the next hourly sweep.
     if ((data.status !== undefined && !isActiveStatus(data.status)) || data.dayparting_configuration !== undefined) {
-      void daypartingRestoreService.restoreOrphanedBids(dbName);
+      void daypartingRestoreService.restoreOrphanedBids(dbName).catch((err: unknown) => logger.warn(`dayparting restore failed db=${dbName}: ${err instanceof Error ? err.message : String(err)}`));
     }
 
     if (data.campaign_list !== undefined) {
@@ -3951,7 +3952,7 @@ export const advertisingRepository = {
     // cosmetic in BOTH directions: switching a schedule off left it running, and switching one
     // on did nothing (confirmed in production).
     await setAdvDaypartingStatus(pool, id, active);
-    if (!active) void daypartingRestoreService.restoreOrphanedBids(dbName);
+    if (!active) void daypartingRestoreService.restoreOrphanedBids(dbName).catch((err: unknown) => logger.warn(`dayparting restore failed db=${dbName}: ${err instanceof Error ? err.message : String(err)}`));
   },
 
   async deleteDayparting(dbName: string, id: number): Promise<void> {
@@ -3969,7 +3970,7 @@ export const advertisingRepository = {
     await pool.query(`DELETE FROM day_parting_configuration WHERE day_parting_id = ?`, [id]).catch(() => null);
     await pool.query(`DELETE FROM day_parting_campaign WHERE day_parting_id = ?`, [id]).catch(() => null);
     await pool.query(`DELETE FROM day_parting_data WHERE id = ?`, [id]).catch(() => null);
-    void daypartingRestoreService.restoreOrphanedBids(dbName);
+    void daypartingRestoreService.restoreOrphanedBids(dbName).catch((err: unknown) => logger.warn(`dayparting restore failed db=${dbName}: ${err instanceof Error ? err.message : String(err)}`));
   },
 
   // ── Wave 8: Portfolio campaign listing ────────────────────────────────────

@@ -10,6 +10,7 @@ import {
   DateFormat,
   DefaultPerPage,
   DisplayNotification,
+  safeJsonParse,
 } from "../../../../config";
 import { adminCentralLogEventStatus } from "../../../../config/select-dropdown-list";
 import { GlobalContext } from "../../../../commonContext";
@@ -145,10 +146,10 @@ const CentralLog = () => {
           <br />
           {record.event_type === "Advertising Report" &&
             (event_name === "sponsoredDisplay"
-              ? `(${JSON.parse(record.event_details)?.record_type || ""}) ${
-                  JSON.parse(record.event_details)?.tactic_name || ""
+              ? `(${safeJsonParse(record.event_details)?.record_type || ""}) ${
+                  safeJsonParse(record.event_details)?.tactic_name || ""
                 }`
-              : `(${JSON.parse(record.event_details)?.record_type || ""})`)}
+              : `(${safeJsonParse(record.event_details)?.record_type || ""})`)}
         </>
       ),
     },

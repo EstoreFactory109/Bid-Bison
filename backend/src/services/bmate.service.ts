@@ -28,6 +28,7 @@ import {
   BMATE_TOOLS, bmateReadTools, bmateWriteTools, cleanQuestion, normalizeCampaignArgs, outcomeLine, toolKind, ToolRefused, type ToolContext,
   VERIFIED_TOOLS, verifyOnAmazon,
 } from './bmate-tools.service.js';
+import { nowSec } from '../utils/time.util.js';
 
 const MAX_STEPS = 8;
 /** Questions kept in what the model sees; older ones are dropped. */
@@ -54,8 +55,6 @@ const STALE_SWEEP_MS = 10 * 60_000;
  * change past the admin. The change still becomes a card for the admin to confirm.
  */
 export const THIRD_PARTY_TEXT_TOOLS = new Set(['list_search_terms', 'list_listings', 'get_product', 'list_orders', 'keyword_ideas']);
-
-const nowSec = (): number => Math.floor(Date.now() / 1000);
 
 /** Small changes run without Confirm unless BMATE_AUTO_SMALL_CHANGES=false. */
 const autoSmallChanges = (): boolean => process.env['BMATE_AUTO_SMALL_CHANGES'] !== 'false';

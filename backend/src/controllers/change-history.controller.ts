@@ -24,6 +24,7 @@ import {
   type HistoryFeature,
 } from '../repositories/change-history.repository.js';
 import { logger } from '../utils/logger.js';
+import { clientErrorMessage } from '../utils/client-error.util.js';
 
 async function tenantDb(req: Request): Promise<string> {
   const user = await userRepository.findById(Number(req.user!.id));
@@ -32,7 +33,7 @@ async function tenantDb(req: Request): Promise<string> {
 }
 
 function fail(res: Response, err: unknown, where: string): void {
-  const message = err instanceof Error ? err.message : String(err);
+  const message = clientErrorMessage(err);
   const client = /required|not found|no data|different marketplace|unknown/i.test(message);
   if (!client) logger.error(`change-history: ${where} failed - ${message}`);
   res.status(client ? 400 : 500).json({

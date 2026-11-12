@@ -8,24 +8,11 @@
 import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { logger } from '../utils/logger.js';
 import type { DailyUnitsRow } from '../utils/inventory-guard.util.js';
+// ymdOf: a DATE column (mysql2 Date) or string as YYYY-MM-DD; undefined when empty or invalid.
+import { dateValueToYmd as ymdOf } from '../utils/time.util.js';
+import { chunk as chunked } from '../utils/number.util.js';
 
 const ASIN_QUERY_CHUNK = 500;
-
-function chunked<T>(items: T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
-  return out;
-}
-
-/** A DATE column (mysql2 Date) or string as YYYY-MM-DD; undefined when empty or invalid. */
-function ymdOf(v: unknown): string | undefined {
-  if (v == null || v === '') return undefined;
-  if (v instanceof Date) return Number.isNaN(v.getTime()) ? undefined : v.toISOString().slice(0, 10);
-  const s = String(v);
-  const d = new Date(s);
-  if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
-  return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : undefined;
-}
 
 /** A stock figure and where it came from, or why there isn't one. */
 /** `asOf`: the inventory snapshot's day (YYYY-MM-DD) when known, so an old figure can be flagged. */

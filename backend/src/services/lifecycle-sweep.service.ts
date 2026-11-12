@@ -41,14 +41,13 @@ import { lifecycleActivationService } from './lifecycle-activation.service.js';
 import { sendLifecycleEmail, unsubscribeUrl } from './mail.service.js';
 import type { User } from '../models/user.model.js';
 import { logger } from '../utils/logger.js';
+import { nowSec as nowUnix } from '../utils/time.util.js';
 
 const DAILY_LIFECYCLE_LIMIT = 1;
 export const MAX_SEND_ATTEMPTS = 3;
 const RETRY_AFTER_SECONDS = 30 * 60;
 
 const API_URL = process.env['API_URL'] ?? 'https://api.bidbison.com';
-
-const nowUnix = () => Math.floor(Date.now() / 1000);
 
 /** A failed send may be retried a few times, spaced out; every other status is final. */
 export function isRetryable(row: EmailLogRow, now: number): boolean {

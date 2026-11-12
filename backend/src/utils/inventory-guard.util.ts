@@ -32,6 +32,8 @@
  * costs a little wasted spend, being slow to switch them back on costs sales.
  */
 
+import { round2 } from './number.util.js';
+
 /** Consecutive days below the threshold required before ads are paused. */
 export const PAUSE_STREAK_DAYS = 2;
 
@@ -107,10 +109,6 @@ export interface DaysOfStockSkip {
 export type DaysOfStockResult = DaysOfStockOk | DaysOfStockSkip;
 
 /** Two decimals, the rounding used throughout the rule engine. */
-function round2(n: number): number {
-  return Math.round(n * 100) / 100;
-}
-
 /**
  * Collapse the rows to one per day, keeping the largest figure for a date.
  *

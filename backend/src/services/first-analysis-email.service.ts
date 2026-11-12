@@ -1,5 +1,6 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { userRepository } from '../repositories/user.repository.js';
+import { userSettingRepository } from '../repositories/user-setting.repository.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
 import { autopilotService } from './autopilot.service.js';
@@ -19,17 +20,9 @@ const CORE_EVENT_NAMES = [
 // whatever state it's in — bounds the wait and guarantees exactly one email.
 const MAX_WAIT_SECONDS = 24 * 60 * 60;
 
+/** An unreadable tenant counts as "not yet": this sweep skips it and the next one retries. */
 async function bothCredentialsConnected(dbName: string): Promise<boolean> {
-  try {
-    const pool = getTenantPool(dbName);
-    const [rows] = await pool.query<RowDataPacket[]>(
-      'SELECT DISTINCT credential_type FROM user_credentials WHERE status = 1',
-    );
-    const types = new Set((rows as RowDataPacket[]).map((r) => String(r['credential_type'])));
-    return types.has('SP-API') && types.has('Advertising-API');
-  } catch {
-    return false;
-  }
+  return userSettingRepository.hasBothApisConnected(dbName).catch(() => false);
 }
 
 type FetchState = {

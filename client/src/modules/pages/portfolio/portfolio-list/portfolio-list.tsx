@@ -22,6 +22,7 @@ import { metrics_filter } from "../../../../config";
 import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
 import AttributionToggle from "../../../../component/attribution-toggle";
 import { useAttributionWindow } from "../../../../core/attribution/attributionWindow";
+import { advertisingProfileId } from "../../../../utils/profile-id";
 const PortfolioList = (props) => {
   const {
     selectedPortfolioData,
@@ -31,10 +32,7 @@ const PortfolioList = (props) => {
   } = props;
   const contextValue = useContext(GlobalContext);
 
-  const getProfileId = () => {
-    const acc = safeJsonParse(contextValue?.data?.selected_account);
-    return acc?.credential_type === "Advertising-API" ? (acc?.profile_id ?? undefined) : undefined;
-  };
+  const getProfileId = () => advertisingProfileId(contextValue?.data?.selected_account);
   const [loading, setLoading] = useState(true);
   const [list, set_list] = useState([]);
   const [totalPage, setTotalPage] = useState(1);
@@ -100,7 +98,7 @@ const PortfolioList = (props) => {
     localStorage.setItem("token_type", "");
     // Determine if API calls are allowed based on user_data.stripe_status
     const userDataRaw = localStorage.getItem("user_data");
-    const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
+    const userData = safeJsonParse(userDataRaw);
     const stripeStatus = userData?.stripe_status;
     const isAllowed = canLoadPageData(stripeStatus);
 

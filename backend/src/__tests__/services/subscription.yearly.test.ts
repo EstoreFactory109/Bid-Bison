@@ -30,6 +30,8 @@ vi.mock('../../repositories/subscription.repository.js', () => ({
   subscriptionRepository: {
     getUserRow,
     getSubscription,
+    // Checkout's double-subscription guard reads through readSubscription.
+    readSubscription: vi.fn(async (...a: unknown[]) => ({ record: await getSubscription(...a), readFailed: false })),
     getUserStripeInfo: vi.fn(async () => ({ stripe_id: 'cus_1', stripe_status: 'active' })),
     updateUserStripeInfo: vi.fn(),
     updateUserStripeStatus: vi.fn(),

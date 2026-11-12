@@ -977,3 +977,18 @@ Super admin → Account Managers page → invite (name, email). `accountManagerS
 - **Tenant DB names** are validated with `assertSafeDbName()` before any raw SQL — never skip this.
 - **No em dashes (—) in anything a user can read**: UI text, API messages, emails. Use a comma, colon, full stop or plain hyphen. Code comments and log lines are exempt.
 - **No `DROP DATABASE`** exists in the codebase — user deletion is always soft-delete only.
+- **Errors (audit, Nov 2026):**
+  - A 500 response's message goes through `clientErrorMessage(err, fallback)` (`utils/client-error.util.ts`): messages written for people pass through, SQL / driver / runtime errors are replaced by the fallback and logged.
+  - Every `void someAsync()` needs a `.catch`. `server.ts` logs an unhandled rejection and keeps running, but do not rely on it.
+  - Queues are wrapped in `trackQueue` and workers in `registerWorker` (`lib/bullmq-lifecycle.ts`), so a Redis error event cannot crash the process and shutdown lets active jobs finish.
+  - LWA token exchange is `utils/lwa-refresh.util.ts` only. Amazon Ads requests time out after 120 s.
+- **Shared helpers, use instead of writing a local copy:**
+  - `utils/time.util.ts` (`nowSec`, `ymd`, `todayYmd`, `addDays`, `shiftYmdUtc`, `dateValueToYmd`)
+  - `utils/number.util.ts` (`round2`, `round1`, `chunk`, `finiteOrNull`)
+  - `utils/json.util.ts`, `utils/html.util.ts` (`escapeHtml`), `utils/timeout.util.ts`
+  - `utils/targeting-report.util.ts` (per-ad-type report columns), `utils/report-day-sql.util.ts`
+  - `constants/subscription-status.ts`
+  - `repositories/tenant-lookup.repository.ts` (`requireTenantDbName`)
+  - `userSettingRepository.hasBothApisConnected` / `listAdvertisingProfileIds`
+  - Client: `utils/format.ts`, `utils/profile-id.ts`, `safeJsonParse` / `getUserData()` for any stored JSON.
+- **ts_pipeline:** credential reads use `ACTIVE_CREDENTIAL_SQL` (`status = 1 AND deleted_at IS NULL`, newest first). Only the SB keyword and search-term reports replace legacy NULL-profile rows on save (`replaceNullScope`).

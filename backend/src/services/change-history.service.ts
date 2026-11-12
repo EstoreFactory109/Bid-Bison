@@ -40,6 +40,7 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
+import { ymd as ymdOf } from '../utils/time.util.js';
 
 /**
  * How far back a nightly rollup rebuilds.
@@ -130,8 +131,6 @@ export function undoUnavailableReason(feature: HistoryFeature): string | null {
   }
   return 'Stock rules pause ads while a product is running out and bring them back on their own once it is restocked. Switch the rule off to stop that.';
 }
-
-const ymdOf = (d: Date): string => d.toISOString().slice(0, 10);
 
 export interface PerformanceBlock {
   available: boolean;

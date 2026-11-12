@@ -24,6 +24,7 @@ let consoleError: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   res = mockResponse();
+  (res as unknown as { destroy: () => void }).destroy = vi.fn();
   consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
@@ -179,6 +180,8 @@ describe('headersSent guard', () => {
 
     expect(res.status).not.toHaveBeenCalled();
     expect(res.json).not.toHaveBeenCalled();
+    // ...and closes the connection so the client does not wait on a response that never ends.
+    expect((res as unknown as { destroy: () => void }).destroy).toHaveBeenCalledOnce();
   });
 
   it('writes normally when headers have not been sent', () => {

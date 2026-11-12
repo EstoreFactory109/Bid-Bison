@@ -6,6 +6,7 @@
 import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { pool } from '../config/db.js';
 import { noEmDash } from '../utils/plain-text.util.js';
+import { nowSec } from '../utils/time.util.js';
 
 export interface AccountNotice {
   id: number;
@@ -16,8 +17,6 @@ export interface AccountNotice {
   cta_path: string | null;
   created_at: number;
 }
-
-const nowSec = () => Math.floor(Date.now() / 1000);
 
 export const accountNoticeService = {
   /** The oldest notice this account has not seen, or null. Never throws (no table yet = none). */

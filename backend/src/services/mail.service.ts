@@ -2,6 +2,7 @@ import nodemailer from 'nodemailer';
 import { generateUnsubscribeToken } from '../utils/unsubscribe-token.util.js';
 import { generateClickToken, type ClickLinkType } from '../utils/click-track-token.util.js';
 import { emailLogService, lifecycleEmailName } from './email-log.service.js';
+import { escapeHtml as escHtml } from '../utils/html.util.js';
 
 const smtpHost     = process.env['SMTP_HOST']          ?? 'email-smtp.us-east-1.amazonaws.com';
 const demoCalUrl   = process.env['DEMO_CALENDAR_URL']  ?? 'https://calendly.com/bidbison-support/30min';
@@ -143,6 +144,11 @@ const transporter = nodemailer.createTransport({
   port: smtpPort,
   secure: smtpPort === 465,
   auth: smtpUser && smtpPass ? { user: smtpUser, pass: smtpPass } : undefined,
+  // nodemailer's defaults are 2 min to connect and 10 min of socket idle: a stuck SES
+  // connection would hold an email worker that long. 30 s / 60 s is plenty for SES.
+  connectionTimeout: 30_000,
+  greetingTimeout: 30_000,
+  socketTimeout: 60_000,
 });
 
 // ─── Lifecycle flow emails (config/lifecycle-flows.ts) ───────────────────────
@@ -1883,14 +1889,6 @@ export async function sendNewUserNotification(name: string, email: string, phone
 // ─── Subscription-cancelled notification (sent to NOTIFY_EMAILS list) ────────
 
 /** Escape values interpolated into the cancellation template — `reason` arrives over HTTP. */
-function escHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
 export interface SubscriptionCancellationNotice {
   name: string;
   email: string;
@@ -3003,12 +3001,9 @@ export async function sendAiWeeklySummaryEmail(
  * "jeep soft top o'ring" is harmless; a stray angle bracket would break the layout, and
  * anything worse would be a hole.
  */
+/** escHtml after String(), so a null or number that slips through is escaped, not thrown on. */
 function escapeHtml(raw: string): string {
-  return String(raw)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+  return escHtml(String(raw));
 }
 
 // ─── Account manager invitation ──────────────────────────────────────────────

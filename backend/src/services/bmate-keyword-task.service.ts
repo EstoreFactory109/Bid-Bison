@@ -9,6 +9,7 @@ import type { RowDataPacket } from 'mysql2/promise';
 import { pool } from '../config/db.js';
 import { bmateTaskService, registerComputeStep, TaskRefused, type StepRow } from './bmate-task.service.js';
 import { logger } from '../utils/logger.js';
+import { nowSec } from '../utils/time.util.js';
 
 export const KEYWORD_INTENT = 'keyword_research';
 /** Groups researched in one task (the biggest first); the rest are named, not researched. */
@@ -18,7 +19,6 @@ export const KEYWORD_SYNC_GROUPS = 3;
 /** Picks shown per group in the chat summary (all of them are kept in the step). */
 const SHOWN_PER_GROUP = 8;
 
-const nowSec = () => Math.floor(Date.now() / 1000);
 type Row = Record<string, unknown>;
 
 export interface GroupResult {

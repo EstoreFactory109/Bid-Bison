@@ -1,4 +1,5 @@
 import { Worker } from 'bullmq';
+import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import type { Pool } from 'mysql2/promise';
 import { redisConnection } from '../queues/redis.js';
 import { getTenantPool } from '../lib/tenant-db.js';
@@ -29,7 +30,10 @@ async function persistLog(
        VALUES (?, ?, ?, ?, NOW(), NOW(), NOW())`,
       [marketplaceId, mode, records.length, JSON.stringify(records)],
     )
-    .catch(() => null);
+    .catch((err: unknown) => {
+      logger.error(`campaign-execution: audit log write failed marketplace=${marketplaceId} actions=${records.length}: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    });
 }
 
 // ── Live execution — calls Amazon Advertising API ─────────────────────────────
@@ -168,7 +172,7 @@ async function executeActions(data: CampaignExecutionJobData): Promise<void> {
 
 let lastError = '';
 
-const campaignExecutionWorker = new Worker<CampaignExecutionJobData>(
+const campaignExecutionWorker = registerWorker(new Worker<CampaignExecutionJobData>(
   QUEUE_NAMES.CAMPAIGN_EXECUTION,
   async (job) => {
     if (await subscriptionPauseGate.shouldSkip(job.data.userId, 'campaign-execution')) return;
@@ -179,7 +183,7 @@ const campaignExecutionWorker = new Worker<CampaignExecutionJobData>(
     concurrency: 1,
     autorun: false,
   },
-);
+));
 
 campaignExecutionWorker.on('completed', (job) => {
   logger.info(`campaign-execution completed jobId=${job.id} mode=${job.data.mode} actions=${job.data.actions.length}`);

@@ -454,10 +454,12 @@ const ManageUser = () => {
   useEffect(() => {
     MakeApiCall("user/country-stats", "get", null, true).then((res: any) => {
       if (res?.status) setCountryStats(res?.data?.data ?? []);
+      else DisplayNotification("error", "Error", res?.message || "Could not load users by country");
       setCountryLoading(false);
     });
     MakeApiCall("user/source-stats", "get", null, true).then((res: any) => {
       if (res?.status) setSourceStats(res?.data?.data ?? []);
+      else DisplayNotification("error", "Error", res?.message || "Could not load users by source");
     });
   }, []);
 

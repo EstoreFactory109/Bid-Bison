@@ -3,6 +3,7 @@
  * services/ams-ingest.service.ts.
  */
 import { Worker, type Job } from 'bullmq';
+import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import { redisConnection } from '../queues/redis.js';
 import { QUEUE_NAMES, type AmsIngestJobData } from '../lib/queue.js';
 import { processAmsBatch } from '../services/ams-ingest.service.js';
@@ -11,7 +12,7 @@ import { logger } from '../utils/logger.js';
 let droppedUnrouted = 0;
 let lastError = '';
 
-const amsIngestWorker = new Worker<AmsIngestJobData>(
+const amsIngestWorker = registerWorker(new Worker<AmsIngestJobData>(
   QUEUE_NAMES.AMS_INGEST,
   async (job: Job<AmsIngestJobData>) => {
     const { dropped } = await processAmsBatch(job.data);
@@ -22,7 +23,7 @@ const amsIngestWorker = new Worker<AmsIngestJobData>(
     }
   },
   { connection: redisConnection, concurrency: 5, autorun: false },
-);
+));
 
 amsIngestWorker.on('failed', (job, err) => {
   const attempts = job?.attemptsMade ?? 0;

@@ -20,6 +20,8 @@ import { advertisingRepository } from '../repositories/advertising.repository.js
 import { flattenBuckets, sumKpi } from './autopilot.service.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { noEmDash } from '../utils/plain-text.util.js';
+import { ymd } from '../utils/time.util.js';
+import { round2 as r2 } from '../utils/number.util.js';
 
 const DAY = 86_400;
 const MIN_COMPARE_DAYS = 7;
@@ -37,7 +39,6 @@ const CACHE_MS = 60 * 1000;
  */
 export const MIN_COVERAGE = 0.9;
 
-const ymd = (d: Date): string => d.toISOString().slice(0, 10);
 const addDays = (s: string, n: number): string => ymd(new Date(Date.parse(`${s}T00:00:00Z`) + n * DAY * 1000));
 
 export interface Totals { spend: number; sales: number; orders: number; clicks: number; acos: number | null; roas: number | null }
@@ -81,7 +82,6 @@ export function totalsForCampaigns(
 ): Totals {
   const kpis = [...flattenBuckets(buckets).entries()].filter(([id]) => ids.has(id)).map(([, e]) => e.kpi);
   const t = sumKpi(kpis);
-  const r2 = (n: number): number => Math.round(n * 100) / 100;
   return {
     spend: r2(t.spend), sales: r2(t.sales), orders: Math.round(t.orders), clicks: Math.round(t.clicks),
     acos: t.sales > 0 ? r2((t.spend / t.sales) * 100) : null,

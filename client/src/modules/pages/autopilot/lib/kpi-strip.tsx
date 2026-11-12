@@ -2,6 +2,7 @@ import { Skeleton, Tag, Tooltip } from "antd";
 import { ArrowDownOutlined, ArrowUpOutlined } from "@ant-design/icons";
 import { useEffect, useState } from "react";
 import { httpClient } from "../../../../core/api/httpClient";
+import { formatMoney as fmtMoney } from "../../../../utils/format";
 
 /**
  * "How are my ads doing?" — five numbers, each with an arrow against the 30 days before,
@@ -31,8 +32,6 @@ interface Budget {
   managed_campaigns: number;
 }
 
-const fmtMoney = (n: number, c: string): string =>
-  `${c}${n.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: n < 100 ? 2 : 0 })}`;
 
 function change(now: number | null, before: number | null): number | null {
   if (now == null || before == null || before === 0) return null;

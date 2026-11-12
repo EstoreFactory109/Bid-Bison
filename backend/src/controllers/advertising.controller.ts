@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { unlink } from 'node:fs/promises';
 import { unadvertisedProductsService } from '../services/unadvertised-products.service.js';
 import { advertisingService, RuleConflictError } from '../services/advertising.service.js';
 import { logger } from '../utils/logger.js';
@@ -28,6 +29,7 @@ import type {
   TargetingKeywordListQuery, TargetingSearchTermQuery, TargetingProductSearchTermQuery, TargetingProductAudienceQuery,
   BudgetRecommendedEventsRequest,
 } from '../types/advertising.types.js';
+import { clientErrorMessage } from '../utils/client-error.util.js';
 
 /**
  * A per-row mutation's answer, honest about Amazon's refusals: nothing accepted -> 422 with
@@ -62,7 +64,7 @@ export const advertisingController = {
       const data = await advertisingService.getCampaigns(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Campaigns Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong on get campaigns';
+      const msg = clientErrorMessage(err, 'Something went wrong on get campaigns');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -74,7 +76,7 @@ export const advertisingController = {
       const data = await advertisingService.getAllCampaigns(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong on get all campaigns';
+      const msg = clientErrorMessage(err, 'Something went wrong on get all campaigns');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -90,7 +92,7 @@ export const advertisingController = {
       const data = await advertisingService.getPortfolios(req.user!.id, body);
       res.status(200).json({ success: true, message: 'Advertising Portfolio data found.', ...data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong on get portfolios';
+      const msg = clientErrorMessage(err, 'Something went wrong on get portfolios');
       const status = msg.includes('not found') || msg.includes('not configured') ? 404 : 500;
       res.status(status).json({ success: false, message: msg });
     }
@@ -107,7 +109,7 @@ export const advertisingController = {
       const data = await advertisingService.getAllPortfolios(req.user!.id, marketplace_id);
       res.status(200).json({ success: true, message: 'Advertising Portfolio data found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong on get all portfolios';
+      const msg = clientErrorMessage(err, 'Something went wrong on get all portfolios');
       const status = msg.includes('not found') ? 404 : 500;
       // This is one of the first calls every data page makes, so when the tenant DB is
       // unreachable it is the failure the user hits first — worth naming in the log.
@@ -129,7 +131,7 @@ export const advertisingController = {
       const data = await advertisingService.getAdGroups(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong on get ad groups';
+      const msg = clientErrorMessage(err, 'Something went wrong on get ad groups');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -152,7 +154,7 @@ export const advertisingController = {
       const data = await advertisingService.getDashboardCards(req.user!.id, q);
       res.status(200).json(data);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -164,7 +166,7 @@ export const advertisingController = {
       const data = await advertisingService.getPerformanceMetrics(req.user!.id, q);
       res.status(200).json(data);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -176,7 +178,7 @@ export const advertisingController = {
       const data = await advertisingService.getDailyTrend(req.user!.id, q);
       res.status(200).json({ data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -188,7 +190,7 @@ export const advertisingController = {
       const data = await advertisingService.getActiveCampaigns(req.user!.id, q);
       res.status(200).json(data);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -200,7 +202,7 @@ export const advertisingController = {
       const data = await advertisingService.getTargetingData(req.user!.id, q);
       res.status(200).json(data);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -213,7 +215,7 @@ export const advertisingController = {
       const data = await advertisingService.getTopSearchTerms(req.user!.id, q, limit);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -225,7 +227,7 @@ export const advertisingController = {
       const data = await advertisingService.getActiveKeywords(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -237,7 +239,7 @@ export const advertisingController = {
       const data = await advertisingService.getCampaignAnalytics(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -251,7 +253,7 @@ export const advertisingController = {
       const withReach = await advertisingService.withOffAmazonReach(req.user!.id, String((q as unknown as Record<string, unknown>)['marketplace_id'] ?? ''), data as never).catch(() => data);
       res.status(200).json({ success: true, message: 'Data Found.', ...withReach });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -269,7 +271,7 @@ export const advertisingController = {
       res.setHeader('Content-Disposition', 'attachment; filename="campaigns.csv"');
       res.status(200).send(csv);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -280,7 +282,7 @@ export const advertisingController = {
       await advertisingService.triggerTargetingSync(req.user!.id);
       res.status(202).json({ success: true, message: 'Targeting sync started. Data will update shortly.' });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -296,7 +298,7 @@ export const advertisingController = {
       await advertisingService.triggerCampaignSync(req.user!.id, marketplace_id);
       res.status(202).json({ success: true, message: 'Campaign sync started. Campaigns will appear shortly.' });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -312,7 +314,7 @@ export const advertisingController = {
       await advertisingService.triggerOrderSync(req.user!.id, marketplace_id);
       res.status(202).json({ success: true, message: 'Order sync started. Order data will update in ~5 minutes.' });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -325,7 +327,7 @@ export const advertisingController = {
       const data = advertisingService.getRuleDropDownData();
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -337,7 +339,7 @@ export const advertisingController = {
       const data = await advertisingService.listRules(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -350,7 +352,7 @@ export const advertisingController = {
       const data = await advertisingService.getRule(req.user!.id, ruleId);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       const status = msg.includes('not found') ? 404 : 500;
       res.status(status).json({ success: false, message: msg });
     }
@@ -383,7 +385,7 @@ export const advertisingController = {
       });
       res.status(201).json({ success: true, message: 'Rule created successfully.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       const b = req.body as Partial<MasterRuleInput>;
       logger.error(`createRule: failed for user ${req.user!.id}`, {
         name: b?.name, rule_type: b?.rule_type, marketplace_id: b?.marketplace_id, error: msg,
@@ -401,7 +403,7 @@ export const advertisingController = {
       logger.info(`updateRule: applied for user ${req.user!.id}`, { rule_id: ruleId });
       res.status(200).json({ success: true, message: 'Rule updated successfully.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       const status = err instanceof RuleConflictError ? 409 : msg.includes('not found') ? 404 : 500;
       logger.error(`updateRule: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(status).json({ success: false, message: msg });
@@ -417,7 +419,7 @@ export const advertisingController = {
       logger.info(`deleteRule: applied for user ${req.user!.id}`, { rule_id: ruleId });
       res.status(200).json({ success: true, message: 'Rule deleted successfully.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       const status = msg.includes('not found') ? 404 : 500;
       logger.error(`deleteRule: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(status).json({ success: false, message: msg });
@@ -439,7 +441,7 @@ export const advertisingController = {
       });
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       logger.error(`addCampaignsToRule: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(msg.includes('not found') ? 404 : 500).json({ success: false, message: msg });
     }
@@ -458,7 +460,7 @@ export const advertisingController = {
       logger.info(`updateRuleStatus: applied for user ${req.user!.id}`, { rule_id: ruleId, rule_status });
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       const status = msg.includes('not found') ? 404 : 500;
       logger.error(`updateRuleStatus: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(status).json({ success: false, message: msg });
@@ -480,7 +482,7 @@ export const advertisingController = {
       logger.info(`runRule: triggered for user ${req.user!.id}`, { rule_id: ruleId, mode: execMode });
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       const status = msg.includes('not found') ? 404 : 500;
       logger.error(`runRule: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(status).json({ success: false, message: msg });
@@ -494,7 +496,7 @@ export const advertisingController = {
       const data = await advertisingService.getAppliedRuleLogs(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -506,7 +508,7 @@ export const advertisingController = {
       const data = await advertisingService.getActionLogs(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -522,7 +524,7 @@ export const advertisingController = {
       const data = await advertisingService.getTargetList(req.user!.id, marketplace_id);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -538,7 +540,7 @@ export const advertisingController = {
       const data = await advertisingService.getAdvertisedAsinList(req.user!.id, marketplace_id);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -552,7 +554,7 @@ export const advertisingController = {
       const data = await advertisingService.getRecommendationAlerts(req.user!.id, q);
       res.status(200).json({ status: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ status: false, message: msg });
     }
   },
@@ -564,7 +566,7 @@ export const advertisingController = {
       const data = await advertisingService.getRecommendationProductList(req.user!.id, q);
       res.status(200).json({ status: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ status: false, message: msg });
     }
   },
@@ -607,10 +609,12 @@ export const advertisingController = {
       // already accounts for), so just end the response.
       if (res.headersSent) {
         logger.warn(`recommendation-alerts export failed mid-stream: ${err instanceof Error ? err.message : err}`);
-        res.end();
+        // destroy, not end: an ended response is a complete-looking file with rows
+        // missing; a reset connection makes the browser report the download as failed.
+        res.destroy();
         return;
       }
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ status: false, message: msg });
     }
   },
@@ -626,7 +630,7 @@ export const advertisingController = {
       const data = await advertisingService.getUnreadAlertCounts(req.user!.id, marketplace_id);
       res.status(200).json({ status: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ status: false, message: msg });
     }
   },
@@ -646,7 +650,7 @@ export const advertisingController = {
       const data = await advertisingService.markAlertsRead(req.user!.id, { marketplace_id, alert_type, alert_types });
       res.status(200).json({ status: true, message: data.message });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ status: false, message: msg });
     }
   },
@@ -660,7 +664,7 @@ export const advertisingController = {
       const data = await advertisingService.evaluateCampaignHealth(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -672,7 +676,7 @@ export const advertisingController = {
       const data = await advertisingService.evaluateKpis(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -706,7 +710,7 @@ export const advertisingController = {
       res.status(201).json({ success: true, message, data });
     } catch (err) {
       console.error('[createCampaign error]', err);
-      const msg = err instanceof Error ? err.message : String(err) || 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -724,7 +728,7 @@ export const advertisingController = {
       const data = await advertisingService.getSbCreative(req.user!.id, q);
       res.status(200).json({ data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -740,7 +744,7 @@ export const advertisingController = {
       const data = await advertisingService.updateSbCreative(req.user!.id, body);
       res.status(200).json({ success: true, message: 'Creative updated successfully.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(400).json({ success: false, message: msg });
     }
   },
@@ -763,7 +767,7 @@ export const advertisingController = {
       }
       res.status(200).json({ success: true, message: 'Campaign updated successfully.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -779,7 +783,7 @@ export const advertisingController = {
       const data = await advertisingService.bulkUpdateCampaigns(req.user!.id, body);
       res.status(200).json({ success: true, message: 'Bulk campaign update processed.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -808,7 +812,7 @@ export const advertisingController = {
         res.status(200).json({ success: true, message: 'Data Found.', ...data });
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -831,7 +835,7 @@ export const advertisingController = {
       const held = r.actions?.[0]?.new_value?.held_at_limit;
       res.status(200).json({ success: true, message: held ? `Placement set to ${r.actions?.[0]?.new_value?.percentage}%, your account limit.` : 'Placement updated.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       // A percentage out of range is the request's fault, not the server's.
       res.status(/placement adjustment must be/i.test(msg) ? 400 : 500).json({ success: false, message: msg });
     }
@@ -855,7 +859,7 @@ export const advertisingController = {
       const done = Number(data.affected_count ?? 0), failed = Number(data.failed_count ?? 0);
       res.status(done ? 200 : 422).json({ success: done > 0, message: `${done} campaign(s) updated${failed ? `, ${failed} refused by Amazon` : ''}.`, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       // Not available yet / bad input: the request's problem, not a server error.
       res.status(/not available yet|Choose increase|Nothing to change|At most/i.test(msg) ? 400 : 500).json({ success: false, message: msg });
     }
@@ -873,7 +877,7 @@ export const advertisingController = {
       const message = `${done} campaign(s) updated${failed ? `, ${failed} refused by Amazon` : ''}${held ? `; ${held} held at your account placement limit` : ''}.`;
       res.status(done ? 200 : 422).json({ success: done > 0, message, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(/placement|Nothing to change|At most/i.test(msg) ? 400 : 500).json({ success: false, message: msg });
     }
   },
@@ -891,7 +895,7 @@ export const advertisingController = {
       const data = await advertisingService.updateAdGroup(req.user!.id, body);
       res.status(200).json({ success: true, message: 'Ad group updated.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -909,7 +913,7 @@ export const advertisingController = {
       const data = await advertisingService.listKeywordTargeting(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -925,7 +929,7 @@ export const advertisingController = {
       const data = await advertisingService.getSearchTermData(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -955,7 +959,7 @@ export const advertisingController = {
       // BOM first, so Excel opens a non-English search term as text rather than mojibake.
       res.status(200).send(String.fromCharCode(0xfeff) + out.csv);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -971,7 +975,7 @@ export const advertisingController = {
       const data = await advertisingService.createKeywords(req.user!.id, body);
       res.status(201).json({ success: true, message: 'Keywords processed.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -987,7 +991,7 @@ export const advertisingController = {
       const data = await advertisingService.createNegativeKeywords(req.user!.id, body);
       res.status(201).json({ success: true, message: 'Negative keywords processed.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1007,7 +1011,7 @@ export const advertisingController = {
       // params — identical whether the table was missing, a column unknown or the pool
       // exhausted. The driver code that says which sits in `cause`, and is dropped without this.
       logger.error(`listNegativeTargeting failed userId=${req.user?.id}: ${describeError(err)}`);
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1032,7 +1036,7 @@ export const advertisingController = {
         `marketplace=${(req.body as DeleteNegativeTargetingRequest)?.marketplace_id} ` +
         `ids=${JSON.stringify((req.body as DeleteNegativeTargetingRequest)?.ids)}: ${describeError(err)}`,
       );
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1053,7 +1057,7 @@ export const advertisingController = {
       });
     } catch (err) {
       logger.error(`syncNegativeTargeting failed userId=${req.user?.id}: ${describeError(err)}`);
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1069,7 +1073,7 @@ export const advertisingController = {
       const data = await advertisingService.updateKeywordBids(req.user!.id, body);
       sendMutationOutcome(res, data, 'bid', 'Keyword bids processed.');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1085,7 +1089,7 @@ export const advertisingController = {
       const data = await advertisingService.updateKeywordStates(req.user!.id, body);
       sendMutationOutcome(res, data, 'status', 'Keyword states processed.');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1101,7 +1105,7 @@ export const advertisingController = {
       const data = await advertisingService.backfillKeywordBids(req.user!.id, body);
       res.status(200).json({ success: true, message: 'Bid sync started. Keyword bids will update shortly.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1119,7 +1123,7 @@ export const advertisingController = {
       const data = await advertisingService.listProductTargetingData(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1135,7 +1139,7 @@ export const advertisingController = {
       const data = await advertisingService.createProductTargets(req.user!.id, body);
       res.status(201).json({ success: true, message: 'Product targets processed.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1151,7 +1155,7 @@ export const advertisingController = {
       const data = await advertisingService.createCategoryTargets(req.user!.id, body);
       res.status(201).json({ success: true, message: 'Category targets processed.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1169,7 +1173,7 @@ export const advertisingController = {
       const data = await advertisingService.getPortfolioCampaigns(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1187,7 +1191,7 @@ export const advertisingController = {
       const data = await advertisingService.getBidSuggestions(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1205,7 +1209,7 @@ export const advertisingController = {
       const data = await advertisingService.getProductList(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1221,7 +1225,7 @@ export const advertisingController = {
       const data = await advertisingService.getProductAds(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1248,7 +1252,7 @@ export const advertisingController = {
         data,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1264,7 +1268,7 @@ export const advertisingController = {
       const data = await advertisingService.getSkuAdScope(req.user!.id, marketplace_id, asin);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1291,7 +1295,7 @@ export const advertisingController = {
       if (data.failed) parts.push(`${data.failed} rejected by Amazon`);
       res.status(200).json({ success: true, message: `${parts.join(', ')}.`, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1309,7 +1313,7 @@ export const advertisingController = {
       const data = await advertisingService.listDayparting(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1325,7 +1329,7 @@ export const advertisingController = {
       const data = await advertisingService.createDayparting(req.user!.id, body);
       res.status(201).json({ success: true, message: data.message, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },
@@ -1338,7 +1342,7 @@ export const advertisingController = {
       const data = await advertisingService.updateDayparting(req.user!.id, id, req.body as Record<string, unknown>);
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       const status = msg.includes('not found') ? 404 : msg.includes('managed by Autopilot') ? 409 : 500;
       res.status(status).json({ success: false, message: msg });
     }
@@ -1358,7 +1362,7 @@ export const advertisingController = {
       const data = await advertisingService.toggleDaypartingStatus(req.user!.id, id, status);
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       const status = msg.includes('not found') ? 404 : 500;
       res.status(status).json({ success: false, message: msg });
     }
@@ -1372,7 +1376,7 @@ export const advertisingController = {
       const data = await advertisingService.deleteDayparting(req.user!.id, id);
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       const status = msg.includes('not found') ? 404 : 500;
       res.status(status).json({ success: false, message: msg });
     }
@@ -1387,7 +1391,7 @@ export const advertisingController = {
       const data = await advertisingService.getKeywordTargetingSuggestions(req.user!.id, body);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1399,7 +1403,7 @@ export const advertisingController = {
       // The SP wizard reads `records` / `pagination` from the top of the body.
       res.status(200).json({ success: true, message: 'Data Found.', ...data, data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1410,7 +1414,7 @@ export const advertisingController = {
       const data = await advertisingService.getCategoryTargetingSuggestions(req.user!.id, body);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1421,7 +1425,7 @@ export const advertisingController = {
       const data = await advertisingService.getBrandsListForCampaign(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1437,7 +1441,7 @@ export const advertisingController = {
       });
       res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1449,7 +1453,7 @@ export const advertisingController = {
       const data = await advertisingService.getNewCampaignTargetingList(req.user!.id, { marketplace_id: q['marketplace_id'], ad_type: q['ad_type'], asins: q['asins'], tactic: q['tactic'] });
       res.status(200).json({ success: true, message: 'Data Found.', ...data, pagination: { totalCount: data.records.length, page: 1, page_size: data.records.length, page_count: 1 } });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1460,7 +1464,13 @@ export const advertisingController = {
     try {
       const b = (req.body ?? {}) as Record<string, string>;
       if (!file) { res.status(400).json({ success: false, message: 'Choose an MP4 video to upload.' }); return; }
-      if (!b['marketplace_id']) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
+      if (!b['marketplace_id']) {
+        // multer has already written the upload (up to 500 MB) to disk; only the service
+        // removes it, so delete it here when the request stops before reaching the service.
+        await unlink(file.path).catch(() => undefined);
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
       const data = await advertisingService.uploadStVideo(req.user!.id, {
         marketplace_id: b['marketplace_id'], filePath: file.path, size: file.size, originalName: file.originalname,
         asins: String(b['asins'] ?? '').split(',').map((a) => a.trim()).filter(Boolean),
@@ -1470,7 +1480,7 @@ export const advertisingController = {
       });
     } catch (err) {
       logger.warn(`[uploadStVideo] ${err instanceof Error ? err.message : String(err)}`);
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'The video could not be uploaded.' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'The video could not be uploaded.') });
     }
   },
 
@@ -1481,7 +1491,7 @@ export const advertisingController = {
       const data = await advertisingService.getAdGroupListForCreation(req.user!.id, body);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1492,7 +1502,7 @@ export const advertisingController = {
       const data = await advertisingService.checkProductByAsin(req.user!.id, body);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1503,7 +1513,7 @@ export const advertisingController = {
       const data = await advertisingService.getNegativeTargetingBrandSuggestionsForCampaign(req.user!.id, body);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1514,7 +1524,7 @@ export const advertisingController = {
       const data = await advertisingService.getNegativeTargetingBrandSearchForCampaign(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1525,7 +1535,7 @@ export const advertisingController = {
       const data = await advertisingService.checkProductTargetingByAsin(req.user!.id, body);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1536,7 +1546,7 @@ export const advertisingController = {
       const data = await advertisingService.getTargetingCategoriesListForCampaign(req.user!.id, body);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1549,7 +1559,7 @@ export const advertisingController = {
       const data = await advertisingService.updateUserCampaignFilter(req.user!.id, body);
       res.status(200).json({ success: true, message: data.message });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1564,7 +1574,7 @@ export const advertisingController = {
       const data = await advertisingService.createPortfolio(req.user!.id, body);
       res.status(201).json({ success: true, message: 'Portfolio created.', data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1577,7 +1587,7 @@ export const advertisingController = {
       const data = await advertisingService.updatePortfolio(req.user!.id, body);
       res.status(200).json({ success: true, message: 'Portfolio updated.', data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1592,7 +1602,7 @@ export const advertisingController = {
       const data = await advertisingService.getBudgetRecommendedEvents(req.user!.id, body);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1604,7 +1614,7 @@ export const advertisingController = {
       const data = await advertisingService.getProductReportList(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1614,7 +1624,7 @@ export const advertisingController = {
       const data = advertisingService.getAdvertisementReportTypes(marketplaceId);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1626,7 +1636,7 @@ export const advertisingController = {
       const data = await advertisingService.getTargetingKeywordList(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', ...data, keyword_sum_data: data.sum_of_column_data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1636,7 +1646,7 @@ export const advertisingController = {
       const data = await advertisingService.getTargetingSearchTermList(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1646,7 +1656,7 @@ export const advertisingController = {
       const data = await advertisingService.getTargetingProductSearchTermList(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1656,7 +1666,7 @@ export const advertisingController = {
       const data = await advertisingService.getTargetingProductAudienceList(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1669,7 +1679,7 @@ export const advertisingController = {
       const data = await advertisingService.getDaypartingConfigurationById(req.user!.id, id);
       res.status(200).json({ success: true, message: 'Data Found.', ...data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1694,7 +1704,7 @@ export const advertisingController = {
       const data = await advertisingService.getDaypartingKeywordListLegacy(req.user!.id, q);
       res.status(200).json(data);
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1704,7 +1714,7 @@ export const advertisingController = {
       const data = await advertisingService.getDaypartingActionLogsList(req.user!.id, q);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1724,7 +1734,7 @@ export const advertisingController = {
       const data = await advertisingService.checkProductByFile(req.user!.id, marketplace_id, req.file.buffer);
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1753,7 +1763,7 @@ export const advertisingController = {
       );
       res.status(200).json({ success: true, message: 'Asset uploaded.', data });
     } catch (err) {
-      res.status(500).json({ success: false, message: err instanceof Error ? err.message : 'Something went wrong' });
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Something went wrong') });
     }
   },
 
@@ -1768,7 +1778,7 @@ export const advertisingController = {
       const result = await advertisingService.syncProductImages(req.user!.id, marketplace_id);
       res.status(200).json({ success: true, message: 'Product images synced.', ...result });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong';
+      const msg = clientErrorMessage(err, 'Something went wrong');
       res.status(500).json({ success: false, message: msg });
     }
   },

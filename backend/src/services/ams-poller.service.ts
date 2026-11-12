@@ -139,7 +139,13 @@ export const amsPollerService = {
       return;
     }
     controller = new AbortController();
-    loops = targets.map((t) => pollLoop(t, controller!.signal));
+    // A loop that dies before its own try (e.g. the SQS client cannot be built) must be
+    // logged now, not left as a rejected promise nobody looks at until stop().
+    loops = targets.map((t) =>
+      pollLoop(t, controller!.signal).catch((err: unknown) => {
+        logger.error(`ams-poller: ${t.label} loop stopped: ${err instanceof Error ? err.message : String(err)}`);
+      }),
+    );
     logger.info(`ams-poller: polling ${targets.length} queue(s): ${targets.map((t) => t.label).join(', ')}`);
   },
 

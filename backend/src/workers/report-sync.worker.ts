@@ -1,4 +1,5 @@
 import { Worker } from 'bullmq';
+import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import { redisConnection } from '../queues/redis.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
@@ -144,7 +145,7 @@ async function syncReport(data: ReportSyncJobData): Promise<void> {
 
 let lastError = '';
 
-const reportSyncWorker = new Worker<ReportSyncJobData>(
+const reportSyncWorker = registerWorker(new Worker<ReportSyncJobData>(
   QUEUE_NAMES.REPORT_SYNC,
   async (job) => {
     if (await dataFetchGate.shouldSkip(job.data.userId, 'report-sync')) return;
@@ -155,7 +156,7 @@ const reportSyncWorker = new Worker<ReportSyncJobData>(
     concurrency: 4,
     autorun: false,
   },
-);
+));
 
 reportSyncWorker.on('completed', (job) => {
   logger.info(`report-sync completed jobId=${job.id} adType=${job.data.adType} date=${job.data.reportDate}`);

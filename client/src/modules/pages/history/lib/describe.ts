@@ -5,6 +5,7 @@
  * row is ONE sentence ("Bid for "running shoes" went up"), one before → after pair when there
  * is one, and who did it. Kept pure and in its own file so the wording is tested, not eyeballed.
  */
+import { formatMoney } from "../../../../utils/format";
 
 export interface HistoryItem {
   id: number;
@@ -61,7 +62,7 @@ export const VERDICT_LOOK: Record<string, { label: string; color: string }> = {
  */
 export function effectLine(e: ChangeEffect | null | undefined, currency: string): string | null {
   if (!e) return null;
-  const money = (n: number): string => `${currency}${n.toLocaleString(undefined, { maximumFractionDigits: n < 100 ? 2 : 0 })}`;
+  const money = (n: number): string => formatMoney(n, currency);
   const perDay = (s: EffectStats): number => (s.days > 0 ? s.sales / s.days : 0);
   const acos = (s: EffectStats | null): string => (s?.acos != null ? `${s.acos}%` : "no sales");
   const days = (n: number): string => `${n} day${n === 1 ? "" : "s"}`;

@@ -53,7 +53,12 @@ export function errorMiddleware(
 
   // Guard against sending a response after headers have already been sent
   // (e.g. streaming responses that error mid-stream).
-  if (res.headersSent) return;
+  // Close the connection so the client sees a failed response instead of waiting on one
+  // that never ends (Express's own default handler does the same).
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
 
   res.status(status).json({ success: false, message });
 }

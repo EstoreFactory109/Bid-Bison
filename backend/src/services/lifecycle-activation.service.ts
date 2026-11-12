@@ -20,8 +20,7 @@ import { userRepository } from '../repositories/user.repository.js';
 import { lifecycleEmailQueue } from '../lib/queue.js';
 import { isActivated, isLifecycleAccount } from './lifecycle-account.service.js';
 import { logger } from '../utils/logger.js';
-
-const nowUnix = () => Math.floor(Date.now() / 1000);
+import { nowSec as nowUnix } from '../utils/time.util.js';
 
 /** Runs the sweep for one user now, so an entry email goes out in seconds. */
 export async function tickUser(userId: number): Promise<void> {

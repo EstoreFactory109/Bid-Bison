@@ -16,6 +16,7 @@ import {
 } from "../../../../../config";
 import KeywordSearchtermFilter from "./keyword-searchterm-filter";
 import NegativeKeywordSearchtermFilter from "./negative-keyword-filter";
+import { advertisingProfileId } from "../../../../../utils/profile-id";
 
 // Shared table UI for the manual Keyword Harvesting page. Server-driven: the backend applies
 // performance-threshold filters (metric_filter → SQL HAVING), pagination, and sorting, so the
@@ -37,12 +38,7 @@ const HarvestTable = (props) => {
   const isNegative = mode === "negative";
   const contextValue = useContext(GlobalContext);
 
-  const getProfileId = () => {
-    try {
-      const acc = JSON.parse((contextValue as any)?.data?.selected_account ?? "null");
-      return acc?.credential_type === "Advertising-API" ? (acc?.profile_id ?? undefined) : undefined;
-    } catch { return undefined; }
-  };
+  const getProfileId = () => advertisingProfileId((contextValue as any)?.data?.selected_account);
 
   const [rows, setRows] = useState<any[]>([]);
   const [adGroupList, setAdGroupList] = useState<any[]>([]);

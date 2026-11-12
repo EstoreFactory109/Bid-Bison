@@ -1,9 +1,10 @@
 import mysql from 'mysql2/promise';
 import { getMasterPool } from '../db/masterDb';
 import { connectUserDb } from '../db/userDb';
-import { getSpCredentials, FETCH_ALLOWED_SQL } from '../db/queries';
+import { getSpCredentials, FETCH_ALLOWED_SQL, ACTIVE_CREDENTIAL_SQL } from '../db/queries';
 import { syncProductImagesAfterReport } from '../savers/spApiSaver';
 import { logger } from '../utils/logger';
+import { closeQuietly } from '../utils/sql';
 
 async function getActiveUsers(pool: mysql.Pool): Promise<Array<{ id: number; db_name: string; hostname: string; username: string; password: string }>> {
   const [rows] = await pool.execute<mysql.RowDataPacket[]>(
@@ -15,7 +16,7 @@ async function getActiveUsers(pool: mysql.Pool): Promise<Array<{ id: number; db_
 
 async function getSpMarketplaces(conn: mysql.Connection): Promise<string[]> {
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(
-    `SELECT DISTINCT marketplace_id FROM user_credentials WHERE credential_type = 'SP-API' AND marketplace_id IS NOT NULL AND status = 1`,
+    `SELECT DISTINCT marketplace_id FROM user_credentials WHERE credential_type = 'SP-API' AND marketplace_id IS NOT NULL AND ${ACTIVE_CREDENTIAL_SQL}`,
   );
   return (rows as mysql.RowDataPacket[]).map(r => String(r['marketplace_id']));
 }
@@ -56,7 +57,7 @@ export async function runImageSyncer(): Promise<void> {
     } catch (err) {
       logger.warn('ImageSyncer: failed for user', { userId: user.id, error: String(err) });
     } finally {
-      if (conn) await conn.end().catch(() => {});
+      await closeQuietly(conn);
     }
   }
 

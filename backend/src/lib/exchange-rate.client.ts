@@ -1,5 +1,6 @@
 import { redisConnection } from '../queues/redis.js';
 import { logger } from '../utils/logger.js';
+import { raceTimeout } from '../utils/timeout.util.js';
 
 // Free, no API key required (open.er-api.com is the keyless tier of exchangerate-api.com's
 // same data). Response shape differs from the keyed v6 endpoint: `rates`, not
@@ -15,12 +16,7 @@ interface ExchangeRateApiResponse {
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error(`Exchange rate API timed out after ${ms}ms`)), ms),
-    ),
-  ]);
+  return raceTimeout(promise, ms, `Exchange rate API timed out after ${ms}ms`);
 }
 
 /** Live fetch. Returns null (never throws) on network error, timeout, or an unexpected

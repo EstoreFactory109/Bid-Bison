@@ -29,6 +29,7 @@ vi.mock('../../utils/retry', async (orig) => ({
 
 import * as q from '../../db/queries';
 import * as sp from '../../api/spApi';
+import * as saver from '../../savers/spApiSaver';
 import { connectUserDb } from '../../db/userDb';
 import { getMasterPool } from '../../db/masterDb';
 import { runReportDownloader } from '../../crons/reportDownloader';
@@ -100,5 +101,63 @@ describe('downloader: a throttle is not a failure', () => {
     await runReportDownloader();
 
     expect(q.setEventFailed).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('downloader: catalog image sync after merchant listings', () => {
+  it('runs after the event loop and before the connection is closed (not fire-and-forget)', async () => {
+    const listings = {
+      ...event(1),
+      event_name: 'get_merchant_listings_all_data',
+      event_details: JSON.stringify({ report_name: 'get_merchant_listings_all_data', report_id: 'rep1' }),
+    };
+    setup([listings, event(2)]);
+    const order: string[] = [];
+    const end = vi.fn(async () => { order.push('end'); });
+    m(connectUserDb).mockResolvedValue({ end });
+    m(sp.downloadSpReport).mockResolvedValue(Buffer.from('x'));
+    m(saver.saveSpApiReport).mockImplementation(async (_c: unknown, _n: string, _r: unknown, id: number) => {
+      order.push(`save${id}`);
+      return true;
+    });
+    m(saver.syncProductImagesAfterReport).mockImplementation(async () => { order.push('images'); });
+    m(q.setEventDone).mockResolvedValue(undefined);
+
+    await runReportDownloader();
+
+    expect(order).toEqual(['save1', 'save2', 'images', 'end']);
+  });
+
+  it('a failing image sync does not stop the pending count being reported', async () => {
+    const listings = {
+      ...event(1),
+      event_name: 'get_merchant_listings_all_data',
+      event_details: JSON.stringify({ report_name: 'get_merchant_listings_all_data', report_id: 'rep1' }),
+    };
+    setup([listings]);
+    m(sp.downloadSpReport).mockResolvedValue(Buffer.from('x'));
+    m(saver.saveSpApiReport).mockResolvedValue(true);
+    m(saver.syncProductImagesAfterReport).mockRejectedValue(new Error('catalog down'));
+    m(q.setEventDone).mockResolvedValue(undefined);
+
+    await runReportDownloader();
+
+    expect(q.updateMasterPendingReports).toHaveBeenCalledWith(expect.anything(), 192, 0);
+  });
+});
+
+describe('downloader: one event failing to be claimed does not stop the others', () => {
+  it('skips the event whose IN_PROGRESS write fails and carries on', async () => {
+    setup([event(1), event(2)]);
+    m(q.setEventInProgress).mockRejectedValueOnce(new Error('lock wait timeout')).mockResolvedValue(undefined);
+    m(sp.downloadSpReport).mockResolvedValue(Buffer.from('x'));
+    m(saver.saveSpApiReport).mockResolvedValue(true);
+    m(q.setEventDone).mockResolvedValue(undefined);
+
+    await runReportDownloader();
+
+    expect(q.setEventDone).toHaveBeenCalledTimes(1);
+    expect(q.setEventDone).toHaveBeenCalledWith(expect.anything(), 2);
+    expect(q.updateMasterPendingReports).toHaveBeenCalled();
   });
 });

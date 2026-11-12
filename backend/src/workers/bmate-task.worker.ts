@@ -1,4 +1,5 @@
 import { Worker } from 'bullmq';
+import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import { redisConnection } from '../queues/redis.js';
 import { QUEUE_NAMES, type BmateTaskJobData } from '../lib/queue.js';
 import { bmateTaskService } from '../services/bmate-task.service.js';
@@ -14,7 +15,7 @@ import { logger } from '../utils/logger.js';
  * last attempt an unexpected error fails the task (runJob), so it never stays "running".
  * Concurrency 2: tasks are a few DB reads each, and they share the tenant pools.
  */
-const bmateTaskWorker = new Worker<BmateTaskJobData>(
+const bmateTaskWorker = registerWorker(new Worker<BmateTaskJobData>(
   QUEUE_NAMES.BMATE_TASK,
   async (job) => {
     const last = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
@@ -22,7 +23,7 @@ const bmateTaskWorker = new Worker<BmateTaskJobData>(
     logger.info(`bmate-task: job ${job.id} task=${job.data.taskId} -> ${status}`);
   },
   { connection: redisConnection, concurrency: 2, autorun: false },
-);
+));
 
 bmateTaskWorker.on('failed', (job, err) => {
   logger.error(`bmate-task: job ${job?.id} task=${job?.data?.taskId} failed (attempt ${job?.attemptsMade}): ${err.message}`);

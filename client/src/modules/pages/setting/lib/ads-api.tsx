@@ -6,6 +6,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import {
   DisplayNotification,
   getTableLoading,
+  safeJsonParse,
 } from "../../../../config";
 import { GlobalContext } from "../../../../commonContext";
 import { MakeApiCall } from "../../../../apis/make-api-call";
@@ -117,7 +118,7 @@ const AdsApi = (props) => {
   const SendClientInvitation = async () => {
     const response = await MakeApiCall(
       `user/client-invitation-mail/${
-        JSON.parse(contextValue?.data?.user_data)?.id
+        safeJsonParse(contextValue?.data?.user_data)?.id
       }`,
       "get",
       null,
@@ -229,12 +230,12 @@ const AdsApi = (props) => {
     {
       title: "Seller Name",
       render: (record) =>
-        JSON.parse(record.credential_details)?.seller_name || "-",
+        safeJsonParse(record.credential_details)?.seller_name || "-",
     },
     {
       title: "Region",
       render: (record) => {
-        const details = JSON.parse(record.credential_details);
+        const details = safeJsonParse(record.credential_details);
         return record?.region || details?.region || "-";
       },
     },

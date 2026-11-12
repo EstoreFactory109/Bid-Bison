@@ -1,6 +1,6 @@
 import { Input, message, Select } from "antd";
 import React, { useEffect, useState } from "react";
-import { DisplayNotification, urlDecode } from "../../../config";
+import { DisplayNotification, safeJsonParse, urlDecode } from "../../../config";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { TempMakeApiCall } from "../../../apis/temp-make-api-call";
 import AdList from "./lib/adList";
@@ -13,7 +13,7 @@ function ClientInvitation() {
   const [user_token, set_user_token] = useState("");
   const [list, setList] = useState([]);
   const [adListModal, setAdListModal] = useState(false);
-  const [adList, setAdList] = useState();
+  const [adList, setAdList] = useState<any[]>();
   const [account_info, set_account_info] = useState({
     marketplace_id: null,
     seller_name: "",
@@ -88,7 +88,8 @@ function ClientInvitation() {
     if (response?.status) {
       message.destroy();
       localStorage.removeItem("adCode");
-      setAdList(JSON.parse(response?.data));
+      const parsed = typeof response?.data === "string" ? safeJsonParse(response.data, []) : response?.data;
+      setAdList(Array.isArray(parsed) ? parsed : []);
       setAdListModal(true);
       DisplayNotification("success", "Success", response?.message);
     } else {

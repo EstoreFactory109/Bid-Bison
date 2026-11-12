@@ -14,6 +14,7 @@ import { userRepository } from '../repositories/user.repository.js';
 import { changeUndoService, UndoRefused } from '../services/change-undo.service.js';
 import type { HistoryWho } from '../repositories/change-event.repository.js';
 import { logger } from '../utils/logger.js';
+import { clientErrorMessage } from '../utils/client-error.util.js';
 
 async function tenantDb(req: Request): Promise<string> {
   const user = await userRepository.findById(Number(req.user!.id));
@@ -45,7 +46,7 @@ async function historyReady(dbName: string): Promise<void> {
 }
 
 function fail(res: Response, err: unknown, where: string): void {
-  const message = err instanceof Error ? err.message : String(err);
+  const message = clientErrorMessage(err);
   const forSeller = err instanceof UndoRefused || /amazon did not/i.test(message);
   if (!forSeller) logger.error(`history: ${where} failed - ${message}`);
   res.status(forSeller ? 400 : 500).json({

@@ -1,5 +1,6 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { pool } from '../config/db.js';
+import { nowSec as now } from '../utils/time.util.js';
 
 export interface AmsSubscriptionRow {
   id: number;
@@ -18,8 +19,6 @@ export interface AmsSubscriptionRow {
   created_at: number;
   updated_at: number;
 }
-
-const now = () => Math.floor(Date.now() / 1000);
 
 export const amsSubscriptionRepository = {
   async upsert(row: {

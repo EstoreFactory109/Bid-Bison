@@ -28,9 +28,10 @@ import { nextAiCheckAt } from '../utils/ai-check.util.js';
 import { lastScheduledCheckAt } from './ai-check.service.js';
 import { isBreakerPause } from '../utils/autopilot-guard.util.js';
 import type { AutopilotSettings } from '../types/autopilot.types.js';
+import { ymd } from '../utils/time.util.js';
+import { round2 as r2 } from '../utils/number.util.js';
 
 const DAY = 86_400;
-const ymd = (d: Date): string => d.toISOString().slice(0, 10);
 
 // ─── status ───────────────────────────────────────────────────────────────────
 
@@ -169,7 +170,6 @@ export interface KpiBlock {
 interface KpiPeriod { spend: number; sales: number; orders: number; acos: number | null; roas: number | null }
 
 function period(k: { spend: number; sales: number; orders: number }): KpiPeriod {
-  const r2 = (n: number): number => Math.round(n * 100) / 100;
   return {
     spend: r2(k.spend), sales: r2(k.sales), orders: Math.round(k.orders),
     acos: k.sales > 0 ? r2((k.spend / k.sales) * 100) : null,
@@ -338,7 +338,6 @@ export const autopilotInsightsService = {
     const b = (bidRows as RowDataPacket[])[0] ?? {};
 
     const performance = await changeHistoryService.getPerformance(dbName, marketplaceId).catch(() => null);
-    const r2 = (n: number): number => Math.round(n * 100) / 100;
     return {
       currency: currencySymbolFor(marketplaceId),
       wasted_spend_stopped: { amount: r2(wasted), terms: negs.length },

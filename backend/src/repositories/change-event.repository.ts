@@ -11,6 +11,7 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { noEmDash } from '../utils/plain-text.util.js';
+import { finiteOrNull as num } from '../utils/number.util.js';
 
 export interface ChangeEventRow {
   id: number;
@@ -86,7 +87,6 @@ export interface CampaignSnapshot {
   synced_at: number | null;
 }
 
-const num = (v: unknown): number | null => (v == null || v === '' ? null : Number.isFinite(Number(v)) ? Number(v) : null);
 const str = (v: unknown): string | null => (v == null || v === '' ? null : String(v));
 const marks = (n: number): string => new Array(n).fill('?').join(',');
 

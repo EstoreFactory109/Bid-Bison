@@ -1,6 +1,7 @@
 import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import type { PlanEvidence } from '../utils/dayparting-profile.util.js';
+import { nowSec } from '../utils/time.util.js';
 
 export type DaypartingPlanStatus =
   'pending' | 'staged' | 'applied' | 'discarded' | 'reverted' | 'superseded' | 'failed';
@@ -59,8 +60,6 @@ function toRow(r: RowDataPacket): DaypartingPlanRow {
     applied_at: r['applied_at'] == null ? null : Number(r['applied_at']),
   };
 }
-
-const nowSec = () => Math.floor(Date.now() / 1000);
 
 export const daypartingAutopilotRepository = {
   async insertPlan(dbName: string, row: {

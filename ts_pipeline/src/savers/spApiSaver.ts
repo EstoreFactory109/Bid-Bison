@@ -3,18 +3,9 @@ import { logger } from '../utils/logger';
 import { marketplaceDate } from '../utils/marketplaceTimezone';
 import { fetchCatalogItems } from '../api/spApi';
 import type { SpCredentials } from '../types';
+import { toSql, getTableColumns, safeRollback } from '../utils/sql';
 
-type SqlValue = string | number | boolean | null | Date | Buffer;
-
-export function toSql(v: unknown): SqlValue {
-  if (v === null || v === undefined) return null;
-  if (typeof v === 'string')  return v;
-  if (typeof v === 'number')  return v;
-  if (typeof v === 'boolean') return v;
-  if (v instanceof Date)   return v;
-  if (v instanceof Buffer) return v;
-  return String(v);
-}
+export { toSql };
 
 // ─── report_name (lowercase) → table mapping ─────────────────────────────────
 
@@ -87,16 +78,6 @@ export function parseTsv(
 
 // ─── Generic TSV save ─────────────────────────────────────────────────────────
 
-/** Returns the set of column names that actually exist in a table. */
-async function getTableColumns(conn: mysql.Connection, table: string): Promise<Set<string>> {
-  const [rows] = await conn.execute<mysql.RowDataPacket[]>(
-    `SELECT COLUMN_NAME FROM information_schema.COLUMNS
-     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
-    [table],
-  ).catch(() => [[] as mysql.RowDataPacket[], null]);
-  return new Set((rows as mysql.RowDataPacket[]).map(r => String(r['COLUMN_NAME'])));
-}
-
 /** Exported for tests; the public entry point is saveSpApiReport. */
 export async function saveTsv(
   conn: mysql.Connection,
@@ -158,7 +139,7 @@ export async function saveTsv(
 
   // Only insert columns that actually exist in the table — future-proofs against
   // Amazon adding new fields to a report without us updating the schema first.
-  const existingCols = await getTableColumns(conn, table);
+  const existingCols = await getTableColumns(conn, table, 'empty');
   const allCols      = Object.keys(enriched[0]);
   const cols         = allCols.filter(c => existingCols.has(c));
 
@@ -235,7 +216,7 @@ export async function saveTsv(
 
     await conn.commit();
   } catch (err) {
-    await conn.rollback();
+    await safeRollback(conn);
     throw err;
   }
 }
@@ -334,7 +315,7 @@ export async function saveSalesTrafficReport(
     }
     await conn.commit();
   } catch (err) {
-    await conn.rollback();
+    await safeRollback(conn);
     throw err;
   }
 

@@ -18,6 +18,7 @@ import { getBidLimits } from '../utils/bid-limits.util.js';
 import { jitterDay } from '../services/scheduler.service.js';
 import { logger } from '../utils/logger.js';
 import type { AutopilotSettings, PlanStatus } from '../types/autopilot.types.js';
+import { clientErrorMessage } from '../utils/client-error.util.js';
 
 /**
  * Validation failures and missing rows must not read as server faults — a seller who
@@ -30,7 +31,7 @@ function statusFor(message: string): number {
 }
 
 function fail(res: Response, err: unknown, context: string, correlationId?: string): void {
-  const message = err instanceof Error ? err.message : 'Something went wrong';
+  const message = clientErrorMessage(err, 'Something went wrong');
   const status = statusFor(message);
   if (status >= 500) {
     logger.error(`autopilot-controller: ${context} failed - ${message}`, { correlationId });

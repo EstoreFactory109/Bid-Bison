@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { userRepository } from '../repositories/user.repository.js';
 import { marketplaceService } from '../services/marketplace.service.js';
 import { describeError } from '../utils/error-cause.util.js';
+import { clientErrorMessage } from '../utils/client-error.util.js';
 
 export const marketplaceController = {
   // GET /api/v1/marketplaces/get-marketplace-by-credential
@@ -17,7 +18,7 @@ export const marketplaceController = {
       const data = await marketplaceService.getByCredential(user.db_name, credential_type);
       res.status(200).json(data);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = clientErrorMessage(err);
       // describeError, not err.message: a Drizzle failure puts the SQL in the
       // message and the real driver error in `cause`, so the message alone reads
       // the same whether a column was missing, the table was absent or the pool

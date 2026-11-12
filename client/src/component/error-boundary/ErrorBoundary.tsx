@@ -14,11 +14,14 @@
  */
 
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { reloadOnceForChunkError } from "./chunk-reload";
 
 interface Props {
   children: ReactNode;
   /** Optional custom fallback UI.  Receives error + reset handler. */
   fallback?: (error: Error, reset: () => void) => ReactNode;
+  /** When this value changes (e.g. the route path), a caught error is cleared. */
+  resetKey?: unknown;
 }
 
 interface State {
@@ -37,7 +40,14 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
+    if (reloadOnceForChunkError(error)) return;
     console.error("[ErrorBoundary] Uncaught render error:", error, info.componentStack);
+  }
+
+  componentDidUpdate(prevProps: Props): void {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false, error: null });
+    }
   }
 
   handleReset = (): void => {

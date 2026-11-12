@@ -101,6 +101,22 @@ export async function getDistinctPendingProfiles(
   return rows.map(r => String(r.profile_id));
 }
 
+/** An event that has no Amazon report_id yet (phase 1: still to be requested). */
+const NO_REPORT_ID_SQL = `(
+        event_details IS NULL
+        OR event_details = ''
+        OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) IS NULL
+        OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = ''
+        OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = 'null'
+      )`;
+
+/** An event that carries an Amazon report_id (phase 2: to be downloaded); the counterpart of NO_REPORT_ID_SQL. */
+const HAS_REPORT_ID_SQL = `event_details IS NOT NULL
+      AND event_details != ''
+      AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) IS NOT NULL
+      AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) != ''
+      AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) != 'null'`;
+
 /**
  * Seconds a transiently-failed event (5xx, timeout, unparseable 425) waits per
  * attempt before the requester picks it up again: attempt 1 waits 1×, attempt 2
@@ -135,13 +151,7 @@ export async function getPhase1Events(
       AND status       = 1
       AND retry_count  < 3
       AND (retry_count = 0 OR updated_at <= UNIX_TIMESTAMP() - retry_count * ${RETRY_BACKOFF_SECONDS})
-      AND (
-        event_details IS NULL
-        OR event_details = ''
-        OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) IS NULL
-        OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = ''
-        OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = 'null'
-      )${profCond}
+      AND ${NO_REPORT_ID_SQL}${profCond}
     ORDER BY priority ASC, event_date DESC, id ASC
     LIMIT ${safeLimit}
   `, [eventType]);
@@ -170,11 +180,7 @@ export async function getPhase2Events(
       AND event_type   = ?
       AND status       = 1
       AND retry_count  < 3
-      AND event_details IS NOT NULL
-      AND event_details != ''
-      AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) IS NOT NULL
-      AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) != ''
-      AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) != 'null'${profCond}
+      AND ${HAS_REPORT_ID_SQL}${profCond}
     ORDER BY priority ASC, updated_at ASC, id ASC
     LIMIT ${safeLimit}
   `, [eventType]);
@@ -294,13 +300,7 @@ export async function failPendingReportType(
        AND event_type     = ?
        AND event_name     = ?
        AND marketplace_id = ?
-       AND (
-         event_details IS NULL
-         OR event_details = ''
-         OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) IS NULL
-         OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = ''
-         OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = 'null'
-       )`,
+       AND ${NO_REPORT_ID_SQL}`,
     [note.substring(0, 1000), eventType, eventName, marketplaceId],
   );
   return result.affectedRows;
@@ -414,12 +414,21 @@ export async function logError(
   );
 }
 
+/**
+ * A connected credential, as the backend counts one (status = 1 AND deleted_at
+ * IS NULL). Disconnecting soft-deletes the row and reconnecting inserts a new
+ * one, so without this (and ORDER BY id DESC) a lookup could pick the dead row.
+ */
+export const ACTIVE_CREDENTIAL_SQL = 'status = 1 AND deleted_at IS NULL';
+
 export async function getSpCredentials(
   conn: mysql.Connection,
   marketplaceId: string,
 ) {
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(
-    "SELECT id, credential_details FROM user_credentials WHERE credential_type = ? AND marketplace_id = ? LIMIT 1",
+    `SELECT id, credential_details FROM user_credentials
+      WHERE credential_type = ? AND marketplace_id = ? AND ${ACTIVE_CREDENTIAL_SQL}
+      ORDER BY id DESC LIMIT 1`,
     [SP_CREDENTIALS, marketplaceId],
   );
   if (!rows.length) return null;
@@ -435,11 +444,19 @@ export async function getAdvCredentials(
   marketplaceId: string,
   profileId?: string | null,
 ) {
+  // The profile is matched the way the backend does (user-setting.repository
+  // findCredentialByProfileId): the column, else the id inside credential_details
+  // (older rows have only that). JSON_VALID keeps one malformed row from failing
+  // the whole lookup.
+  const profileCond = profileId
+    ? ` AND COALESCE(profile_id, IF(JSON_VALID(credential_details),
+          JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.profile_id')), NULL)) = ?`
+    : '';
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(
-    profileId
-      ? "SELECT id, credential_details FROM user_credentials WHERE credential_type = ? AND marketplace_id = ? AND profile_id = ? LIMIT 1"
-      : "SELECT id, credential_details FROM user_credentials WHERE credential_type = ? AND marketplace_id = ? LIMIT 1",
-    profileId ? [ADV_CREDENTIALS, marketplaceId, profileId] : [ADV_CREDENTIALS, marketplaceId],
+    `SELECT id, credential_details FROM user_credentials
+      WHERE credential_type = ? AND marketplace_id = ? AND ${ACTIVE_CREDENTIAL_SQL}${profileCond}
+      ORDER BY id DESC LIMIT 1`,
+    profileId ? [ADV_CREDENTIALS, marketplaceId, String(profileId)] : [ADV_CREDENTIALS, marketplaceId],
   );
   if (!rows.length) return null;
   try {

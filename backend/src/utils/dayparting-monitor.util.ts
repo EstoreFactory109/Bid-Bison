@@ -7,6 +7,7 @@
  *                                    before vs after the plan went live.
  */
 import { localDowHour, type HourlyPoint } from './dayparting-profile.util.js';
+import { round2 as r2 } from './number.util.js';
 
 export interface DayTotals { clicks: number; cost: number; sales: number }
 
@@ -21,7 +22,6 @@ export interface HealthRow {
 }
 
 const zero = (): DayTotals => ({ clicks: 0, cost: 0, sales: 0 });
-const r2 = (n: number) => Math.round(n * 100) / 100;
 
 function parseUtc(t: string): number {
   return Date.parse(t.includes('T') ? t : `${t.replace(' ', 'T')}Z`);

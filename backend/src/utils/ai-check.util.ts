@@ -17,6 +17,8 @@
  * Every number the seller sees comes out of these functions' inputs; nothing is invented.
  */
 
+import { round1 } from './number.util.js';
+
 /** The AI checks each strategy every this many days. */
 export const CHECK_EVERY_DAYS = 2;
 /** Full days of data after a change before it can be judged. */
@@ -102,8 +104,6 @@ export interface Judgement {
   salesPerDayBefore: number;
   salesPerDayAfter: number;
 }
-
-const round1 = (n: number): number => Math.round(n * 10) / 10;
 
 export function acosOf(w: Pick<WindowStats, 'spend' | 'sales'>): number | null {
   return w.sales > 0 ? round1((w.spend / w.sales) * 100) : null;

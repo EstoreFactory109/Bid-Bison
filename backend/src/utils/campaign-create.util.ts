@@ -11,7 +11,7 @@
  * Pure, for the tests.
  */
 
-const today = (): string => new Date().toISOString().slice(0, 10);
+import { todayYmd as today } from './time.util.js';
 
 /** YYYY-MM-DD or YYYYMMDD -> YYYYMMDD (what SD wants). */
 export function toCompactDate(value: unknown): string | undefined {

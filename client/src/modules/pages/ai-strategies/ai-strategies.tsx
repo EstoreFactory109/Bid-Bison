@@ -7,6 +7,7 @@ import {
   DisplayNotification,
   GetMarketplaceDropdown,
   getPreferredMarketplaceId,
+  safeJsonParse,
 } from "../../../config";
 import SetupStrategyModal from "./lib/setup-strategy-modal";
 import AutomationNote from "../../../component/automation-note";
@@ -78,7 +79,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
 
   useEffect(() => {
     const userDataRaw = localStorage.getItem("user_data");
-    const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
+    const userData = safeJsonParse(userDataRaw);
     const stripeStatus = userData?.stripe_status;
     const isAllowed = canLoadPageData(stripeStatus);
 

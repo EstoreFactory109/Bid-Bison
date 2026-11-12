@@ -1,3 +1,4 @@
+import { finiteOrNull as num } from './number.util.js';
 /**
  * Changes made on Amazon outside Bid Bison (the Amazon console, Amazon's own budget rules,
  * another tool): found by comparing the live value a sync reads with the value Bid Bison last
@@ -89,8 +90,6 @@ export function fieldOfEvent(e: Pick<AmazonEvent, 'entityType' | 'changeType'>):
   if (c === 'BUDGET_AMOUNT' && t === 'CAMPAIGN') return 'budget';
   return null;
 }
-
-const num = (v: unknown): number | null => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 
 /**
  * The outside changes behind one drifted value.

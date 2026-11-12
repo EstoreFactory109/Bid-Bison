@@ -16,6 +16,7 @@
  *      100-click month are almost all noise.
  */
 import { DAYPARTING_PRESETS, type DaypartingPresetKey } from '../config/dayparting-presets.js';
+import { round2 as r2 } from './number.util.js';
 
 export interface HourlyPoint {
   /** UTC 'YYYY-MM-DD HH:MM:SS' (MySQL DATETIME) or ISO-8601. */
@@ -117,8 +118,6 @@ export interface PlanEvidence {
   /** [dow][hour] multiplier before strategy, limits, rounding and churn guard. */
   raw: number[][];
 }
-
-const r2 = (n: number) => Math.round(n * 100) / 100;
 
 export function profileEvidence(profile: CampaignProfile): PlanEvidence {
   return {

@@ -1,5 +1,6 @@
 import { Queue } from 'bullmq';
 import { redisConnection } from '../queues/redis.js';
+import { trackQueue } from './bullmq-lifecycle.js';
 import type {
   TokenRefreshJobData,
   RecommendationJobData,
@@ -41,14 +42,14 @@ const BASE_OPTIONS = {
 };
 
 function makeQueue<T>(name: string, attempts: number, delay: number, backoffType: 'exponential' | 'fixed' = 'exponential') {
-  return new Queue<T>(name, {
+  return trackQueue(new Queue<T>(name, {
     connection: redisConnection,
     defaultJobOptions: {
       ...BASE_OPTIONS,
       attempts,
       backoff: { type: backoffType, delay },
     },
-  });
+  }));
 }
 
 export const tokenRefreshQueue      = makeQueue<TokenRefreshJobData>(QUEUE_NAMES.TOKEN_REFRESH, 3, 10_000);

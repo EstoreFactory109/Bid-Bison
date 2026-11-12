@@ -5,6 +5,7 @@ import {
   DisplayNotification,
   PhotoUrl,
   configMarketplaceObj,
+  safeJsonParse,
 } from "../../../../config";
 import { Select } from "antd";
 import { MakeApiCall } from "../../../../apis/make-api-call";
@@ -348,7 +349,7 @@ const ProfileOuter = styled.div`
 /* ─── Component ────────────────────────────────────────────────────────────── */
 const Profile = () => {
   const contextValue = useContext(GlobalContext);
-  const userData = JSON.parse(contextValue?.data?.user_data || "{}");
+  const userData = (safeJsonParse(contextValue?.data?.user_data) ?? {});
 
   /* ── Marketplace state (existing, unchanged) ──────────────────── */
   const [isMarketplaceLoading, setIsMarketplaceLoading] = useState(false);

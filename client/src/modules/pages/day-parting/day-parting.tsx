@@ -7,6 +7,7 @@ import {
   GetMarketplaceDropdown,
   getPreferredMarketplaceId,
   GetMarketplaceList,
+  safeJsonParse,
 } from "../../../config";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { Select, Switch, Tag, Tooltip } from "antd";
@@ -69,7 +70,7 @@ const Dayparting = () => {
   useEffect(() => {
     localStorage.setItem("token_type", "");
     const userDataRaw = localStorage.getItem("user_data");
-    const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
+    const userData = safeJsonParse(userDataRaw);
     const stripeStatus = userData?.stripe_status;
     const isAllowed = canLoadPageData(stripeStatus);
 

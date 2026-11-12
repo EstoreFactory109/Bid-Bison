@@ -1,8 +1,5 @@
 import type { MatchTypePerformance } from '../types/advertising.types.js';
-
-function r2(n: number): number {
-  return Math.round(n * 100) / 100;
-}
+import { round2 as r2 } from './number.util.js';
 
 export function normalizeMatchTypeLabel(raw: string): string {
   const upper = (raw ?? '').toUpperCase();

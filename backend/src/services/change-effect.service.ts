@@ -22,6 +22,8 @@ import { advertisingRepository } from '../repositories/advertising.repository.js
 import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { acosOf, judgeChange, COMPARE_WINDOW_DAYS, type Verdict, type WindowStats } from '../utils/ai-check.util.js';
 import type { ChangeEventRow } from '../repositories/change-event.repository.js';
+import { ymd, daysBetween } from '../utils/time.util.js';
+import { TARGETING_REPORT, type TargetingReportCols } from '../utils/targeting-report.util.js';
 
 const DAY = 86_400;
 const BLOCKED_LOOKBACK_DAYS = 30;
@@ -44,18 +46,12 @@ export interface ChangeEffect {
   too_soon: boolean;
 }
 
-const ymd = (d: Date): string => d.toISOString().slice(0, 10);
 const dayOf = (unix: number): string => ymd(new Date(unix * 1000));
 export const addDays = (s: string, n: number): string => ymd(new Date(Date.parse(`${s}T00:00:00Z`) + n * DAY * 1000));
-export const daysBetween = (a: string, b: string): number =>
-  Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / (DAY * 1000));
+export { daysBetween };
 
 /** Where a keyword's numbers live, per ad type. Same tables the AI check reads. */
-const TARGET_REPORT: Record<string, { table: string; id: string; sales: string; orders: string }> = {
-  SP: { table: 'sp_targeting_report', id: 'keyword_id',   sales: 'sales14d', orders: 'purchases14d' },
-  SB: { table: 'sb_targeting_report', id: 'keyword_id',   sales: 'sales',    orders: 'purchases' },
-  SD: { table: 'sd_targeting_report', id: 'targeting_id', sales: 'sales',    orders: 'purchases' },
-};
+const TARGET_REPORT: Record<string, TargetingReportCols> = TARGETING_REPORT;
 
 function stats(days: number, r: RowDataPacket | undefined): Stats {
   const s = {

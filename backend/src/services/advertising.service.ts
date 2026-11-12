@@ -1,4 +1,3 @@
-import { userRepository } from '../repositories/user.repository.js';
 import { bidSyncQueue, campaignSyncQueue, keywordHarvestingQueue, negativeSyncQueue, orderSyncQueue, ruleEvaluationQueue, targetingSyncQueue } from '../lib/queue.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { targetingReportRepository } from '../repositories/targeting-report.repository.js';
@@ -85,11 +84,12 @@ import type {
 } from '../types/advertising.types.js';
 import { changeEventService, acceptedIds, adTypeOf as changeAdTypeOf, type ChangeEventInput, type ChangeSource } from './change-event.service.js';
 import { changeEventRepository } from '../repositories/change-event.repository.js';
+import { lwaRefresh } from '../utils/lwa-refresh.util.js';
+import { round2 as r2 } from '../utils/number.util.js';
+import { requireTenantDbName } from '../repositories/tenant-lookup.repository.js';
 
 async function requireDb(userId: string): Promise<{ dbName: string }> {
-  const user = await userRepository.findById(userId);
-  if (!user?.db_name) throw new Error('User database not configured. Please re-login.');
-  return { dbName: user.db_name };
+  return { dbName: await requireTenantDbName(userId) };
 }
 
 // ── Per-product ad state ─────────────────────────────────────────────────────
@@ -1226,7 +1226,6 @@ export const advertisingService = {
           // organic), so they are the total on their own. Adding adSales here
           // double-counted them and pushed TACoS down.
           const totalSales = orderByDate.get(d) ?? 0;
-          const r2 = (n: number) => Math.round(n * 100) / 100;
           return {
             report_date:        d,
             impressions,
@@ -1446,6 +1445,8 @@ export const advertisingService = {
         ad_type:            q.ad_type ?? q.advertising_type,
         state:              q.state,
         targeting_settings: q.targeting_settings,
+        budget_type:        q.budget_type,
+        portfolio_id:       q.portfolio_id,
       });
 
       // Merge performance metrics for the selected date range. Without this the
@@ -1585,10 +1586,13 @@ export const advertisingService = {
 
     const metaRows = await advertisingRepository.listAllCampaignsMeta(dbName, {
       marketplace_id:     q.marketplace_id,
+      profile_id:         q.profile_id,
       campaign_name:      q.campaign_name,
       ad_type:            q.ad_type ?? q.advertising_type,
       state:              q.state,
       targeting_settings: q.targeting_settings,
+      budget_type:        q.budget_type,
+      portfolio_id:       q.portfolio_id,
     });
 
     if (!metaRows.length) return '';
@@ -5325,26 +5329,28 @@ export const advertisingService = {
     if (!(credRows as import('mysql2/promise').RowDataPacket[]).length) {
       throw new Error('No SP-API credential found for this marketplace');
     }
-    const credDetails = JSON.parse(
-      (credRows as import('mysql2/promise').RowDataPacket[])[0]['credential_details'] as string,
-    ) as { client_id: string; client_secret: string; refresh_token: string; region?: string };
-
-    // Refresh LWA access token
-    const tokenRes = await fetch('https://api.amazon.com/auth/o2/token', {
-      method:  'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body:    new URLSearchParams({
-        grant_type:    'refresh_token',
-        refresh_token: credDetails.refresh_token,
-        client_id:     credDetails.client_id,
-        client_secret: credDetails.client_secret,
-      }).toString(),
-    });
-    const tokenData = await tokenRes.json() as Record<string, unknown>;
-    if (!tokenRes.ok || !tokenData['access_token']) {
-      throw new Error(`LWA token refresh failed: ${tokenData['error'] ?? 'unknown'}`);
+    let credDetails: { client_id: string; client_secret: string; refresh_token: string; region?: string };
+    try {
+      credDetails = JSON.parse(
+        (credRows as import('mysql2/promise').RowDataPacket[])[0]['credential_details'] as string,
+      ) as typeof credDetails;
+    } catch {
+      throw new Error('The SP-API credential could not be read. Please reconnect Seller Central.');
     }
-    const accessToken = tokenData['access_token'] as string;
+
+    // Refresh LWA access token (shared helper: 15 s timeout, no stale pooled socket)
+    const tokenData = await lwaRefresh(
+      { refresh_token: credDetails.refresh_token, client_id: credDetails.client_id, client_secret: credDetails.client_secret },
+      {
+        httpError: (_status, body) => {
+          let code = 'unknown';
+          try { code = String((JSON.parse(body) as Record<string, unknown>)['error'] ?? 'unknown'); } catch { /* not JSON */ }
+          return new Error(`LWA token refresh failed: ${code}`);
+        },
+      },
+    );
+    if (!tokenData.access_token) throw new Error('LWA token refresh failed: unknown');
+    const accessToken = tokenData.access_token;
 
     // Determine SP-API host from region
     const region = credDetails.region ?? 'us-east-1';
@@ -5371,6 +5377,7 @@ export const advertisingService = {
             'x-amz-access-token': accessToken,
             'Content-Type':       'application/json',
           },
+          signal: AbortSignal.timeout(30_000),
         });
         if (!resp.ok) continue;
 

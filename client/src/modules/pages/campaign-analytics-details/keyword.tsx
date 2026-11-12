@@ -21,6 +21,7 @@ import NoDataTable from "../../../component/no-data-table";
 import EsfTable from "../../../component/esf-table";
 import Pagination from "../../../component/esf-table/lib/pagination";
 import { metrics_filter } from "../../../config";
+import { advertisingProfileId } from "../../../utils/profile-id";
 const KeywordList = (props) => {
   const { selctedCampaignData, isVisible, setIsVisible } = props;
   const contextValue = useContext(GlobalContext);
@@ -89,10 +90,7 @@ const KeywordList = (props) => {
     }
   }, [contextValue?.data?.selected_sub_user, contextValue?.data?.selected_account]);
 
-  const getProfileId = () => {
-    const acc = safeJsonParse(contextValue?.data?.selected_account);
-    return acc?.credential_type === "Advertising-API" ? (acc?.profile_id ?? undefined) : undefined;
-  };
+  const getProfileId = () => advertisingProfileId(contextValue?.data?.selected_account);
 
   // Attribution window changed (AttributionToggle): refetch on the current filters,
   // page, sort and metric filters. The request interceptor adds the window itself.

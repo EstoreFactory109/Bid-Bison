@@ -16,6 +16,7 @@
  */
 
 import { Worker } from 'bullmq';
+import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import { redisConnection } from '../queues/redis.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { autopilotService } from '../services/autopilot.service.js';
@@ -123,7 +124,7 @@ async function runAutopilot(data: AutopilotJobData): Promise<void> {
 
 let lastError = '';
 
-const autopilotWorker = new Worker<AutopilotJobData>(
+const autopilotWorker = registerWorker(new Worker<AutopilotJobData>(
   QUEUE_NAMES.AUTOPILOT,
   async (job) => {
     if (await subscriptionPauseGate.shouldSkip(job.data.userId, 'autopilot')) return;
@@ -134,7 +135,7 @@ const autopilotWorker = new Worker<AutopilotJobData>(
     concurrency: 1,
     autorun: false,
   },
-);
+));
 
 autopilotWorker.on('completed', (job) => {
   logger.info(`autopilot completed jobId=${job.id} userId=${job.data.userId}`);

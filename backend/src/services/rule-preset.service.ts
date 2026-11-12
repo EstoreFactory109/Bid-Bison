@@ -15,7 +15,6 @@
 
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
-import { userRepository } from '../repositories/user.repository.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { ruleEvaluationQueue } from '../lib/queue.js';
@@ -33,6 +32,8 @@ import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { changeEventService } from './change-event.service.js';
 import { strategyInsightsService } from './strategy-insights.service.js';
 import { noEmDash } from '../utils/plain-text.util.js';
+import { round2 } from '../utils/number.util.js';
+import { requireTenantDbName } from '../repositories/tenant-lookup.repository.js';
 
 const STRATEGY_RULE_MODE = 'AI_STRATEGY';
 
@@ -122,13 +123,7 @@ interface StrategyMeta {
 }
 
 async function requireDb(userId: string): Promise<{ dbName: string }> {
-  const user = await userRepository.findById(userId);
-  if (!user?.db_name) throw new Error('User database not configured. Please re-login.');
-  return { dbName: user.db_name };
-}
-
-function round2(n: number): number {
-  return Math.round(n * 100) / 100;
+  return { dbName: await requireTenantDbName(userId) };
 }
 
 /** Resolve a preset criterion's value: multiply by T or BE when flagged, else literal. */

@@ -1,11 +1,8 @@
 import { computeChangePercentage } from './time-series.util.js';
 import type { KpiValue, PerformanceMetricsData } from '../types/advertising.types.js';
+import { round2 as r2 } from './number.util.js';
 
 export { computeChangePercentage };
-
-function r2(n: number): number {
-  return Math.round(n * 100) / 100;
-}
 
 export function kpiDelta(current: number, prev: number): KpiValue {
   return { current, prev, change_percentage: computeChangePercentage(current, prev) };

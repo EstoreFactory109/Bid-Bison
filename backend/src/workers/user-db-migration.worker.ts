@@ -1,4 +1,5 @@
 import { Worker } from 'bullmq';
+import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import { redisConnection } from '../queues/redis.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { userDbMigrationService } from '../services/user-db-migration.service.js';
@@ -28,7 +29,7 @@ async function autoApplyAgencyRulesIfClient(userId: string): Promise<void> {
 
 let lastWorkerError = '';
 
-const userDbMigrationWorker = new Worker<UserDbMigrationJobData>(
+const userDbMigrationWorker = registerWorker(new Worker<UserDbMigrationJobData>(
   'user-db-migration',
   async (job) => {
     const userId = job.data.userId;
@@ -56,7 +57,7 @@ const userDbMigrationWorker = new Worker<UserDbMigrationJobData>(
     concurrency: 4,
     autorun: false,
   }
-);
+));
 
 userDbMigrationWorker.on('completed', (job) => {
   logger.info(`User DB migration completed for userId=${job.data.userId}`);

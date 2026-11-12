@@ -1,5 +1,7 @@
-import https from 'node:https';
+import { lwaRefresh, type LwaToken } from '../utils/lwa-refresh.util.js';
 import { Worker, UnrecoverableError } from 'bullmq';
+import { registerWorker } from '../lib/bullmq-lifecycle.js';
+import { isInfraFailure } from '../utils/error-cause.util.js';
 import { redisConnection } from '../queues/redis.js';
 import { getTenantPool, evictTenantPool } from '../lib/tenant-db.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
@@ -12,52 +14,18 @@ import { sendAccessRevokedNotification } from '../services/mail.service.js';
 import type { Pool, RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { TokenRefreshJobData } from '../types/advertising.types.js';
 
-const LWA_HOST = 'api.amazon.com';
-const LWA_PATH = '/auth/o2/token';
 
 // Uses node:https with agent:false so each request gets a fresh TCP connection.
 // The global fetch() pools connections via undici; after ~60s idle Amazon's server (or
 // any NAT in between) closes the connection silently. When the next hourly refresh fires
 // Node.js reuses the dead connection and surfaces it as ECONNRESET. agent:false disables
 // that pooling entirely.
-function lwaPost(body: URLSearchParams): Promise<{ access_token: string; expires_in?: number }> {
-  return new Promise((resolve, reject) => {
-    const postData = body.toString();
-    const req = https.request(
-      {
-        hostname: LWA_HOST,
-        path: LWA_PATH,
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Content-Length': Buffer.byteLength(postData),
-        },
-        agent: false,   // new TCP connection each time, no stale-connection pool
-        timeout: 15_000,
-      },
-      (res) => {
-        let text = '';
-        res.setEncoding('utf8');
-        res.on('data', (chunk: string) => { text += chunk; });
-        res.on('end', () => {
-          const status = res.statusCode ?? 0;
-          if (status < 200 || status >= 300) {
-            reject(new Error(`Token refresh HTTP ${status}: ${text}`));
-            return;
-          }
-          try {
-            resolve(JSON.parse(text) as { access_token: string; expires_in?: number });
-          } catch {
-            reject(new Error('Token refresh: invalid JSON in LWA response'));
-          }
-        });
-      },
-    );
-    req.on('timeout', () => req.destroy(new Error('Token refresh request timed out')));
-    req.on('error', reject);
-    req.write(postData);
-    req.end();
-  });
+function lwaPost(body: URLSearchParams): Promise<LwaToken> {
+  return lwaRefresh({
+    refresh_token: body.get('refresh_token') ?? '',
+    client_id:     body.get('client_id') ?? '',
+    client_secret: body.get('client_secret') ?? '',
+  }, { label: 'Token refresh' });
 }
 
 async function refreshToken(data: TokenRefreshJobData): Promise<void> {
@@ -80,8 +48,20 @@ async function refreshToken(data: TokenRefreshJobData): Promise<void> {
 
   const now = Math.floor(Date.now() / 1000);
 
+  // One bad credential (corrupt JSON, revoked grant) must not stop the others for this
+  // marketplace from refreshing. The first error is re-thrown after the loop so the job
+  // still fails and BullMQ retries; credentials refreshed here are skipped on the retry.
+  let firstError: unknown = null;
   for (const row of rows) {
-    const cred = JSON.parse(row['credential_details'] as string) as Record<string, unknown>;
+    let cred: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(String(row['credential_details'] ?? ''));
+      if (!parsed || typeof parsed !== 'object') throw new Error('not an object');
+      cred = parsed as Record<string, unknown>;
+    } catch (err) {
+      logger.error(`token-refresh: unreadable credential_details id=${String(row['id'])} userId=${data.userId} marketplace=${data.marketplaceId}: ${err instanceof Error ? err.message : String(err)}`);
+      continue;
+    }
 
     // Python Lambda historically stored the expiry as 'access_token_exprity' (typo).
     const expiry = Number(cred['access_token_expiry'] ?? cred['access_token_exprity'] ?? 0);
@@ -119,7 +99,8 @@ async function refreshToken(data: TokenRefreshJobData): Promise<void> {
       if (isRevokedGrant(message)) {
         await markReconnectRequired(pool, Number(row['id']), data, String(cred['profile_id'] ?? ''));
       }
-      throw err;
+      firstError ??= err;
+      continue;
     }
     const newExpiry = now + (token.expires_in ?? 3600);
 
@@ -144,6 +125,7 @@ async function refreshToken(data: TokenRefreshJobData): Promise<void> {
 
     logger.debug(`token-refresh: refreshed ${data.credentialType} profile=${profileId} userId=${data.userId} marketplace=${data.marketplaceId}`);
   }
+  if (firstError) throw firstError;
 }
 
 /** Amazon's wording for "this refresh token is dead; the user must authorise again". */
@@ -207,10 +189,6 @@ function isBenignTokenRefreshFailure(message: string): boolean {
   );
 }
 
-function isInfraFailure(message: string): boolean {
-  // DB or network host unreachable — infra problem, not an app bug
-  return message.includes('ENOTFOUND');
-}
 
 function isUnknownDatabase(message: string): boolean {
   // Tenant DB doesn't exist on this MySQL server (deleted, wrong server, never provisioned).
@@ -219,7 +197,7 @@ function isUnknownDatabase(message: string): boolean {
   return message.includes('Unknown database') || message.includes('ER_BAD_DB_ERROR');
 }
 
-const tokenRefreshWorker = new Worker<TokenRefreshJobData>(
+const tokenRefreshWorker = registerWorker(new Worker<TokenRefreshJobData>(
   QUEUE_NAMES.TOKEN_REFRESH,
   async (job) => {
     // Safe to pause: AmazonAdvertisingClient and ts_pipeline both refresh an
@@ -245,7 +223,7 @@ const tokenRefreshWorker = new Worker<TokenRefreshJobData>(
     concurrency: 3,
     autorun: false,
   },
-);
+));
 
 tokenRefreshWorker.on('completed', (job) => {
   logger.debug(`token-refresh completed jobId=${job.id} userId=${job.data.userId}`);

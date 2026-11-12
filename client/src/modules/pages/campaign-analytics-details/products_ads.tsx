@@ -38,6 +38,7 @@ import {
   setCached,
 } from "../../../utils/api-cache";
 import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
+import { advertisingProfileId } from "../../../utils/profile-id";
 const ProductAdsList = (props) => {
   const { selctedCampaignData, isVisible, setIsVisible } = props;
   const contextValue = useContext(GlobalContext);
@@ -114,7 +115,7 @@ const ProductAdsList = (props) => {
   useEffect(() => {
     localStorage.setItem("token_type", "");
     const userDataRaw = localStorage.getItem("user_data");
-    const userData = userDataRaw ? JSON.parse(userDataRaw) : null;
+    const userData = safeJsonParse(userDataRaw);
     const stripeStatus = userData?.stripe_status;
     const isAllowed = canLoadPageData(stripeStatus);
 
@@ -137,10 +138,7 @@ const ProductAdsList = (props) => {
     }
   }, [contextValue?.data?.selected_sub_user, contextValue?.data?.selected_account]);
 
-  const getProfileId = () => {
-    const acc = safeJsonParse(contextValue?.data?.selected_account);
-    return acc?.credential_type === "Advertising-API" ? (acc?.profile_id ?? undefined) : undefined;
-  };
+  const getProfileId = () => advertisingProfileId(contextValue?.data?.selected_account);
 
   // Attribution window changed (AttributionToggle): refetch on the current filters,
   // page, sort and metric filters. The request interceptor adds the window itself.

@@ -18,7 +18,6 @@ import { BREAKER_GRACE_AFTER_RESUME_DAYS, BREAKER_MIN_CAMPAIGN_AGE_DAYS } from '
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
-import { userRepository } from '../repositories/user.repository.js';
 import {
   daypartingAutopilotRepository, type DaypartingPlanCampaign, type DaypartingPlanRow,
 } from '../repositories/dayparting-autopilot.repository.js';
@@ -35,6 +34,7 @@ import {
 } from '../utils/dayparting-autopilot-prompt.util.js';
 import type { DaypartingPresetKey } from '../config/dayparting-presets.js';
 import { logger } from '../utils/logger.js';
+import { requireTenantDbName as requireDb } from '../repositories/tenant-lookup.repository.js';
 
 export const REQUIRED_DATA_DAYS = 14;
 export const LOOKBACK_DAYS = 28;
@@ -42,12 +42,6 @@ export const MIN_REPLAN_SECONDS = 6 * 86_400;
 const SPEND_SPIKE_PCT = 50;
 
 type Trigger = 'weekly' | 'manual' | 'enabled';
-
-async function requireDb(userId: string): Promise<string> {
-  const user = await userRepository.findById(userId);
-  if (!user?.db_name) throw new Error('User database not configured. Please re-login.');
-  return user.db_name;
-}
 
 /**
  * Same rule as the strategy planner's breaker: last 7 days vs the 7 before, both spend up
