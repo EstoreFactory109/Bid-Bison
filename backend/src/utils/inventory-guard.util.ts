@@ -418,6 +418,7 @@ export function guardDataNotes(i: {
   const notes: string[] = [];
   const st = behind(i.salesTrafficLatest);
   const or = behind(i.ordersLatest);
+  const GUARD_NOTES_MAX_SKIPPED = 5;
   if (st === null) notes.push('Sales & Traffic report: no data');
   else if (st > SALES_STALE_DAYS) notes.push(`Sales & Traffic report stops at ${i.salesTrafficLatest} (not arriving), the orders report is used instead`);
   if (or === null) notes.push('Orders report: no data');
@@ -427,8 +428,11 @@ export function guardDataNotes(i: {
   }
   if (i.staleStock) notes.push(`${i.staleStock} product${i.staleStock === 1 ? '' : 's'} with a stock figure more than ${STOCK_STALE_DAYS} days old`);
   if (i.skipped.length) {
-    const shown = i.skipped.slice(0, 25).map(s => `${s.asin}: ${s.reason}`);
-    notes.push(`Not judged: ${shown.join('; ')}${i.skipped.length > 25 ? `; and ${i.skipped.length - 25} more` : ''}`);
+    // A few examples only: each product's own log row carries its full reason, and a
+    // summary listing 25 long reasons (about 7,000 characters) broke the Logs pop-up layout.
+    const shown = i.skipped.slice(0, GUARD_NOTES_MAX_SKIPPED).map(s => `${s.asin}: ${s.reason}`);
+    const more = i.skipped.length - shown.length;
+    notes.push(`Not judged (${i.skipped.length}): ${shown.join('; ')}${more > 0 ? `; and ${more} more (see each product's row)` : ''}`);
   }
   return notes.length ? notes.join('. ') : 'All data current';
 }

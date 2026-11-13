@@ -23,6 +23,7 @@ import {
 import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
 import { getCached, setCached } from "../../../../utils/api-cache";
 import { formatTargetingText } from "../../../../utils/targeting-text";
+import AmazonSetBid, { isAmazonSetBid } from "../../../../component/amazon-set-bid/amazon-set-bid";
 
 // Product & Audience Targeting: every non-keyword target with its performance over the
 // selected range — Sponsored Products product/category targets and auto-targeting groups
@@ -289,7 +290,15 @@ const ProductAudienceTargeting = () => {
       key: "bid",
       width: 100,
       sortOn: true,
-      render: (val) => (val != null ? money(val) : "-"),
+      render: (val, record) =>
+        // Amazon sets this SD bid (cost control rule).
+        isAmazonSetBid(record) ? (
+          <AmazonSetBid goalCpc={record?.goal_cpc} currency={selected_currency_sign} />
+        ) : val != null ? (
+          money(val)
+        ) : (
+          "-"
+        ),
     },
     {
       title: "Impressions",

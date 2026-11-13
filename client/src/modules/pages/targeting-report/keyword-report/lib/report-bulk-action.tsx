@@ -13,6 +13,7 @@ import { DateFormat, DisplayNotification } from "../../../../../config";
 import { MakeApiCall } from "../../../../../apis/make-api-call";
 import dayjs from "dayjs";
 import moment from "moment";
+import { amazonSetBidSkippedNote, isAmazonSetBid } from "../../../../../component/amazon-set-bid/amazon-set-bid";
 
 export default function (props) {
   const {
@@ -31,10 +32,15 @@ export default function (props) {
   // Same routes and row shape as the pencil edit on one row (it sent keyword ids to the
   // campaign bulk route, which answered "marketplace_id and campaigns[] are required").
   // 100 rows per request, like Amazon's own batches.
+  // SD rows whose bid Amazon sets (cost control rule) are left out of a bid change: Amazon
+  // refuses it. Their status can still be changed.
+  const amazonSetCount = (selectedKeyword ?? []).filter((k: any) => k?.keyword_id && isAmazonSetBid(k)).length;
+
   const UpdateKeywordsAction = async (kind: "bid" | "status") => {
-    const rows = (selectedKeyword ?? []).filter((k: any) => k?.keyword_id);
+    const rows = (selectedKeyword ?? []).filter((k: any) => k?.keyword_id && (kind !== "bid" || !isAmazonSetBid(k)));
+    const leftOut = kind === "bid" ? amazonSetCount : 0;
     if (!rows.length) {
-      DisplayNotification("error", "Error", "Select at least one keyword.");
+      DisplayNotification("error", "Error", leftOut ? amazonSetBidSkippedNote(leftOut) : "Select at least one keyword.");
       return;
     }
     const bid = Number(keywordBid);
@@ -76,11 +82,12 @@ export default function (props) {
       setLoading(true);
       onSuccess();
     }
+    const note = leftOut ? ` ${amazonSetBidSkippedNote(leftOut)}` : "";
     if (failed) {
       DisplayNotification(applied ? "warning" : "error", applied ? "Partly updated" : "Error",
-        `${applied} updated, ${failed} not updated${firstError ? `: ${firstError}` : "."}`);
+        `${applied} updated, ${failed} not updated${firstError ? `: ${firstError}` : "."}${note}`);
     } else {
-      DisplayNotification("success", "Success", `${applied} keyword${applied === 1 ? "" : "s"} updated on Amazon.`);
+      DisplayNotification("success", "Success", `${applied} keyword${applied === 1 ? "" : "s"} updated on Amazon.${note}`);
     }
   };
 
@@ -133,6 +140,11 @@ export default function (props) {
                   size="large"
                 />
               </div>
+              {amazonSetCount > 0 && (
+                <div className="col-12 text-muted fs-7" data-testid="amazon-set-bid-note">
+                  {amazonSetBidSkippedNote(amazonSetCount)}
+                </div>
+              )}
             </div>
           )}
         </div>

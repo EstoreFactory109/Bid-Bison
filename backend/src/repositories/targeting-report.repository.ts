@@ -1,6 +1,7 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { spCols } from '../utils/attribution-window.util.js';
+import { sdBidControlRepository } from './sd-bid-control.repository.js';
 
 /**
  * Product & Audience Targeting report.
@@ -198,6 +199,8 @@ export const targetingReportRepository = {
     ]);
 
     const sumData = sumRows[0] ?? null;
-    return { rows, total: Number(sumData?.['total'] ?? 0), sumData };
+    // SD rows whose bid Amazon sets (cost control rule): amazon_controls_bid / goal_cpc.
+    const marked = await sdBidControlRepository.annotate(dbName, rows, q.marketplace_id) as RowDataPacket[];
+    return { rows: marked, total: Number(sumData?.['total'] ?? 0), sumData };
   },
 };

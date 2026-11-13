@@ -3,6 +3,7 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { capBid, hasAnyMax, MAX_BID_AD_TYPES, maxBidAdType, NO_MAX_BIDS, type MaxBidAdType, type MaxBids } from '../utils/max-bid.util.js';
 import { logger } from '../utils/logger.js';
+import { sdBidControlRepository } from './sd-bid-control.repository.js';
 import type { AccountLimits } from '../utils/outside-change.util.js';
 
 /**
@@ -104,7 +105,7 @@ export const maxBidRepository = {
     return ids;
   },
 
-  /** Every live keyword/target whose bid is above the max for its ad type (vCPM left out). */
+  /** Every live keyword/target whose bid is above the max for its ad type (vCPM and Amazon-set SD bids left out). */
   async overMax(dbName: string, marketplaceId: string, max: MaxBids, limit = 5000): Promise<OverMaxRow[]> {
     const types = MAX_BID_AD_TYPES.filter((t) => max[t] != null);
     if (!types.length) return [];
@@ -125,11 +126,15 @@ export const maxBidRepository = {
     );
     // null = cost types unreadable: SB/SD rows are left out rather than risk listing vCPM bids.
     const vcpm = types.some((t) => t !== 'SP') ? await this.vcpmCampaignIds(dbName, marketplaceId).catch(() => null) : new Set<string>();
+    // SD ad groups whose bids Amazon sets (cost control rule): Amazon refuses any change, so
+    // their stored bids are never listed or lowered. Fails open (none flagged).
+    const amazonSet = types.includes('SD') ? await sdBidControlRepository.controlledAdGroups(dbName, marketplaceId) : new Map<string, number | null>();
     const out: OverMaxRow[] = [];
     for (const r of rows) {
       const t = maxBidAdType(String(r['campaign_type'] ?? ''));
       if (!t || max[t] == null) continue;
       if (t !== 'SP' && (!vcpm || vcpm.has(String(r['campaign_id'] ?? '')))) continue;
+      if (t === 'SD' && amazonSet.has(String(r['ad_group_id'] ?? ''))) continue;
       out.push({
         keyword_id: String(r['keyword_id']),
         keyword: r['keyword'] == null ? null : String(r['keyword']),

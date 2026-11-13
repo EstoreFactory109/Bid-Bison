@@ -8,14 +8,15 @@ import { formatMoney as money } from "../../../../utils/format";
  *
  * Every figure is a real one from the account, never an estimate dressed up as a result:
  * wasted spend is what the blocked search terms actually cost in the 30 days before they were
- * blocked; keyword sales are what those keywords have actually sold since. A card with
+ * blocked, in the campaigns where they were blocked and made no sale; keyword sales are what those keywords have actually sold since. A card with
  * nothing to show says "Nothing yet" rather than a reassuring zero.
  */
 
 interface Outcomes {
   currency: string;
   wasted_spend_stopped: { amount: number; terms: number };
-  keywords_found: { count: number; sales_since: number; orders_since: number };
+  /** `blocked_reason`: why nothing could be added lately (winners only in automatic campaigns). */
+  keywords_found: { count: number; sales_since: number; orders_since: number; blocked_reason?: string | null };
   bids: { lowered: number; raised: number; avg_cut_pct: number | null };
   performance: {
     available: boolean;
@@ -66,7 +67,7 @@ export default function OutcomeCards({ marketplaceId, refreshKey }: { marketplac
         empty={!o.wasted_spend_stopped.terms}
         value={o.wasted_spend_stopped.terms ? money(o.wasted_spend_stopped.amount, c) : "Nothing yet"}
         text={o.wasted_spend_stopped.terms
-          ? `Blocked ${o.wasted_spend_stopped.terms} search term(s) that spent this in the month before, without selling.`
+          ? `What the ${o.wasted_spend_stopped.terms} blocked search term(s) cost in the month before, in the campaigns where they made no sale.`
           : "When a search term keeps costing money without sales, it gets blocked here."}
       />
       <Card
@@ -76,7 +77,7 @@ export default function OutcomeCards({ marketplaceId, refreshKey }: { marketplac
         value={o.keywords_found.count ? `${o.keywords_found.count}` : "Nothing yet"}
         text={o.keywords_found.count
           ? `They have brought ${money(o.keywords_found.sales_since, c)} in sales (${o.keywords_found.orders_since} orders) since they were added.`
-          : "Search terms that sell well get added as keywords of their own."}
+          : (o.keywords_found.blocked_reason || "Search terms that sell well get added as keywords of their own.")}
       />
       <Card
         emoji="✂️"

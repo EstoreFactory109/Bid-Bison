@@ -37,6 +37,7 @@ import { automationChangeSummary } from '../migration/user_migrations/automation
 import { changeEvents } from '../migration/user_migrations/change_events.js';
 import { accountMaxBids } from '../migration/user_migrations/account_max_bids.js';
 import { allCampaignList } from '../migration/user_migrations/all_campaign_list.js';
+import { advertisingCampaignAdGroups } from '../migration/user_migrations/advertising_campaign_ad_groups.js';
 import { allTargetingList } from '../migration/user_migrations/advertising/all_targeting_list.js';
 import { autopilotEvents } from '../migration/user_migrations/autopilot_events.js';
 import { aiCheckRuns, bidDecisions, bidOutcomes } from '../migration/user_migrations/ai_check.js';
@@ -916,7 +917,7 @@ export const aiCheckSchemaService = {
 
 /**
  * Creates `account_max_bids` and adds `all_campaign_list.cost_type` (which tells vCPM
- * campaigns apart) on one tenant; called lazily by max-bid.repository and campaign-sync.
+ * campaigns apart) and the SD bid-control columns of `advertising_campaign_ad_groups` on one tenant; called lazily by max-bid.repository and campaign-sync.
  */
 export const maxBidSchemaService = {
   async ensureForTenant(dbName: string): Promise<void> {
@@ -928,6 +929,8 @@ export const maxBidSchemaService = {
       await applyTable(connection, allCampaignList as unknown as DrizzleTable);
       // all_targeting_list.bid_synced_at (outside-change detection, bid-sync).
       await applyTable(connection, allTargetingList as unknown as DrizzleTable);
+      // advertising_campaign_ad_groups.amazon_controls_bid / goal_cpc (SD bids Amazon sets).
+      await applyTable(connection, advertisingCampaignAdGroups as unknown as DrizzleTable);
     } finally {
       await releaseOnMainDb(connection, mainDb, 'maxBidSchema');
     }

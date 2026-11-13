@@ -39,6 +39,8 @@ import { holdoutPct, inHoldout } from '../utils/ai-holdout.util.js';
 import { cautiousCut, cautiousRaise, changeText, directionGuard, rollbackBid, rollbackText } from '../utils/ai-raise.util.js';
 import { capBid } from '../utils/max-bid.util.js';
 import { maxBidResolver } from '../repositories/max-bid.repository.js';
+import { sdBidControlRepository } from '../repositories/sd-bid-control.repository.js';
+import { flagFromRefusals } from '../services/sd-bid-control.service.js';
 import { placementRepository } from '../repositories/placement.repository.js';
 import { holdForPlacements } from '../utils/placement-cpc.util.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
@@ -2222,7 +2224,9 @@ async function executeInventoryGuardRule(
 
       // A hold is logged only when it carries information. Logging every quiet
       // hold would add a row per product per day and bury the rows that matter.
-      const pausePending = !isPaused && !p.deferred && p.decision.consecutiveBelowDays > 0;
+      // Not for an unjudged product: its streak is only carried over from earlier runs, and
+      // labelling it "Pause pending: stock unknown" read as a decision that was never made.
+      const pausePending = !isPaused && !p.deferred && !p.inconclusive && p.decision.consecutiveBelowDays > 0;
       const blindHold = Boolean(p.inconclusive) && (isPaused || p.firstSighting);
       // A paused product whose stock has climbed out of the pause level but not yet
       // reached the seller's resume level. Logged on the day it crosses in — the
@@ -2575,6 +2579,10 @@ async function executeSdBidRule(
     bidByTarget.set(String(r['keyword_id'] ?? ''), Number(r['bid'] ?? 0));
   }
 
+  // Ad groups with an Amazon cost control rule on: Amazon sets their bids and refuses every
+  // change, so their targets are skipped like vCPM ones (never sent). Fails open to none.
+  const amazonSetGroups = await sdBidControlRepository.controlledAdGroups(data.dbName, data.marketplaceId);
+
   const conds: string[] = [
     't.marketplace_id = ?',
     't.report_date BETWEEN ? AND ?',
@@ -2620,7 +2628,7 @@ async function executeSdBidRule(
   const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds, { bids: true });
   const td         = today();
   const pending: PendingApply[] = [];
-  let evaluated = 0, matched = 0, skippedVcpm = 0, skippedNoBid = 0;
+  let evaluated = 0, matched = 0, skippedVcpm = 0, skippedNoBid = 0, skippedAmazonSets = 0;
 
   for (const tg of targets) {
     const targetId  = String(tg['targeting_id'] ?? '');
@@ -2628,6 +2636,7 @@ async function executeSdBidRule(
     if (targetId) aiSeen(targetId);
     if (!targetId || applied.has(targetId)) continue;
     if (vcpmCampaigns.has(campaignId)) { skippedVcpm++; continue; } // never touch vCPM
+    if (amazonSetGroups.has(String(tg['ad_group_id'] ?? ''))) { skippedAmazonSets++; continue; } // Amazon sets the bid
     const currentBid = bidByTarget.get(targetId);
     if (!currentBid || currentBid <= 0) { skippedNoBid++; continue; } // no reliable bid → skip
     evaluated++;
@@ -2693,13 +2702,23 @@ async function executeSdBidRule(
   }
 
   const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
+  const groupOf = new Map(pending.map((p) => [p.entityId, { adGroupId: p.log.ad_group_id, campaignId: p.log.campaign_id }]));
   const appliedCount = await applyAndLog(pool, data.mode, pending, {
-    target: (u) => client.bulkUpdateSdTargetBids(u),
+    target: async (u) => {
+      const resp = await client.bulkUpdateSdTargetBids(u);
+      // Amazon's refusal "... enabled optimization rule" flags the ad group, so the next run
+      // skips it instead of failing on it every time.
+      const refused = [...buildResultMap(resp)].filter(([, r]) => !r.ok)
+        .map(([id, r]) => ({ reason: r.reason, adGroupId: groupOf.get(id)?.adGroupId ?? null, campaignId: groupOf.get(id)?.campaignId ?? null }));
+      await flagFromRefusals(data.dbName, data.marketplaceId, refused);
+      return resp;
+    },
   });
 
   logger.info(
     `rule-eval(SD): rule=${ruleId} evaluated=${evaluated} matched=${matched} applied=${appliedCount}/${pending.length} ` +
-    `skippedVcpm=${skippedVcpm} skippedNoBid=${skippedNoBid} mode=${data.mode} userId=${data.userId}`,
+    `skippedVcpm=${skippedVcpm} skippedNoBid=${skippedNoBid} ` +
+    `skippedAmazonSetsBid=${skippedAmazonSets}${skippedAmazonSets ? ' (ad group has an Amazon cost control rule on)' : ''} mode=${data.mode} userId=${data.userId}`,
   );
 }
 

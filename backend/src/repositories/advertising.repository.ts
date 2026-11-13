@@ -13,7 +13,9 @@ import type {
 import { userRepository } from './user.repository.js';
 import { normalizedSql } from './keyword-entity.repository.js';
 import { asinFromTargetingSql } from './product-target-entity.repository.js';
+import { sdBidControlRepository } from './sd-bid-control.repository.js';
 import { logger } from '../utils/logger.js';
+import { negateLogSql } from '../utils/harvest-log.util.js';
 import { daypartingRestoreService } from '../services/dayparting-restore.service.js';
 
 // Tenant DBs whose sb_campaigns_list unique index has been ensured this process.
@@ -319,8 +321,7 @@ function searchTermSource(
           SELECT keyword_text AS kw
             FROM adv_applied_rule_logs
            WHERE marketplace_id = ? AND rule_type = 'search_term' AND status = 'success'
-             AND COALESCE(display_change_text, '') NOT LIKE 'Negate %'
-             AND COALESCE(display_change_text, '') NOT LIKE 'Manual: negate %'
+             AND NOT ${negateLogSql()}
              AND NULLIF(keyword_text, '') IS NOT NULL
           UNION
           SELECT keyword_text AS kw
@@ -2561,8 +2562,7 @@ export const advertisingRepository = {
     endDate: string,
   ): Promise<RowDataPacket[]> {
     const pool = getTenantPool(dbName);
-    const isNegate = `(COALESCE(l.display_change_text, '') LIKE 'Negate %'
-                       OR COALESCE(l.display_change_text, '') LIKE 'Manual: negate %')`;
+    const isNegate = negateLogSql('l');
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT l.date, l.created_at, l.remark, l.status,
               m.name AS rule_name,
@@ -4602,7 +4602,7 @@ export const advertisingRepository = {
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT id, ${KEYWORD_TEXT} AS keyword, targeting, campaign_name, campaign_type, campaign_status,
               keyword_id, ad_keyword_status, impressions, clicks, cost, ${snapshotSales} AS sales14d,
-              match_type, keyword_bid, targeting_type, ad_group_name, marketplace_id,
+              match_type, keyword_bid, targeting_type, ad_group_id, ad_group_name, marketplace_id,
               ROUND(IFNULL(${snapshotSales}/NULLIF(cost,0),0),2) AS RoAS,
               ROUND(IFNULL((${snapshotSales}/NULLIF(cost,0))*100,0),2) AS RoAS_per,
               ROUND(IFNULL((cost/NULLIF(${snapshotSales},0))*100,0),2) AS ACoS,
@@ -4625,7 +4625,8 @@ export const advertisingRepository = {
     ).catch(() => [[] as RowDataPacket[], null]);
 
     return {
-      rows: rows as RowDataPacket[],
+      // SD rows whose bid Amazon sets (cost control rule): amazon_controls_bid / goal_cpc.
+      rows: await sdBidControlRepository.annotate(dbName, rows as RowDataPacket[], q.marketplace_id) as RowDataPacket[],
       total,
       sumData: (sumRows as RowDataPacket[])[0] ?? null,
     };

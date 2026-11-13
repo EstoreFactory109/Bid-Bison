@@ -779,6 +779,7 @@ AMS is an ADDITIONAL hourly feed; the daily report pipeline is unchanged and sta
   - Known limits (not changed): only Autopilot-managed campaigns count; in "Ask me first" mode nothing is managed until a plan is approved; Amazon's minimum daily budget per campaign can add up to more than the day's share.
   - **Practice mode:** it computes and logs only, unless `AUTOPILOT_BUDGET_PACER_LIVE=true`. Live changes go to `change_events` with source `autopilot`.
 - **History:** changes made by rules that Autopilot owns are shown as source `autopilot`, and there is an "Autopilot" filter.
+- **Harvest results:** "Wasted spend stopped" counts each blocked term (keyword or ASIN) only in the campaign it was blocked in, over the 30 days before the block, and only where it made no sale there; "keywords found" counts harvested keywords and ASIN targets. Blocks vs harvests are told apart by the shared `negateLogSql` (`utils/harvest-log.util.ts`). When winners sit only in automatic campaigns (no manual campaign to add them to), the worker writes one `harvest_no_destination` diary line a day and the card says so.
 
 ### 4.7a-3 AI Strategies: per-strategy results and Change strategy
 
@@ -800,6 +801,8 @@ Tenant table `account_max_bids` (one row per marketplace and SP/SB/SD; `max_bid`
 - **Every bid sent is held at or under it.** Last line: `capBidsForAmazon` (`repositories/max-bid.repository.ts`) inside every Ads client bid method (SP/SB keyword and target bid updates, SD target bids, keyword and target creates, SP ad group default bid). Fails open on a lookup error. Paths that record what they send cap first with `maxBidResolver` + `capBid` so History matches: manual/bulk edits (`updateKeywordBids` returns `capped_count`, the message says the max was used), the three rule-engine bid executors (AI strategies and Autopilot run through them), day-parting and its restore, keyword harvesting, SD campaign creation (CPC only). Undo refuses to put a bid back above the max. B Mate refuses a bid above it.
 - **vCPM is never capped:** SB/SD campaigns whose Amazon `costType` is not CPC, or not known yet (`all_campaign_list.cost_type`, written by campaign-sync; the campaign reports never carry it), and SD Reach campaigns being created. TV is not covered.
 - **Bids already above it:** listed on the page; with `lower_existing` they are lowered on save and after every daily bid sync (`maxBidService.enforceAfterSync`, History source `max_bid`, skipped while the subscription is paused).
+
+- **SD ad groups whose bid Amazon sets** (cost control "optimization rule", e.g. Page visits with a goal CPC): `advertising_campaign_ad_groups.amazon_controls_bid` / `goal_cpc` / `bid_control_checked_at`, set by campaign-sync (`GET /sd/adGroups/{id}/optimizationRules`, at most 30 per sync, `sd-bid-control.service.ts`; the populated response shape is unconfirmed, unknown shapes never flag) and by Amazon's refusal "enabled optimization rule" (`isOptimizationRuleRefusal`). Flagged targets show "Set by Amazon (goal CPC)" with no edit (`component/amazon-set-bid`), are refused before any Amazon call in `updateKeywordBids`, and are skipped by the SD bid rule, max-bid `overMax` and outside-change detection. Rows get the fields through `sdBidControlRepository.annotate` (no JOIN, so unmigrated tenants still read).
 
 ### 4.7a-5 Stock Rules list and duplicates
 

@@ -32,6 +32,7 @@ import type {
   PlanTrigger,
 } from '../types/autopilot.types.js';
 import { nowSec } from '../utils/time.util.js';
+import { negateLogSql } from '../utils/harvest-log.util.js';
 
 function safeJsonArray(raw: unknown): string[] {
   if (!raw) return [];
@@ -338,7 +339,14 @@ export const autopilotRepository = {
    * a restatement of the setting.
    */
   async getAutomationSummary(dbName: string, marketplaceId: string): Promise<{
-    harvest: { id: number; status: string; applied: number; previewed: number; lastRun: number | null } | null;
+    /**
+     * `applied` = every row Amazon took (kept for older clients); `harvested` = keywords /
+     * product targets added, `blocked` = search terms negated. applied = harvested + blocked.
+     */
+    harvest: {
+      id: number; status: string; applied: number; harvested: number; blocked: number;
+      previewed: number; lastRun: number | null;
+    } | null;
     // `pauseBelowDays` / `resumeAtDays` so the card can state the rule in the seller's own
     // numbers rather than just "set up" — the thresholds ARE the rule, and a card that will
     // not say them is asking the seller to go and look somewhere else to trust it.
@@ -397,20 +405,24 @@ export const autopilotRepository = {
 
     let harvest = null as Awaited<ReturnType<typeof this.getAutomationSummary>>['harvest'];
     if (harvestMaster) {
+      // Blocks and harvests share the log; the shared predicate tells them apart (the card
+      // used to call 79 blocked terms "79 keywords added").
       const [logs] = await pool.query<RowDataPacket[]>(
-        `SELECT status, COUNT(*) n, MAX(created_at) last FROM adv_applied_rule_logs
-          WHERE master_rule_id = ? GROUP BY status`,
+        `SELECT status, ${negateLogSql()} AS negate, COUNT(*) n, MAX(created_at) last FROM adv_applied_rule_logs
+          WHERE master_rule_id = ? GROUP BY status, negate`,
         [harvestMaster.id],
       ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
-      let applied = 0, previewed = 0, lastRun: number | null = null;
+      let harvested = 0, blocked = 0, previewed = 0, lastRun: number | null = null;
       for (const r of logs as RowDataPacket[]) {
         const n = Number(r['n'] ?? 0);
-        if (String(r['status']) === 'success') applied = n;
-        if (String(r['status']) === 'dry_run') previewed = n;
+        if (String(r['status']) === 'success') {
+          if (Number(r['negate'] ?? 0) === 1) blocked += n; else harvested += n;
+        }
+        if (String(r['status']) === 'dry_run') previewed += n;
         const t = Number(r['last'] ?? 0);
         if (t && (!lastRun || t > lastRun)) lastRun = t;
       }
-      harvest = { ...harvestMaster, applied, previewed, lastRun };
+      harvest = { ...harvestMaster, applied: harvested + blocked, harvested, blocked, previewed, lastRun };
     }
 
     const [act] = await pool.query<RowDataPacket[]>(

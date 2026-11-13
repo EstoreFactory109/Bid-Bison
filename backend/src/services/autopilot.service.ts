@@ -1498,7 +1498,7 @@ export const autopilotService = {
     await autopilotRepository.addEvent(dbName, {
       marketplace_id: row.marketplace_id, kind: 'applied', plan_id: planId,
       detail: { strategies: activated, campaigns: targeted.size },
-      message: `Autopilot started ${activated} strategy(ies) on ${targeted.size} campaign(s). Bid changes begin with the next daily run.`,
+      message: `Autopilot started ${activated} strategy(ies) on ${targeted.size} campaign(s). Bid changes begin with the next AI check (every 48 hours).`,
     });
     // Lifecycle emails: automation may have completed "card on file + automation on".
     void lifecycleActivationService.activationChanged(userId);

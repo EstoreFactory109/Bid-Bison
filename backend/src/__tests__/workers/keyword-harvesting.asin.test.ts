@@ -209,7 +209,7 @@ describe('executeHarvestRule, ASIN terms become product targets', () => {
   it('a whole-call failure fails the ASIN terms without throwing', async () => {
     createSpAsinTargets.mockRejectedValue(new Error('Amazon Ads API 500'));
     const { pool, logs } = makePool({ searchTerms: [term(ASIN)] });
-    await expect(executeHarvestRule(pool, job(), 1, subRule(), '2026-09-01', '2026-09-30')).resolves.toBeUndefined();
+    await expect(executeHarvestRule(pool, job(), 1, subRule(), '2026-09-01', '2026-09-30')).resolves.toMatchObject({ harvested: 1 });
     expect(logged(logs)[0]![4]).toBe('failed');
   });
 

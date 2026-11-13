@@ -1,10 +1,12 @@
 import {
   bigint,
   char,
+  decimal,
   float,
   int,
   mysqlTable,
   text,
+  tinyint,
   varchar,
 } from 'drizzle-orm/mysql-core';
 
@@ -26,5 +28,10 @@ export const advertisingCampaignAdGroups = mysqlTable(
     status: int('status').default(0),
     created_at: bigint('created_at', { mode: 'number' }),
     updated_at: bigint('updated_at', { mode: 'number' }),
+    // SD only: the ad group has an Amazon optimization rule (cost control) on, so Amazon sets
+    // its targets' bids and refuses any bid update (utils/sd-bid-control.util.ts).
+    amazon_controls_bid: tinyint('amazon_controls_bid').default(0),
+    goal_cpc: decimal('goal_cpc', { precision: 10, scale: 4 }),
+    bid_control_checked_at: int('bid_control_checked_at'),
   },
 );

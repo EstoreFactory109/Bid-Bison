@@ -14,6 +14,7 @@ import { advertisingRepository } from '../repositories/advertising.repository.js
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { logger } from '../utils/logger.js';
 import { dataFetchGate } from '../services/data-fetch-gate.service.js';
+import { checkSdBidControl } from '../services/sd-bid-control.service.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import { mapAmazonSbAd, summarizeSbAds } from '../utils/sb-creative.util.js';
 import type { CampaignSyncJobData, SbAdRecord } from '../types/advertising.types.js';
@@ -309,8 +310,10 @@ async function syncAdGroups(
   client: AmazonAdvertisingClient,
   pool: ReturnType<typeof getTenantPool>,
   data: CampaignSyncJobData,
-): Promise<void> {
-  if (!(await ensureAdGroupIdentityIndex(pool, data.dbName))) return;
+): Promise<string[]> {
+  // Enabled/paused SD ad groups of this profile, for the bid-control check after the sync.
+  const sdLive: string[] = [];
+  if (!(await ensureAdGroupIdentityIndex(pool, data.dbName))) return sdLive;
 
   let totalSaved = 0;
 
@@ -353,6 +356,7 @@ async function syncAdGroups(
           const a = it as Record<string, unknown>;
           const adGroupId = String(a['adGroupId'] ?? '');
           if (!adGroupId) continue;
+          if (src.adType === 'SPONSORED_DISPLAY' && ['enabled', 'paused'].includes(String(a['state'] ?? '').toLowerCase())) sdLive.push(adGroupId);
           // SB genuinely has no ad-group bid — store NULL rather than 0 so the UI can tell
           // "not applicable" apart from "a real bid of zero".
           const bid = a['defaultBid'];
@@ -403,6 +407,7 @@ async function syncAdGroups(
   if (totalSaved > 0) {
     logger.info(`campaign-sync: synced ${totalSaved} ad groups userId=${data.userId} marketplace=${data.marketplaceId}`);
   }
+  return sdLive;
 }
 
 /**
@@ -613,7 +618,9 @@ async function runCampaignSync(
     // Ad Group State / Default Bid live only on Amazon's ad-group objects, not in any report
     // table, so they need their own fetch. Reuses this already-authenticated client rather than
     // standing up a separate queue and a second token refresh.
-    await syncAdGroups(client, pool, data);
+    const sdAdGroups = await syncAdGroups(client, pool, data);
+    // Which SD ad groups have an Amazon cost control rule on (Amazon sets their bids).
+    await checkSdBidControl(client, data, sdAdGroups);
 
     // SB campaign-level fields destined for sb_campaigns_list, collected as the SB page of
     // the loop below is walked so the ads sync can merge them into one write per profile.

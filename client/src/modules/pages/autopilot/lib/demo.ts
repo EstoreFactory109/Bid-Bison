@@ -64,7 +64,7 @@ const SETTINGS = {
 };
 
 const AUTOMATION = {
-  harvest: { id: 418, status: "ACTIVE", applied: 147, previewed: 0, lastRun: daysAgo(1) },
+  harvest: { id: 418, status: "ACTIVE", applied: 147, harvested: 61, blocked: 86, previewed: 0, lastRun: daysAgo(1) },
   stock: { id: 402, status: "ACTIVE", pauseBelowDays: 14, resumeAtDays: 21 },
   strategies: { active: 4 },
 };
@@ -442,7 +442,7 @@ function answer(req: DemoRequest) {
     return demoOk(fresh ? [] : [
       { at: at(0, 2), kind: "budget_paced", plan_id: null, message: "Practice run, nothing was changed: Spent $2,384.10 of $6,000.00 this month. On track. Today's budget is $174.52, shared across 38 campaign(s)." },
       { at: at(1, 5), kind: "changes", plan_id: null, message: "Bid Bison raised 22 bids, lowered 41 bids, blocked 6 search terms." },
-      { at: at(2, 3), kind: "applied", plan_id: 41, message: "Autopilot started 4 strategy(ies) on 38 campaign(s). Bid changes begin with the next daily run." },
+      { at: at(2, 3), kind: "applied", plan_id: 41, message: "Autopilot started 4 strategy(ies) on 38 campaign(s). Bid changes begin with the next AI check (every 48 hours)." },
       { at: at(2, 4), kind: "plan_ready", plan_id: 41, message: "Autopilot made a plan for 38 campaign(s)." },
       { at: at(3, 6), kind: "changes", plan_id: null, message: "Bid Bison raised 18 bids, lowered 37 bids, added 5 keywords." },
       { at: at(9, 1), kind: "settings_changed", plan_id: null, message: "You changed Autopilot: monthly budget 6000." },

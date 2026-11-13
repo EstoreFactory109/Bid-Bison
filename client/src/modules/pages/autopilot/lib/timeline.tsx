@@ -20,6 +20,8 @@ const ICON: Record<string, string> = {
   failed: "⚠️", changes: "🔧", budget_paced: "💷", budget_cap_reached: "🛑", budget_restored: "🔄", budget_waiting: "⏳",
   // Bids, budgets or placements changed outside Bid Bison (Amazon console or another tool).
   outside_changes: "👁️",
+  // Winning search terms that sold only in automatic campaigns, so had nowhere to be added.
+  harvest_no_destination: "🌱",
 };
 
 const timeOf = (unix: number): string =>

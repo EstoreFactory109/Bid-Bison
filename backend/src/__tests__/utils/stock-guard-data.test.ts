@@ -50,8 +50,14 @@ describe('stock rule run summary', () => {
   it('warns when the sales data stopped arriving', () => {
     const n = guardDataNotes({ today: '2026-10-25', windowEnd: '2026-10-24', salesTrafficLatest: '2026-10-09', ordersLatest: '2026-10-24', staleStock: 0, skipped: [{ asin: 'B0X', reason: 'no inventory record' }] });
     expect(n).toMatch(/Sales & Traffic report stops at 2026-10-09/);
-    expect(n).toMatch(/Not judged: B0X: no inventory record/);
+    expect(n).toMatch(/Not judged \(1\): B0X: no inventory record/);
     expect(guardDataNotes({ today: '2026-10-25', windowEnd: '2026-10-24', salesTrafficLatest: '2026-10-01', ordersLatest: '2026-10-02', staleStock: 2, skipped: [] }))
       .toMatch(/Sales data is out of date.*2 products with a stock figure/);
+  });
+  it('lists only a few unjudged products, so the summary stays short', () => {
+    const skipped = Array.from({ length: 44 }, (_, k) => ({ asin: `B0${k}`, reason: 'only 0 usable sales days of the last 14 (minimum 3), not enough history to judge days of cover' }));
+    const n = guardDataNotes({ today: '2026-10-25', windowEnd: '2026-10-24', salesTrafficLatest: '2026-10-24', ordersLatest: '2026-10-24', staleStock: 0, skipped });
+    expect(n).toMatch(/Not judged \(44\): B00: .*; and 39 more \(see each product's row\)/);
+    expect(n.length).toBeLessThan(1500);
   });
 });

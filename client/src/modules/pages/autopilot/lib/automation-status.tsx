@@ -23,14 +23,46 @@ import type { DaypartingStatus } from "./dayparting-panel";
  * setting something up was told they had not.
  */
 
+export interface HarvestSummary {
+  id: number;
+  status: string;
+  /** harvested + blocked (older servers send only this). */
+  applied: number;
+  /** Keywords / product targets added. */
+  harvested?: number;
+  /** Search terms blocked (negative keywords and negative ASINs). */
+  blocked?: number;
+  previewed: number;
+  lastRun: number | null;
+}
+
 interface Summary {
-  harvest: { id: number; status: string; applied: number; previewed: number; lastRun: number | null } | null;
+  harvest: HarvestSummary | null;
   stock:   { id: number; status: string; pauseBelowDays: number | null; resumeAtDays: number | null } | null;
   strategies: { active: number };
 }
 
 /** Running · Ready, not started · Rules will appear shortly · Not set up. */
 type State = "live" | "staged" | "pending" | "none";
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * The harvesting card's result line. Blocks and additions are counted apart: the card used
+ * to call 79 blocked search terms "79 keywords added".
+ */
+export function harvestResultText(h: HarvestSummary | null, configured: boolean): string {
+  if (!h) return configured ? "Starts with your first plan" : "-";
+  if (h.applied > 0) {
+    const when = h.lastRun ? ` · ${dayjs(h.lastRun * 1000).format("DD MMM")}` : "";
+    // An older server sends only the total; it can no longer be called "added".
+    if (h.harvested == null && h.blocked == null) return `${plural(h.applied, "change", "changes")} made${when}`;
+    const blocked = h.blocked ?? 0;
+    const added = h.harvested ?? 0;
+    return `${plural(blocked, "search term", "search terms")} blocked, ${plural(added, "keyword", "keywords")} added${when}`;
+  }
+  return h.previewed > 0 ? `${h.previewed} previewed, none added yet` : "Nothing yet";
+}
 
 const StateTag = ({ state }: { state: State }) => {
   if (state === "live") return <Tag color="success" className="m-0">Running</Tag>;
@@ -187,15 +219,7 @@ const AutomationStatus = ({
         negateOn ? `negate after ${settings.negation_min_clicks_no_sale ?? 15} with no sale` : "negation off",
       ].join(" · ")
     : null;
-  const harvestResult = h
-    ? h.applied > 0
-      ? `${h.applied} keyword${h.applied === 1 ? "" : "s"} added${h.lastRun ? ` · ${dayjs(h.lastRun * 1000).format("DD MMM")}` : ""}`
-      : h.previewed > 0
-        ? `${h.previewed} previewed, none added yet`
-        : "Nothing yet"
-    : harvestConfigured
-      ? "Starts with your first plan"
-      : "-";
+  const harvestResult = harvestResultText(h, harvestConfigured);
 
   // ── Stock rules ────────────────────────────────────────────────────────────
   const stockState: State = stock ? (stock.status === "ACTIVE" ? "live" : "staged") : "none";

@@ -2371,6 +2371,15 @@ export class AmazonAdvertisingClient {
   }
 
   /**
+   * The optimization rules (cost control) of one SD ad group, as Amazon answers them. A read:
+   * campaign-sync uses it to tell ad groups whose bids Amazon sets (utils/sd-bid-control.util.ts
+   * parses the answer; its populated shape is not confirmed, so it is passed through raw).
+   */
+  async getSdAdGroupOptimizationRules(adGroupId: string): Promise<unknown> {
+    return this.get<unknown>(`/sd/adGroups/${encodeURIComponent(String(adGroupId))}/optimizationRules`);
+  }
+
+  /**
    * The LIVE state of specific SP product ads.
    *
    * Live state is the reason this exists. sp_advertised_product_report already maps

@@ -21,6 +21,7 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import type { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { changeEventService, adTypeOf, type ChangeEventInput } from './change-event.service.js';
 import { maxBidRepository } from '../repositories/max-bid.repository.js';
+import { sdBidControlRepository } from '../repositories/sd-bid-control.repository.js';
 import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { subscriptionPauseGate } from './subscription-pause-gate.service.js';
 import {
@@ -222,9 +223,14 @@ export const outsideChangeService = {
   async afterBidSync(ctx: Ctx, snapshot: Map<string, BidSnapshotRow>, live: Array<{ keywordId: string; bid: number }>): Promise<OutsideSummary> {
     try {
       const observed: Observed[] = [];
+      // SD ad groups whose bids Amazon sets (cost control rule): the target's stored bid is
+      // not what Amazon charges and nobody changed it, so it is never compared. Fails open.
+      const amazonSet = [...snapshot.values()].some((s) => adTypeOf(s.campaign_type) === 'SD')
+        ? await sdBidControlRepository.controlledAdGroups(ctx.dbName, ctx.marketplaceId) : new Map<string, number | null>();
       for (const l of live) {
         const s = snapshot.get(String(l.keywordId));
         if (!s) continue;
+        if (adTypeOf(s.campaign_type) === 'SD' && s.ad_group_id && amazonSet.has(s.ad_group_id)) continue;
         observed.push({
           entity_type: isKeyword(s.match_type) ? 'keyword' : 'target', entity_id: String(l.keywordId), field: 'bid',
           live: Number(l.bid), stored: s.bid, confirmed_at: s.confirmed_at, ad_type: adTypeOf(s.campaign_type),

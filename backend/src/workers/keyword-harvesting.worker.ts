@@ -61,7 +61,8 @@ import {
 import type { SpAsinTargetItem, SpNegativeAsinTargetItem } from '../lib/amazon-advertising.client.js';
 import { changeEventService, type ChangeEventInput } from '../services/change-event.service.js';
 import { safeJson } from '../utils/json.util.js';
-import { todayYmd as today } from '../utils/time.util.js';
+import { todayYmd as today, ymd } from '../utils/time.util.js';
+import { negateLogSql, HARVEST_NO_DESTINATION_KIND, noDestinationMessage } from '../utils/harvest-log.util.js';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -208,8 +209,7 @@ async function getExistingKeywords(
       `SELECT keyword_text AS kw FROM adv_applied_rule_logs
        WHERE campaign_id = ? AND marketplace_id = ? AND rule_type = 'search_term'
          AND status = 'success'
-         AND COALESCE(display_change_text, '') NOT LIKE 'Negate %'
-         AND COALESCE(display_change_text, '') NOT LIKE 'Manual: negate %'
+         AND NOT ${negateLogSql()}
          AND created_at >= NOW() - INTERVAL 30 DAY`,
       [campaignId, marketplaceId],
     ).catch(() => [[] as RowDataPacket[], null] as const),
@@ -298,6 +298,14 @@ function asinOutcome(
   return failures.length === idx.length ? { status: 'failed', remark } : { status: 'success', remark };
 }
 
+/** What one sub-rule run did, for the Autopilot diary. Never what Amazon was sent. */
+export interface HarvestRunResult {
+  /** Terms put forward to be added as keywords or product targets. */
+  harvested: number;
+  /** Winning terms left out because they sold in an automatic campaign (no place to add them). */
+  skippedAutoTerms: Set<string>;
+}
+
 export async function executeHarvestRule(
   pool: Pool,
   data: RuleEvaluationJobData,
@@ -305,7 +313,8 @@ export async function executeHarvestRule(
   sub: Record<string, unknown>,
   start: string,
   end: string,
-): Promise<void> {
+): Promise<HarvestRunResult> {
+  const result: HarvestRunResult = { harvested: 0, skippedAutoTerms: new Set() };
   const ruleId       = Number(sub['id']);
   // Harvested keywords are created with a bid, so they need the marketplace's floor and
   // precision exactly as the rule engine's own bid paths do. In JPY that means a whole yen.
@@ -330,7 +339,7 @@ export async function executeHarvestRule(
   const negTargetsFor = (sourceCampaignId: string): string[] =>
     [...new Set([...(negateInSource ? [sourceCampaignId] : []), ...fixedNegTargets])];
   const harvestEnabled = criteria.length > 0;
-  if ((!harvestEnabled && !negativesEnabled) || !campaignIds.length) return;
+  if ((!harvestEnabled && !negativesEnabled) || !campaignIds.length) return result;
   // One or more negative match types now, not just one — a legacy rule's single scalar value
   // normalizes to a 1-element array above, so this whitelist-filter behaves identically for it.
   const NEG_MATCH_TYPES = ['NEGATIVE_EXACT', 'NEGATIVE_PHRASE'] as const;
@@ -375,7 +384,7 @@ export async function executeHarvestRule(
   ).catch(() => [[] as RowDataPacket[], null]);
 
   const searchTerms = stRows as RowDataPacket[];
-  if (!searchTerms.length) return;
+  if (!searchTerms.length) return result;
 
   // ── Build existing-keyword lookup per campaign ──
   // ASINs already product-targeted (or negated) in the campaign share the set: a lower-case
@@ -474,8 +483,10 @@ export async function executeHarvestRule(
 
       if (asinFromAuto) {
         skippedAutoAsins++;
+        result.skippedAutoTerms.add(termKey);
       } else if (keywordFromAuto) {
         skippedAutoKeywords++;
+        result.skippedAutoTerms.add(termKey);
       } else if (asin) {
         matched++;
         // One product target in the ad group where the ASIN converted, at the same bid a
@@ -710,6 +721,37 @@ export async function executeHarvestRule(
     `skipped_auto_asins=${skippedAutoAsins} skipped_auto_keywords=${skippedAutoKeywords} ` +
     `mode=${data.mode} userId=${data.userId}`,
   );
+  result.harvested = matched;
+  return result;
+}
+
+/**
+ * After Autopilot's harvesting rule ran: when winning terms were found only in automatic
+ * campaigns and nothing could be added, say so once in the Autopilot diary, so "New keywords
+ * found: nothing yet" has its reason. At most one line per marketplace per (UTC) day.
+ * Best-effort: bookkeeping never fails the harvest run.
+ */
+export async function noteNoHarvestDestination(
+  dbName: string,
+  marketplaceId: string,
+  run: { harvested: number; skippedAutoTerms: number },
+): Promise<void> {
+  if (run.harvested > 0 || run.skippedAutoTerms <= 0) return;
+  try {
+    const last = await autopilotRepository.lastEventOfKind(dbName, marketplaceId, [HARVEST_NO_DESTINATION_KIND]);
+    if (last && ymd(new Date(last.created_at * 1000)) === today()) return;
+    await autopilotRepository.addEvent(dbName, {
+      marketplace_id: marketplaceId,
+      kind: HARVEST_NO_DESTINATION_KIND,
+      message: noDestinationMessage(run.skippedAutoTerms),
+      detail: { terms: run.skippedAutoTerms },
+    });
+  } catch (err) {
+    logger.warn(
+      `keyword-harvest: no-destination diary note failed marketplace=${marketplaceId}: ` +
+      `${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }
 
 // ─── main job ─────────────────────────────────────────────────────────────────
@@ -790,14 +832,23 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
       [masterId],
     ).catch(() => [[] as RowDataPacket[], null]);
 
+    // Autopilot's own rule, run live: its diary says when winners had nowhere to go.
+    const forDiary = runData.mode === 'live' && isAutopilotHarvestRule(master);
+    let harvested = 0;
+    const skippedAuto = new Set<string>();
     for (const sub of subRows as RowDataPacket[]) {
       try {
-        await executeHarvestRule(pool, runData, masterId, sub as Record<string, unknown>, start, end);
+        const run = await executeHarvestRule(pool, runData, masterId, sub as Record<string, unknown>, start, end);
+        harvested += run.harvested;
+        for (const t of run.skippedAutoTerms) skippedAuto.add(t);
       } catch (err) {
         logger.error(
           `keyword-harvest: sub-rule ${sub['id']} failed: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
+    }
+    if (forDiary) {
+      await noteNoHarvestDestination(data.dbName, data.marketplaceId, { harvested, skippedAutoTerms: skippedAuto.size });
     }
 
     // Anchors an "every N days" schedule, and records the next due date from the

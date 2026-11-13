@@ -204,7 +204,14 @@ export default function (props) {
       title: "Remarks",
       dataIndex: "remark",
       key: "remark",
-      width: 200,
+      width: 320,
+      // A run summary can be thousands of characters: keep it in its own scroll box so the
+      // row stays a normal height and the other columns stay visible.
+      render: (text) => (
+        <div style={{ maxHeight: 120, overflowY: "auto", whiteSpace: "normal", wordBreak: "break-word" }}>
+          {text ?? "-"}
+        </div>
+      ),
     },
   ];
 
@@ -233,6 +240,8 @@ export default function (props) {
                   <EsfTable
                     columns={columns?.map((d) => ({
                       ...d,
+                      // Top-aligned so a tall row never pushes the date and status out of view.
+                      onCell: () => ({ style: { verticalAlign: "top" } }),
                     }))}
                     scroll={{
                       x: "max-content",

@@ -38,6 +38,8 @@ vi.mock('../../repositories/max-bid.repository.js', () => ({
     vcpmCampaignIds: async () => new Set<string>(),
   },
 }));
+const controlledAdGroups = vi.fn(async () => new Map<string, number | null>());
+vi.mock('../../repositories/sd-bid-control.repository.js', () => ({ sdBidControlRepository: { controlledAdGroups: () => controlledAdGroups() } }));
 const addEvent = vi.fn();
 const getSettings = vi.fn(async () => ({ mode: 'auto' }) as Row | null);
 vi.mock('../../repositories/autopilot.repository.js', () => ({ autopilotRepository: { addEvent: (...a: unknown[]) => addEvent(...a), getSettings: () => getSettings() } }));
@@ -65,6 +67,7 @@ beforeEach(() => {
   addEvent.mockReset(); getSettings.mockReset().mockResolvedValue({ mode: 'auto' }); paused.mockReset().mockResolvedValue(false);
   getLimits.mockReset().mockResolvedValue({ ...limits }); campaignsOverLimits.mockReset().mockResolvedValue([]);
   updateCampaign.mockClear(); updateCampaignPlacement.mockClear();
+  controlledAdGroups.mockReset().mockResolvedValue(new Map());
 });
 
 describe('afterBidSync', () => {
@@ -104,6 +107,16 @@ describe('afterBidSync', () => {
     const r = await outsideChangeService.afterBidSync(ctx, new Map([['k1', snapRow()]]), [{ keywordId: 'k1', bid: 0.45 }]);
     expect(ctx.client!.changeHistory).not.toHaveBeenCalled();
     expect(r).toMatchObject({ recorded: 1, timed: 0 });
+  });
+
+  it('an SD bid in an ad group whose bid Amazon sets (cost control) is never compared', async () => {
+    controlledAdGroups.mockResolvedValue(new Map([['gCtl', 0.15]]));
+    const sd = (o: Row) => snapRow({ campaign_type: 'SPONSORED_DISPLAY', match_type: 'TARGETING_EXPRESSION', ...o });
+    const r = await outsideChangeService.afterBidSync(ctxOf(null),
+      new Map([['t1', sd({ ad_group_id: 'gCtl' })], ['t2', sd({ ad_group_id: 'g2' })]]),
+      [{ keywordId: 't1', bid: 0.45 }, { keywordId: 't2', bid: 0.45 }]);
+    expect(r.found).toBe(1);
+    expect(db.changes.filter((c) => c['source'] === 'outside').map((c) => c['entity_id'])).toEqual(['t2']);
   });
 
   it('nothing moved: no query beyond the snapshot, no note', async () => {

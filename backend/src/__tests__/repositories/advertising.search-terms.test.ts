@@ -18,6 +18,7 @@ const query = vi.fn();
 vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: vi.fn(() => ({ query })) }));
 
 const { advertisingRepository } = await import('../../repositories/advertising.repository.js');
+const { negateLogSql } = await import('../../utils/harvest-log.util.js');
 
 const DB = 'esf_db_test';
 const Q = { marketplace_id: 'ATVPDKIKX0DER', start_date: '2026-09-01', end_date: '2026-10-01' };
@@ -102,7 +103,7 @@ describe('listSearchTerms, what counts as "already a keyword"', () => {
     await advertisingRepository.listSearchTerms(DB, Q, 10, 0, { hideExisting: true });
     const sql = sqlOf(1);
     expect(sql).toContain('FROM adv_applied_rule_logs');
-    expect(sql).toContain("NOT LIKE 'Negate %'");
+    expect(sql).toContain(`NOT ${negateLogSql()}`);
   });
 
   it('leaves the SB recovery out when SB is not read, so the SP-only fallback still runs', async () => {

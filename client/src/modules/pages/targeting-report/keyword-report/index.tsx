@@ -33,6 +33,7 @@ import { useAttributionWindow } from "../../../../core/attribution/attributionWi
 import { metrics_filter } from "../../../../config";
 import ReportBulkAction from "./lib/report-bulk-action";
 import MaxBidBar from "../../../../component/max-bid/max-bid-bar";
+import AmazonSetBid, { isAmazonSetBid } from "../../../../component/amazon-set-bid/amazon-set-bid";
 import TableSkeleton from "../../../../component/table-skeleton";
 import { clearCacheByPrefix, getCached, setCached } from "../../../../utils/api-cache";
 import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
@@ -539,6 +540,10 @@ const Keyword = () => {
       sortOn: true,
       width: 150,
       render: (text, record) => {
+        // Amazon sets this SD bid (cost control rule): shown read-only, no edit.
+        if (isAmazonSetBid(record)) {
+          return <AmazonSetBid goalCpc={record?.goal_cpc} currency={selected_currency_sign} />;
+        }
         return (
           <div>
             {record?.keyword_bid != null ? (

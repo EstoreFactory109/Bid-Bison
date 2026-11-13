@@ -30,6 +30,7 @@ import { isBreakerPause } from '../utils/autopilot-guard.util.js';
 import type { AutopilotSettings } from '../types/autopilot.types.js';
 import { ymd } from '../utils/time.util.js';
 import { round2 as r2 } from '../utils/number.util.js';
+import { HARVEST_NO_DESTINATION_KIND, noDestinationMessage } from '../utils/harvest-log.util.js';
 
 const DAY = 86_400;
 
@@ -128,7 +129,7 @@ export function statusOf(i: StatusInput): AutopilotStatus {
     return { ...base, state: 'failed', tone: 'red', title: 'Autopilot could not start its plan.', detail: p.error ?? 'Press "Check now" to try again.' };
   }
   if (i.activeStrategies > 0) {
-    const changes = i.changesSoFar > 0 ? ` ${i.changesSoFar.toLocaleString('en-US')} changes so far.` : ' Bid changes begin with the next daily run.';
+    const changes = i.changesSoFar > 0 ? ` ${i.changesSoFar.toLocaleString('en-US')} changes so far.` : ' Bid changes begin with the next AI check.';
     return {
       ...base, state: 'running', tone: 'green',
       title: 'Autopilot is running.',
@@ -181,10 +182,18 @@ function period(k: { spend: number; sales: number; orders: number }): KpiPeriod 
 
 export interface Outcomes {
   currency: string;
-  /** Spend the blocked search terms had in the 30 days before they were blocked. */
+  /**
+   * `terms`: search terms Bid Bison blocked (negative keywords and negative ASINs).
+   * `amount`: what they cost in the 30 days before each block, in the campaign where it was
+   * blocked, counting only the campaigns where the term made no sale in that window.
+   */
   wasted_spend_stopped: { amount: number; terms: number };
-  /** Keywords Bid Bison added, and the sales they have made since. */
-  keywords_found: { count: number; sales_since: number; orders_since: number };
+  /**
+   * Keywords and product targets Bid Bison added, and the sales they have made since.
+   * `blocked_reason`: set when, in the last week, winners had nowhere to be added (they sold
+   * only in automatic campaigns), so the card can say why instead of "Nothing yet".
+   */
+  keywords_found: { count: number; sales_since: number; orders_since: number; blocked_reason?: string | null };
   bids: { lowered: number; raised: number; avg_cut_pct: number | null };
   performance: Awaited<ReturnType<typeof changeHistoryService.getPerformance>> | null;
 }
@@ -278,34 +287,40 @@ export const autopilotInsightsService = {
     const pool = getTenantPool(dbName);
     const since = Math.floor(Date.now() / 1000) - 90 * DAY;
 
-    // Search terms Bid Bison blocked in the last 90 days, each with the day it was blocked.
+    // Search terms Bid Bison blocked in the last 90 days (negative keywords and negative
+    // ASINs), one row per term AND campaign, each with the day it was blocked there. A term
+    // blocked in one campaign is judged on that campaign only: it may sell in another.
     const [negRows] = await pool.query<RowDataPacket[]>(
-      `SELECT LOWER(entity_label) AS term, MIN(created_at) AS at FROM change_events
-        WHERE marketplace_id = ? AND entity_type = 'negative_keyword' AND field = 'created'
-          AND ${AUTO_SOURCES} AND created_at >= ? AND entity_label IS NOT NULL
-        GROUP BY LOWER(entity_label) LIMIT 500`,
+      `SELECT LOWER(entity_label) AS term, campaign_id, MIN(created_at) AS at FROM change_events
+        WHERE marketplace_id = ? AND entity_type IN ('negative_keyword','negative_target') AND field = 'created'
+          AND ${AUTO_SOURCES} AND created_at >= ? AND entity_label IS NOT NULL AND campaign_id IS NOT NULL
+        GROUP BY LOWER(entity_label), campaign_id LIMIT 500`,
       [marketplaceId, since],
     ).catch(() => [[] as RowDataPacket[], null] as const);
+    const negs = (negRows as RowDataPacket[]).map((r) => ({
+      t: String(r['term']), c: String(r['campaign_id']), d: ymd(new Date(Number(r['at']) * 1000)),
+    }));
     let wasted = 0;
-    const negs = negRows as RowDataPacket[];
     if (negs.length) {
-      const terms = negs.map((r) => ({ t: String(r['term']), d: ymd(new Date(Number(r['at']) * 1000)) }));
-      const derived = terms.map(() => 'SELECT ? AS t, ? AS d').join(' UNION ALL ');
-      const [sum] = await pool.query<RowDataPacket[]>(
-        `SELECT COALESCE(SUM(s.cost), 0) AS spent
-           FROM sp_search_term_report s
-           JOIN (${derived}) x ON LOWER(s.search_term) = x.t
-                              AND s.report_date >= DATE_SUB(x.d, INTERVAL 30 DAY) AND s.report_date < x.d
-          WHERE s.marketplace_id = ?`,
-        [...terms.flatMap((x) => [x.t, x.d]), marketplaceId],
-      ).catch(() => [[{ spent: 0 }] as RowDataPacket[], null] as const);
-      wasted = Number((sum as RowDataPacket[])[0]?.['spent'] ?? 0);
+      const derived = negs.map(() => 'SELECT ? AS t, ? AS c, ? AS d').join(' UNION ALL ');
+      const [spent] = await pool.query<RowDataPacket[]>(
+        `SELECT x.t AS term, x.c AS campaign_id,
+                COALESCE(SUM(s.cost), 0) AS spent, COALESCE(SUM(s.sales14d), 0) AS sold
+           FROM (${derived}) x
+           JOIN sp_search_term_report s
+             ON s.marketplace_id = ? AND s.campaign_id = x.c AND LOWER(s.search_term) = x.t
+            AND s.report_date >= DATE_SUB(x.d, INTERVAL 30 DAY) AND s.report_date < x.d
+          GROUP BY x.t, x.c`,
+        [...negs.flatMap((x) => [x.t, x.c, x.d]), marketplaceId],
+      ).catch(() => [[] as RowDataPacket[], null] as const);
+      wasted = wastedSpend(spent as RowDataPacket[]);
     }
 
-    // Keywords Bid Bison added, and what they have sold since.
+    // Keywords and product targets Bid Bison added, and what they have sold since. The SP
+    // targeting report carries a product target's id in keyword_id, as it does a keyword's.
     const [kwRows] = await pool.query<RowDataPacket[]>(
       `SELECT entity_id, MIN(created_at) AS at FROM change_events
-        WHERE marketplace_id = ? AND entity_type = 'keyword' AND field = 'created'
+        WHERE marketplace_id = ? AND entity_type IN ('keyword','target') AND field = 'created'
           AND ${AUTO_SOURCES} AND created_at >= ? AND entity_id IS NOT NULL
         GROUP BY entity_id LIMIT 1000`,
       [marketplaceId, since],
@@ -324,6 +339,16 @@ export const autopilotInsightsService = {
       ordersSince = Number((s as RowDataPacket[])[0]?.['orders'] ?? 0);
     }
 
+    // Winners with nowhere to go (only automatic campaigns), noted by the harvest run.
+    const noDestination = await autopilotRepository
+      .lastEventOfKind(dbName, marketplaceId, [HARVEST_NO_DESTINATION_KIND])
+      .catch(() => null);
+    const noDestTerms = Number((noDestination?.detail as { terms?: unknown } | null)?.terms ?? 0);
+    const blockedReason = noDestination && noDestTerms > 0
+      && noDestination.created_at >= Math.floor(Date.now() / 1000) - 7 * DAY
+      ? noDestinationMessage(noDestTerms)
+      : null;
+
     // Bid moves in the last 30 days.
     const [bidRows] = await pool.query<RowDataPacket[]>(
       `SELECT SUM(CAST(new_value AS DECIMAL(12,2)) < CAST(old_value AS DECIMAL(12,2))) AS lowered,
@@ -340,8 +365,11 @@ export const autopilotInsightsService = {
     const performance = await changeHistoryService.getPerformance(dbName, marketplaceId).catch(() => null);
     return {
       currency: currencySymbolFor(marketplaceId),
-      wasted_spend_stopped: { amount: r2(wasted), terms: negs.length },
-      keywords_found: { count: kws.length, sales_since: r2(salesSince), orders_since: Math.round(ordersSince) },
+      wasted_spend_stopped: { amount: r2(wasted), terms: new Set(negs.map((n) => n.t)).size },
+      keywords_found: {
+        count: kws.length, sales_since: r2(salesSince), orders_since: Math.round(ordersSince),
+        blocked_reason: blockedReason,
+      },
       bids: {
         lowered: Number(b['lowered'] ?? 0),
         raised: Number(b['raised'] ?? 0),
@@ -393,6 +421,20 @@ export const autopilotInsightsService = {
       .slice(0, limit);
   },
 };
+
+/**
+ * Wasted spend from per (term, campaign) sums of the 30 days before each block: only the
+ * pairs that made no sale count, so a term that sold somewhere is never called waste. Pure.
+ */
+export function wastedSpend(rows: Array<Record<string, unknown>>): number {
+  let total = 0;
+  for (const r of rows) {
+    const spent = Number(r['spent'] ?? 0);
+    if (Number(r['sold'] ?? 0) > 0 || !Number.isFinite(spent)) continue;
+    total += spent;
+  }
+  return total;
+}
 
 /** "Raised 12 bids, lowered 30, added 4 keywords" — one day of Bid Bison's work. Pure. */
 export function dailySummary(c: { up: number; down: number; budgets: number; added: number; blocked: number; paused: number; resumed: number }): string {

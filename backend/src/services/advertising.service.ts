@@ -30,6 +30,9 @@ import { buildPerformanceMetrics, kpiDelta } from '../utils/dashboard-metrics.ut
 import { computeChangePercentage } from '../utils/time-series.util.js';
 import { rowsToCsv } from '../utils/export.util.js';
 import { getMarketplaceById, currencySymbolFor } from '../utils/marketplace.data.js';
+import { sdBidControlRepository } from '../repositories/sd-bid-control.repository.js';
+import { flagFromRefusals } from './sd-bid-control.service.js';
+import { amazonSetsBidMessage } from '../utils/sd-bid-control.util.js';
 import type { RowDataPacket } from 'mysql2/promise';
 import { evaluateAllConditions } from '../utils/condition-evaluator.util.js';
 import { classifyCampaignHealth } from '../utils/kpi-threshold.util.js';
@@ -3793,6 +3796,21 @@ export const advertisingService = {
           return { ...u, bid: held };
         }) };
 
+        // SD targets in an ad group with an Amazon cost control rule on: Amazon sets their bid
+        // and refuses any change, so they are never sent and are reported with that reason.
+        const amazonSet = new Map<string, string>();
+        if (body.updates.some(u => u.campaign_type === 'SPONSORED_DISPLAY')) {
+          const groups = await sdBidControlRepository.controlledAdGroups(dbName, body.marketplace_id);
+          if (groups.size) {
+            const sym = currencySymbolFor(body.marketplace_id);
+            for (const u of body.updates) {
+              if (u.campaign_type !== 'SPONSORED_DISPLAY') continue;
+              const ag = String((u as { ad_group_id?: string }).ad_group_id ?? before.get(String(u.keyword_id))?.ad_group_id ?? '');
+              if (ag && groups.has(ag)) amazonSet.set(String(u.keyword_id), amazonSetsBidMessage(groups.get(ag), sym, bidDecimals));
+            }
+          }
+        }
+
         // A target (product/category or auto group) goes to /sp/targets. The synced row's
         // match_type says so; targeting_type is never filled for SP rows, so testing only it
         // sent every SP target to /sp/keywords, where Amazon refused it.
@@ -3808,9 +3826,9 @@ export const advertisingService = {
         const sbAll      = body.updates.filter(u => u.campaign_type === 'SPONSORED_BRANDS');
         const sbTargets  = sbAll.filter(isSbTarget);
         const sbKeywords = sbAll.filter(u => !isSbTarget(u));
-        const sdTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_DISPLAY');
+        const sdTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_DISPLAY' && !amazonSet.has(String(u.keyword_id)));
         const untyped    = body.updates.filter(u => !u.campaign_type);
-        const why = new Map<string, string>();
+        const why = new Map<string, string>(amazonSet);
         // Amazon's reason per refused id. v3 answers list successes before errors and an
         // error may carry no id, so an unmatched refusal's reason goes to the group's
         // unaccepted ids rather than being matched by position.
@@ -3845,8 +3863,18 @@ export const advertisingService = {
             keywordId: u.keyword_id, bid: u.bid,
             adGroupId: String((u as { ad_group_id?: string }).ad_group_id ?? before.get(String(u.keyword_id))?.ad_group_id ?? '') || undefined,
           }))));
-        if (sdTargets.length)
+        if (sdTargets.length) {
           track(sdTargets.map(u => String(u.keyword_id)), await client.bulkUpdateSdTargetBids(sdTargets.map(u => ({ targetId: u.keyword_id, bid: u.bid }))));
+          // Amazon's own refusal ("... enabled optimization rule") flags the ad group, so the
+          // next edit, the pages and the rules know Amazon sets this bid.
+          await flagFromRefusals(dbName, body.marketplace_id, sdTargets
+            .filter(u => !accepted.has(String(u.keyword_id)))
+            .map(u => ({
+              reason: why.get(String(u.keyword_id)),
+              adGroupId: (u as { ad_group_id?: string }).ad_group_id ?? before.get(String(u.keyword_id))?.ad_group_id ?? null,
+              campaignId: before.get(String(u.keyword_id))?.campaign_id ?? null,
+            })));
+        }
 
         changeEventService.recordInBackground(dbName, body.updates
           .filter(u => accepted.has(String(u.keyword_id)))
