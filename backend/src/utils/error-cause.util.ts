@@ -69,3 +69,16 @@ export function describeError(err: unknown, depth = 0): string {
 export function isInfraFailure(message: string): boolean {
   return message.includes('ENOTFOUND') || message.includes('ECONNREFUSED');
 }
+
+/**
+ * The tenant DB does not exist on this MySQL server (deleted, wrong server, never
+ * provisioned). Not retryable: retrying burns connection attempts for nothing.
+ */
+export function isUnknownDatabase(message: string): boolean {
+  return message.includes('Unknown database') || message.includes('ER_BAD_DB_ERROR');
+}
+
+/** The tenant DB or one of its tables is missing (failed or pending migration). Not retryable. */
+export function isMissingTenantSchema(message: string): boolean {
+  return isUnknownDatabase(message) || message.includes('ER_NO_SUCH_TABLE') || /Table '[^']+' doesn't exist/.test(message);
+}

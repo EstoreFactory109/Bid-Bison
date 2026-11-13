@@ -6,6 +6,7 @@ import { EMAIL_SEQUENCE_QUEUE, emailSequenceQueue, DAY_MS } from '../queues/emai
 import type { EmailJobData } from '../queues/email-sequence.queue.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { userSettingRepository } from '../repositories/user-setting.repository.js';
+import { describeError, isMissingTenantSchema } from '../utils/error-cause.util.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { onboardingAutomationService } from '../services/onboarding-automation.service.js';
 import { aiWeeklyDigestService } from '../services/ai-weekly-digest.service.js';
@@ -58,12 +59,20 @@ const NOTIFY_EMAILS = (process.env['NOTIFY_EMAILS'] ?? '')
   .filter(Boolean);
 
 /**
- * Throws when the tenant cannot be read (the job fails and BullMQ retries it). It used to
- * return false, which sent the "connect your Amazon account" emails to sellers who were
- * already connected whenever their database hiccupped.
+ * A missing tenant DB or credentials table (never provisioned, failed migration) means
+ * "not connected", as before. Any other error (connection lost, timeout) is thrown so the
+ * job fails and BullMQ retries it: it used to return false, which sent the "connect your
+ * Amazon account" emails to sellers who were already connected whenever their database
+ * hiccupped. Every caller checks this before sending or queueing, so a retry never
+ * repeats an email.
  */
 async function hasAllCredentials(dbName: string): Promise<boolean> {
-  return userSettingRepository.hasBothApisConnected(dbName);
+  try {
+    return await userSettingRepository.hasBothApisConnected(dbName);
+  } catch (err) {
+    if (isMissingTenantSchema(describeError(err))) return false;
+    throw err;
+  }
 }
 
 

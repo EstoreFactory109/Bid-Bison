@@ -991,4 +991,4 @@ Super admin → Account Managers page → invite (name, email). `accountManagerS
   - `repositories/tenant-lookup.repository.ts` (`requireTenantDbName`)
   - `userSettingRepository.hasBothApisConnected` / `listAdvertisingProfileIds`
   - Client: `utils/format.ts`, `utils/profile-id.ts`, `safeJsonParse` / `getUserData()` for any stored JSON.
-- **ts_pipeline:** credential reads use `ACTIVE_CREDENTIAL_SQL` (`status = 1 AND deleted_at IS NULL`, newest first). Only the SB keyword and search-term reports replace legacy NULL-profile rows on save (`replaceNullScope`).
+- **ts_pipeline:** credential reads use `ACTIVE_CREDENTIAL_SQL` (`status = 1 AND deleted_at IS NULL`, newest first). Only the SB keyword and search-term reports replace legacy NULL-profile rows on save (`replaceNullScope`). Cron runs never overlap: a run over `CRON_MAX_RUN_MINUTES` (60) is logged as possibly hung each tick, and one over `CRON_HUNG_EXIT_MINUTES` (360) exits the process so Docker restarts it.

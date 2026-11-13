@@ -610,12 +610,19 @@ export class AmazonAdvertisingClient {
       if (resp.ok || (o.ok207 && resp.status === 207)) {
         // An empty 2xx body (Amazon applied the change and said nothing) is an answer,
         // not a parse failure.
-        const text = await resp.text();
+        let text: string;
+        try {
+          text = await resp.text();
+        } catch (err) {
+          // The timeout also covers reading the body. Amazon answered 2xx, so a change may
+          // already be applied: report it as ambiguous (never retried), not as failed.
+          throw new AmazonAdsError(`Amazon Ads API answered ${resp.status} but the body could not be read: ${(err as Error).message}`, resp.status, method !== 'GET');
+        }
         return (text.trim() ? JSON.parse(text) : {}) as T;
       }
       const d = retryDecision({ method, path: url.pathname, status: resp.status, attempt, retryAfter: resp.headers.get('retry-after'), waitedMs: waited });
       if (!d.retry) {
-        const text = await resp.text();
+        const text = await resp.text().catch((err: unknown) => `(body unreadable: ${(err as Error).message})`);
         throw new AmazonAdsError(`Amazon Ads API ${resp.status}: ${text}`, resp.status, d.reason === 'ambiguous');
       }
       logger.warn(`ad-client: ${method} ${url.pathname} answered ${resp.status} (attempt ${attempt}, ${d.reason}), retrying in ${d.waitMs}ms`);

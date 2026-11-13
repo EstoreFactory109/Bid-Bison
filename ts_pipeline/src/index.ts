@@ -21,10 +21,14 @@ const REQUESTER_SCHEDULE   = process.env.REQUESTER_CRON_SCHEDULE   ?? '*/10 * * 
 const DOWNLOADER_SCHEDULE  = process.env.DOWNLOADER_CRON_SCHEDULE  ?? '*/5 * * * *';
 const IMAGE_SYNCER_SCHEDULE = process.env.IMAGE_SYNCER_CRON_SCHEDULE ?? '0 */4 * * *';
 
-// A run still flagged "running" after this long is treated as hung: the next
-// tick logs an error and starts a new run (the old one is not killed). Without
-// it one await that never settles kept its cron skipped for good.
+// A run still flagged "running" after CRON_MAX_RUN_MINUTES is logged as possibly hung on
+// every tick, but a second run is never started beside it: the requester and downloader do
+// not claim events, so two runs at once would request or save the same report twice.
+// A run that is still going after CRON_HUNG_EXIT_MINUTES is treated as a real hang: the
+// process exits, Docker restarts it (restart: unless-stopped) and startup recovery resets
+// events left IN_PROGRESS. Before, one await that never settled skipped its cron for good.
 const MAX_RUN_MS = (Number(process.env.CRON_MAX_RUN_MINUTES) || 60) * 60_000;
+const HUNG_EXIT_MS = (Number(process.env.CRON_HUNG_EXIT_MINUTES) || 360) * 60_000;
 
 interface CronJob {
   /** As in the log lines: 'Requester', 'Downloader', 'ImageSyncer'. */
@@ -46,13 +50,20 @@ function scheduleGuarded(schedule: string, job: CronJob): void {
   cron.schedule(schedule, async () => {
     if (job.startedAt !== null) {
       const runningMs = Date.now() - job.startedAt;
-      if (runningMs < MAX_RUN_MS) {
-        logger.warn(`${job.name} still running — skipping this tick`);
-        return;
+      if (runningMs >= HUNG_EXIT_MS) {
+        logger.error(`${job.name} has been running for ${Math.round(runningMs / 60_000)} min, treating it as hung: exiting so the container restarts`, {
+          runningMs, hungExitMs: HUNG_EXIT_MS,
+        });
+        process.exit(1);
       }
-      logger.error(`${job.name} has been running for ${Math.round(runningMs / 60_000)} min, treating it as hung and starting a new run`, {
-        runningMs, maxRunMs: MAX_RUN_MS,
-      });
+      if (runningMs >= MAX_RUN_MS) {
+        logger.error(`${job.name} has been running for ${Math.round(runningMs / 60_000)} min, possibly hung; skipping this tick`, {
+          runningMs, maxRunMs: MAX_RUN_MS,
+        });
+      } else {
+        logger.warn(`${job.name} still running — skipping this tick`);
+      }
+      return;
     }
     const startedAt = Date.now();
     job.startedAt = startedAt;
@@ -61,7 +72,6 @@ function scheduleGuarded(schedule: string, job: CronJob): void {
     } catch (err) {
       logger.error(`Unhandled error in ${job.cycle} cycle`, { error: String(err) });
     } finally {
-      // A hung run that settles after a newer one started must not clear the newer one's flag.
       if (job.startedAt === startedAt) job.startedAt = null;
     }
   });

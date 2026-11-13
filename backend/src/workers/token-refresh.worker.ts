@@ -1,7 +1,7 @@
 import { lwaRefresh, type LwaToken } from '../utils/lwa-refresh.util.js';
 import { Worker, UnrecoverableError } from 'bullmq';
 import { registerWorker } from '../lib/bullmq-lifecycle.js';
-import { isInfraFailure } from '../utils/error-cause.util.js';
+import { isInfraFailure, isUnknownDatabase } from '../utils/error-cause.util.js';
 import { redisConnection } from '../queues/redis.js';
 import { getTenantPool, evictTenantPool } from '../lib/tenant-db.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
@@ -190,12 +190,6 @@ function isBenignTokenRefreshFailure(message: string): boolean {
 }
 
 
-function isUnknownDatabase(message: string): boolean {
-  // Tenant DB doesn't exist on this MySQL server (deleted, wrong server, never provisioned).
-  // Not retryable — retrying burns 3× connection attempts and can cascade into
-  // MySQL max_connections exhaustion for other tenants.
-  return message.includes('Unknown database') || message.includes('ER_BAD_DB_ERROR');
-}
 
 const tokenRefreshWorker = registerWorker(new Worker<TokenRefreshJobData>(
   QUEUE_NAMES.TOKEN_REFRESH,
