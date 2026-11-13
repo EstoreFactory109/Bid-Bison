@@ -470,9 +470,19 @@ export const bmateConversations = mysqlTable('bmate_conversations', {
   updated_at:     bigint('updated_at', { mode: 'number' }).notNull(),
   // Set when the admin deletes the chat from the list. The rows stay for audit.
   deleted_at:     bigint('deleted_at', { mode: 'number' }),
+  // JSON list of change tool calls a reply could not propose (the card limit); "continue"
+  // proposes them. NULL when nothing is left.
+  pending_parts:  text('pending_parts'),
 }, (t) => [
   index('idx-bmate_conversations-user').on(t.user_id, t.updated_at),
 ]);
+
+/** Per-admin B Mate preferences. `confirm_small_changes` 1: small changes also wait for Confirm. */
+export const bmateAdminSettings = mysqlTable('bmate_admin_settings', {
+  admin_id:              int('admin_id').primaryKey(),
+  confirm_small_changes: int('confirm_small_changes').notNull().default(0),
+  updated_at:            bigint('updated_at', { mode: 'number' }).notNull(),
+});
 
 /**
  * Every turn, kept for audit: admins act on customer accounts here. `role` is the chat role

@@ -8,6 +8,7 @@ import { useState } from "react";
 import { Input, Modal, Select, Switch, Tooltip } from "antd";
 import { MakeApiCall } from "../../../../../apis/make-api-call";
 import { DisplayNotification } from "../../../../../config";
+import { useStrategyOwner, withOwnerChoice } from "../../../ai-strategies/lib/strategy-conflict-modal";
 
 export interface RowRuleOption {
   value: string;
@@ -52,19 +53,19 @@ export const CampaignRowAutomationCell = ({
     if (!v) setSelected(null);
   };
 
+  const strategyOwner = useStrategyOwner();
   const doApplyRule = async () => {
     if (!selected) return;
     setApplying(true);
     const campaigns: Record<string, string> = {
       [campaign.campaign_id]: campaign.campaign_name || campaign.campaign_id,
     };
-    const response = await MakeApiCall(
-      `rule-management/${selected.raw?.id}/add-campaigns`,
-      "post",
-      { campaigns },
-      true
-    );
+    const url = `rule-management/${selected.raw?.id}/add-campaigns`;
+    const first = await MakeApiCall(url, "post", { campaigns }, true);
+    const response = await withOwnerChoice(strategyOwner.ask, first, `"${selected.raw?.name ?? "this strategy"}"`,
+      [String(campaign.campaign_id)], (_keep, take) => MakeApiCall(url, "post", { campaigns, take_over_campaign_ids: take }, true));
     setApplying(false);
+    if (!response) return;
     if (response?.status) {
       DisplayNotification("success", "Applied", "Rule applied to campaign.");
       setSelected(null);
@@ -85,21 +86,21 @@ export const CampaignRowAutomationCell = ({
       return;
     }
     setApplying(true);
-    const response = await MakeApiCall(
-      "rule-presets/bulk-apply",
-      "post",
-      {
-        preset_key: selected?.raw?.key,
-        marketplace_id,
-        campaigns: [{ campaign_id: campaign.campaign_id, campaign_name: campaign.campaign_name }],
-        target_acos: acos,
-        break_even: breakEven ? Number(breakEven) : undefined,
-        activate: true,
-        run_now: false,
-      },
-      true
-    );
+    const presetBody = {
+      preset_key: selected?.raw?.key,
+      marketplace_id,
+      campaigns: [{ campaign_id: campaign.campaign_id, campaign_name: campaign.campaign_name }],
+      target_acos: acos,
+      break_even: breakEven ? Number(breakEven) : undefined,
+      activate: true,
+      run_now: false,
+    };
+    const first = await MakeApiCall("rule-presets/bulk-apply", "post", presetBody, true);
+    const response = await withOwnerChoice(strategyOwner.ask, first, `"${selected?.raw?.name ?? "this strategy"}"`,
+      [String(campaign.campaign_id)],
+      (_keep, take) => MakeApiCall("rule-presets/bulk-apply", "post", { ...presetBody, take_over_campaign_ids: take }, true));
     setApplying(false);
+    if (!response) { setModalOpen(false); return; }
     setModalOpen(false);
     setTargetAcos("");
     setBreakEven("");
@@ -179,6 +180,7 @@ export const CampaignRowAutomationCell = ({
           </span>
         </Tooltip>
       </div>
+      {strategyOwner.modal}
 
       <Modal
         open={modalOpen}

@@ -17,8 +17,12 @@
  *      An ASIN search term ("b0…") is a product, never a keyword: it becomes a manual SP
  *      PRODUCT target (ASIN_SAME_AS) in the same ad group, deduped against the campaign's
  *      existing / negated product targets; when negated it becomes a negative product
- *      target in each ad group of the exclusion campaigns. Each ASIN action is logged with
- *      Amazon's own per-item outcome.
+ *      target in each ad group of the exclusion campaigns. A winner from an AUTOMATIC
+ *      campaign has no place there (Amazon takes no keyword or manual target in an auto ad
+ *      group): Autopilot's rule adds it to an enabled MANUAL campaign that already advertises
+ *      the same product (utils/harvest-destination.util.ts); with none, it is counted as
+ *      having no destination (Autopilot diary). Every create is logged after Amazon answers,
+ *      with Amazon's own per-item outcome and refusal reason.
  *   5. Independently, if the rule has a separate negative_criteria AND
  *      move_to_negative_targeting_ids: evaluate each term against that criteria
  *      and add wasteful terms as NEGATIVE_EXACT/PHRASE keywords in those campaigns
@@ -63,6 +67,8 @@ import { changeEventService, type ChangeEventInput } from '../services/change-ev
 import { safeJson } from '../utils/json.util.js';
 import { todayYmd as today, ymd } from '../utils/time.util.js';
 import { negateLogSql, HARVEST_NO_DESTINATION_KIND, noDestinationMessage } from '../utils/harvest-log.util.js';
+import { emptyHarvestDestinationIndex, pickHarvestDestination } from '../utils/harvest-destination.util.js';
+import type { CreateNegativeKeywordItem } from '../types/advertising.types.js';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -258,11 +264,16 @@ async function writeLog(
 
 // ─── harvest execution per sub-rule ──────────────────────────────────────────
 
-/** One ASIN action waiting for Amazon's per-item answer before it is logged. */
-interface PendingAsinLog {
+/**
+ * One action waiting for Amazon's per-item answer before it is logged. A row written as
+ * "success" before Amazon answered hid a refused term for 30 days (getExistingKeywords reads
+ * success rows), so every create (keyword, negative keyword, product target, negative
+ * product target) is logged with Amazon's own outcome.
+ */
+interface PendingLog {
   campaignId: string; campaignName: string; adGroupId: string; adGroupName: string;
-  asin: string; bid: number; displayText: string;
-  /** Indices into the create array this term produced (one per destination ad group). */
+  keywordText: string; matchType: string; bid: number; displayText: string;
+  /** Indices into the create array this term produced. */
   itemIdx: number[];
   /** Set when the term was not sent at all (e.g. no destination ad group known). */
   failReason?: string;
@@ -284,15 +295,21 @@ async function getTargetingTypes(pool: Pool, marketplaceId: string, campaignIds:
   return out;
 }
 
-/** Collapse Amazon's per-item results for one term into a log status + remark. */
-function asinOutcome(
-  results: Array<{ code?: string; details?: string } | undefined>,
+type ItemResult = { code?: string; details?: string; description?: string } | undefined;
+
+/** Collapse Amazon's per-item results for one term into a log status + remark. Exported for the tests. */
+export function itemOutcome(
+  results: ItemResult[],
   idx: number[],
 ): { status: 'success' | 'failed'; remark?: string } {
   const failures = idx
     .map((i) => results[i])
     .filter((r) => !r || String(r.code ?? '').toUpperCase() !== 'SUCCESS')
-    .map((r) => (r ? `${r.code}${r.details ? `: ${r.details}` : ''}` : 'NO_RESPONSE'));
+    .map((r) => {
+      if (!r) return 'NO_RESPONSE';
+      const why = r.details ?? r.description;
+      return `${r.code ?? 'ERROR'}${why ? `: ${why}` : ''}`;
+    });
   if (!failures.length) return { status: 'success' };
   const remark = `${failures.length}/${idx.length} rejected by Amazon - ${failures[0]}`.slice(0, 250);
   return failures.length === idx.length ? { status: 'failed', remark } : { status: 'success', remark };
@@ -302,8 +319,25 @@ function asinOutcome(
 export interface HarvestRunResult {
   /** Terms put forward to be added as keywords or product targets. */
   harvested: number;
-  /** Winning terms left out because they sold in an automatic campaign (no place to add them). */
+  /** Winning terms left out because they sold in an automatic campaign and had no place to go. */
   skippedAutoTerms: Set<string>;
+}
+
+export interface HarvestRunOptions {
+  /**
+   * Autopilot's own rule: a winner from an AUTOMATIC campaign is added to an enabled manual
+   * Sponsored Products campaign that already advertises the same product (see
+   * utils/harvest-destination.util.ts). Rule Book rules keep their own scope and leave such
+   * winners out, as before.
+   */
+  routeAutoWinners?: boolean;
+}
+
+/** A winner from an automatic campaign, placed once every term has been read. */
+interface AutoWinner {
+  term: string; termKey: string; asin: string | null;
+  campaignId: string; campaignName: string; adGroupId: string;
+  bid: number; roas: number; acos: number;
 }
 
 export async function executeHarvestRule(
@@ -313,6 +347,7 @@ export async function executeHarvestRule(
   sub: Record<string, unknown>,
   start: string,
   end: string,
+  opts: HarvestRunOptions = {},
 ): Promise<HarvestRunResult> {
   const result: HarvestRunResult = { harvested: 0, skippedAutoTerms: new Set() };
   const ruleId       = Number(sub['id']);
@@ -354,6 +389,7 @@ export async function executeHarvestRule(
     .map(t => t.toUpperCase())
     .filter((t): t is typeof TARGET_MATCH_TYPES[number] => (TARGET_MATCH_TYPES as readonly string[]).includes(t));
   const resolvedMatchTypes = safeMatchTypes.length ? safeMatchTypes : (['EXACT'] as const);
+  const matchTypeLabel = resolvedMatchTypes.join('/');
 
   const harvestedToday = await alreadyHarvestedToday(pool, ruleId, data.marketplaceId);
 
@@ -386,29 +422,39 @@ export async function executeHarvestRule(
   const searchTerms = stRows as RowDataPacket[];
   if (!searchTerms.length) return result;
 
-  // ── Build existing-keyword lookup per campaign ──
+  // ── Existing keywords / product targets per campaign (cached; also used for destinations) ──
   // ASINs already product-targeted (or negated) in the campaign share the set: a lower-case
   // ASIN is its own normalised text, and the harvest log rows (keyword_text = the ASIN) are
   // already read by getExistingKeywords.
   const existingMap = new Map<string, Set<string>>();
-  for (const cid of campaignIds) {
-    const [kw, asins] = await Promise.all([
-      getExistingKeywords(pool, cid, data.marketplaceId),
-      productTargetEntityRepository.listTargetedAsinsForCampaign(pool, data.marketplaceId, cid),
-    ]);
-    for (const a of asins) kw.add(a);
-    existingMap.set(cid, kw);
-  }
+  const existingIn = async (cid: string): Promise<Set<string>> => {
+    let hit = existingMap.get(cid);
+    if (!hit) {
+      const [kw, asins] = await Promise.all([
+        getExistingKeywords(pool, cid, data.marketplaceId),
+        productTargetEntityRepository.listTargetedAsinsForCampaign(pool, data.marketplaceId, cid),
+      ]);
+      for (const a of asins) kw.add(a);
+      hit = kw;
+      existingMap.set(cid, hit);
+    }
+    return hit;
+  };
+  for (const cid of campaignIds) await existingIn(cid);
   // Manual product targets cannot go into an auto-targeting ad group.
   const targetingTypes = await getTargetingTypes(pool, data.marketplaceId, campaignIds);
 
   const toCreate:   Array<{ campaign_id: string; ad_group_id: string; keyword_text: string; match_type: 'EXACT' | 'PHRASE' | 'BROAD'; bid: number; state: 'ENABLED' }> = [];
   const toNegative: Array<{ campaign_id: string; ad_group_id?: string; keyword_text: string; match_type: string }> = [];
-  // ASIN search terms → product targets / negative product targets, logged after Amazon answers.
+  // ASIN search terms → product targets / negative product targets.
   const toCreateAsin:   SpAsinTargetItem[] = [];
   const toNegativeAsin: SpNegativeAsinTargetItem[] = [];
-  const asinHarvestLogs:  PendingAsinLog[] = [];
-  const asinNegativeLogs: PendingAsinLog[] = [];
+  // Every create is logged once Amazon has answered, with its own outcome.
+  const keywordLogs:      PendingLog[] = [];
+  const negativeLogs:     PendingLog[] = [];
+  const asinHarvestLogs:  PendingLog[] = [];
+  const asinNegativeLogs: PendingLog[] = [];
+  const autoWinners:      AutoWinner[] = [];
   const negatedAsinCache = new Map<string, { adGroups: string[]; negated: Set<string> }>();
   const negatedAsinsFor = async (cid: string) => {
     let hit = negatedAsinCache.get(cid);
@@ -426,11 +472,41 @@ export async function executeHarvestRule(
   // For History: what Amazon accepted, written once the answers are in.
   const historyRows: ChangeEventInput[] = [];
   const campaignNames = new Map<string, string>();
+  const adGroupNames = new Map<string, string>();
   const historyBase = { marketplace_id: data.marketplaceId, ad_type: 'SP' as const, source: 'harvest' as const, source_id: masterId || ruleId };
-  const okAt = (results: Array<{ code?: string } | undefined> | undefined, i: number): boolean =>
+  const okAt = (results: ItemResult[] | undefined, i: number): boolean =>
     String(results?.[i]?.code ?? '').toUpperCase() === 'SUCCESS';
-  const logStatus = data.mode === 'live' ? 'success' : 'dry_run';
-  let evaluated = 0, matched = 0, negated = 0, skippedAutoAsins = 0, skippedAutoKeywords = 0;
+  let evaluated = 0, matched = 0, negated = 0, skippedAutoAsins = 0, skippedAutoKeywords = 0, routedAuto = 0, alreadyThere = 0;
+
+  /** Queue one keyword (one per selected match type) or one product target, with its pending log. */
+  const queueHarvest = (
+    p: { term: string; asin: string | null; campaignId: string; campaignName: string; adGroupId: string; adGroupName: string; bid: number; displayText: string },
+  ): void => {
+    if (p.asin) {
+      // One product target, at the same bid a keyword would get. Match types do not apply.
+      asinHarvestLogs.push({
+        campaignId: p.campaignId, campaignName: p.campaignName, adGroupId: p.adGroupId, adGroupName: p.adGroupName,
+        keywordText: p.asin, matchType: ASIN_SAME_AS, bid: p.bid, displayText: p.displayText,
+        itemIdx: [toCreateAsin.length],
+      });
+      toCreateAsin.push({ campaign_id: p.campaignId, ad_group_id: p.adGroupId, asin: p.asin, bid: p.bid, state: 'ENABLED' });
+      return;
+    }
+    // One keyword per selected match type — a legacy single-select rule creates exactly
+    // one (its resolvedMatchTypes array has exactly one element), unchanged from before.
+    const idx: number[] = [];
+    for (const mt of resolvedMatchTypes) {
+      idx.push(toCreate.length);
+      toCreate.push({
+        campaign_id: p.campaignId, ad_group_id: p.adGroupId, keyword_text: p.term,
+        match_type: mt as 'EXACT' | 'PHRASE' | 'BROAD', bid: p.bid, state: 'ENABLED' as const,
+      });
+    }
+    keywordLogs.push({
+      campaignId: p.campaignId, campaignName: p.campaignName, adGroupId: p.adGroupId, adGroupName: p.adGroupName,
+      keywordText: p.term, matchType: matchTypeLabel, bid: p.bid, displayText: p.displayText, itemIdx: idx,
+    });
+  };
 
   for (const st of searchTerms) {
     evaluated++;
@@ -464,13 +540,10 @@ export async function executeHarvestRule(
 
     // ── Harvest: promote profitable terms to enabled keywords (ASINs: product targets) ──
     const existing = existingMap.get(campaignId) ?? new Set();
-    // An ASIN from an auto-targeting campaign: its own ad group cannot hold a manual product
-    // target, so the rule has nowhere to put it — left for the seller (Keyword Harvesting page).
-    const asinFromAuto = !!asin && targetingTypes.get(campaignId) === 'AUTO';
-    // Same for a keyword: Amazon takes no keywords in an auto-targeting ad group, so creating
-    // one there is always refused, and its log row (written as success before Amazon answers)
-    // then hid the term for 30 days. Left out until the rule can name a manual campaign.
-    const keywordFromAuto = !asin && targetingTypes.get(campaignId) === 'AUTO';
+    // Amazon takes no keyword and no manual product target in an auto-targeting ad group.
+    // Autopilot's rule places such a winner in a manual campaign of the same product (after
+    // the loop); otherwise it is left out (a created keyword there is always refused).
+    const fromAuto = targetingTypes.get(campaignId) === 'AUTO';
     // An empty criteria list passes everything, so no criteria must mean no harvesting.
     if (harvestEnabled && !existing.has(termKey) && evaluateRule({ criteria: criteria as never }, metrics).passed) {
       // Bid = average CPC from the search term data, floored and rounded in the
@@ -481,50 +554,21 @@ export async function executeHarvestRule(
       // Never above the seller's max bid for Sponsored Products (account_max_bids).
       const bid          = capBid(Math.max(Math.round(suggestedBid * factor) / factor, bidFloor), maxSp, bidDecimals);
 
-      if (asinFromAuto) {
-        skippedAutoAsins++;
-        result.skippedAutoTerms.add(termKey);
-      } else if (keywordFromAuto) {
-        skippedAutoKeywords++;
-        result.skippedAutoTerms.add(termKey);
-      } else if (asin) {
-        matched++;
-        // One product target in the ad group where the ASIN converted, at the same bid a
-        // keyword would get. Match types do not apply to a product target.
-        asinHarvestLogs.push({
-          campaignId, campaignName, adGroupId, adGroupName, asin, bid,
-          displayText: `Harvest ASIN "${asin}" as product target @ ${cur}${bid} (ROAS=${metrics.roas} ACoS=${metrics.acos}%)`,
-          itemIdx: [toCreateAsin.length],
-        });
-        toCreateAsin.push({ campaign_id: campaignId, ad_group_id: adGroupId, asin, bid, state: 'ENABLED' });
+      if (fromAuto && opts.routeAutoWinners) {
+        autoWinners.push({ term, termKey, asin, campaignId, campaignName, adGroupId, bid, roas: metrics.roas, acos: metrics.acos });
         harvestedKeys.add(termKey);
-        existing.add(termKey);
+      } else if (fromAuto) {
+        if (asin) skippedAutoAsins++; else skippedAutoKeywords++;
+        result.skippedAutoTerms.add(termKey);
       } else {
         matched++;
-
-        // One keyword per selected match type — a legacy single-select rule creates exactly
-        // one (its resolvedMatchTypes array has exactly one element), unchanged from before.
-        for (const mt of resolvedMatchTypes) {
-          toCreate.push({
-            campaign_id:  campaignId,
-            ad_group_id:  adGroupId,
-            keyword_text: term,
-            match_type:   mt as 'EXACT' | 'PHRASE' | 'BROAD',
-            bid,
-            state:        'ENABLED' as const,
-          });
-        }
-        harvestedKeys.add(termKey);
-
-        const matchTypeLabel = resolvedMatchTypes.join('/');
-        await writeLog(pool, {
-          ruleId, masterId, marketplaceId: data.marketplaceId,
-          campaignId, campaignName, adGroupId, adGroupName,
-          keywordText: term, matchType: matchTypeLabel, bid,
-          displayText: `Harvest "${term}" as ${matchTypeLabel} @ ${cur}${bid} (ROAS=${metrics.roas} ACoS=${metrics.acos}%)`,
-          status: logStatus,
+        queueHarvest({
+          term, asin, campaignId, campaignName, adGroupId, adGroupName, bid,
+          displayText: asin
+            ? `Harvest ASIN "${asin}" as product target @ ${cur}${bid} (ROAS=${metrics.roas} ACoS=${metrics.acos}%)`
+            : `Harvest "${term}" as ${matchTypeLabel} @ ${cur}${bid} (ROAS=${metrics.roas} ACoS=${metrics.acos}%)`,
         });
-
+        harvestedKeys.add(termKey);
         // Add to existing set so we don't create duplicates within this batch
         existing.add(termKey);
       }
@@ -559,7 +603,7 @@ export async function executeHarvestRule(
         // Already negated everywhere: nothing to send and nothing to log.
         if (idx.length || !knownAdGroups) {
           asinNegativeLogs.push({
-            campaignId, campaignName, adGroupId, adGroupName, asin, bid: 0,
+            campaignId, campaignName, adGroupId, adGroupName, keywordText: asin, matchType: ASIN_SAME_AS, bid: 0,
             displayText: `Negate ASIN "${asin}" as negative product target (clicks=${metrics.clicks} spend=${cur}${metrics.spend} sales=${cur}${metrics.sales})`,
             itemIdx: idx,
             ...(knownAdGroups
@@ -570,8 +614,10 @@ export async function executeHarvestRule(
       } else {
         // One negative keyword per (target campaign × selected negative match type) — a legacy
         // single-select rule has exactly one type in resolvedNegTypes, unchanged from before.
+        const idx: number[] = [];
         for (const negCid of negTargetsFor(campaignId)) {
           for (const nt of resolvedNegTypes) {
+            idx.push(toNegative.length);
             toNegative.push({
               campaign_id:  negCid,
               keyword_text: term,
@@ -580,90 +626,72 @@ export async function executeHarvestRule(
           }
         }
         const negTypeLabel = resolvedNegTypes.join('/');
-        await writeLog(pool, {
-          ruleId, masterId, marketplaceId: data.marketplaceId,
+        negativeLogs.push({
           campaignId, campaignName, adGroupId, adGroupName,
           keywordText: term, matchType: negTypeLabel, bid: 0,
           displayText: `Negate "${term}" as ${negTypeLabel} (clicks=${metrics.clicks} spend=${cur}${metrics.spend} sales=${cur}${metrics.sales})`,
-          status: logStatus,
+          itemIdx: idx,
         });
       }
+    }
+  }
+
+  // ── Winners from automatic campaigns → an enabled manual campaign of the same product ──
+  if (autoWinners.length) {
+    const index = await autopilotRepository.loadHarvestDestinations(
+      pool, data.marketplaceId, [...new Set(autoWinners.map((w) => w.campaignId))],
+    ).catch((err: Error) => {
+      logger.warn(`keyword-harvest: destinations could not be read ruleId=${ruleId}: ${err.message}`);
+      return emptyHarvestDestinationIndex();
+    });
+    for (const w of autoWinners) {
+      const dest = pickHarvestDestination(index, { campaignId: w.campaignId, adGroupId: w.adGroupId, kind: w.asin ? 'asin' : 'keyword' });
+      if (!dest) {
+        if (w.asin) skippedAutoAsins++; else skippedAutoKeywords++;
+        result.skippedAutoTerms.add(w.termKey);
+        continue;
+      }
+      // Already a keyword / target (or blocked) in any manual campaign of this product: a
+      // second copy in another campaign would only compete with it.
+      let there = false;
+      for (const cid of dest.campaignIds) {
+        if ((await existingIn(cid)).has(w.termKey)) { there = true; break; }
+      }
+      if (there) { alreadyThere++; continue; }
+      (await existingIn(dest.campaignId)).add(w.termKey);
+      matched++;
+      routedAuto++;
+      campaignNames.set(dest.campaignId, dest.campaignName);
+      adGroupNames.set(dest.adGroupId, dest.adGroupName);
+      const what = w.asin ? `ASIN "${w.asin}" as product target` : `"${w.term}" as ${matchTypeLabel}`;
+      queueHarvest({
+        term: w.term, asin: w.asin, campaignId: dest.campaignId, campaignName: dest.campaignName,
+        adGroupId: dest.adGroupId, adGroupName: dest.adGroupName, bid: w.bid,
+        displayText: (`Harvest ${what} @ ${cur}${w.bid} into "${dest.campaignName}" / "${dest.adGroupName}" ` +
+          `(sold in automatic campaign "${w.campaignName}"; ${dest.why}) (ROAS=${w.roas} ACoS=${w.acos}%)`).slice(0, 500),
+      });
+      logger.info(
+        `keyword-harvest: auto winner "${w.term}" from campaign=${w.campaignId} -> campaign=${dest.campaignId} ` +
+        `adGroup=${dest.adGroupId} (${dest.why}) ruleId=${ruleId} mode=${data.mode}`,
+      );
     }
   }
 
   // ── Apply via Amazon API ──
-  if (data.mode === 'live') {
-    if (toCreate.length) {
-      try {
-        const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
-        const results = await client.createKeywords(toCreate);
-        toCreate.forEach((k, i) => {
-          const id = results[i]?.keywordId;
-          if (!id || !okAt(results, i)) return;
-          historyRows.push({
-            ...historyBase, entity_type: 'keyword', entity_id: String(id), entity_label: k.keyword_text,
-            match_type: k.match_type, campaign_id: k.campaign_id, campaign_name: campaignNames.get(k.campaign_id) ?? null,
-            ad_group_id: k.ad_group_id, field: 'created', new_value: k.bid,
-          });
-        });
-        const failed  = results.filter(r => r.code !== 'SUCCESS').length;
-        if (failed > 0) {
-          logger.warn(`keyword-harvest: ${failed}/${toCreate.length} keyword creates failed ruleId=${ruleId}`);
-        }
-        logger.info(
-          `keyword-harvest: created ${toCreate.length - failed} keywords ruleId=${ruleId} userId=${data.userId}`,
-        );
-      } catch (err) {
-        logger.error(
-          `keyword-harvest: Amazon create failed ruleId=${ruleId}: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    }
-
-    if (toNegative.length) {
-      try {
-        const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
-        // No ad_group_id on these: the client sends them as CAMPAIGN negatives.
-        const results = await client.createNegativeKeywords(toNegative as unknown as import('../types/advertising.types.js').CreateNegativeKeywordItem[]);
-        toNegative.forEach((k, i) => {
-          const id = results[i]?.keywordId;
-          if (!id || !okAt(results, i)) return;
-          historyRows.push({
-            ...historyBase, entity_type: 'negative_keyword', entity_id: String(id), entity_label: k.keyword_text,
-            match_type: k.match_type, campaign_id: k.campaign_id, ad_group_id: k.ad_group_id ?? null, field: 'created',
-          });
-        });
-        const failed  = results.filter(r => r?.code !== 'SUCCESS').length;
-        if (failed > 0) {
-          logger.warn(`keyword-harvest: ${failed}/${toNegative.length} negative keyword creates failed ruleId=${ruleId}`);
-        }
-        logger.info(
-          `keyword-harvest: added ${toNegative.length - failed} negative keywords ruleId=${ruleId}`,
-        );
-      } catch (err) {
-        logger.warn(
-          `keyword-harvest: negative keyword create failed ruleId=${ruleId}: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    }
-  }
-
-  // ── ASIN product targets / negative product targets ──
-  // Sent in their own calls (chunked, per-batch error isolation in the client) and logged per
-  // term with Amazon's own per-item outcome — a rejected target (e.g. an ad group Amazon will
-  // not put a product target in) is recorded as failed, never as harvested, and never fails
-  // the rest of the run.
-  type ItemResult = { code?: string; details?: string } | undefined;
-  const sendAsin = async <T>(
+  // Each kind is sent in its own call (chunked, per-batch error isolation in the client).
+  // A call that throws fails every item of it with the reason, and never fails the rest of
+  // the run. Dry run sends nothing.
+  const send = async <T>(
     items: T[],
-    send: (c: AmazonAdvertisingClient, batch: T[]) => Promise<ItemResult[]>,
+    call: (c: AmazonAdvertisingClient, batch: T[]) => Promise<ItemResult[]>,
     what: string,
   ): Promise<ItemResult[]> => {
     if (!items.length || data.mode !== 'live') return [];
     try {
       const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
-      const results = await send(client, items);
-      const failed = items.filter((_, i) => String(results[i]?.code ?? '').toUpperCase() !== 'SUCCESS').length;
+      const results = await call(client, items);
+      const failed = items.filter((_, i) => !okAt(results, i)).length;
+      if (failed) logger.warn(`keyword-harvest: ${failed}/${items.length} ${what} refused ruleId=${ruleId}`);
       logger.info(`keyword-harvest: ${what} created=${items.length - failed} failed=${failed} ruleId=${ruleId} userId=${data.userId}`);
       return results;
     } catch (err) {
@@ -672,33 +700,55 @@ export async function executeHarvestRule(
       return items.map(() => ({ code: 'ERROR', details }));
     }
   };
-  const targetResults   = await sendAsin(toCreateAsin, (c, b) => c.createSpAsinTargets(b), 'ASIN product targets');
-  const negativeResults = await sendAsin(toNegativeAsin, (c, b) => c.createSpNegativeAsinTargets(b), 'ASIN negative product targets');
+  const keywordResults  = await send(toCreate, (c, b) => c.createKeywords(b), 'keywords');
+  // No ad_group_id on these: the client sends them as CAMPAIGN negatives.
+  const negKwResults    = await send(toNegative, (c, b) => c.createNegativeKeywords(b as unknown as CreateNegativeKeywordItem[]), 'negative keywords');
+  const targetResults   = await send(toCreateAsin, (c, b) => c.createSpAsinTargets(b), 'ASIN product targets');
+  const negativeResults = await send(toNegativeAsin, (c, b) => c.createSpNegativeAsinTargets(b), 'ASIN negative product targets');
 
-  const writeAsinLogs = async (logs: PendingAsinLog[], results: ItemResult[]): Promise<void> => {
+  const writeLogs = async (logs: PendingLog[], results: ItemResult[]): Promise<void> => {
     for (const l of logs) {
       const outcome: { status: string; remark?: string } = l.failReason
         ? { status: 'failed', remark: l.failReason }
         : data.mode === 'live'
-          ? asinOutcome(results, l.itemIdx)
+          ? itemOutcome(results, l.itemIdx)
           : { status: 'dry_run' };
       await writeLog(pool, {
         ruleId, masterId, marketplaceId: data.marketplaceId,
         campaignId: l.campaignId, campaignName: l.campaignName,
         adGroupId: l.adGroupId, adGroupName: l.adGroupName,
-        keywordText: l.asin, matchType: ASIN_SAME_AS, bid: l.bid,
+        keywordText: l.keywordText, matchType: l.matchType, bid: l.bid,
         displayText: l.displayText, remark: outcome.remark,
         status: outcome.status,
       });
     }
   };
+
+  const nameOf = (cid: string): string | null => campaignNames.get(cid) ?? null;
+  toCreate.forEach((k, i) => {
+    const id = (keywordResults[i] as { keywordId?: string } | undefined)?.keywordId;
+    if (!id || !okAt(keywordResults, i)) return;
+    historyRows.push({
+      ...historyBase, entity_type: 'keyword', entity_id: String(id), entity_label: k.keyword_text,
+      match_type: k.match_type, campaign_id: k.campaign_id, campaign_name: nameOf(k.campaign_id),
+      ad_group_id: k.ad_group_id, ad_group_name: adGroupNames.get(k.ad_group_id) ?? null, field: 'created', new_value: k.bid,
+    });
+  });
+  toNegative.forEach((k, i) => {
+    const id = (negKwResults[i] as { keywordId?: string } | undefined)?.keywordId;
+    if (!id || !okAt(negKwResults, i)) return;
+    historyRows.push({
+      ...historyBase, entity_type: 'negative_keyword', entity_id: String(id), entity_label: k.keyword_text,
+      match_type: k.match_type, campaign_id: k.campaign_id, ad_group_id: k.ad_group_id ?? null, field: 'created',
+    });
+  });
   toCreateAsin.forEach((t, i) => {
     const id = (targetResults[i] as { targetId?: string } | undefined)?.targetId;
     if (!id || !okAt(targetResults, i)) return;
     historyRows.push({
       ...historyBase, entity_type: 'target', entity_id: String(id), entity_label: t.asin, match_type: ASIN_SAME_AS,
-      campaign_id: t.campaign_id, campaign_name: campaignNames.get(t.campaign_id) ?? null,
-      ad_group_id: t.ad_group_id, field: 'created', new_value: t.bid ?? null,
+      campaign_id: t.campaign_id, campaign_name: nameOf(t.campaign_id),
+      ad_group_id: t.ad_group_id, ad_group_name: adGroupNames.get(t.ad_group_id) ?? null, field: 'created', new_value: t.bid ?? null,
     });
   });
   toNegativeAsin.forEach((t, i) => {
@@ -711,13 +761,16 @@ export async function executeHarvestRule(
   });
   if (historyRows.length) await changeEventService.record(pool, historyRows);
 
-  await writeAsinLogs(asinHarvestLogs, targetResults);
-  await writeAsinLogs(asinNegativeLogs, negativeResults);
+  await writeLogs(keywordLogs, keywordResults);
+  await writeLogs(negativeLogs, negKwResults);
+  await writeLogs(asinHarvestLogs, targetResults);
+  await writeLogs(asinNegativeLogs, negativeResults);
 
   logger.info(
     `keyword-harvest: rule=${ruleId} evaluated=${evaluated} matched=${matched} negated=${negated} ` +
     `creates=${toCreate.length} negatives=${toNegative.length} ` +
     `asin_targets=${toCreateAsin.length} asin_negatives=${toNegativeAsin.length} ` +
+    `routed_from_auto=${routedAuto} already_in_manual=${alreadyThere} ` +
     `skipped_auto_asins=${skippedAutoAsins} skipped_auto_keywords=${skippedAutoKeywords} ` +
     `mode=${data.mode} userId=${data.userId}`,
   );
@@ -726,17 +779,17 @@ export async function executeHarvestRule(
 }
 
 /**
- * After Autopilot's harvesting rule ran: when winning terms were found only in automatic
- * campaigns and nothing could be added, say so once in the Autopilot diary, so "New keywords
- * found: nothing yet" has its reason. At most one line per marketplace per (UTC) day.
- * Best-effort: bookkeeping never fails the harvest run.
+ * After Autopilot's harvesting rule ran: when winning terms sold only in automatic campaigns
+ * and their product has no enabled manual campaign to add them to, say so in the Autopilot
+ * diary (also when other winners were added), so the results card can name the reason. At
+ * most one line per marketplace per (UTC) day. Best-effort: bookkeeping never fails the run.
  */
 export async function noteNoHarvestDestination(
   dbName: string,
   marketplaceId: string,
   run: { harvested: number; skippedAutoTerms: number },
 ): Promise<void> {
-  if (run.harvested > 0 || run.skippedAutoTerms <= 0) return;
+  if (run.skippedAutoTerms <= 0) return;
   try {
     const last = await autopilotRepository.lastEventOfKind(dbName, marketplaceId, [HARVEST_NO_DESTINATION_KIND]);
     if (last && ymd(new Date(last.created_at * 1000)) === today()) return;
@@ -744,7 +797,7 @@ export async function noteNoHarvestDestination(
       marketplace_id: marketplaceId,
       kind: HARVEST_NO_DESTINATION_KIND,
       message: noDestinationMessage(run.skippedAutoTerms),
-      detail: { terms: run.skippedAutoTerms },
+      detail: { terms: run.skippedAutoTerms, harvested: run.harvested },
     });
   } catch (err) {
     logger.warn(
@@ -832,13 +885,17 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
       [masterId],
     ).catch(() => [[] as RowDataPacket[], null]);
 
-    // Autopilot's own rule, run live: its diary says when winners had nowhere to go.
+    // Autopilot's own rule, run live: its diary says when winners had nowhere to go. Its
+    // winners from automatic campaigns go to a manual campaign of the same product, under the
+    // same live / dry-run gate as everything else this rule does.
     const forDiary = runData.mode === 'live' && isAutopilotHarvestRule(master);
     let harvested = 0;
     const skippedAuto = new Set<string>();
     for (const sub of subRows as RowDataPacket[]) {
       try {
-        const run = await executeHarvestRule(pool, runData, masterId, sub as Record<string, unknown>, start, end);
+        const run = await executeHarvestRule(pool, runData, masterId, sub as Record<string, unknown>, start, end, {
+          routeAutoWinners: isAutopilotHarvestRule(master),
+        });
         harvested += run.harvested;
         for (const t of run.skippedAutoTerms) skippedAuto.add(t);
       } catch (err) {

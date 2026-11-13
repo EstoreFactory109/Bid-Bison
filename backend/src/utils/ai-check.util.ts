@@ -273,6 +273,14 @@ export interface CheckCounts {
   cut_held?: number;
   /** Earlier changes judged worse and taken back in this check (counted in `raised`/`lowered` too). */
   rolled_back?: number;
+  /** Raises stopped (or made smaller) at the seller's own lower bid (utils/ai-raise.util.ts). */
+  manual_cap?: number;
+  /** Keywords with no orders cut for spending more than an order may cost (counted in `lowered` too). */
+  waste_cut?: number;
+  /** Changes held back, each with a reason row in the report. */
+  held?: number;
+  /** Spend and no sale yet, not acted on; each with a reason row in the report. */
+  watching?: number;
   judged_worked: number;
   judged_flat: number;
   judged_worse: number;
@@ -293,6 +301,9 @@ export function headlineFor(c: CheckCounts): string {
     const rb = c.rolled_back ?? 0;
     parts.push(`${plural(changed, 'bid')} adjusted${rb > 0 ? ` (${rb.toLocaleString('en-US')} of them taking back an earlier change that did not pay off)` : ''}`);
   }
+  if ((c.waste_cut ?? 0) > 0) parts.push(`${plural(c.waste_cut!, 'keyword')} with no sale cut for spending more than an order may cost`);
+  if ((c.manual_cap ?? 0) > 0) parts.push(`${plural(c.manual_cap!, 'raise')} stopped at your own lower bid`);
+  if ((c.watching ?? 0) > 0) parts.push(`${c.watching!.toLocaleString('en-US')} with spend and no sale yet, watched (the report says why each was left)`);
   if ((c.raise_held ?? 0) > 0) parts.push(`${plural(c.raise_held!, 'raise')} held back until there is more evidence`);
   if ((c.cut_held ?? 0) > 0) parts.push(`${plural(c.cut_held!, 'cut')} held back because the keyword still sells`);
   if (c.kept > 0) parts.push(`${c.kept.toLocaleString('en-US')} kept because the last change worked`);

@@ -29,14 +29,22 @@ import {
   VERIFIED_TOOLS, verifyOnAmazon,
 } from './bmate-tools.service.js';
 import { nowSec } from '../utils/time.util.js';
+import {
+  conflictsIn, continueInstruction, isContinue, leftoverLines, unsupportedFigures, unsupportedFiguresInstruction, unsupportedFiguresWarning,
+  withConflictWarning, type LeftoverPart,
+} from './bmate-reply-checks.service.js';
 
 const MAX_STEPS = 8;
 /** Questions kept in what the model sees; older ones are dropped. */
 const HISTORY_TURNS = 12;
 /** Tool results of earlier questions are cut to this many characters (the current one stays whole). */
 const OLD_RESULT_CHARS = 400;
-/** More cards than this in one answer is a wall nobody reads; the rest wait for the admin. */
-const MAX_CARDS_PER_REPLY = 3;
+/**
+ * Change cards one reply may propose. A multi-part request ("pause these 3, change 2 budgets")
+ * must be proposed in one go (it used to stop at 3 and drop the rest); past this the rest is
+ * stored on the chat and "continue" proposes it.
+ */
+export const MAX_CARDS_PER_REPLY = 10;
 const MAX_TOOL_RESULT_CHARS = 14_000;
 /** A plan older than this is refused at Confirm: the numbers behind it may have moved. */
 const ACTION_TTL_SECONDS = 60 * 60;
@@ -280,13 +288,16 @@ export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: st
     '- Only offer options for things you can actually do with your tools (you cannot restock, change prices or edit listings).',
     '- A short or vague request about this account ("change bids", "create a campaign", "change a strategy") is IN scope: look the data up, then ask what is missing.',
     '- Never choose the campaign, keywords, terms or products yourself when the admin did not name them: offer the best candidates as options and let the admin pick (multi_select for several).',
-    '- At most 3 change cards per reply. For more, ask the admin which to do first.',
+    `- Propose every part of an explicit multi-part request in the same reply (up to ${MAX_CARDS_PER_REPLY} change cards). If a card is refused for the limit, say exactly which parts are left and that typing "continue" will do them.`,
     '- After proposing a change card, never ask "do you want to confirm?": the card has its own Confirm and Cancel buttons. Just point to it in one line.',
     '- Cards live only in this chat: in the conversation and pinned at the top of the chat under "Waiting for you". Never send the admin to the dashboard, the Campaigns page or anywhere else to find a card. "Publish" or "create it" means press Confirm on the card. If no card is waiting, propose it again.',
     '- To change a detail of a card that is still waiting (its name, budget, bid, products, keywords), propose the SAME tool again with the change: the new card replaces the old one. Never apply that change to an existing campaign. Change an existing campaign only when the admin names it.',
     '- If a confirmed change failed with an Amazon error, say what Amazon said in plain words. Only propose it again when something was changed to fix it.',
     '- To put a preset on campaigns use apply_ai_strategy. Use change_ai_strategy ONLY when the admin names an existing strategy to change; it changes every campaign of that strategy.',
-    '- Small, easy-to-undo changes (bids or budgets within 20 percent, pausing or turning on up to 20 items, switching an automation off, a test run, refreshing data) run straight away: the tool result says done_automatically. Then say plainly it is done and can be undone from History. Bigger, new or permanent changes wait for Confirm. Never present a done change as waiting, or the other way round.',
+    '- Small, easy-to-undo changes (bids or budgets within 20 percent, pausing or turning on up to 20 items, switching an automation off, a test run, refreshing data) run straight away unless the admin chose "Ask me before small changes": the tool result says done_automatically or waiting_for_admin_confirmation. Then say plainly it is done and can be undone from History, or that it waits for Confirm. Never present a done change as waiting, or the other way round.',
+    '- Products not advertised ("not in any campaign", "no product ad", "stock but no campaign"): ALWAYS products_without_ads (the same list as the Dashboard popup; scope no_ad_at_all for "not even paused or archived"). Never build that list from list_products, list_stock or list_product_ads. Which campaigns advertise a product: list_product_ads with asin (live from Amazon).',
+    '- A result with data_conflict or reliability means the data contradicts itself: say first that the answer is not reliable and show the evidence; never present it as a confident table.',
+    '- Product figures (stock, units sold, price, sales) only as the tool returned them. A field that says "not available" is shown as "not available" with its reason. If a result says rows were cut, the cut rows have no figures: say so or look them up in smaller batches. Stock is fba_fulfillable_units with its stock_as_of date. Several products: one get_product call with asins.',
     '- Auto targets (complements, substitutes, loose-match, close-match) and common keywords exist in many campaigns: in options and cards always name the campaign too, and let the admin pick specific ones.',
     '- Any period works: pass start_date and end_date (YYYY-MM-DD) for exact ranges like a calendar month, or days for the last N days. If a result has data_note or data_available_from, say that data starts then; never call missing data "no sales".',
     '- Report reads carry coverage (days with data, data_through, stale), attribution (the sales window, and still_settling_from) and result (complete, total_matching, next_offset). Say it when coverage is incomplete or stale, or when a list is a page (use totals_all_matching for totals; offset for more). A null sales figure is unknown, not zero. Mention the attribution window when comparing periods or ad types; never compare figures with different windows as like for like.',
@@ -595,7 +606,7 @@ export function trimHistory(allRows: Array<Record<string, unknown>>): Array<Reco
       let content = String(r['content'] ?? '');
       // Change cards and questions stay whole: the admin may ask about them later.
       const isCard = /"action_id"|"question_id"/.test(content);
-      if (n < current && !isCard && content.length > OLD_RESULT_CHARS) content = `${content.slice(0, OLD_RESULT_CHARS)}... (older result shortened; look it up again if needed)`;
+      if (n < current && !isCard && content.length > OLD_RESULT_CHARS) content = `${content.slice(0, OLD_RESULT_CHARS)}... (shortened: figures not shown are not available; look up again before quoting)`;
       out.push({ role: 'tool', tool_call_id: r['tool_call_id'], content });
     } else if (r['role'] === 'assistant') {
       const calls = r['tool_calls'] ? JSON.parse(String(r['tool_calls'])) as Array<{ id: string; name: string; arguments: string }> : [];
@@ -670,11 +681,39 @@ export function compactResult(v: unknown): unknown {
 }
 
 /**
+ * A tool result that fits MAX_TOOL_RESULT_CHARS as valid JSON: rows are dropped from the end of
+ * its longest list and the result says so, so the model knows the cut rows have no figures. A
+ * plain cut used to end mid-row, and the model filled the rest in (That Mouse, 6 Nov). Pure,
+ * for the tests.
+ */
+export function fitToolResult(v: unknown, max = MAX_TOOL_RESULT_CHARS): string {
+  const whole = JSON.stringify(v);
+  if (whole.length <= max) return whole;
+  if (v && typeof v === 'object' && !Array.isArray(v)) {
+    const obj = v as Record<string, unknown>;
+    const field = Object.keys(obj).filter((k) => Array.isArray(obj[k])).sort((a, b) => (obj[b] as unknown[]).length - (obj[a] as unknown[]).length)[0];
+    if (field) {
+      const rows = obj[field] as unknown[];
+      let n = rows.length;
+      while (n > 0) {
+        n = Math.floor(n * 0.75);
+        const out = JSON.stringify({
+          ...obj, [field]: rows.slice(0, n),
+          rows_cut: { list: field, shown: n, total: rows.length, note: `Only the first ${n} of ${rows.length} rows fit. The other rows were not shown, so their figures are not available here: say so, or look them up with offset or in smaller batches.` },
+        });
+        if (out.length <= max) return out;
+      }
+    }
+  }
+  return `${whole.slice(0, max)}... (cut: the rest of this result is not available here; say so, or ask for fewer rows)`;
+}
+
+/**
  * Whether a message may lead to a change. When it cannot, the change tools are left out of
  * the call: their descriptions are about 1,900 tokens on every call. Pure, for the tests.
  */
 export function wantsChange(text: string): boolean {
-  return /\b(lower|raise|increase|decrease|reduce|boost|cut|set|change|update|edit|rename|pause|stop|enable|disable|turn (on|off)|switch|resume|start|create|make|build|add|launch|apply|remove|delete|archive|block|negate|exclude|undo|revert|approve|discard|throw (it )?away|scrap|reject|decline|cancel|get rid of|drop|set ?up|setup|choose|pick|generate|plan now|new plan|export|download|excel|file|refresh|fetch|sync|mark|move|put|double|halve|fix|optimi[sz]e|improve|do it|go ahead|proceed|yes)\b/i.test(text);
+  return /\b(lower|raise|increase|decrease|reduce|boost|cut|set|change|update|edit|rename|pause|stop|enable|disable|turn (on|off)|switch|resume|start|create|make|build|add|launch|apply|remove|delete|archive|block|negate|exclude|undo|revert|approve|discard|throw (it )?away|scrap|reject|decline|cancel|get rid of|drop|set ?up|setup|choose|pick|generate|plan now|new plan|export|download|excel|file|refresh|fetch|sync|mark|move|put|double|halve|fix|optimi[sz]e|improve|do it|go ahead|proceed|yes|continue|carry on|go on|keep going|the rest|resume)\b/i.test(text);
 }
 
 async function accountContext(userId: number, marketplaceId: string): Promise<{ ctx: ToolContext; sellerName: string }> {
@@ -776,6 +815,39 @@ export function startStaleActionSweeper(): void {
   staleSweeper = setInterval(tick, STALE_SWEEP_MS);
   staleSweeper.unref();
 }
+
+/** The full stored tool results of a chat (the model's copy of older ones is shortened). */
+async function storedToolResults(conversationId: number): Promise<string[]> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT content FROM bmate_messages WHERE conversation_id = ? AND role = 'tool' ORDER BY id DESC LIMIT 200`, [conversationId],
+  ).catch(() => [[] as RowDataPacket[], null] as const);
+  return ((rows ?? []) as RowDataPacket[]).map((r) => String(r['content'] ?? ''));
+}
+
+/**
+ * Per-admin B Mate settings (main-DB bmate_admin_settings). "Ask me before small changes" is off
+ * by default: small changes run straight away, as before. The BMATE_AUTO_SMALL_CHANGES kill
+ * switch still turns them off for everyone.
+ */
+export const bmateSettings = {
+  async confirmSmallChanges(adminId: number): Promise<boolean> {
+    const [rows] = await pool.query<RowDataPacket[]>('SELECT confirm_small_changes FROM bmate_admin_settings WHERE admin_id = ? LIMIT 1', [adminId])
+      // Before the schema sync creates the table: today's behaviour.
+      .catch(() => [[] as RowDataPacket[], null] as const);
+    return Number(((rows ?? []) as RowDataPacket[])[0]?.['confirm_small_changes'] ?? 0) === 1;
+  },
+  async get(adminId: number): Promise<{ confirm_small_changes: boolean; small_changes_switched_off: boolean }> {
+    return { confirm_small_changes: await this.confirmSmallChanges(adminId), small_changes_switched_off: !autoSmallChanges() };
+  },
+  async set(adminId: number, confirmSmall: boolean): Promise<{ confirm_small_changes: boolean; small_changes_switched_off: boolean }> {
+    await pool.query(
+      `INSERT INTO bmate_admin_settings (admin_id, confirm_small_changes, updated_at) VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE confirm_small_changes = VALUES(confirm_small_changes), updated_at = VALUES(updated_at)`,
+      [adminId, confirmSmall ? 1 : 0, nowSec()],
+    );
+    return { confirm_small_changes: confirmSmall, small_changes_switched_off: !autoSmallChanges() };
+  },
+};
 
 // ─── the service ─────────────────────────────────────────────────────────────
 
@@ -943,8 +1015,15 @@ export const bmateService = {
       ),
     ]);
     const previousAssistant = String((lastRows as RowDataPacket[])[0]?.['content'] ?? '');
+    // "continue": the parts the last request could not propose (the card limit), stored on the chat.
+    const continuing = isContinue(text);
+    let leftFromBefore: LeftoverPart[] = [];
+    if (continuing && conv?.['pending_parts']) {
+      try { leftFromBefore = JSON.parse(String(conv['pending_parts'])) as LeftoverPart[]; } catch { leftFromBefore = []; }
+    }
+    const askFirst = await bmateSettings.confirmSmallChanges(adminId);
     // "hi", "thanks", "ok": answered at once.
-    const quick = answered.affectedRows ? null : smallTalkReply(text, sellerName);
+    const quick = answered.affectedRows || continuing ? null : smallTalkReply(text, sellerName);
     if (quick) {
       await addMessage(cid, { role: 'assistant', content: quick });
       await recordTurn(userMessageId, usage);
@@ -970,10 +1049,14 @@ export const bmateService = {
       today: new Date().toISOString().slice(0, 10),
     }) + (pending.length
       ? `\n\nChange cards you proposed in this chat that are still waiting (when the admin says "it", "the campaign" or "the campaigns", they usually mean these; answer from them, no lookup needed):\n${pending.join('\n')}`
-      : '');
+      : '')
+      + (askFirst ? '\n\nThis admin chose "Ask me before small changes": no change runs on its own, every change waits for Confirm.' : '')
+      + (continuing
+        ? `\n\n${leftFromBefore.length ? continueInstruction(leftFromBefore) : 'The admin said to continue: carry on with the parts of their previous request in this chat that are not done yet. If everything was done, say so plainly in one line. Never refuse "continue".'}`
+        : '');
     // Change tools only when the message may lead to one, or while answering B Mate's question
     // (a flow that usually ends in a change).
-    const withWrites = answered.affectedRows > 0 || wantsChange(text);
+    const withWrites = answered.affectedRows > 0 || continuing || wantsChange(text);
     const tools = BMATE_TOOLS
       .filter((t) => withWrites || t.kind !== 'write')
       .map(({ name, description, parameters }) => ({ name, description, parameters }));
@@ -986,7 +1069,7 @@ export const bmateService = {
     const firstReply = ask(firstHistory);
     firstReply.catch(() => undefined);
     // An answer to B Mate's own question is on topic by definition; anything else is checked.
-    const checkTopic = !answered.affectedRows && !obviouslyOnTopic(text);
+    const checkTopic = !answered.affectedRows && !continuing && !obviouslyOnTopic(text);
     if (checkTopic) usage.calls += 1;
     if (checkTopic && !(await isOnTopic(text, previousAssistant))) {
       await addMessage(cid, { role: 'assistant', content: offTopicReply(sellerName) });
@@ -1010,6 +1093,11 @@ export const bmateService = {
     const turnStartSec = nowSec();
     /** The change tool refused earlier in this reply, if any. */
     let refusedWrite: string | null = null;
+    /** Change calls past the card limit, proposed on "continue". */
+    const leftovers: LeftoverPart[] = [];
+    /** This turn's tool results as the model saw them, for the reply checks. */
+    const turnResults: string[] = [];
+    let figuresRechecked = false;
     for (let step = 0; step < MAX_STEPS && !waitingForAnswer; step++) {
       if (step > 0) progress('Writing the answer');
       const history = step === 0 ? firstHistory : await chatHistory(cid);
@@ -1062,6 +1150,28 @@ export const bmateService = {
       if (guard.truncated) {
         logger.warn(`bmate: turn=${userMessageId} conversation=${cid} reply cut off at max_tokens (${reply.toolCalls.length} tool call(s) not run)`);
         reply = { ...reply, content: guard.content, toolCalls: guard.toolCalls };
+      }
+      if (!reply.toolCalls.length && reply.content) {
+        // The final answer: no figure a lookup did not return, and no confident answer on top
+        // of a contradiction. Pure code checks; at most one extra AI call per turn.
+        const corpus = [...turnResults, ...(await storedToolResults(cid))];
+        const skus = [...new Set([...corpus.join('\n').matchAll(/"sku":"([^"]{4,60})"/g)].map((m) => m[1]!))];
+        let found = unsupportedFigures(reply.content, corpus, skus);
+        if (found.length && !figuresRechecked) {
+          figuresRechecked = true;
+          logger.warn(`bmate: turn=${userMessageId} conversation=${cid} reply stated ${found.length} figure(s) no lookup returned; asking once to fix`);
+          const redo = await aiProvider.chatWithTools(
+            [{ role: 'system', content: sys }, ...history, { role: 'system', content: `${unsupportedFiguresInstruction(found)}\n\nYour draft:\n---\n${reply.content.slice(0, 6000)}\n---` }],
+            tools, { maxTokens: 2500, temperature: 0.2 },
+          ).catch(() => null);
+          if (redo) count(redo);
+          if (redo && !redo.toolCalls.length && redo.content.trim()) {
+            reply = { ...reply, content: redo.content };
+            found = unsupportedFigures(reply.content, corpus, skus);
+          }
+        }
+        if (found.length) reply = { ...reply, content: `${reply.content}\n\n${unsupportedFiguresWarning(found)}` };
+        reply = { ...reply, content: withConflictWarning(reply.content, conflictsIn(turnResults)) };
       }
       await addMessage(cid, {
         role: 'assistant',
@@ -1140,14 +1250,15 @@ export const bmateService = {
             // a live campaign instead of the proposed one.
             result = { refused: 'A new campaign proposal is waiting and the admin did not name an existing campaign. They mean the proposal: call create_sp_campaign again with the change (it replaces the old card). Only change an existing campaign when the admin names it.' };
           } else if (kind === 'write' && cards >= MAX_CARDS_PER_REPLY) {
-            result = { refused: `At most ${MAX_CARDS_PER_REPLY} change cards per reply. Stop and ask the admin which of the rest to do next.` };
+            leftovers.push({ tool: call.name, arguments: call.arguments ?? '{}' });
+            result = { refused: `Not proposed yet: one reply holds at most ${MAX_CARDS_PER_REPLY} change cards. It is saved. Tell the admin exactly which parts are left and that typing "continue" will propose them. Do not ask which to do.` };
           } else if (kind === 'write') {
             const prepared = await bmateWriteTools[call.name]!.prepare(ctx, call.name === 'create_sp_campaign' && allProducts && args['all_products'] !== true
               ? { ...args, all_products: true, asins: [] }
               : args);
             cards++;
             if (call.name === 'create_sp_campaign') campaignsProposed++;
-            const auto = prepared.auto === true && autoSmallChanges() && !sawThirdPartyText;
+            const auto = prepared.auto === true && autoSmallChanges() && !askFirst && !sawThirdPartyText;
             const [res] = await pool.query<ResultSetHeader>(
               `INSERT INTO bmate_actions (conversation_id, admin_id, user_id, marketplace_id, tool, args, summary, status, created_at, decided_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1199,14 +1310,26 @@ export const bmateService = {
         const r = (result ?? {}) as Record<string, unknown>;
         const outcome = r['refused'] ? 'refused' : r['error'] ? 'error' : String(r['status'] ?? 'ok');
         logger.info(`bmate: tool turn=${userMessageId} conversation=${cid} name=${call.name} kind=${toolKind(call.name) ?? 'unknown'} outcome=${outcome}${r['action_id'] ? ` action=${r['action_id']}` : ''} ms=${Date.now() - toolStarted}`);
-        let content = JSON.stringify(compactResult(result));
-        if (content.length > MAX_TOOL_RESULT_CHARS) content = `${content.slice(0, MAX_TOOL_RESULT_CHARS)}... (cut, ask for fewer rows)`;
+        const content = fitToolResult(compactResult(result));
+        turnResults.push(content);
         await addMessage(cid, { role: 'tool', tool_call_id: call.id, content });
       }
     }
     if (unfinished && !waitingForAnswer) {
       // Out of steps while still calling tools: say so rather than leave the admin with nothing.
       await addMessage(cid, { role: 'assistant', content: 'I could not finish that in one go. Please ask again in fewer words, or one part at a time.' });
+    }
+    if (leftovers.length) {
+      // Said in code too, so the rest is never silently dropped.
+      await addMessage(cid, {
+        role: 'assistant',
+        content: [`Not proposed yet (one reply holds at most ${MAX_CARDS_PER_REPLY} change cards):`, ...leftoverLines(leftovers), 'Type "continue" and I will propose them.'].join('\n'),
+      });
+    }
+    if (leftovers.length || continuing) {
+      // Before the schema sync adds the column there is nothing to store; the chat still works.
+      await pool.query('UPDATE bmate_conversations SET pending_parts = ? WHERE id = ?', [leftovers.length ? JSON.stringify(leftovers) : null, cid])
+        .catch((err: Error) => logger.warn(`bmate: could not store the parts left for "continue": ${err.message}`));
     }
     await recordTurn(userMessageId, usage);
     // Tasks started in this turn run only now, so their result is posted below the reply.

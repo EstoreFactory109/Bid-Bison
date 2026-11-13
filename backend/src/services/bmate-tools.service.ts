@@ -31,7 +31,9 @@ import { noEmDash } from '../utils/plain-text.util.js';
 import { currencySymbolFor, getMarketplaceById } from '../utils/marketplace.data.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { computeDaysOfStock } from '../utils/inventory-guard.util.js';
-import { loadDailyUnitsByAsin, loadOutOfStockDates, loadStockByAsin } from '../repositories/inventory.repository.js';
+import { loadDailyUnitsByAsin, loadOutOfStockDates, loadStockByAsin, type StockReading } from '../repositories/inventory.repository.js';
+import type { DailyUnitsRow } from '../utils/inventory-guard.util.js';
+import { raceTimeout } from '../utils/timeout.util.js';
 import { describeForTool } from './bmate-describe.js';
 import { sdAudienceItems } from '../utils/campaign-create.util.js';
 import { filterLive, liveCampaignsByIds, liveEnabledCampaigns, liveTargets, liveTargetsByIds, type LiveAdType, type LiveCampaign, type LiveTarget } from './bmate-live.service.js';
@@ -41,6 +43,7 @@ import { spCols } from '../utils/attribution-window.util.js';
 import { normalizedSql } from '../repositories/keyword-entity.repository.js';
 import { searchTermTargeting } from './search-term-targeting.service.js';
 import { looksLikeTarget, targetLabel } from '../utils/target-label.util.js';
+import { unadvertisedProductsService } from './unadvertised-products.service.js';
 import { ymd } from '../utils/time.util.js';
 import { round2 as r2, finiteOrNull } from '../utils/number.util.js';
 
@@ -354,10 +357,25 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'read', name: 'list_products',
-    description: 'Advertised products (ASIN, name, SKU) with ad spend and ad sales. Use to pick products for a new campaign.',
+    description: 'Products with Sponsored Products ad activity in the period (ASIN, name, SKU, ad spend, ad sales), best sellers first. Pages with offset (result.next_offset). It does NOT list products without ad activity: for "products not in any campaign" use products_without_ads.',
     parameters: {
       type: 'object',
-      properties: { days: daysParam, start_date: startDateParam, end_date: endDateParam, name_contains: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 50 }, attribution: attributionParam },
+      properties: { days: daysParam, start_date: startDateParam, end_date: endDateParam, name_contains: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 50 }, offset: offsetParam, attribution: attributionParam },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'products_without_ads',
+    description: 'Products with stock that are not advertised, worked out exactly like the Dashboard popup "products with stock and no campaign" (same list): active listings with fulfillable stock and no running product ad on Amazon (read live). scope no_running_campaign (default, the popup) or no_ad_at_all (not even a paused or archived product ad, in SP, SD or SB). min_units / max_units filter on units in stock. ALWAYS use this for "not advertised", "not in any campaign", "no product ad" questions.',
+    parameters: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string', enum: ['no_running_campaign', 'no_ad_at_all'] },
+        min_units: { type: 'integer', minimum: 0 },
+        max_units: { type: 'integer', minimum: 0 },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+        offset: offsetParam,
+      },
       additionalProperties: false,
     },
   },
@@ -564,10 +582,14 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'read', name: 'list_product_ads',
-    description: 'Product ads (one per product per ad group) with product_ad_id and on/off state. Filter by campaign or ASIN.',
+    description: 'Product ads (one per product per ad group) read live from Amazon (Sponsored Products, Display and Brands), with product_ad_id, state, campaign and ad group. Filter by campaign or ASIN. Enabled and paused by default; include_archived adds archived ones. total_matching is the full count; page with offset.',
     parameters: {
       type: 'object',
-      properties: { campaign_id: { type: 'string' }, asin: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 50 } },
+      properties: {
+        campaign_id: { type: 'string' }, asin: { type: 'string' },
+        include_archived: { type: 'boolean' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 }, offset: offsetParam,
+      },
       additionalProperties: false,
     },
   },
@@ -617,10 +639,14 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'read', name: 'list_stock',
-    description: 'Stock per advertised product: units available, inbound, average units sold a day and days of stock left. only_low: running out (14 days or less). max_units: fewer than or equal to that many units in stock.',
+    description: 'Stock per product: fulfillable units (the figure Seller Central shows as available, from the FBA inventory report, the same one the stock rule uses), inbound, units sold in the last 30 days, average a day and days of stock left. By default the products advertised in the last 30 days; all_products: every active listing. only_low: running out (14 days or less). min_units / max_units filter on units in stock.',
     parameters: {
       type: 'object',
-      properties: { asin: { type: 'string' }, only_low: { type: 'boolean' }, max_units: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 50 } },
+      properties: {
+        asin: { type: 'string' }, all_products: { type: 'boolean' }, only_low: { type: 'boolean' },
+        min_units: { type: 'integer', minimum: 0 }, max_units: { type: 'integer', minimum: 0 },
+        limit: { type: 'integer', minimum: 1, maximum: 50 }, offset: offsetParam,
+      },
       additionalProperties: false,
     },
   },
@@ -635,8 +661,16 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'read', name: 'get_product',
-    description: 'One product by SKU or ASIN, from the seller\'s own listings (SP-API): title, ASIN, SKU, price, listing status, quantity, FBA stock, days of stock left, Amazon listing issues when that report has them, and 30-day ad spend and sales. Says plainly when the SKU or ASIN does not exist in this account.',
-    parameters: { type: 'object', properties: { sku: { type: 'string' }, asin: { type: 'string' } }, additionalProperties: false },
+    description: 'Products by SKU or ASIN (one, or up to 20 at once with asins / skus: use ONE call for several products), from the seller\'s own listings (SP-API): title, ASIN, SKU, price, listing status, fulfillable FBA units (with source and date), units sold in the last 30 days, days of stock left, Amazon listing issues when that report has them, 30-day ad spend and sales, and whether it has ever had a product ad (live from Amazon). A figure that is missing says "not available" and why. Says plainly when a SKU or ASIN does not exist in this account.',
+    parameters: {
+      type: 'object',
+      properties: {
+        sku: { type: 'string' }, asin: { type: 'string' },
+        skus: { type: 'array', items: { type: 'string' }, maxItems: 20 },
+        asins: { type: 'array', items: { type: 'string' }, maxItems: 20 },
+      },
+      additionalProperties: false,
+    },
   },
   {
     kind: 'read', name: 'list_listings',
@@ -1376,7 +1410,7 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
       `SELECT UPPER(advertised_asin) AS asin, MAX(advertised_sku) AS sku, SUM(cost) AS spend, SUM(${cols.sales}) AS sales, SUM(${cols.orders}) AS orders
          FROM sp_advertised_product_report
         WHERE marketplace_id = ? AND report_date BETWEEN ? AND ? AND advertised_asin IS NOT NULL AND advertised_asin <> ''
-        GROUP BY UPPER(advertised_asin) ORDER BY sales DESC LIMIT 300`,
+        GROUP BY UPPER(advertised_asin) ORDER BY sales DESC, spend DESC, asin ASC LIMIT 300`,
       [ctx.marketplaceId, per.from, per.to],
     );
     const list = rows as RowDataPacket[];
@@ -1395,13 +1429,18 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     });
     const nc = String(a['name_contains'] ?? '').toLowerCase();
     if (nc) out = out.filter((p) => (p.name ?? '').toLowerCase().includes(nc) || p.asin.toLowerCase().includes(nc));
-    const shown = out.slice(0, clampInt(a['limit'], 1, PAGE_MAX, 20));
+    // Paged: the offset used to be ignored (not in the schema), so "the next page" returned the
+    // same rows again (That Mouse, 7 Nov).
+    const offset = clampInt(a['offset'], 0, MAX_OFFSET, 0);
+    const shown = out.slice(offset, offset + clampInt(a['limit'], 1, PAGE_MAX, 20));
+    const page = pageInfo(offset, shown.length, out.length);
     return {
       period: per.label, ...(await coverage(ctx, 'sp_advertised_product_report', per)), attribution: attributionOf('SP', a['attribution'], per),
       currency: currencySymbolFor(ctx.marketplaceId),
       // Ranked by ad sales from the 300 best-selling products; say when that was not all.
-      result: { ...pageInfo(0, shown.length, out.length), ...(list.length >= 300 ? { complete: false, note: 'Only the 300 products with the most ad sales were looked at.' } : {}) },
+      result: { ...page, ...(list.length >= 300 ? { complete: false, note: `${page.note ? `${page.note} ` : ''}Only the 300 products with the most ad sales were looked at.` } : {}) },
       products: shown,
+      scope_note: 'Only products with Sponsored Products ad activity in this period. Products never advertised are not here: use products_without_ads.',
     };
   },
 
@@ -1434,22 +1473,97 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     };
   },
 
+  /**
+   * Live from Amazon (the same cached listing as the stock-but-no-campaign popup). It used to
+   * read advertising_product_ads, a lazy cache of ads someone had opened, and so answered "no
+   * ads" for live, spending campaigns (That Mouse, 6 and 7 Nov).
+   */
   async list_product_ads(ctx, a) {
-    const where = ['pa.marketplace_id = ?'];
-    const params: unknown[] = [ctx.marketplaceId];
-    if (a['campaign_id']) { where.push('pa.campaign_id = ?'); params.push(String(a['campaign_id'])); }
-    if (a['asin']) { where.push('UPPER(pa.asin) = ?'); params.push(String(a['asin']).trim().toUpperCase()); }
-    const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
-      `SELECT pa.product_ad_id, UPPER(pa.asin) AS asin, pa.sku, pa.product_ads_state AS state, pa.campaign_id, pa.ad_group_id,
-              pa.advertising_type, MAX(c.campaign_name) AS campaign
-         FROM advertising_product_ads pa
-         LEFT JOIN all_campaign_list c ON c.campaign_id = pa.campaign_id AND c.marketplace_id = pa.marketplace_id
-        WHERE ${where.join(' AND ')} AND pa.product_ad_id IS NOT NULL AND UPPER(COALESCE(pa.product_ads_state, '')) <> 'ARCHIVED'
-        GROUP BY pa.product_ad_id, pa.asin, pa.sku, pa.product_ads_state, pa.campaign_id, pa.ad_group_id, pa.advertising_type
-        LIMIT ?`,
-      [...params, clampInt(a['limit'], 1, 50, 30)],
-    );
-    return { product_ads: rows };
+    const asin = String(a['asin'] ?? '').trim().toUpperCase();
+    const cid = String(a['campaign_id'] ?? '').trim();
+    const states = a['include_archived'] === true ? ['ENABLED', 'PAUSED', 'ARCHIVED'] : ['ENABLED', 'PAUSED'];
+    let all: Array<{ adId: string; adType: string; state: string; campaignId: string; adGroupId: string; asin?: string; sku?: string }>;
+    let source: Record<string, unknown>;
+    try {
+      const live = await unadvertisedProductsService.liveAds(ctx.dbName, ctx.marketplaceId, 'any');
+      all = live.ads;
+      source = {
+        source: 'Amazon (live product ad list)', read_at: new Date(live.readAt).toISOString().slice(0, 16).replace('T', ' '),
+        ...(live.skipped.length ? { not_read: `${live.skipped.join(' and ')} ads could not be read from Amazon just now, so they are missing here.` } : {}),
+      };
+    } catch (err) {
+      all = await cachedProductAds(ctx);
+      source = {
+        source: "Bid Bison's partial copy (Amazon could not be read)",
+        reliability: `Amazon's product ad list could not be read (${(err as Error).message.slice(0, 120)}). This copy only holds ads someone has opened in Bid Bison, so ads can be missing: say so and do not conclude a product or campaign has no ads.`,
+      };
+    }
+    const skuToAsin = await skuAsinMap(ctx, all.filter((x) => !x.asin && x.sku).map((x) => String(x.sku)));
+    const asinOf = (x: { asin?: string; sku?: string }): string => (x.asin || (x.sku ? skuToAsin.get(x.sku) : '') || '').toUpperCase();
+    const inScope = all.filter((x) => (!asin || asinOf(x) === asin) && (!cid || x.campaignId === cid));
+    const matching = inScope.filter((x) => states.includes(x.state.toUpperCase()));
+    const offset = clampInt(a['offset'], 0, MAX_OFFSET, 0);
+    const shown = matching.slice(offset, offset + clampInt(a['limit'], 1, PAGE_MAX, 30));
+    const [names, conflicts] = await Promise.all([
+      campaignNames(ctx, [...new Set(shown.map((x) => x.campaignId))]),
+      // Spend in the ad report from an ad Amazon's list does not hold: one of the two is wrong.
+      asin || cid ? reportedAds(ctx, { asins: asin ? [asin] : undefined, campaignId: cid || undefined }, daysAgo(60)) : Promise.resolve([]),
+    ]);
+    const known = new Set(all.map((x) => x.adId));
+    const missing = conflicts.filter((r) => r.ad_id && !known.has(r.ad_id));
+    const hiddenByState = inScope.length - matching.length;
+    return {
+      ...source,
+      looked_for: { ...(asin ? { asin } : {}), ...(cid ? { campaign_id: cid } : {}), states },
+      result: pageInfo(offset, shown.length, matching.length),
+      ...(hiddenByState ? { other_states: `${hiddenByState} more ad(s) are archived; pass include_archived to list them.` } : {}),
+      product_ads: shown.map((x) => ({
+        product_ad_id: x.adId, ad_type: x.adType, asin: asinOf(x) || null, sku: x.sku ?? null, state: x.state,
+        campaign_id: x.campaignId, campaign: names.get(x.campaignId)?.name ?? null, campaign_state: names.get(x.campaignId)?.state ?? null,
+        ad_group_id: x.adGroupId,
+      })),
+      ...(missing.length || (!inScope.length && conflicts.length)
+        ?{ data_conflict: conflictNote(missing.length ? missing : conflicts, 'the product ad list') }
+        : {}),
+    };
+  },
+
+  /**
+   * The Dashboard popup's own list ("products with stock and no campaign"), through the same
+   * service, so B Mate and the popup can never disagree. Never answered from other lookups.
+   */
+  async products_without_ads(ctx, a) {
+    const scope = a['scope'] === 'no_ad_at_all' ? 'any' : 'running';
+    const res = await unadvertisedProductsService.list(ctx.userId, ctx.marketplaceId, { scope, waitMs: ADS_WAIT_MS, all: true });
+    const what = scope === 'running'
+      ? 'Active listings with stock and no running product ad (no enabled ad in a campaign and ad group that are on), read live from Amazon: the same list as the Dashboard popup.'
+      : 'Active listings with stock and no product ad at all on Amazon (not even a paused or archived one, in Sponsored Products, Display or Brands).';
+    if (res.pending) {
+      return { status: 'still_reading_amazon', note: "Amazon's ad list for this account is large and is still being read, so it is not known yet which products are advertised. Say exactly that and ask the admin to ask again in a minute. Do not answer from other lookups." };
+    }
+    if (res.unavailable) {
+      return { status: 'unavailable', note: `${res.unavailable} So it is not known which products are advertised. Say so; do not answer from other lookups.` };
+    }
+    const min = a['min_units'] == null ? null : Number(a['min_units']);
+    const max = a['max_units'] == null ? null : Number(a['max_units']);
+    const filtered = res.products.filter((p) => (min == null || p.stock >= min) && (max == null || p.stock <= max));
+    // An ASIN in this list with recent ad spend contradicts Amazon's ad list: it is taken out
+    // and named, so the answer is never a confident table built on a contradiction.
+    const spent = await reportedAds(ctx, { asins: filtered.map((p) => p.asin) }, daysAgo(scope === 'any' ? 60 : 3));
+    const conflictAsins = new Set(spent.map((r) => r.asin));
+    const clean = filtered.filter((p) => !conflictAsins.has(p.asin));
+    const offset = clampInt(a['offset'], 0, MAX_OFFSET, 0);
+    const shown = clean.slice(offset, offset + clampInt(a['limit'], 1, PAGE_MAX, 50));
+    return {
+      what,
+      ...(res.skipped?.length ? { not_read: `${res.skipped.join(' and ')} ads could not be read from Amazon, so products advertised only there may be listed. Say so.` } : {}),
+      stock_note: 'units_in_stock is fulfillable units (FBA inventory report, the figure Seller Central shows as available; the listings report for seller-fulfilled), the same figure the stock rule uses.',
+      without_ads_any_stock: res.count,
+      ...(min != null || max != null ? { filter: { min_units: min, max_units: max } } : {}),
+      result: pageInfo(offset, shown.length, clean.length),
+      products: shown.map((p) => ({ asin: p.asin, sku: p.sku, title: p.title?.slice(0, 120) ?? null, units_in_stock: p.stock, ...(p.is_new ? { new_launch: true } : {}) })),
+      ...(spent.length ? { data_conflict: conflictNote(spent, scope === 'any' ? 'the product ad list' : 'the running ad list') } : {}),
+    };
   },
 
   async list_negatives(ctx, a) {
@@ -1526,7 +1640,15 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     const pool = getTenantPool(ctx.dbName);
     let asins: string[];
     if (a['asin']) asins = [String(a['asin']).trim().toUpperCase()];
-    else {
+    else if (a['all_products']) {
+      // Every active listing: products never advertised are not in the ad report below.
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT DISTINCT UPPER(asin1) AS asin FROM product_report_data
+          WHERE marketplace_id = ? AND asin1 IS NOT NULL AND asin1 <> '' AND UPPER(COALESCE(status, '')) = 'ACTIVE' LIMIT 2000`,
+        [ctx.marketplaceId],
+      );
+      asins = (rows as RowDataPacket[]).map((r) => String(r['asin']));
+    } else {
       const [rows] = await pool.query<RowDataPacket[]>(
         `SELECT UPPER(advertised_asin) AS asin FROM sp_advertised_product_report
           WHERE marketplace_id = ? AND report_date >= ? AND advertised_asin IS NOT NULL AND advertised_asin <> ''
@@ -1535,7 +1657,7 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
       );
       asins = (rows as RowDataPacket[]).map((r) => String(r['asin']));
     }
-    if (!asins.length) return { products: [], note: 'No advertised products in the last 30 days.' };
+    if (!asins.length) return { products: [], note: a['all_products'] ? 'No active listings in this account.' : 'No advertised products in the last 30 days. Pass all_products to see every active listing.' };
     const start = daysAgo(30), end = yesterday();
     const [{ stock, unknown }, sales, oos, inbound, titles] = await Promise.all([
       loadStockByAsin(pool, ctx.marketplaceId, asins),
@@ -1553,7 +1675,10 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
       });
       return {
         asin, name: titles.get(asin)?.slice(0, 100) ?? null,
-        in_stock: s ? s.qty : null, inbound: inbound.get(asin) ?? null,
+        in_stock: s ? s.qty : null,
+        ...stockView(s, unknown.get(asin)),
+        inbound: inbound.get(asin) ?? 'not available: no FBA inventory row',
+        units_sold_30d: unitsSold(sales.units.get(asin), sales.sources.get(asin), salesDataExists(sales.coveredDates)),
         avg_units_a_day: d.ok ? r2(d.avgDailyUnits) : null,
         days_left: d.ok ? (d.infinite ? 'no recent sales' : Math.round(d.daysRemaining * 10) / 10) : null,
         // A suggestion only (30 days of recent sales, minus what is in stock and on its way); B Mate never orders stock.
@@ -1564,8 +1689,17 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     const daysOf = (p: { days_left: unknown }): number => (typeof p.days_left === 'number' ? p.days_left : Infinity);
     if (a['only_low']) out = out.filter((p) => daysOf(p) <= 14);
     if (a['max_units'] != null) out = out.filter((p) => p.in_stock != null && p.in_stock <= Number(a['max_units']));
-    out.sort((x, y) => daysOf(x) - daysOf(y));
-    return { as_of: 'latest inventory report', sales_window: `${start} to ${end}`, products: out.slice(0, clampInt(a['limit'], 1, 50, 20)) };
+    if (a['min_units'] != null) out = out.filter((p) => p.in_stock != null && p.in_stock >= Number(a['min_units']));
+    out.sort((x, y) => daysOf(x) - daysOf(y) || x.asin.localeCompare(y.asin));
+    const offset = clampInt(a['offset'], 0, MAX_OFFSET, 0);
+    const shown = out.slice(offset, offset + clampInt(a['limit'], 1, PAGE_MAX, 20));
+    return {
+      as_of: 'latest inventory report (stock_as_of per product)', sales_window: `${start} to ${end}`,
+      stock_note: STOCK_NOTE,
+      result: pageInfo(offset, shown.length, out.length),
+      // in_stock is kept for the filters above; the model reads fba_fulfillable_units.
+      products: shown.map(({ in_stock: _n, ...p }) => p),
+    };
   },
 
   async list_alerts(ctx, a) {
@@ -1580,17 +1714,34 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     };
   },
 
+  /**
+   * One or several products (up to 20 in one call). Every figure is present or says "not
+   * available" and why: an empty field used to be dropped from the result, and the model filled
+   * the gap with a number of its own (That Mouse, 6 Nov).
+   */
   async get_product(ctx, a) {
-    const sku = String(a['sku'] ?? '').trim();
-    const asin = String(a['asin'] ?? '').trim().toUpperCase();
-    if (!sku && !asin) throw new ToolRefused('Give a sku or an asin.');
-    const listings = await latestListings(ctx, sku ? { sku } : { asin });
+    const listOf = (v: unknown, up: boolean): string[] =>
+      (Array.isArray(v) ? v : v == null ? [] : [v]).map((x) => String(x ?? '').trim()).filter(Boolean).map((x) => (up ? x.toUpperCase() : x));
+    const skus = [...new Set([...listOf(a['skus'], false), ...listOf(a['sku'], false)])].slice(0, MAX_PRODUCTS_PER_LOOKUP);
+    const asinsAsked = [...new Set([...listOf(a['asins'], true), ...listOf(a['asin'], true)])].slice(0, MAX_PRODUCTS_PER_LOOKUP);
+    if (!skus.length && !asinsAsked.length) throw new ToolRefused('Give a sku or an asin (or skus / asins for several).');
+    const found = await Promise.all([
+      ...skus.map((sku) => latestListings(ctx, { sku }).then((rows) => ({ key: `SKU ${sku}`, rows }))),
+      ...asinsAsked.map((asin) => latestListings(ctx, { asin }).then((rows) => ({ key: `ASIN ${asin}`, rows }))),
+    ]);
+    const notFound = found.filter((f) => !f.rows.length).map((f) => f.key);
+    const seenSku = new Set<string>();
+    const listings = found.flatMap((f) => f.rows).filter((l) => {
+      const s = String(l['seller_sku']);
+      if (seenSku.has(s)) return false;
+      seenSku.add(s); return true;
+    });
     if (!listings.length) {
-      return { found: false, looked_for: sku ? { sku } : { asin }, note: `No product with ${sku ? `SKU ${sku}` : `ASIN ${asin}`} in this account's listings report. It does not exist here, or it was never listed in this marketplace.` };
+      return { found: false, not_found: notFound, note: `${notFound.join(', ')}: not in this account's listings report. It does not exist here, or it was never listed in this marketplace.` };
     }
     const asins = [...new Set(listings.map((l) => String(l['asin1'] ?? '').toUpperCase()).filter(Boolean))];
     const pool = getTenantPool(ctx.dbName);
-    const [{ stock }, sales, issues, ads] = await Promise.all([
+    const [{ stock, unknown }, sales, issues, ads, everAdvertised] = await Promise.all([
       loadStockByAsin(pool, ctx.marketplaceId, asins),
       loadDailyUnitsByAsin(pool, ctx.marketplaceId, asins, daysAgo(30), yesterday()),
       listingIssues(ctx, listings.map((l) => String(l['seller_sku']))),
@@ -1599,23 +1750,32 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
            FROM sp_advertised_product_report WHERE marketplace_id = ? AND report_date >= ? AND advertised_sku IN (${marks(listings.length)})
           GROUP BY advertised_sku`,
         [ctx.marketplaceId, daysAgo(30), ...listings.map((l) => String(l['seller_sku']))],
-      ).then(([r]) => new Map((r as RowDataPacket[]).map((x) => [String(x['sku']), x]))).catch(() => new Map<string, RowDataPacket>()),
+      ).then(([r]) => new Map((r as RowDataPacket[]).map((x) => [String(x['sku']), x]))).catch(() => null),
+      adHistory(ctx, asins),
     ]);
+    const anySales = salesDataExists(sales.coveredDates);
     return {
       found: true,
-      products: listings.slice(0, 10).map((l) => {
+      ...(notFound.length ? { not_found: notFound } : {}),
+      stock_note: STOCK_NOTE,
+      products: listings.slice(0, MAX_PRODUCTS_PER_LOOKUP).map((l) => {
         const asinOf = String(l['asin1'] ?? '').toUpperCase();
         const s = stock.get(asinOf);
         const d = computeDaysOfStock({ stockQty: s ? s.qty : null, dailyUnits: sales.units.get(asinOf) ?? [], windowDays: 30 });
-        const ad = ads.get(String(l['seller_sku']));
+        const ad = ads?.get(String(l['seller_sku']));
         return {
           sku: l['seller_sku'], asin: asinOf || null, title: String(l['item_name'] ?? '').slice(0, 160) || null,
-          price: l['price'] == null ? null : Number(l['price']), listing_status: l['status'] ?? null,
+          price: l['price'] == null ? 'not available: no price in the listings report' : Number(l['price']), listing_status: l['status'] ?? null,
           ...listingWhy(l, issues.get(String(l['seller_sku']))),
-          quantity: l['quantity'] == null ? null : Number(l['quantity']), fulfilment: l['fulfillment_channel'] ?? null,
-          fba_stock: s ? s.qty : null, avg_units_a_day: d.ok ? r2(d.avgDailyUnits) : null,
-          days_of_stock_left: d.ok ? (d.infinite ? 'no recent sales' : Math.round(d.daysRemaining * 10) / 10) : null,
-          ads_30d: ad ? { spend: r2(Number(ad['spend'] ?? 0)), sales: r2(Number(ad['sales'] ?? 0)), orders: Number(ad['orders'] ?? 0) } : 'not advertised in the last 30 days',
+          ...stockView(s, unknown.get(asinOf)),
+          // The listings report's own quantity: for FBA it is not the fulfillable stock.
+          listing_quantity: l['quantity'] == null ? 'not available' : Number(l['quantity']), fulfilment: l['fulfillment_channel'] ?? null,
+          units_sold_30d: unitsSold(sales.units.get(asinOf), sales.sources.get(asinOf), anySales),
+          avg_units_a_day: d.ok ? r2(d.avgDailyUnits) : 'not available',
+          days_of_stock_left: d.ok ? (d.infinite ? 'no recent sales' : Math.round(d.daysRemaining * 10) / 10) : 'not available',
+          ads_30d: ads == null ? 'not available: the ad report could not be read'
+            : ad ? { spend: r2(Number(ad['spend'] ?? 0)), sales: r2(Number(ad['sales'] ?? 0)), orders: Number(ad['orders'] ?? 0) } : 'no Sponsored Products ad spend in the last 30 days',
+          ever_advertised: everAdvertised.get(asinOf) ?? everAdvertised.get('*') ?? 'not available',
         };
       }),
       currency: currencySymbolFor(ctx.marketplaceId),
@@ -2758,6 +2918,149 @@ async function storeSales(ctx: ToolContext, from: string, to: string, adSpend: n
   const rows = await advertisingRepository.getOrderSales(ctx.dbName, ctx.marketplaceId, from, to, false);
   const total = r2(Number((rows as RowDataPacket[])[0]?.['sales'] ?? 0));
   return { total_sales: total, tacos: total > 0 ? r2((adSpend / total) * 100) : null };
+}
+
+/**
+ * How long a B Mate lookup waits for Amazon's full product ad list. A large account takes about
+ * a minute; past this the tool says "still reading", never a guess.
+ */
+const ADS_WAIT_MS = 90_000;
+
+/** Most products one get_product call reads. */
+const MAX_PRODUCTS_PER_LOOKUP = 20;
+
+const STOCK_NOTE = 'fba_fulfillable_units is the fulfillable quantity (what Seller Central shows as Available; reserved, inbound and unfulfillable units are not in it), from the FBA inventory report dated stock_as_of, the same figure the stock rule uses. listing_quantity is the listings report figure and is not FBA stock.';
+
+/** A stock figure as B Mate reports it: the number with where and when it was read, or why there is none. Pure, for the tests. */
+export function stockView(s: StockReading | undefined, unknownReason?: string): Record<string, unknown> {
+  if (!s) return { fba_fulfillable_units: `not available: ${unknownReason ?? 'no inventory report row for this product'}` };
+  return { fba_fulfillable_units: s.qty, stock_source: s.source, stock_as_of: s.asOf ?? 'not known' };
+}
+
+/** True when any sales data exists in the window (so a product with no rows sold 0). */
+const salesDataExists = (covered: { salesTraffic: Set<string>; orders: Set<string> }): boolean => covered.salesTraffic.size > 0 || covered.orders.size > 0;
+
+/**
+ * Units sold in the window: the sum of the product's daily units, 0 when sales data exists but
+ * the product has none, otherwise "not available" (no data is not zero sales). Pure, for the tests.
+ */
+export function unitsSold(rows: DailyUnitsRow[] | undefined, source: string | undefined, anyData: boolean): number | string {
+  if (rows?.length) return rows.reduce((n, r) => n + Number(r.units || 0), 0);
+  return anyData ? 0 : `not available: no sales report data for the last 30 days${source ? ` (${source})` : ''}`;
+}
+
+/** How long get_product waits for the product ad list before saying "not available". */
+const AD_HISTORY_WAIT_MS = 60_000;
+
+/**
+ * Whether each ASIN has (or had) a product ad on Amazon, any state, from the live list. Key '*'
+ * carries the reason when the list could not be read in time.
+ */
+async function adHistory(ctx: ToolContext, asins: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  let live;
+  try {
+    live = await raceTimeout(unadvertisedProductsService.liveAds(ctx.dbName, ctx.marketplaceId, 'any'), AD_HISTORY_WAIT_MS, 'timeout');
+  } catch (err) {
+    out.set('*', (err as Error).message === 'timeout'
+      ? "not available: Amazon's product ad list is still being read; ask again in a minute"
+      : "not available: Amazon's product ad list could not be read just now");
+    return out;
+  }
+  const skuToAsin = await skuAsinMap(ctx, live.ads.filter((x) => !x.asin && x.sku).map((x) => String(x.sku)));
+  const want = new Set(asins);
+  const byAsin = new Map<string, Map<string, number>>();
+  for (const ad of live.ads) {
+    const asin = (ad.asin || (ad.sku ? skuToAsin.get(ad.sku) : '') || '').toUpperCase();
+    if (!want.has(asin)) continue;
+    const states = byAsin.get(asin) ?? new Map<string, number>();
+    states.set(ad.state.toLowerCase(), (states.get(ad.state.toLowerCase()) ?? 0) + 1);
+    byAsin.set(asin, states);
+  }
+  const partial = live.skipped.length ? ` (${live.skipped.join(' and ')} ads could not be read)` : '';
+  for (const asin of asins) {
+    const s = byAsin.get(asin);
+    out.set(asin, s
+      ? `yes: ${[...s.values()].reduce((n, v) => n + v, 0)} product ad(s) on Amazon (${[...s].map(([k, v]) => `${v} ${k}`).join(', ')})`
+      : `no: no product ad on Amazon in any state${partial}`);
+  }
+  return out;
+}
+
+/** The lazy local copy of product ads: only a fallback when Amazon cannot be read. */
+async function cachedProductAds(ctx: ToolContext): Promise<Array<{ adId: string; adType: string; state: string; campaignId: string; adGroupId: string; asin?: string; sku?: string }>> {
+  const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+    `SELECT DISTINCT product_ad_id, UPPER(asin) AS asin, sku, product_ads_state AS state, campaign_id, ad_group_id, advertising_type
+       FROM advertising_product_ads WHERE marketplace_id = ? AND product_ad_id IS NOT NULL LIMIT 20000`,
+    [ctx.marketplaceId],
+  ).catch(() => [[] as RowDataPacket[], null] as const);
+  return (rows as RowDataPacket[]).map((r) => ({
+    adId: String(r['product_ad_id']), adType: shortAdType(String(r['advertising_type'] ?? '')), state: String(r['state'] ?? '').toUpperCase(),
+    campaignId: String(r['campaign_id'] ?? ''), adGroupId: String(r['ad_group_id'] ?? ''),
+    ...(r['asin'] ? { asin: String(r['asin']) } : {}), ...(r['sku'] ? { sku: String(r['sku']) } : {}),
+  }));
+}
+
+/** SKU -> ASIN from the listings report, for ads Amazon returns with a SKU only. */
+async function skuAsinMap(ctx: ToolContext, skus: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const list = [...new Set(skus)].slice(0, 5000);
+  if (!list.length) return out;
+  const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+    `SELECT seller_sku, MAX(UPPER(asin1)) AS asin FROM product_report_data WHERE marketplace_id = ? AND seller_sku IN (${marks(list.length)}) GROUP BY seller_sku`,
+    [ctx.marketplaceId, ...list],
+  ).catch(() => [[] as RowDataPacket[], null] as const);
+  for (const r of rows as RowDataPacket[]) if (r['asin']) out.set(String(r['seller_sku']), String(r['asin']));
+  return out;
+}
+
+/** Campaign names and states from the daily sync. */
+async function campaignNames(ctx: ToolContext, ids: string[]): Promise<Map<string, { name: string | null; state: string | null }>> {
+  const out = new Map<string, { name: string | null; state: string | null }>();
+  if (!ids.length) return out;
+  const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+    `SELECT campaign_id, MAX(campaign_name) AS name, MAX(state) AS state FROM all_campaign_list
+      WHERE marketplace_id = ? AND campaign_id IN (${marks(ids.length)}) GROUP BY campaign_id`,
+    [ctx.marketplaceId, ...ids],
+  ).catch(() => [[] as RowDataPacket[], null] as const);
+  for (const r of rows as RowDataPacket[]) out.set(String(r['campaign_id']), { name: r['name'] ?? null, state: r['state'] ?? null });
+  return out;
+}
+
+export interface ReportedAd { ad_id: string | null; asin: string; campaign_id: string | null; campaign: string | null; spend: number; last_day: string | null }
+
+/** Product ads that spent money since `from`, per the Sponsored Products ad report. */
+async function reportedAds(ctx: ToolContext, f: { asins?: string[]; campaignId?: string }, from: string): Promise<ReportedAd[]> {
+  if (f.asins && !f.asins.length) return [];
+  const where = ['marketplace_id = ?', 'report_date >= ?', 'cost > 0', "advertised_asin IS NOT NULL AND advertised_asin <> ''"];
+  const params: unknown[] = [ctx.marketplaceId, from];
+  if (f.asins) { where.push(`UPPER(advertised_asin) IN (${marks(f.asins.length)})`); params.push(...f.asins); }
+  if (f.campaignId) { where.push('campaign_id = ?'); params.push(f.campaignId); }
+  const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
+    `SELECT NULLIF(ad_id, '') AS ad_id, UPPER(advertised_asin) AS asin, MAX(campaign_id) AS campaign_id, MAX(campaign_name) AS campaign,
+            SUM(cost) AS spend, DATE_FORMAT(MAX(report_date), '%Y-%m-%d') AS last_day
+       FROM sp_advertised_product_report WHERE ${where.join(' AND ')}
+      GROUP BY NULLIF(ad_id, ''), UPPER(advertised_asin) LIMIT 500`,
+    params,
+  ).catch(() => [[] as RowDataPacket[], null] as const);
+  return (rows as RowDataPacket[]).map((r) => ({
+    ad_id: r['ad_id'] == null ? null : String(r['ad_id']), asin: String(r['asin']), campaign_id: r['campaign_id'] == null ? null : String(r['campaign_id']),
+    campaign: r['campaign'] ?? null, spend: r2(Number(r['spend'] ?? 0)), last_day: r['last_day'] ?? null,
+  }));
+}
+
+/**
+ * A lookup that contradicts the ad report (ads that spent money missing from the ad list). The
+ * chat must say the answer is not reliable instead of giving it as fact; bmate-reply-checks
+ * enforces that in code. Pure, for the tests.
+ */
+export function conflictNote(rows: ReportedAd[], listName: string): { note: string; asins: string[]; evidence: Array<Record<string, unknown>> } {
+  const asins = [...new Set(rows.map((r) => r.asin))];
+  return {
+    note: `NOT RELIABLE: the ad report shows ad spend for ${asins.length} product(s) (${asins.slice(0, 10).join(', ')}${asins.length > 10 ? ', ...' : ''}) that ${listName} does not account for. Tell the admin this answer is not reliable for them and show the evidence; do not present them as having no ads.`,
+    asins,
+    evidence: rows.slice(0, 10).map((r) => ({ asin: r.asin, campaign: r.campaign, campaign_id: r.campaign_id, ad_id: r.ad_id, spend: r.spend, last_day_with_spend: r.last_day })),
+  };
 }
 
 /** Units on their way to Amazon per ASIN, from the latest FBA inventory row of each SKU. */

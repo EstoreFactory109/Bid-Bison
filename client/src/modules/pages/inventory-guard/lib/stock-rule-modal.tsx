@@ -33,6 +33,34 @@ const num = (v: unknown): number | null => {
   return Number.isFinite(n) ? n : null;
 };
 
+/** One "max bid by days of stock" band as typed: from (days, included), to (days, excluded; empty = no end), max bid. */
+type BandInput = { min: string; max: string; bid: string };
+
+/**
+ * Why the bands cannot be saved, or null. The server checks the same (and Amazon's minimum
+ * bid for the marketplace); checking here saves a round trip.
+ */
+export function bandsProblem(bands: BandInput[]): string | null {
+  const rows: Array<{ min: number; max: number | null }> = [];
+  for (const [i, b] of bands.entries()) {
+    const n = i + 1;
+    const min = b.min === "" ? null : num(b.min);
+    const max = b.max === "" ? null : num(b.max);
+    const bid = b.bid === "" ? null : num(b.bid);
+    if (min === null || min < 0) return `Max bid band ${n}: enter the days of stock it starts at.`;
+    if (b.max !== "" && max === null) return `Max bid band ${n}: the end must be a number.`;
+    if (max !== null && max <= min) return `Max bid band ${n}: it must end above ${min} days.`;
+    if (bid === null || bid <= 0) return `Max bid band ${n}: enter the max bid.`;
+    rows.push({ min, max });
+  }
+  const sorted = [...rows].sort((a, b) => a.min - b.min);
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1];
+    if (prev.max === null || prev.max > sorted[i].min) return "Max bid bands overlap: each number of days may fall in one band only.";
+  }
+  return null;
+}
+
 const StockRuleModal = ({
   show,
   onHide,
@@ -59,6 +87,8 @@ const StockRuleModal = ({
   // happens inside the campaigns someone remembered to tick. Narrowing is offered
   // for the seller who genuinely wants one brand or one set of products covered.
   const [scope, setScope] = useState<"all" | "some">("all");
+  // Max bid by days of stock (Sponsored Products): e.g. 5 to 10 days at most 0.13, 10+ days 0.18.
+  const [bands, setBands] = useState<BandInput[]>([]);
 
   // Prefill. An existing rule keeps exactly one 'products' sub-rule; its criteria
   // hold the pause level and its negative_criteria the resume level, which is how
@@ -75,6 +105,7 @@ const StockRuleModal = ({
       setCampaignIds([]);
       setAsins([]);
       setScope("all");
+      setBands([]);
       return;
     }
 
@@ -104,6 +135,17 @@ const StockRuleModal = ({
       ? Object.keys(sub.campaign_list)
       : [];
     setCampaignIds(storedCampaigns);
+
+    const fb = (() => {
+      if (sub?.filtered_by && typeof sub.filtered_by === "object") return sub.filtered_by;
+      try { return JSON.parse(sub?.filtered_by || "{}"); } catch { return {}; }
+    })();
+    const storedBands = Array.isArray(fb?.max_bid_bands) ? fb.max_bid_bands : [];
+    setBands(storedBands.map((b: any) => ({
+      min: b?.min_days == null ? "" : String(b.min_days),
+      max: b?.max_days == null ? "" : String(b.max_days),
+      bid: b?.max_bid == null ? "" : String(b.max_bid),
+    })));
 
     const storedAsins = parse(sub?.asin_included);
     setScope(storedCampaigns.length || storedAsins.length ? "some" : "all");
@@ -145,6 +187,8 @@ const StockRuleModal = ({
     if (pauseNum === null || pauseNum <= 0) {
       return DisplayNotification("error", "Error", "Enter the days of stock to pause at");
     }
+    const bandError = bandsProblem(bands);
+    if (bandError) return DisplayNotification("error", "Error", bandError);
     if (scope === "some" && !campaignIds.length && !asins.length) {
       return DisplayNotification(
         "error",
@@ -193,7 +237,16 @@ const StockRuleModal = ({
             resumeNum === null
               ? []
               : [{ attribute: "days_of_stock", operator: ">=", value: resumeNum }],
-          filtered_by: [],
+          // The bands ride in filtered_by, which a stock rule does not otherwise use.
+          filtered_by: bands.length
+            ? {
+                max_bid_bands: bands.map((b) => ({
+                  min_days: Number(b.min),
+                  max_days: b.max === "" ? null : Number(b.max),
+                  max_bid: Number(b.bid),
+                })),
+              }
+            : [],
           time_periods: [],
         },
       ],
@@ -313,6 +366,43 @@ const StockRuleModal = ({
                 : `Ads stay off between ${pauseDays} and ${resumeDays} days of stock, so a product hovering on the line will not switch on and off.`}
             </div>
           </div>
+        </div>
+
+        <div className="separator separator-dashed my-5" />
+
+        <div className="mb-2">
+          <label className="fw-bolder mb-1 text-primary">
+            Max bid by days of stock <span className="text-muted fw-normal">(optional, Sponsored Products)</span>
+          </label>
+          <div className="text-muted fs-8 mb-3">
+            While a product's days of stock are in a band, every keyword and target in the ad groups
+            advertising it is held at or under that bid, whoever sets it, and bids already above it
+            are lowered. When stock moves out of every band the limit lifts (bids are not raised
+            back). Example: 5 to 10 days at most 0.13, 10 days and more at most 0.18.
+          </div>
+          {bands.map((b, i) => (
+            <div className="d-flex flex-wrap align-items-center gap-2 mb-2" key={i}>
+              <span className="fs-7">From</span>
+              <Input style={{ width: 90 }} suffix="days" value={b.min} placeholder="5"
+                onChange={onNumberChange((v) => setBands(bands.map((x, j) => (j === i ? { ...x, min: v } : x))))} />
+              <span className="fs-7">to</span>
+              <Input style={{ width: 110 }} suffix="days" value={b.max} placeholder="no end"
+                onChange={onNumberChange((v) => setBands(bands.map((x, j) => (j === i ? { ...x, max: v } : x))))} />
+              <span className="fs-7">max bid</span>
+              <Input style={{ width: 100 }} value={b.bid} placeholder="0.13"
+                onChange={onNumberChange((v) => setBands(bands.map((x, j) => (j === i ? { ...x, bid: v } : x))))} />
+              <button type="button" className="btn btn-sm btn-light-danger" onClick={() => setBands(bands.filter((_, j) => j !== i))}>
+                Remove
+              </button>
+            </div>
+          ))}
+          {bandsProblem(bands) && <div className="text-warning fs-8 mb-2">{bandsProblem(bands)}</div>}
+          {bands.length < 6 && (
+            <button type="button" className="btn btn-sm btn-light-primary"
+              onClick={() => setBands([...bands, { min: pauseDays || "", max: "", bid: "" }])}>
+              Add a band
+            </button>
+          )}
         </div>
 
         <div className="separator separator-dashed my-5" />

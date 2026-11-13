@@ -4,16 +4,20 @@ import { httpClient } from "../../core/api/httpClient";
 import { dateTimeText, type AiCheck, type AiDecision } from "./use-ai-summary";
 
 /**
- * One AI check, keyword by keyword: what it adjusted, what it kept because the last change
- * worked, and what it left alone while still measuring. Each row carries the plain-words
- * reason the server wrote when it made the call. Keywords that were simply fine are only
- * counted (the card shows that number), not listed.
+ * One AI check, keyword by keyword: every bid it raised (old and new bid) and lowered, the
+ * changes it held back and why (thin evidence, your own lower bid), the keywords with spend
+ * and no sale yet and why they were left, what it kept because the last change worked, and
+ * what it left alone while still measuring. Each row carries the plain-words reason the server
+ * wrote. Keywords that were simply fine are only counted, not listed.
  */
 
-type Tab = "changed" | "kept" | "measuring";
+export type Tab = "raised" | "lowered" | "held" | "watching" | "kept" | "measuring";
 
 const TABS: Array<{ key: Tab; label: string; actions: AiDecision["action"][]; empty: string }> = [
-  { key: "changed", label: "Adjusted", actions: ["raise", "lower"], empty: "The AI did not change any bids in this check." },
+  { key: "raised", label: "Raised", actions: ["raise"], empty: "The AI did not raise any bids in this check." },
+  { key: "lowered", label: "Lowered", actions: ["lower"], empty: "The AI did not lower any bids in this check." },
+  { key: "held", label: "Held back", actions: ["held"], empty: "No change was held back." },
+  { key: "watching", label: "Spend, no sale yet", actions: ["watching"], empty: "No keyword with spend and no sale was left in this check." },
   { key: "kept", label: "Kept: working", actions: ["kept"], empty: "No earlier change had been shown to work yet." },
   { key: "measuring", label: "Measuring", actions: ["measuring"], empty: "No change was waiting on results." },
 ];
@@ -49,9 +53,9 @@ export default function CheckDetailsModal({
 }) {
   const [decisions, setDecisions] = useState<AiDecision[] | null>(null);
   const [full, setFull] = useState<AiCheck | null>(null);
-  const [tab, setTab] = useState<Tab>(initialTab ?? "changed");
+  const [tab, setTab] = useState<Tab>(initialTab ?? "raised");
 
-  useEffect(() => { if (open) setTab(initialTab ?? "changed"); }, [open, initialTab]);
+  useEffect(() => { if (open) setTab(initialTab ?? "raised"); }, [open, initialTab]);
 
   useEffect(() => {
     if (!open || !check || !marketplaceId) return;
@@ -69,8 +73,14 @@ export default function CheckDetailsModal({
 
   const shown = full ?? (check as AiCheck | null);
 
+  // Raised / lowered / kept / measuring come from the check; held and watching are counted
+  // from the rows (older checks have none).
+  const rowCount = (a: AiDecision["action"]) => (decisions ?? []).filter((d) => d.action === a).length;
   const counts: Record<Tab, number> = {
-    changed: shown ? (shown.raised ?? 0) + (shown.lowered ?? 0) : 0,
+    raised: shown?.raised ?? 0,
+    lowered: shown?.lowered ?? 0,
+    held: shown?.held ?? rowCount("held"),
+    watching: shown?.watching ?? rowCount("watching"),
     kept: shown?.kept ?? 0,
     measuring: shown?.measuring ?? 0,
   };
@@ -98,12 +108,13 @@ export default function CheckDetailsModal({
       {shown && (shown.left_alone ?? 0) > 0 && (
         <div className="bg-light-success rounded px-4 py-3 mb-4 fs-7 text-gray-800">
           ✅ <b>{(shown.left_alone ?? 0).toLocaleString("en-US")}</b> keywords were already on track, so the AI looked and left them alone on purpose.
+          {(counts.watching ?? 0) > 0 && <> Keywords with spend and no sale yet are listed under <b>Spend, no sale yet</b>, each with why the AI is waiting.</>}
         </div>
       )}
       <Tabs
         activeKey={tab}
         onChange={(k) => setTab(k as Tab)}
-        items={TABS.map((t) => ({
+        items={TABS.filter((t) => counts[t.key] > 0 || t.key === "raised" || t.key === "lowered").map((t) => ({
           key: t.key,
           label: `${t.label} (${counts[t.key].toLocaleString("en-US")})`,
           children: decisions === null ? (

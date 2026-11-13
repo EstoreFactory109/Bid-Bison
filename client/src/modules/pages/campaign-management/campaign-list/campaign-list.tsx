@@ -47,6 +47,7 @@ import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
 import { useAttributionWindow } from "../../../../core/attribution/attributionWindow";
 import AttributionToggle from "../../../../component/attribution-toggle";
 import { advertisingProfileId } from "../../../../utils/profile-id";
+import { useStrategyOwner, withOwnerChoice } from "../../ai-strategies/lib/strategy-conflict-modal";
 const { useToken } = theme;
 
 // Module-level sorters so useMemo deps stay stable
@@ -584,6 +585,7 @@ const CampaignList = (props) => {
     }
   };
 
+  const strategyOwner = useStrategyOwner();
   const doApplyRule = async (applicableCampaigns: any[], skipped: number) => {
     if (!selectedRule) return;
     setApplying(true);
@@ -591,8 +593,15 @@ const CampaignList = (props) => {
     const campaigns: Record<string, string> = {};
     applicableCampaigns.forEach((c: any) => { campaigns[c.campaign_id] = c.campaign_name || c.campaign_id; });
 
-    const response = await MakeApiCall(`rule-management/${ruleId}/add-campaigns`, "post", { campaigns }, true);
+    const first = await MakeApiCall(`rule-management/${ruleId}/add-campaigns`, "post", { campaigns }, true);
+    // An AI strategy: a campaign another strategy runs needs the seller's choice of owner.
+    const response = await withOwnerChoice(strategyOwner.ask, first, `"${selectedRule.raw?.name ?? "this strategy"}"`, Object.keys(campaigns),
+      (keep, take) => MakeApiCall(`rule-management/${ruleId}/add-campaigns`, "post", {
+        campaigns: Object.fromEntries(Object.entries(campaigns).filter(([id]) => !keep.includes(id))),
+        take_over_campaign_ids: take,
+      }, true));
     setApplying(false);
+    if (!response) return;
     if (response?.status) {
       const skippedNote = skipped ? ` (${skipped} campaign(s) skipped, wrong type)` : "";
       DisplayNotification("success", "Applied", `Rule applied to ${applicableCampaigns.length} campaign(s).${skippedNote}`);
@@ -615,7 +624,7 @@ const CampaignList = (props) => {
     }
     setApplying(true);
     const campaigns = applicableCampaigns.map((c: any) => ({ campaign_id: c.campaign_id, campaign_name: c.campaign_name }));
-    const response = await MakeApiCall("rule-presets/bulk-apply", "post", {
+    const presetBody = {
       preset_key: selectedRule.raw?.key,
       marketplace_id: selected_marketplace,
       campaigns,
@@ -623,8 +632,15 @@ const CampaignList = (props) => {
       break_even: applyForm.breakEven ? Number(applyForm.breakEven) : undefined,
       activate: true,
       run_now: false,
-    }, true);
+    };
+    const first = await MakeApiCall("rule-presets/bulk-apply", "post", presetBody, true);
+    const response = await withOwnerChoice(strategyOwner.ask, first, `"${selectedRule.raw?.name ?? "this strategy"}"`,
+      campaigns.map((c: any) => c.campaign_id),
+      (keep, take) => MakeApiCall("rule-presets/bulk-apply", "post", {
+        ...presetBody, campaigns: campaigns.filter((c: any) => !keep.includes(c.campaign_id)), take_over_campaign_ids: take,
+      }, true));
     setApplying(false);
+    if (!response) { setApplyModalOpen(false); return; }
     setApplyModalOpen(false);
     setApplyForm({ targetAcos: "", breakEven: "" });
     if (response?.status) {
@@ -2096,6 +2112,7 @@ const CampaignList = (props) => {
         </div>
         {/*end::Col*/}
       </div>
+      {strategyOwner.modal}
       {/* Apply AI Strategy modal */}
       <Modal
         open={applyModalOpen}

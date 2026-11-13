@@ -14,6 +14,8 @@ const router = Router();
 const guard = [authMiddleware, switchedAdminMiddleware] as const;
 
 router.get('/bmate/marketplaces',           ...guard, (req, res) => bmateController.marketplaces(req, res));
+router.get('/bmate/settings',               ...guard, (req, res) => bmateController.settings(req, res));
+router.put('/bmate/settings',               ...guard, (req, res) => bmateController.saveSettings(req, res));
 router.get('/bmate/summary',                ...guard, (req, res) => bmateController.summary(req, res));
 router.get('/bmate/conversations',          ...guard, (req, res) => bmateController.conversations(req, res));
 router.get('/bmate/conversations/:id',      ...guard, (req, res) => bmateController.conversation(req, res));

@@ -1,5 +1,7 @@
 import { userRepository } from '../repositories/user.repository.js';
 import { maxBidRepository, type OverMaxRow } from '../repositories/max-bid.repository.js';
+import { stockBidCapRepository } from '../repositories/stock-bid-cap.repository.js';
+import { stockCapText } from '../utils/stock-rule.util.js';
 import { advertisingService } from './advertising.service.js';
 import { subscriptionPauseGate } from './subscription-pause-gate.service.js';
 import type { ChangeSource } from './change-event.service.js';
@@ -43,7 +45,7 @@ export interface LowerResult {
   reason: string | null;
 }
 
-async function lowerRows(userId: string, marketplaceId: string, rows: OverMaxRow[], source: ChangeSource): Promise<LowerResult> {
+async function lowerRows(userId: string, marketplaceId: string, rows: OverMaxRow[], source: ChangeSource, sourceName?: (keywordId: string) => string | null): Promise<LowerResult> {
   const decimals = getBidLimits(marketplaceId).decimals;
   const out: LowerResult = { attempted: rows.length, lowered: 0, failed: 0, reason: null };
   for (let i = 0; i < rows.length; i += LOWER_BATCH) {
@@ -57,7 +59,7 @@ async function lowerRows(userId: string, marketplaceId: string, rows: OverMaxRow
         ...(r.targeting_type ? { targeting_type: r.targeting_type } : {}),
         ...(r.ad_group_id ? { ad_group_id: r.ad_group_id } : {}),
       })),
-    } as never, { source }) as unknown as { affected_count?: number; failed_count?: number; actions?: Array<{ status?: string; error?: string | null }> };
+    } as never, { source, sourceName }) as unknown as { affected_count?: number; failed_count?: number; actions?: Array<{ status?: string; error?: string | null }> };
     out.lowered += Number(res.affected_count ?? 0);
     out.failed += Number(res.failed_count ?? 0);
     out.reason ??= res.actions?.find((a) => a.status === 'failed')?.error ?? null;
@@ -140,6 +142,20 @@ export const maxBidService = {
     const rows = await maxBidRepository.overMax(dbName, marketplaceId, limits, 20000);
     if (!rows.length) return { attempted: 0, lowered: 0, failed: 0, reason: null };
     return lowerRows(userId, marketplaceId, rows, 'you');
+  },
+
+  /**
+   * A stock rule's max bid bands (stock_bid_caps): every live SP bid above its ad group's cap is
+   * lowered to it, recorded in History as the stock rule's change with the reason ("stock rule:
+   * 7 days of cover, max £0.13"). Called by the inventory guard after it writes the caps.
+   */
+  async enforceStockCaps(userId: string, dbName: string, marketplaceId: string): Promise<LowerResult> {
+    const caps = await stockBidCapRepository.caps(dbName, marketplaceId);
+    const rows = await stockBidCapRepository.overCap(dbName, marketplaceId, caps);
+    if (!rows.length) return { attempted: 0, lowered: 0, failed: 0, reason: null };
+    const cur = currencySymbolFor(marketplaceId);
+    const why = new Map(rows.map((r) => [r.keyword_id, stockCapText(r.cap.days_of_cover, r.cap.max_bid, cur)]));
+    return lowerRows(userId, marketplaceId, rows, 'stock_guard', (id) => why.get(id) ?? null);
   },
 
   /**

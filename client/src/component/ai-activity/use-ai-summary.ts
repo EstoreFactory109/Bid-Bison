@@ -23,6 +23,10 @@ export interface AiCheck {
   measuring: number;
   kept: number;
   left_alone: number;
+  /** Changes held back, with a reason row each (absent on older checks). */
+  held?: number;
+  /** Spend and no sale yet, not acted on, with a reason row each. */
+  watching?: number;
   judged_worked: number;
   judged_flat: number;
   judged_worse: number;
@@ -45,7 +49,7 @@ export interface AiSummary {
 
 export interface AiDecision {
   id: number;
-  action: "raise" | "lower" | "measuring" | "kept";
+  action: "raise" | "lower" | "measuring" | "kept" | "held" | "watching";
   entity_id: string;
   label: string;
   match_type: string | null;

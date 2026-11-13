@@ -36,7 +36,7 @@ import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { atLeastFloor } from '../utils/max-bid.util.js';
 import { holdoutPct, inHoldout } from '../utils/ai-holdout.util.js';
-import { cautiousCut, cautiousRaise, changeText, directionGuard, rollbackBid, rollbackText } from '../utils/ai-raise.util.js';
+import { allowedCostPerOrder, applyManualCeiling, cautiousCut, cautiousRaise, changeText, directionGuard, heldText, isNoConvertTier, manualCapRestore, manualCapText, manualRestoreText, rollbackBid, rollbackText, tierMinClicks, wasteStep, wasteVerdict } from '../utils/ai-raise.util.js';
 import { capBid } from '../utils/max-bid.util.js';
 import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { sdBidControlRepository } from '../repositories/sd-bid-control.repository.js';
@@ -46,10 +46,13 @@ import { holdForPlacements } from '../utils/placement-cpc.util.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger }                       from '../utils/logger.js';
 import { loadDailyUnitsByAsin, loadFirstSeenDates, loadOutOfStockDates, loadStockByAsin } from '../repositories/inventory.repository.js';
+import { stockBidCapRepository, type StockCapRow } from '../repositories/stock-bid-cap.repository.js';
+import { bandFor, parseStockBidBands } from '../utils/stock-rule.util.js';
 import { dataFetchGate }                from '../services/data-fetch-gate.service.js';
 import { subscriptionPauseGate }        from '../services/subscription-pause-gate.service.js';
 import {
-  AD_TYPE_KEY, AiCheck, aiCheckStore, aiHoldSet, aiSeen, currentAiScope, lastScheduledCheckAt, targetAcosOf,
+  AD_TYPE_KEY, AiCheck, aiCheckStore, aiHoldSet, aiManualCaps, aiOrderValues, aiSeen, currentAiScope, lastScheduledCheckAt, orderValueFor, targetAcosOf,
+  type NoteInfo,
 } from '../services/ai-check.service.js';
 import { aiCheckDueToday, aiScheduleOf } from '../utils/ai-check.util.js';
 import { maybeQueueFirstCheckEmail } from '../services/ai-check-email.service.js';
@@ -233,6 +236,11 @@ async function entitiesToSkip(
   // An AI strategy leaves alone what it changed recently and is still measuring, or what the
   // change already fixed. Only inside an AI check scope; manual Rule Book rules are untouched.
   const ai = currentAiScope();
+  if (ai) {
+    // The seller's own lower bids first: aiHoldSet frees an AI raise that went above one.
+    await aiManualCaps(pool, ai, scopeIds);
+    if (opts.bids) await aiOrderValues(pool, ai, scopeIds);
+  }
   if (ai) for (const id of await aiHoldSet(pool, ai, scopeIds)) skip.add(id);
   // A comparison-group keyword already held back by an earlier tier of this check is not
   // looked at again today, like a keyword that was changed (utils/ai-holdout.util.ts).
@@ -243,49 +251,110 @@ async function entitiesToSkip(
 }
 
 /**
- * AI strategies only: the bid to roll back to when the AI's last raise on this keyword was
- * judged worse and still stands (utils/ai-raise.util.ts). Null outside an AI check.
+ * AI strategies only: the bid to roll back to when the AI's last change on this keyword was
+ * judged worse and still stands (utils/ai-raise.util.ts), or when its last raise went above the
+ * seller's own lower bid (back to that bid). A rollback that would raise is held at the seller's
+ * own lower bid too. Null outside an AI check.
  */
 function aiRollback(entityId: string, currentBid: number, decimals: number): { bid: number; text: (cur: string) => string } | null {
   const ai = currentAiScope();
   const prior = ai?.check.prior.get(entityId);
   if (!ai || !prior) return null;
-  const bid = rollbackBid(prior, currentBid, decimals);
-  if (bid == null) return null;
+  const cap = ai.check.manualCaps.get(entityId);
+  const restore = manualCapRestore(prior, cap, currentBid, decimals);
+  if (restore != null && cap) {
+    ai.check.rolledBack.add(entityId);
+    return { bid: restore, text: (cur) => manualRestoreText(prior, cap, cur) };
+  }
+  const back = rollbackBid(prior, currentBid, decimals);
+  if (back == null) return null;
+  const held = applyManualCeiling(currentBid, back, cap);
+  if (held.held) ai.check.manualHeld.add(entityId);
+  if (held.bid === currentBid) return null;
   ai.check.rolledBack.add(entityId);
-  return { bid, text: (cur) => rollbackText(prior, cur) };
+  return { bid: held.bid, text: (cur) => rollbackText(prior, cur) + (held.held && cap ? `, ${manualCapText(cap, cur)}` : '') };
 }
+
+/** What the executors know about a keyword, for the AI's `held` / `watching` rows. */
+type AiInfo = NoteInfo & { cur: string };
 
 /**
  * AI strategies only, after the rule and every cap have proposed a bid:
  *  - a raise rule never lowers and a cut rule never raises (directionGuard);
  *  - a raise needs evidence and moves in small steps (cautiousRaise);
+ *  - a raise never goes above the seller's own lower bid (applyManualCeiling);
  *  - a cut on a keyword that still sells needs evidence and moves in small steps (cautiousCut).
- * `adjusted` = the bid sent differs from what the rule asked for, so the log line says so.
+ * `adjusted` = the bid sent differs from what the rule asked for, so the log line says so;
+ * `note` is added to that line. A change held back entirely is noted for the report.
  * Manual Rule Book rules pass through untouched.
  */
 function aiAdjust(
   entityId: string, ruleType: string, currentBid: number, proposedBid: number,
-  m: { clicks: number; orders: number; acos: number }, decimals: number,
-): { bid: number; adjusted: boolean } {
+  m: { clicks: number; orders: number; acos: number }, decimals: number, info?: AiInfo,
+): { bid: number; adjusted: boolean; note?: string } {
   const ai = currentAiScope();
   if (!ai) return { bid: proposedBid, adjusted: false };
-  const guarded = directionGuard(ruleType, currentBid, proposedBid);
+  // A waste-only cut (spend with no sale, the strategy's own no-sale tier did not match) is a
+  // gentle step, not the tier's full action.
+  const proposed = ai.check.wasteFlagged.has(entityId) ? wasteStep(currentBid, proposedBid, decimals) : proposedBid;
+  const guarded = directionGuard(ruleType, currentBid, proposed);
   const prior = ai.check.prior.get(entityId);
+  const noteHeld = (reason: string | null) => {
+    if (reason && info) ai.check.note(ai, entityId, 'held', reason, { ...info, oldBid: currentBid, newBid: proposedBid, metrics: m });
+  };
   if (guarded > currentBid) {
     const r = cautiousRaise({
       currentBid, proposedBid: guarded, clicks: m.clicks, orders: m.orders, acos: m.acos,
       targetAcos: ai.targetAcos, prior, decimals,
     });
     if (r.note) ai.check.raiseHeld.set(entityId, r.note);
+    if (r.bid === currentBid) { noteHeld(heldText(r.note, m, ai.targetAcos)); return { bid: currentBid, adjusted: false }; }
+    const cap = ai.check.manualCaps.get(entityId);
+    const c = applyManualCeiling(currentBid, r.bid, cap);
+    if (c.held && cap) {
+      ai.check.manualHeld.add(entityId);
+      const text = manualCapText(cap, info?.cur ?? '');
+      if (c.bid === currentBid) { noteHeld(`Raise ${text}`); return { bid: currentBid, adjusted: false }; }
+      return { bid: c.bid, adjusted: true, note: text };
+    }
     return { bid: r.bid, adjusted: r.note === 'step_capped' };
   }
   if (guarded < currentBid) {
     const r = cautiousCut({ currentBid, proposedBid: guarded, clicks: m.clicks, orders: m.orders, prior, decimals });
     if (r.note) ai.check.cutHeld.set(entityId, r.note);
+    if (r.bid === currentBid) noteHeld(heldText(r.note, m, ai.targetAcos));
     return { bid: r.bid, adjusted: r.note === 'step_capped' };
   }
   return { bid: guarded, adjusted: false };
+}
+
+/**
+ * AI strategies only, for the strategy's no-sale tier (isNoConvertTier) when its own criteria did
+ * not match: the reason to cut a keyword with no orders that spent more than an order may cost,
+ * or null. When it is left, the reason is noted for the report ("watching"). Never for a keyword
+ * with an order.
+ */
+function aiWaste(entityId: string, criteria: unknown, m: { clicks: number; spend: number; orders: number }, info: AiInfo & { adGroupId?: string | null }): string | null {
+  const ai = currentAiScope();
+  if (!ai) return null;
+  const v = wasteVerdict({
+    clicks: m.clicks, spend: m.spend, orders: m.orders, cur: info.cur, minClicks: tierMinClicks(criteria),
+    allowedCpo: allowedCostPerOrder(orderValueFor(ai, info.adGroupId, info.campaignId), ai.targetAcos),
+  });
+  if (!v) return null;
+  if (v.act) { ai.check.wasteFlagged.add(entityId); return v.reason; }
+  ai.check.note(ai, entityId, 'watching', v.reason, { ...info, metrics: m });
+  return null;
+}
+
+/** The log / History line of an executor's bid change. */
+function bidChangeText(
+  rollback: { text: (cur: string) => string } | null, waste: string | null,
+  label: string, cur: string, oldBid: number, newBid: number, adj: { adjusted: boolean; note?: string },
+): string {
+  if (rollback) return rollback.text(cur);
+  const line = changeText(label, cur, oldBid, newBid, adj.adjusted) + (adj.note ? `, ${adj.note}` : '');
+  return waste ? `${waste}. ${line}` : line;
 }
 
 /**
@@ -775,6 +844,8 @@ async function executeBidRule(
   const td         = today();
   const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0;
+  // AI strategies: the no-sale tier also cuts spend above what an order may cost (aiWaste).
+  const wasteTier = Boolean(currentAiScope()) && isNoConvertTier(criteria, sub['bid_change_type']);
 
   for (const kw of keywords) {
     evaluated++;
@@ -795,10 +866,17 @@ async function executeBidRule(
       cvr:         Number(kw['cvr'] ?? 0),
     };
 
+    const info: AiInfo & { adGroupId: string } = {
+      label: String(kw['keyword'] ?? ''), matchType: String(kw['match_type'] ?? ''), cur,
+      campaignId: String(kw['campaign_id'] ?? ''), campaignName: String(kw['campaign_name'] ?? ''),
+      adGroupId: String(kw['ad_group_id'] ?? ''), oldBid: Number(kw['current_bid'] ?? 0),
+    };
     // A raise by the AI that made things worse is taken back before any rule is looked at.
     const rollback = aiRollback(keywordId, Math.max(Number(kw['current_bid'] ?? bidFloor), bidFloor), bidDecimals);
-    const result = rollback ? { passed: true } : evaluateRule({ criteria: criteria as never }, metrics);
-    if (!result.passed) continue;
+    let passed = rollback ? true : evaluateRule({ criteria: criteria as never }, metrics).passed;
+    const waste = !passed && wasteTier ? aiWaste(keywordId, criteria, metrics, info) : null;
+    if (waste) passed = true;
+    if (!passed) continue;
 
     matched++;
     // The floor AND the rounding both have to come from the marketplace. A yen bid rounded
@@ -812,17 +890,17 @@ async function executeBidRule(
       min_bid:         sub['min_bid'] != null ? Number(sub['min_bid']) : undefined,
       max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
-    }, bidDecimals), maxOf('SP', String(kw['campaign_id'] ?? '')), bidDecimals), bidFloor);
+    }, bidDecimals), maxOf('SP', String(kw['campaign_id'] ?? ''), String(kw['ad_group_id'] ?? '')), bidDecimals), bidFloor);
     if (aiStrategy) {
       const held = holdForPlacements(newBid, [
         sub['max_bid'] != null ? Number(sub['max_bid']) : null,
         sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : null,
-        maxOf('SP', String(kw['campaign_id'] ?? '')),
+        maxOf('SP', String(kw['campaign_id'] ?? ''), String(kw['ad_group_id'] ?? '')),
       ], placementsByCampaign.get(String(kw['campaign_id'] ?? '')), bidFloor, bidDecimals);
       if (held.held) { newBid = held.bid; heldForPlacements++; }
     }
     const adj = rollback ? { bid: rollback.bid, adjusted: false }
-      : aiAdjust(keywordId, String(sub['bid_change_type'] ?? 'INCREASE'), currentBid, newBid, metrics, bidDecimals);
+      : aiAdjust(keywordId, String(sub['bid_change_type'] ?? 'INCREASE'), currentBid, newBid, metrics, bidDecimals, info);
     newBid = adj.bid;
 
     // Diagnostic: show why a matched keyword does/doesn't change bid.
@@ -837,7 +915,7 @@ async function executeBidRule(
     const label = sub['bid_value_type'] === 'PERCENTAGE'
       ? `${sub['bid_change_type']} ${sub['bid_value']}%`
       : `${sub['bid_change_type']} ${cur}${sub['bid_value']}`;
-    const displayText = rollback ? rollback.text(cur) : changeText(label, cur, currentBid, newBid, adj.adjusted);
+    const displayText = bidChangeText(rollback, waste, label, cur, currentBid, newBid, adj);
 
     pending.push({
       entityId: keywordId,
@@ -2001,11 +2079,14 @@ async function executeInventoryGuardRule(
       );
     });
 
+    const previewBands = parseStockBidBands(sub);
+    const previewCur = currencySymbolFor(data.marketplaceId);
     for (const p of planned) {
+      const band = p.inconclusive ? null : bandFor(previewBands, p.metrics.daysRemaining);
       await writeLog(pool, {
         date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
         asin: p.asin,
-        display_change_text: p.decision.action === 'pause'
+        display_change_text: (band ? `Would hold bids at ${previewCur}${band.max_bid} or less. ` : '') + (p.decision.action === 'pause'
           ? `Would pause ads (low stock): ${coverOf(p)}`
           : p.decision.action === 'resume'
             ? `Would re-enable ads (stock recovered): ${coverOf(p)}`
@@ -2017,7 +2098,7 @@ async function executeInventoryGuardRule(
               : !p.inconclusive && p.state.isPaused
                 // Paused, and stock has not reached the resume level yet.
                 ? `Would stay paused until the resume level: ${coverOf(p)}`
-                : `No change: ${coverOf(p)}`,
+                : `No change: ${coverOf(p)}`),
         // An inconclusive verdict sets decision.reason TO the explanation, so
         // printing both repeated the same sentence twice in the log.
         remark: p.inconclusive ? p.explain : `${p.explain}; ${p.decision.reason}`,
@@ -2275,6 +2356,39 @@ async function executeInventoryGuardRule(
     }
   }
 
+  // Max bid by days of stock (utils/stock-rule.util.ts): each judged product inside a band caps
+  // the SP ad groups advertising it; out of every band, its caps lift (bids are not raised
+  // back). Products not judged this run keep their caps. Then bids already above a cap are
+  // lowered (History source stock_guard, with the reason). Best-effort: a failure here never
+  // undoes the pauses above.
+  const bands = parseStockBidBands(sub);
+  let capNote = '';
+  try {
+    const judged = planned.filter((p) => !p.inconclusive);
+    const capRows: StockCapRow[] = [];
+    for (const p of judged) {
+      const band = bandFor(bands, p.metrics.daysRemaining);
+      if (!band) continue;
+      for (const ad of adsByAsin.get(p.asin) ?? []) {
+        if (ad.adType !== 'SPONSORED_PRODUCTS' || !ad.adGroupId) continue;
+        capRows.push({ asin: p.asin, campaign_id: ad.campaignId || null, ad_group_id: ad.adGroupId, max_bid: band.max_bid, days_of_cover: p.metrics.daysRemaining });
+      }
+    }
+    if (bands.length || judged.length) {
+      await stockBidCapRepository.replaceForRule(data.dbName, data.marketplaceId, masterId, judged.map((p) => p.asin), capRows);
+    }
+    if (capRows.length) {
+      const { maxBidService } = await import('../services/max-bid.service.js');
+      const lowered = await maxBidService.enforceStockCaps(String(data.userId), data.dbName, data.marketplaceId);
+      const products = new Set(capRows.map((r) => r.asin)).size;
+      capNote = `; max bid held for ${products} product${products === 1 ? '' : 's'} by days of stock` +
+        (lowered.attempted ? `, ${lowered.lowered} of ${lowered.attempted} bids lowered${lowered.failed ? ` (${lowered.failed} refused: ${lowered.reason})` : ''}` : '');
+    }
+  } catch (err) {
+    logger.error(`rule-eval: inventory guard rule=${ruleId} could not apply its max bid bands: ${err instanceof Error ? err.message : String(err)}`);
+    capNote = '; the max bid bands could not be applied this run';
+  }
+
   logger.info(
     `rule-eval: inventory guard rule=${ruleId} asins=${planned.length} paused=${paused} resumed=${resumed} ` +
     `held=${held} adFailures=${failed} skippedAlreadyEvaluated=${alreadyEvaluated} ` +
@@ -2296,7 +2410,7 @@ async function executeInventoryGuardRule(
         salesTrafficLatest: diag.latestDate ?? null, ordersLatest: diag.ordersLatestDate ?? null,
         staleStock: staleStock.length,
         skipped: skipped.map(p => ({ asin: p.asin, reason: p.explain })),
-      }),
+      }) + capNote,
       marketplace_id: data.marketplaceId, status: 'skipped',
     });
   }
@@ -2410,6 +2524,7 @@ async function executeSbBidRule(
   const td         = today();
   const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0, skippedNoBid = 0, skippedTheme = 0;
+  const wasteTier = Boolean(currentAiScope()) && isNoConvertTier(criteria, sub['bid_change_type']);
 
   for (const kw of keywords) {
     const keywordId = String(kw['keyword_id'] ?? '');
@@ -2434,9 +2549,16 @@ async function executeSbBidRule(
       ntb_order_share: Number(kw['ntb_order_share'] ?? 0),
     };
 
+    const info: AiInfo & { adGroupId: string } = {
+      label: String(kw['keyword'] ?? ''), matchType: String(kw['match_type'] ?? ''), cur,
+      campaignId: String(kw['campaign_id'] ?? ''), campaignName: String(kw['campaign_name'] ?? ''),
+      adGroupId: String(kw['ad_group_id'] ?? ''), oldBid: currentBid,
+    };
     const rollback = aiRollback(keywordId, currentBid, bidDecimals);
-    const result = rollback ? { passed: true } : evaluateRule({ criteria: criteria as never }, metrics);
-    if (!result.passed) continue;
+    let passed = rollback ? true : evaluateRule({ criteria: criteria as never }, metrics).passed;
+    const waste = !passed && wasteTier ? aiWaste(keywordId, criteria, metrics, info) : null;
+    if (waste) passed = true;
+    if (!passed) continue;
 
     matched++;
     const proposed   = atLeastFloor(capBid(computeNewBid(currentBid, {
@@ -2448,7 +2570,7 @@ async function executeSbBidRule(
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
     }, bidDecimals), maxOf('SB', String(kw['campaign_id'] ?? '')), bidDecimals), bidFloor);
     const adj = rollback ? { bid: rollback.bid, adjusted: false }
-      : aiAdjust(keywordId, String(sub['bid_change_type'] ?? 'INCREASE'), currentBid, proposed, metrics, bidDecimals);
+      : aiAdjust(keywordId, String(sub['bid_change_type'] ?? 'INCREASE'), currentBid, proposed, metrics, bidDecimals, info);
     const newBid = adj.bid;
 
     if (newBid === currentBid) continue;
@@ -2456,7 +2578,7 @@ async function executeSbBidRule(
     const label = sub['bid_value_type'] === 'PERCENTAGE'
       ? `${sub['bid_change_type']} ${sub['bid_value']}%`
       : `${sub['bid_change_type']} ${cur}${sub['bid_value']}`;
-    const displayText = rollback ? rollback.text(cur) : changeText(label, cur, currentBid, newBid, adj.adjusted);
+    const displayText = bidChangeText(rollback, waste, label, cur, currentBid, newBid, adj);
 
     // SB theme targeting ("keywords related to your brand / landing page") is its own Amazon
     // resource (/sb/themes), not a keyword: sent to /sb/keywords it was refused with
@@ -2629,6 +2751,7 @@ async function executeSdBidRule(
   const td         = today();
   const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0, skippedVcpm = 0, skippedNoBid = 0, skippedAmazonSets = 0;
+  const wasteTier = Boolean(currentAiScope()) && isNoConvertTier(criteria, sub['bid_change_type']);
 
   for (const tg of targets) {
     const targetId  = String(tg['targeting_id'] ?? '');
@@ -2655,9 +2778,15 @@ async function executeSdBidRule(
       cost_per_dpv: Number(tg['cost_per_dpv'] ?? 0),
     };
 
+    const info: AiInfo & { adGroupId: string } = {
+      label: String(tg['target_text'] ?? ''), cur, campaignId, campaignName: String(tg['campaign_name'] ?? ''),
+      adGroupId: String(tg['ad_group_id'] ?? ''), oldBid: currentBid,
+    };
     const rollback = aiRollback(targetId, Math.max(currentBid, bidFloor), bidDecimals);
-    const result = rollback ? { passed: true } : evaluateRule({ criteria: criteria as never }, metrics);
-    if (!result.passed) continue;
+    let passed = rollback ? true : evaluateRule({ criteria: criteria as never }, metrics).passed;
+    const waste = !passed && wasteTier ? aiWaste(targetId, criteria, metrics, info) : null;
+    if (waste) passed = true;
+    if (!passed) continue;
 
     matched++;
     const baseBid = Math.max(currentBid, bidFloor);
@@ -2670,7 +2799,7 @@ async function executeSdBidRule(
       max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
     }, bidDecimals), maxOf('SD', campaignId), bidDecimals), bidFloor);
     const adj = rollback ? { bid: rollback.bid, adjusted: false }
-      : aiAdjust(targetId, String(sub['bid_change_type'] ?? 'INCREASE'), baseBid, proposed, metrics, bidDecimals);
+      : aiAdjust(targetId, String(sub['bid_change_type'] ?? 'INCREASE'), baseBid, proposed, metrics, bidDecimals, info);
     const newBid = adj.bid;
 
     if (newBid === baseBid) continue;
@@ -2678,7 +2807,7 @@ async function executeSdBidRule(
     const label = sub['bid_value_type'] === 'PERCENTAGE'
       ? `${sub['bid_change_type']} ${sub['bid_value']}%`
       : `${sub['bid_change_type']} ${cur}${sub['bid_value']}`;
-    const displayText = rollback ? rollback.text(cur) : changeText(label, cur, baseBid, newBid, adj.adjusted);
+    const displayText = bidChangeText(rollback, waste, label, cur, baseBid, newBid, adj);
 
     pending.push({
       entityId: targetId,
@@ -2839,6 +2968,8 @@ export function normalizeFormSubRule(sub: Record<string, unknown>): Record<strin
       filters.push({ field: 'match_type', value: String(obj['keyword_match_type']) });
     }
     out['filtered_by'] = filters;
+    // A stock rule's max bid bands ride in filtered_by (utils/stock-rule.util.ts); kept for the guard.
+    if (obj['max_bid_bands'] !== undefined) out['max_bid_bands'] = obj['max_bid_bands'];
   }
 
   return out;

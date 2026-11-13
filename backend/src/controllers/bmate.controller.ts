@@ -5,7 +5,7 @@
  * is written for the admin.
  */
 import type { Request, Response } from 'express';
-import { bmateService, BmateRefused } from '../services/bmate.service.js';
+import { bmateService, bmateSettings, BmateRefused } from '../services/bmate.service.js';
 import { logger } from '../utils/logger.js';
 
 function fail(res: Response, err: unknown, where: string): void {
@@ -37,6 +37,24 @@ export const bmateController = {
       const data = await bmateService.summary(accountId(req), marketplaceId);
       res.json({ success: true, message: 'OK', data });
     } catch (err) { fail(res, err, 'summary'); }
+  },
+
+  /** GET /bmate/settings: this admin's B Mate preferences ("Ask me before small changes"). */
+  async settings(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ success: true, message: 'OK', data: await bmateSettings.get(adminId(req)) });
+    } catch (err) { fail(res, err, 'settings'); }
+  },
+
+  /** PUT /bmate/settings { confirm_small_changes: boolean } */
+  async saveSettings(req: Request, res: Response): Promise<void> {
+    try {
+      const v = (req.body ?? {}).confirm_small_changes;
+      if (typeof v !== 'boolean') throw new BmateRefused('confirm_small_changes must be true or false.');
+      const data = await bmateSettings.set(adminId(req), v);
+      logger.info(`bmate: admin ${adminId(req)} set confirm_small_changes=${v}`);
+      res.json({ success: true, message: 'Saved.', data });
+    } catch (err) { fail(res, err, 'saveSettings'); }
   },
 
   async conversations(req: Request, res: Response): Promise<void> {

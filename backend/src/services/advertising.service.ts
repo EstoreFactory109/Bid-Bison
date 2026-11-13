@@ -10,7 +10,8 @@ import { probeMp4File } from '../utils/mp4-probe.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { productLaunchRepository } from '../repositories/product-launch.repository.js';
 import { capBid } from '../utils/max-bid.util.js';
-import { sameScopeRules, summarizeStockRule } from '../utils/stock-rule.util.js';
+import { sameScopeRules, stockBidBandsProblem, summarizeStockRule } from '../utils/stock-rule.util.js';
+import { stockBidCapRepository } from '../repositories/stock-bid-cap.repository.js';
 import { stockDataWarning } from '../repositories/inventory.repository.js';
 import { getTenantPool as getTenantPoolFor } from '../lib/tenant-db.js';
 import { maxBidResolver } from '../repositories/max-bid.repository.js';
@@ -290,6 +291,14 @@ export class RuleConflictError extends Error {}
  */
 async function assertNoSameScopeStockRule(dbName: string, body: Partial<MasterRuleInput>, selfId: number | null): Promise<void> {
   if (body.rule_type !== 'inventory' || !body.marketplace_id || !body.sub_rules?.length) return;
+  // Max bid by days of stock (utils/stock-rule.util.ts): every band readable, at least
+  // Amazon's minimum bid, none overlapping. Refused rather than saved half-working.
+  for (const sub of body.sub_rules as unknown as Record<string, unknown>[]) {
+    const fb = sub['filtered_by'];
+    const bands = fb && typeof fb === 'object' && !Array.isArray(fb) ? (fb as Record<string, unknown>)['max_bid_bands'] : undefined;
+    const problem = bands === undefined ? null : stockBidBandsProblem(bands, getBidLimits(body.marketplace_id).minBid);
+    if (problem) throw new Error(problem);
+  }
   const scope = summarizeStockRule(body.sub_rules as unknown as Record<string, unknown>[]).scope;
   const existing = await advertisingRepository.listStockRulesWithSubs(dbName, body.marketplace_id).catch(() => []);
   // A pair that was already duplicated before this check existed stays editable (levels, name)
@@ -1735,6 +1744,8 @@ export const advertisingService = {
       const same = sameScopeRules(summaries);
       const byId = new Map(summaries.map((s) => [s.id, s]));
       const dataWarning = await stockDataWarning(getTenantPoolFor(dbName), q.marketplace_id).catch(() => null);
+      // The bid caps each rule's max bid bands hold right now (stock_bid_caps).
+      const activeCaps = await stockBidCapRepository.activeByRule(dbName, q.marketplace_id).catch(() => new Map());
       for (const row of parsed as Record<string, unknown>[]) {
         const s = byId.get(Number(row['id']));
         if (!s) continue;
@@ -1743,6 +1754,8 @@ export const advertisingService = {
           resume_at_days: s.resume_at_days,
           same_products_as: (same.get(s.id) ?? []).map((o) => ({ id: o.id, name: o.name, rule_status: o.rule_status })),
           data_warning: dataWarning,
+          max_bid_bands: s.max_bid_bands,
+          active_caps: activeCaps.get(s.id) ?? [],
         };
       }
     }
@@ -1854,10 +1867,18 @@ export const advertisingService = {
     return { message: 'Rule updated successfully.' };
   },
 
-  async addCampaignsToRule(userId: string, ruleId: number, campaigns: Record<string, string>) {
+  async addCampaignsToRule(userId: string, ruleId: number, campaigns: Record<string, string>, opts: { take_over_campaign_ids?: string[] } = {}) {
     const { dbName } = await requireDb(userId);
     const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
     if (!master) throw new Error('Rule not found');
+    // A switched-on AI strategy: a campaign another strategy runs is refused (409 with the
+    // conflicts) unless the seller chose to move it here.
+    const m = master as Record<string, unknown>;
+    if (String(m['rule_mode'] ?? '') === 'AI_STRATEGY' && String(m['rule_status'] ?? '') === 'ACTIVE') {
+      const { settleStrategyOverlaps } = await import('./rule-preset.service.js');
+      await settleStrategyOverlaps(dbName, String(m['marketplace_id'] ?? ''), Object.keys(campaigns),
+        opts.take_over_campaign_ids, String(m['name'] ?? ''), ruleId);
+    }
 
     const existing: Record<string, string> = {};
     try {
@@ -3764,7 +3785,7 @@ export const advertisingService = {
     return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
   },
 
-  async updateKeywordBids(userId: string, body: KeywordBidUpdateRequest, opts: { source?: ChangeSource } = {}): Promise<MutationResult> {
+  async updateKeywordBids(userId: string, body: KeywordBidUpdateRequest, opts: { source?: ChangeSource; sourceName?: (keywordId: string) => string | null } = {}): Promise<MutationResult> {
     const { dbName } = await requireDb(userId);
     const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
     const mode = isDryRun ? 'dry_run' : 'live';
@@ -3790,7 +3811,7 @@ export const advertisingService = {
         const bidDecimals = getBidLimits(body.marketplace_id).decimals;
         body = { ...body, updates: body.updates.map(u => {
           const b = before.get(String(u.keyword_id));
-          const held = capBid(Number(u.bid), maxOf(u.campaign_type ?? b?.ad_type, b?.campaign_id), bidDecimals);
+          const held = capBid(Number(u.bid), maxOf(u.campaign_type ?? b?.ad_type, b?.campaign_id, b?.ad_group_id), bidDecimals);
           if (held === Number(u.bid)) return u;
           cappedIds.add(String(u.keyword_id));
           return { ...u, bid: held };
@@ -3890,6 +3911,7 @@ export const advertisingService = {
               campaign_id: b?.campaign_id ?? null, campaign_name: b?.campaign_name ?? null,
               ad_group_id: b?.ad_group_id ?? null, ad_group_name: b?.ad_group_name ?? null,
               field: 'bid', old_value: b?.bid ?? null, new_value: u.bid, source: opts.source ?? 'you',
+              source_name: opts.sourceName?.(String(u.keyword_id)) ?? null,
             };
           }));
 

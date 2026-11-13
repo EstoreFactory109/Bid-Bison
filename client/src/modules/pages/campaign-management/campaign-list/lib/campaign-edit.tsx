@@ -5,6 +5,7 @@ import { MakeApiCall } from "../../../../../apis/make-api-call";
 import { DateFormat, DisplayNotification } from "../../../../../config";
 import dayjs from "dayjs";
 import { RowRuleOption } from "./campaign-row-automation";
+import { useStrategyOwner, withOwnerChoice } from "../../../ai-strategies/lib/strategy-conflict-modal";
 
 export default function ({
   show,
@@ -85,16 +86,17 @@ export default function ({
     (o) => !o.adType || String(o.adType).toUpperCase() === campaignAdType
   );
 
+  const strategyOwner = useStrategyOwner();
   const doApplyRule = async () => {
     if (!autoSelected) return;
     setAutoApplying(true);
-    const response = await MakeApiCall(
-      `rule-management/${autoSelected.raw?.id}/add-campaigns`,
-      "post",
-      { campaigns: { [data.campaign_id]: data.campaign_name || data.campaign_id } },
-      true
-    );
+    const url = `rule-management/${autoSelected.raw?.id}/add-campaigns`;
+    const campaigns = { [data.campaign_id]: data.campaign_name || data.campaign_id };
+    const first = await MakeApiCall(url, "post", { campaigns }, true);
+    const response = await withOwnerChoice(strategyOwner.ask, first, `"${autoSelected.raw?.name ?? "this strategy"}"`,
+      [String(data.campaign_id)], (_keep, take) => MakeApiCall(url, "post", { campaigns, take_over_campaign_ids: take }, true));
     setAutoApplying(false);
+    if (!response) return;
     if (response?.status) {
       DisplayNotification("success", "Applied", "Rule applied to campaign.");
       setAutoSelected(null);
@@ -115,21 +117,21 @@ export default function ({
       return;
     }
     setAutoApplying(true);
-    const response = await MakeApiCall(
-      "rule-presets/bulk-apply",
-      "post",
-      {
-        preset_key: autoSelected?.raw?.key,
-        marketplace_id: selected_marketplace,
-        campaigns: [{ campaign_id: data.campaign_id, campaign_name: data.campaign_name }],
-        target_acos: acos,
-        break_even: breakEven ? Number(breakEven) : undefined,
-        activate: true,
-        run_now: false,
-      },
-      true
-    );
+    const presetBody = {
+      preset_key: autoSelected?.raw?.key,
+      marketplace_id: selected_marketplace,
+      campaigns: [{ campaign_id: data.campaign_id, campaign_name: data.campaign_name }],
+      target_acos: acos,
+      break_even: breakEven ? Number(breakEven) : undefined,
+      activate: true,
+      run_now: false,
+    };
+    const first = await MakeApiCall("rule-presets/bulk-apply", "post", presetBody, true);
+    const response = await withOwnerChoice(strategyOwner.ask, first, `"${autoSelected?.raw?.name ?? "this strategy"}"`,
+      [String(data.campaign_id)],
+      (_keep, take) => MakeApiCall("rule-presets/bulk-apply", "post", { ...presetBody, take_over_campaign_ids: take }, true));
     setAutoApplying(false);
+    if (!response) return;
     setAutoModalOpen(false);
     setTargetAcos("");
     setBreakEven("");
@@ -186,6 +188,7 @@ export default function ({
 
   return (
     <>
+      {strategyOwner.modal}
       <Modal show={show} onHide={onHide} size="lg" centered backdrop="static">
         <Modal.Header closeButton>
           <Modal.Title>Edit Campaign</Modal.Title>

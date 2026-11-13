@@ -1,6 +1,6 @@
 import { Button } from "antd";
 import { useState } from "react";
-import CheckDetailsModal from "./check-details-modal";
+import CheckDetailsModal, { type Tab } from "./check-details-modal";
 import { dateTimeText, inText, useAiSummary } from "./use-ai-summary";
 
 /**
@@ -13,7 +13,6 @@ import { dateTimeText, inText, useAiSummary } from "./use-ai-summary";
  * promises work nothing is doing. `embedded` drops the card chrome, for use inside a tab.
  */
 
-type Tab = "changed" | "kept" | "measuring";
 
 const ACCENT: Record<string, string> = {
   success: "#17c653", primary: "#1b84ff", warning: "#f6c000", muted: "#99a1b7",
@@ -80,17 +79,25 @@ export default function CheckReportCard({
         {c.campaigns > 0 && (c.campaigns_in_scope ?? 0) > c.campaigns ? (
           // Not every managed campaign could be looked at: say how many, and the details say why.
           <> across <b>{c.campaigns}</b> of {c.campaigns_in_scope} campaigns{" "}
-            <a className="fs-7" onClick={() => setOpen("changed")} role="button">(why not all?)</a></>
+            <a className="fs-7" onClick={() => setOpen("raised")} role="button">(why not all?)</a></>
         ) : c.campaigns > 0 && <> across <b>{c.campaigns}</b> {c.campaigns === 1 ? "campaign" : "campaigns"}</>}
         {embedded && <span className="text-muted"> · {dateTimeText(c.at)}</span>}
       </div>
       <div className="d-flex flex-wrap gap-3">
         <Stat accent="success" count={c.left_alone} label="On track, left alone" />
         <Stat
-          accent="primary" count={c.raised + c.lowered}
-          label={`Bids adjusted (${c.raised}↑ ${c.lowered}↓)`}
-          onClick={c.raised + c.lowered > 0 ? () => setOpen("changed") : undefined}
+          accent="primary" count={c.raised}
+          label="Bids raised"
+          onClick={c.raised > 0 ? () => setOpen("raised") : undefined}
         />
+        <Stat
+          accent="primary" count={c.lowered}
+          label="Bids lowered"
+          onClick={c.lowered > 0 ? () => setOpen("lowered") : undefined}
+        />
+        {(c.watching ?? 0) > 0 && (
+          <Stat accent="warning" count={c.watching ?? 0} label="Spend, no sale yet" onClick={() => setOpen("watching")} />
+        )}
         <Stat accent="success" count={c.kept} label="Kept, it's working" onClick={c.kept > 0 ? () => setOpen("kept") : undefined} />
         <Stat accent="warning" count={c.measuring} label="Measuring last change" onClick={c.measuring > 0 ? () => setOpen("measuring") : undefined} />
       </div>
@@ -107,7 +114,7 @@ export default function CheckReportCard({
             <span className="text-muted">The AI waits about a week to judge each change before touching that keyword again.</span>
           )}
         </div>
-        <Button onClick={() => setOpen("changed")}>See every keyword</Button>
+        <Button onClick={() => setOpen(c.raised > 0 || c.lowered === 0 ? "raised" : "lowered")}>See every keyword</Button>
       </div>
     </>
   );

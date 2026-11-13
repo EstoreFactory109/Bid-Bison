@@ -30,6 +30,7 @@ import type {
   BudgetRecommendedEventsRequest,
 } from '../types/advertising.types.js';
 import { clientErrorMessage } from '../utils/client-error.util.js';
+import { sendStrategyConflict } from './rule-preset.controller.js';
 
 /**
  * A per-row mutation's answer, honest about Amazon's refusals: nothing accepted -> 422 with
@@ -430,17 +431,20 @@ export const advertisingController = {
   async addCampaignsToRule(req: Request, res: Response): Promise<void> {
     try {
       const ruleId = Number(req.params['id']);
-      const { campaigns } = req.body as { campaigns?: Record<string, string> };
+      const { campaigns, take_over_campaign_ids } = req.body as { campaigns?: Record<string, string>; take_over_campaign_ids?: unknown };
       if (!ruleId || !campaigns || typeof campaigns !== 'object' || Array.isArray(campaigns)) {
         res.status(400).json({ success: false, message: 'Rule id and campaigns object {campaign_id: campaign_name} are required' });
         return;
       }
-      const data = await advertisingService.addCampaignsToRule(req.user!.id, ruleId, campaigns);
+      const data = await advertisingService.addCampaignsToRule(req.user!.id, ruleId, campaigns, {
+        take_over_campaign_ids: Array.isArray(take_over_campaign_ids) ? take_over_campaign_ids.map(String) : undefined,
+      });
       logger.info(`addCampaignsToRule: applied for user ${req.user!.id}`, {
         rule_id: ruleId, campaigns_added: Object.keys(campaigns).length,
       });
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
+      if (sendStrategyConflict(err, res)) return;
       const msg = clientErrorMessage(err, 'Something went wrong');
       logger.error(`addCampaignsToRule: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(msg.includes('not found') ? 404 : 500).json({ success: false, message: msg });

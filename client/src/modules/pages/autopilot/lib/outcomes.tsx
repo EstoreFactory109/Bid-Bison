@@ -77,6 +77,7 @@ export default function OutcomeCards({ marketplaceId, refreshKey }: { marketplac
         value={o.keywords_found.count ? `${o.keywords_found.count}` : "Nothing yet"}
         text={o.keywords_found.count
           ? `They have brought ${money(o.keywords_found.sales_since, c)} in sales (${o.keywords_found.orders_since} orders) since they were added.`
+            + (o.keywords_found.blocked_reason ? ` ${o.keywords_found.blocked_reason}` : "")
           : (o.keywords_found.blocked_reason || "Search terms that sell well get added as keywords of their own.")}
       />
       <Card

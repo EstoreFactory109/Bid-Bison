@@ -22,7 +22,7 @@ import {
   nameInClause,
 } from '../constants/automation-rule-names.js';
 import { logger } from '../utils/logger.js';
-import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
+import type { Pool, RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type {
   AutopilotSettings,
   AutopilotMode,
@@ -33,6 +33,53 @@ import type {
 } from '../types/autopilot.types.js';
 import { nowSec } from '../utils/time.util.js';
 import { negateLogSql } from '../utils/harvest-log.util.js';
+import { chunk } from '../utils/number.util.js';
+import { emptyHarvestDestinationIndex, type HarvestDestinationIndex } from '../utils/harvest-destination.util.js';
+
+/**
+ * (campaign, ad group, ASIN) of Sponsored Products ads, by campaign or by ASIN, from the two
+ * places that know: the synced product ads and the advertised-product report (which also
+ * covers ads the product-ad sync has not reached yet). ASINs upper-case. Never throws.
+ */
+async function productAdRows(
+  pool: Pool,
+  marketplaceId: string,
+  by: 'campaign_id' | 'asin',
+  values: string[],
+): Promise<Array<{ campaign_id: string; ad_group_id: string; asin: string }>> {
+  if (!values.length) return [];
+  const wanted = by === 'asin' ? values.map((v) => v.toUpperCase()) : values.map(String);
+  const adsCol = by === 'asin' ? 'UPPER(asin)' : 'campaign_id';
+  const reportCol = by === 'asin' ? 'UPPER(advertised_asin)' : 'campaign_id';
+  const rows = await readIn(pool,
+    `SELECT DISTINCT campaign_id, ad_group_id, UPPER(asin) AS asin FROM advertising_product_ads
+      WHERE marketplace_id = ? AND ${adsCol} IN (%IN%) AND NULLIF(asin, '') IS NOT NULL
+     UNION
+     SELECT DISTINCT campaign_id, ad_group_id, UPPER(advertised_asin) AS asin FROM sp_advertised_product_report
+      WHERE marketplace_id = ? AND ${reportCol} IN (%IN%) AND NULLIF(advertised_asin, '') IS NOT NULL`,
+    marketplaceId, wanted, 2);
+  return rows
+    .filter((r) => r['campaign_id'] && r['asin'])
+    .map((r) => ({ campaign_id: String(r['campaign_id']), ad_group_id: String(r['ad_group_id'] ?? ''), asin: String(r['asin']) }));
+}
+
+/**
+ * Runs `sql` with its `%IN%` placeholder(s) filled with `values` in chunks of 500, each
+ * placeholder preceded by the marketplace id (`repeats` = how many `marketplace_id = ? AND
+ * x IN (%IN%)` pairs the statement has). Rows of every chunk; a failed chunk reads as none.
+ */
+async function readIn(pool: Pool, sql: string, marketplaceId: string, values: string[], repeats = 1): Promise<RowDataPacket[]> {
+  const out: RowDataPacket[] = [];
+  for (const part of chunk(values, 500)) {
+    const marks = part.map(() => '?').join(',');
+    const params: unknown[] = [];
+    for (let i = 0; i < repeats; i++) params.push(marketplaceId, ...part);
+    const [rows] = await pool.query<RowDataPacket[]>(sql.split('%IN%').join(marks), params)
+      .catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+    out.push(...(rows as RowDataPacket[]));
+  }
+  return out;
+}
 
 function safeJsonArray(raw: unknown): string[] {
   if (!raw) return [];
@@ -778,18 +825,114 @@ export const autopilotRepository = {
    * the product-ad sync has not reached yet).
    */
   async campaignsAdvertising(dbName: string, marketplaceId: string, asins: string[]): Promise<string[]> {
-    if (!asins.length) return [];
-    const pool = getTenantPool(dbName);
-    const marks = asins.map(() => '?').join(',');
-    const out = new Set<string>();
-    const run = async (sql: string): Promise<void> => {
-      const [rows] = await pool.query<RowDataPacket[]>(sql, [marketplaceId, ...asins])
-        .catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
-      for (const r of rows as RowDataPacket[]) if (r['campaign_id']) out.add(String(r['campaign_id']));
+    const rows = await productAdRows(getTenantPool(dbName), marketplaceId, 'asin', asins);
+    return [...new Set(rows.map((r) => r.campaign_id))];
+  },
+
+  /**
+   * Everything the harvest needs to place winning terms from these AUTOMATIC campaigns: the
+   * products each source ad group advertises, and every ad group of an ENABLED MANUAL
+   * Sponsored Products campaign that advertises one of them (enabled ad group, what it
+   * targets, its 30-day ad sales). The same product-ad sources as campaignsAdvertising,
+   * read the other way round. Takes the worker's pool. Reads degrade to "nothing known",
+   * which places nothing (the term is counted as having no destination).
+   */
+  async loadHarvestDestinations(pool: Pool, marketplaceId: string, sourceCampaignIds: string[]): Promise<HarvestDestinationIndex> {
+    const index = emptyHarvestDestinationIndex();
+    const sources = new Set(sourceCampaignIds.map(String));
+    if (!sources.size) return index;
+
+    const add = (key: string, asin: string): void => {
+      const set = index.sourceAsins.get(key) ?? new Set<string>();
+      set.add(asin);
+      index.sourceAsins.set(key, set);
     };
-    await run(`SELECT DISTINCT campaign_id FROM advertising_product_ads WHERE marketplace_id = ? AND UPPER(asin) IN (${marks})`);
-    await run(`SELECT DISTINCT campaign_id FROM sp_advertised_product_report WHERE marketplace_id = ? AND UPPER(advertised_asin) IN (${marks})`);
-    return [...out];
+    for (const r of await productAdRows(pool, marketplaceId, 'campaign_id', [...sources])) {
+      add(`${r.campaign_id}|${r.ad_group_id}`, r.asin);
+      add(`${r.campaign_id}|*`, r.asin);
+    }
+    const asins = [...new Set([...index.sourceAsins.values()].flatMap((s) => [...s]))];
+    if (!asins.length) return index;
+
+    // Ad groups elsewhere that advertise one of those products.
+    const groups = new Map<string, { campaignId: string; asins: Set<string> }>();
+    for (const r of await productAdRows(pool, marketplaceId, 'asin', asins)) {
+      if (sources.has(r.campaign_id) || !r.ad_group_id) continue;
+      const g = groups.get(r.ad_group_id) ?? { campaignId: r.campaign_id, asins: new Set<string>() };
+      g.asins.add(r.asin);
+      groups.set(r.ad_group_id, g);
+    }
+    if (!groups.size) return index;
+
+    const campaignIds = [...new Set([...groups.values()].map((g) => g.campaignId))];
+    const adGroupIds = [...groups.keys()];
+    const [campaigns, adGroups, kwHolds, tgHolds, sales] = await Promise.all([
+      readIn(pool,
+        `SELECT campaign_id, MAX(campaign_name) AS name, MAX(UPPER(state)) AS state,
+                MAX(UPPER(targeting_settings)) AS targeting, DATE_FORMAT(MAX(start_date), '%Y-%m-%d') AS start
+           FROM all_campaign_list
+          WHERE marketplace_id = ? AND ad_type = 'SPONSORED_PRODUCTS' AND campaign_id IN (%IN%)
+          GROUP BY campaign_id`, marketplaceId, campaignIds),
+      readIn(pool,
+        `SELECT ad_group_id, MAX(ad_group_name) AS name, MAX(UPPER(ad_group_state)) AS state
+           FROM advertising_campaign_ad_groups
+          WHERE marketplace_id = ? AND ad_group_id IN (%IN%)
+          GROUP BY ad_group_id`, marketplaceId, adGroupIds),
+      // Keywords: the report-derived list and the full mirror bid-sync keeps.
+      readIn(pool,
+        `SELECT DISTINCT ad_group_id FROM all_targeting_list
+          WHERE marketplace_id = ? AND ad_group_id IN (%IN%)
+            AND match_type IN ('EXACT', 'PHRASE', 'BROAD')
+            AND COALESCE(UPPER(ad_keyword_status), '') <> 'ARCHIVED'
+         UNION
+         SELECT DISTINCT ad_group_id FROM advertising_keyword_targeting
+          WHERE marketplace_id = ? AND ad_group_id IN (%IN%)
+            AND match_type IN ('EXACT', 'PHRASE', 'BROAD')
+            AND COALESCE(UPPER(state), '') <> 'ARCHIVED'`, marketplaceId, adGroupIds, 2),
+      // Product targets, the same two sources.
+      readIn(pool,
+        `SELECT DISTINCT ad_group_id FROM all_targeting_list
+          WHERE marketplace_id = ? AND ad_group_id IN (%IN%)
+            AND match_type = 'TARGETING_EXPRESSION'
+            AND COALESCE(UPPER(ad_keyword_status), '') <> 'ARCHIVED'
+         UNION
+         SELECT DISTINCT ad_group_id FROM advertising_product_targeting
+          WHERE marketplace_id = ? AND ad_group_id IN (%IN%)
+            AND COALESCE(UPPER(product_targeting_state), '') <> 'ARCHIVED'`, marketplaceId, adGroupIds, 2),
+      readIn(pool,
+        `SELECT ad_group_id, COALESCE(SUM(sales14d), 0) AS sales FROM sp_advertised_product_report
+          WHERE marketplace_id = ? AND ad_group_id IN (%IN%)
+            AND report_date >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)
+          GROUP BY ad_group_id`, marketplaceId, adGroupIds),
+    ]);
+
+    const byId = <T>(rows: RowDataPacket[], key: string, f: (r: RowDataPacket) => T): Map<string, T> =>
+      new Map(rows.map((r) => [String(r[key]), f(r)]));
+    const campaignOf = byId(campaigns, 'campaign_id', (r) => r);
+    const groupOf = byId(adGroups, 'ad_group_id', (r) => r);
+    const withKeywords = new Set(kwHolds.map((r) => String(r['ad_group_id'])));
+    const withTargets = new Set(tgHolds.map((r) => String(r['ad_group_id'])));
+    const salesOf = byId(sales, 'ad_group_id', (r) => Number(r['sales']) || 0);
+
+    for (const [adGroupId, g] of groups) {
+      const c = campaignOf.get(g.campaignId);
+      const ag = groupOf.get(adGroupId);
+      // Enabled and manual per the synced lists; unknown is never written into.
+      if (!c || String(c['state']) !== 'ENABLED' || String(c['targeting']) !== 'MANUAL') continue;
+      if (!ag || String(ag['state']) !== 'ENABLED') continue;
+      index.candidates.push({
+        campaignId: g.campaignId,
+        campaignName: String(c['name'] ?? ''),
+        adGroupId,
+        adGroupName: String(ag['name'] ?? ''),
+        asins: g.asins,
+        sales30: salesOf.get(adGroupId) ?? 0,
+        holdsKeywords: withKeywords.has(adGroupId),
+        holdsTargets: withTargets.has(adGroupId),
+        campaignStart: c['start'] == null ? null : String(c['start']),
+      });
+    }
+    return index;
   },
 
   /** Campaign ids every ACTIVE Autopilot strategy covers — the campaigns it manages. */

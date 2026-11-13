@@ -532,3 +532,33 @@ export async function stockDataWarning(pool: Pool, marketplaceId: string, today 
   return parts.length ? `Stock rules may act late: ${parts.join(' and ')}.` : null;
 }
 
+
+/**
+ * Average selling price of one unit per ASIN between two days (orders report, cancelled lines
+ * left out, duplicate lines collapsed as getOrderSales does). The AI's allowed cost per order
+ * is this price x the target ACoS. ASINs with no sale are absent. Fails open: empty on error.
+ */
+export async function loadAveragePriceByAsin(pool: Pool, marketplaceId: string, asins: string[], start: string, end: string): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  for (const part of chunked([...new Set(asins.filter(Boolean))], 500)) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT asin, SUM(item_price) AS sales, SUM(quantity) AS units
+         FROM (SELECT amazon_order_id, sku, MAX(asin) AS asin, MAX(item_price) AS item_price, MAX(quantity) AS quantity
+                 FROM order_report_data
+                WHERE marketplace_id = ? AND purchase_date_n BETWEEN ? AND ? AND asin IN (${part.map(() => '?').join(',')})
+                  AND COALESCE(order_status, '') NOT LIKE 'Cancel%' AND COALESCE(item_status, '') NOT LIKE 'Cancel%'
+                GROUP BY amazon_order_id, sku) _lines
+        GROUP BY asin`,
+      [marketplaceId, start, end, ...part],
+    ).catch((err: Error) => {
+      logger.warn(`inventory: average price read failed mkt=${marketplaceId}: ${err.message}`);
+      return [[] as RowDataPacket[], null] as const;
+    });
+    for (const r of (rows ?? []) as RowDataPacket[]) {
+      const units = Number(r['units']) || 0;
+      const sales = Number(r['sales']) || 0;
+      if (units > 0 && sales > 0) out.set(String(r['asin']).toUpperCase(), Math.round((sales / units) * 100) / 100);
+    }
+  }
+  return out;
+}

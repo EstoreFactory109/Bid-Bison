@@ -21,6 +21,8 @@ export interface ApiFailure {
   status: false;
   message: string;
   httpStatus?: number;
+  /** Non-enumerable: the error response body as the server sent it. */
+  body?: unknown;
 }
 
 export type ApiResponse<T = unknown> = ApiSuccess<T> | ApiFailure;
@@ -190,7 +192,11 @@ async function request<T = unknown>(
     const response: AxiosResponse<T> = await axiosInstance(requestConfig);
     return { status: true, data: response.data };
   } catch (error) {
-    const normalized = normalizeError(error);
+    const normalized: ApiFailure = normalizeError(error);
+    // The raw error body (e.g. a 409's `conflicts`) for the few callers that read it.
+    // Non-enumerable, so the normalised failure everyone else sees keeps its shape.
+    const body = (error as { response?: { data?: unknown } } | null)?.response?.data;
+    if (body !== undefined) Object.defineProperty(normalized, "body", { value: body, enumerable: false });
     return normalized;
   }
 }

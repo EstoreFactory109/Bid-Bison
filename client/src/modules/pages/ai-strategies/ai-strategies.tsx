@@ -19,6 +19,9 @@ import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 import StrategyInsights from "./lib/strategy-insights";
 import ChangeStrategyModal from "./lib/change-strategy-modal";
 import AiOverviewCard from "../../../component/ai-activity/ai-overview-card";
+import StrategyOverlaps from "./lib/strategy-overlaps";
+import { useStrategyOwner } from "./lib/strategy-conflict-modal";
+import { conflictOf } from "./lib/strategy-conflict";
 import { DownOutlined, MoreOutlined, PlusOutlined } from "@ant-design/icons";
 
 /**
@@ -282,13 +285,22 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     refreshStrategies();
   };
 
-  const setStatus = async (id, rule_status) => {
+  const owner = useStrategyOwner();
+  const setStatus = async (id, rule_status, take_over_campaign_ids?: string[]) => {
     const response = await MakeApiCall(
       `rule-presets/${id}/status`,
       "patch",
-      { rule_status },
+      { rule_status, ...(take_over_campaign_ids ? { take_over_campaign_ids } : {}) },
       true
     );
+    const conflict = conflictOf(response);
+    if (conflict && !take_over_campaign_ids) {
+      // Switching on a strategy whose campaigns another one runs: ask which should run them.
+      const name = (strategies as any[]).find((s) => Number(s?.id) === Number(id))?.name ?? "this strategy";
+      const choice = await owner.ask(conflict, `"${name}"`, { allowKeep: false });
+      if (choice) await setStatus(id, rule_status, choice.takeOver);
+      return;
+    }
     if (response?.status) {
       DisplayNotification("success", "Success", response?.message);
       refreshStrategies();
@@ -698,6 +710,12 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
             <AiOverviewCard marketplaceId={selectedMarketplace} />
           </div>
         )}
+        {!isAgency && (
+          <div className="col-xxl-12">
+            <StrategyOverlaps marketplaceId={selectedMarketplace} refreshKey={strategies} onChanged={refreshStrategies} />
+          </div>
+        )}
+        {owner.modal}
 
         {/* Start a new strategy — one ad type at a time */}
         <div className="col-xxl-12" id="strategy-presets">

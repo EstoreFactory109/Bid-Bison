@@ -45,6 +45,10 @@ export interface CheckSummary {
   measuring: number;
   kept: number;
   left_alone: number;
+  /** Changes held back, with a reason row each (0 on checks from before this was recorded). */
+  held: number;
+  /** Spend and no sale yet, not acted on, with a reason row each. */
+  watching: number;
   judged_worked: number;
   judged_flat: number;
   judged_worse: number;
@@ -71,7 +75,7 @@ export interface AiSummary {
 
 export interface DecisionRow {
   id: number;
-  action: 'raise' | 'lower' | 'measuring' | 'kept';
+  action: 'raise' | 'lower' | 'measuring' | 'kept' | 'held' | 'watching';
   entity_id: string;
   label: string;
   match_type: string | null;
@@ -140,6 +144,7 @@ function toCheck(r: RowDataPacket): CheckSummary {
     })(),
     seen: n('seen'), raised: n('raised'),
     lowered: n('lowered'), measuring: n('measuring'), kept: n('kept'), left_alone: n('left_alone'),
+    held: n('held'), watching: n('watching'),
     judged_worked: n('judged_worked'), judged_flat: n('judged_flat'), judged_worse: n('judged_worse'),
     headline: r['headline'] ? String(r['headline']) : null,
   };
@@ -266,7 +271,7 @@ export const aiActivityService = {
     if (!runs[0]) return null;
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT id, action, entity_id, entity_label, match_type, campaign_id, campaign_name, old_bid, new_bid, reason
-         FROM bid_decisions WHERE check_id = ? AND action <> 'holdout' ORDER BY FIELD(action,'raise','lower','kept','measuring'), id LIMIT 1000`,
+         FROM bid_decisions WHERE check_id = ? AND action <> 'holdout' ORDER BY FIELD(action,'raise','lower','held','watching','kept','measuring'), id LIMIT 2000`,
       [id],
     ).catch(() => [[] as RowDataPacket[]]);
     return { check: toCheck(runs[0]), decisions: rows.map(toDecision) };
@@ -418,7 +423,7 @@ export const aiActivityService = {
         `SELECT d.entity_id, d.action, d.old_bid, d.new_bid, d.reason, d.created_at
            FROM bid_decisions d
            JOIN (SELECT entity_id, MAX(id) AS mid FROM bid_decisions
-                  WHERE marketplace_id = ? AND entity_id IN (${clean.map(() => '?').join(',')}) AND action <> 'holdout'
+                  WHERE marketplace_id = ? AND entity_id IN (${clean.map(() => '?').join(',')}) AND action IN ('raise','lower','measuring','kept')
                   GROUP BY entity_id) x ON x.mid = d.id`,
         [marketplaceId, ...clean],
       ).catch(() => [[] as RowDataPacket[]]);

@@ -2,6 +2,8 @@ import { Checkbox, Input, InputNumber, Modal, Switch } from "antd";
 import React, { useEffect, useState } from "react";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { DisplayNotification } from "../../../../config";
+import { useStrategyOwner } from "./strategy-conflict-modal";
+import { conflictOf } from "./strategy-conflict";
 
 const SetupStrategyModal = (props) => {
   const {
@@ -89,7 +91,7 @@ const SetupStrategyModal = (props) => {
     // Create ONE consolidated strategy covering all selected campaigns (backend fans out
     // over campaign_list). Previously this looped one /rule-presets/apply per campaign,
     // creating a separate strategy per campaign.
-    const campaigns = selectedIds.map((cid) => {
+    let campaigns = selectedIds.map((cid) => {
       const campaign = (campaignList || []).find((c) => c?.campaign_id === cid);
       return { campaign_id: cid, campaign_name: campaign?.campaign_name || cid };
     });
@@ -107,7 +109,20 @@ const SetupStrategyModal = (props) => {
       run_now: runNow,
     };
 
-    const response: any = await MakeApiCall("rule-presets/bulk-apply", "post", body, true);
+    let response: any = await MakeApiCall("rule-presets/bulk-apply", "post", body, true);
+    const conflict = conflictOf(response);
+    if (conflict) {
+      // Some campaigns already have a switched-on strategy: ask which should run each one.
+      const choice = await owner.ask(conflict, `"${preset?.name ?? "this strategy"}"`);
+      if (!choice) { setSubmitting(false); return; }
+      campaigns = campaigns.filter((c) => !choice.keepElsewhere.includes(c.campaign_id));
+      if (!campaigns.length) {
+        setSubmitting(false);
+        DisplayNotification("info", "Nothing changed", "Every chosen campaign stays with the strategy that runs it now.");
+        return;
+      }
+      response = await MakeApiCall("rule-presets/bulk-apply", "post", { ...body, campaigns, take_over_campaign_ids: choice.takeOver }, true);
+    }
     setSubmitting(false);
 
     if (response?.status) {
@@ -124,14 +139,17 @@ const SetupStrategyModal = (props) => {
       onSuccess && onSuccess(newId, runNow);
       onHide && onHide();
     } else {
-      DisplayNotification("error", "Error", "Failed to apply strategy.");
+      DisplayNotification("error", "Error", response?.message || "Failed to apply strategy.");
     }
   };
 
+  const owner = useStrategyOwner();
   const okLabel = runNow ? "Create & Run Now" : "Create & Activate";
   const okText = selectedIds.length > 1 ? `${okLabel} (${selectedIds.length})` : okLabel;
 
   return (
+    <>
+    {owner.modal}
     <Modal
       title={preset?.name ? `Set up: ${preset?.name}` : "Set up AI Strategy"}
       open={show}
@@ -270,6 +288,7 @@ const SetupStrategyModal = (props) => {
         <Switch checked={runNow} onChange={(v) => setRunNow(v)} />
       </div>
     </Modal>
+    </>
   );
 };
 

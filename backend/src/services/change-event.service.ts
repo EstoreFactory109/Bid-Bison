@@ -19,6 +19,8 @@ export type ChangeEntityType =
   | 'keyword' | 'target' | 'negative_keyword' | 'negative_target'
   | 'campaign' | 'ad_group' | 'portfolio' | 'product_ad' | 'schedule' | 'strategy';
 export type ChangeField = 'bid' | 'budget' | 'state' | 'created' | 'removed' | 'schedule' | 'strategy' | 'name'
+  /** A campaign taken out of an AI strategy so another strategy alone runs it (not undoable). */
+  | 'campaign_removed'
   | 'placement_top' | 'placement_rest' | 'placement_product'
   /** SP "Adjust reach on and off Amazon": 'increase' / 'limit'. */
   | 'reach';

@@ -4,11 +4,58 @@
  */
 
 import type { Request, Response } from 'express';
-import { rulePresetService, type ApplyPresetInput, type BulkApplyPresetInput } from '../services/rule-preset.service.js';
+import { rulePresetService, StrategyConflictError, type ApplyPresetInput, type BulkApplyPresetInput } from '../services/rule-preset.service.js';
 import { logger } from '../utils/logger.js';
 import { clientErrorMessage } from '../utils/client-error.util.js';
 
+/**
+ * 409 with the campaigns in the way and the strategies that run them, so the page can ask
+ * which strategy should own each one. True when it answered.
+ */
+export function sendStrategyConflict(err: unknown, res: Response): boolean {
+  if (!(err instanceof StrategyConflictError)) return false;
+  res.status(409).json({ success: false, code: err.code, message: err.message, conflicts: err.conflicts });
+  return true;
+}
+
+const idList = (v: unknown): string[] | undefined =>
+  Array.isArray(v) ? v.map(String).filter(Boolean) : undefined;
+
 export const rulePresetController = {
+  // GET /api/v1/rule-presets/overlaps?marketplace_id=
+  async listOverlaps(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = String((req.query as { marketplace_id?: string }).marketplace_id ?? '');
+      if (!marketplaceId) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
+      const data = await rulePresetService.listOverlaps(req.user!.id, marketplaceId);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      logger.error(`listOverlaps: failed for user ${req.user!.id}: ${err instanceof Error ? err.message : String(err)}`);
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Could not read the strategies.') });
+    }
+  },
+
+  // POST /api/v1/rule-presets/overlaps/resolve { marketplace_id, campaign_id, keep_master_id }
+  async resolveOverlap(req: Request, res: Response): Promise<void> {
+    try {
+      const b = req.body as { marketplace_id?: string; campaign_id?: string; keep_master_id?: number };
+      if (!b.marketplace_id || !b.campaign_id || !Number(b.keep_master_id)) {
+        res.status(400).json({ success: false, message: 'marketplace_id, campaign_id and keep_master_id are required' });
+        return;
+      }
+      const data = await rulePresetService.resolveOverlap(req.user!.id, {
+        marketplace_id: String(b.marketplace_id), campaign_id: String(b.campaign_id), keep_master_id: Number(b.keep_master_id),
+      });
+      res.status(200).json({ success: true, message: data.message, data });
+    } catch (err) {
+      if (sendStrategyConflict(err, res)) return;
+      const msg = clientErrorMessage(err, 'Could not change the strategies.');
+      const status = /not switched on/.test(msg) ? 409 : 500;
+      if (status === 500) logger.error(`resolveOverlap: failed for user ${req.user!.id}: ${msg}`);
+      res.status(status).json({ success: false, message: msg });
+    }
+  },
+
   // GET /api/v1/rule-presets
   listPresets(_req: Request, res: Response): void {
     try {
@@ -34,6 +81,7 @@ export const rulePresetController = {
       }
       const data = await rulePresetService.applyPreset(req.user!.id, {
         ...body,
+        take_over_campaign_ids: idList(body.take_over_campaign_ids),
         target_acos: Number(body.target_acos),
         break_even: body.break_even !== undefined ? Number(body.break_even) : undefined,
       });
@@ -42,8 +90,9 @@ export const rulePresetController = {
       });
       res.status(201).json({ success: true, message: data.message, data });
     } catch (err) {
+      if (sendStrategyConflict(err, res)) return;
       const msg = clientErrorMessage(err, 'Something went wrong');
-      const status = /already run by the AI strategy/.test(msg) ? 409 : /required|unknown preset|greater than|valid/i.test(msg) ? 400 : 500;
+      const status = /required|unknown preset|greater than|valid/i.test(msg) ? 400 : 500;
       const b = req.body as Partial<ApplyPresetInput>;
       logger.error(`applyPreset: failed for user ${req.user!.id}`, {
         preset_key: b?.preset_key, marketplace_id: b?.marketplace_id, campaign_id: b?.campaign_id, error: msg,
@@ -132,18 +181,21 @@ export const rulePresetController = {
   async setStatus(req: Request, res: Response): Promise<void> {
     try {
       const masterRuleId = Number(req.params['id']);
-      const { rule_status } = req.body as { rule_status?: string };
+      const { rule_status, take_over_campaign_ids } = req.body as { rule_status?: string; take_over_campaign_ids?: unknown };
       const normalized = String(rule_status ?? '').toUpperCase();
       if (!masterRuleId || (normalized !== 'ACTIVE' && normalized !== 'INACTIVE')) {
         res.status(400).json({ success: false, message: 'Strategy id and rule_status (ACTIVE|INACTIVE) are required' });
         return;
       }
-      const data = await rulePresetService.setStrategyStatus(req.user!.id, masterRuleId, normalized);
+      const data = await rulePresetService.setStrategyStatus(req.user!.id, masterRuleId, normalized, {
+        take_over_campaign_ids: idList(take_over_campaign_ids),
+      });
       logger.info(`setStatus: applied for user ${req.user!.id}`, { rule_id: masterRuleId, rule_status: normalized });
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
+      if (sendStrategyConflict(err, res)) return;
       const msg = clientErrorMessage(err, 'Something went wrong');
-      const status = msg.includes('not found') ? 404 : /already run by the AI strategy/.test(msg) ? 409 : 500;
+      const status = msg.includes('not found') ? 404 : 500;
       logger.error(`setStatus: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
       res.status(status).json({ success: false, message: msg });
     }
@@ -182,6 +234,7 @@ export const rulePresetController = {
       }
       const data = await rulePresetService.bulkApplyPreset(req.user!.id, {
         ...body,
+        take_over_campaign_ids: idList(body.take_over_campaign_ids),
         target_acos: Number(body.target_acos),
         break_even: body.break_even !== undefined ? Number(body.break_even) : undefined,
       });
@@ -190,12 +243,13 @@ export const rulePresetController = {
       });
       res.status(201).json({ success: true, message: data.message, data });
     } catch (err) {
+      if (sendStrategyConflict(err, res)) return;
       const msg = clientErrorMessage(err, 'Something went wrong');
       const b = req.body as Partial<BulkApplyPresetInput>;
       logger.error(`bulkApplyPreset: failed for user ${req.user!.id}`, {
         preset_key: b?.preset_key, marketplace_id: b?.marketplace_id, error: msg,
       });
-      res.status(/already run by the AI strategy/.test(msg) ? 409 : 500).json({ success: false, message: msg });
+      res.status(500).json({ success: false, message: msg });
     }
   },
 };

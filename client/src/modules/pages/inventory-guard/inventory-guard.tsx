@@ -267,6 +267,36 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
       },
     },
     {
+      title: "Max bid by stock",
+      width: 180,
+      render: (row: any) => {
+        // The bands as the guard reads them, and the caps they hold right now (stock_bid_caps).
+        const bands: any[] = row?.stock?.max_bid_bands ?? [];
+        const caps: any[] = row?.stock?.active_caps ?? [];
+        if (!bands.length) return <span className="text-muted fs-8">None</span>;
+        const products = new Set(caps.map((c) => c.asin)).size;
+        return (
+          <div>
+            {bands.map((b, i) => (
+              <Tag key={i} bordered={false} color="blue" className="mb-1">
+                {b.max_days == null ? `${b.min_days}+ days` : `${b.min_days} to ${b.max_days} days`}: max {b.max_bid}
+              </Tag>
+            ))}
+            {products > 0 ? (
+              <Tooltip
+                title={caps.slice(0, 30).map((c) => `${c.asin}: max ${c.max_bid} (${c.days_of_cover == null ? "unlimited cover" : `${Math.round(c.days_of_cover * 10) / 10} days of cover`}) in ${c.campaign_name || c.campaign_id || "an ad group"}`).join("\n")}
+                overlayStyle={{ whiteSpace: "pre-line" }}
+              >
+                <div className="fs-8 text-primary" style={{ cursor: "help" }}>Holding bids for {products} product{products === 1 ? "" : "s"} now</div>
+              </Tooltip>
+            ) : (
+              <div className="fs-8 text-muted">No product in a band now</div>
+            )}
+          </div>
+        );
+      },
+    },
+    {
       title: "Products watched",
       width: 180,
       render: (row: any) => {

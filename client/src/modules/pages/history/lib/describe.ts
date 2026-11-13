@@ -221,6 +221,14 @@ export function describe(i: HistoryItem, currency: string): Described {
     };
   }
 
+  if (i.field === "campaign_removed") {
+    return {
+      ...base, kind: "schedule",
+      title: `Campaign ${q(i.campaign_name)} taken out of "${i.old_value ?? "?"}", only "${i.new_value ?? "?"}" runs it now`,
+      fromTo: null,
+    };
+  }
+
   if (i.field === "strategy") {
     return {
       ...base, kind: "schedule",

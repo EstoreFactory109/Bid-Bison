@@ -10,6 +10,7 @@ import BetaBadge from "../../../component/beta-badge";
 import ProductMultiSelect, { type PickerProduct } from "../../../component/product-multi-select";
 import { DisplayNotification } from "../../../config";
 import { isFinished, progressLine, useTaskPolling, type BmateTask } from "./task-progress";
+import { SmallChangesSwitch } from "./small-changes-setting";
 
 /**
  * B Mate, the admin-only AI assistant for the seller account being viewed.
@@ -615,6 +616,7 @@ function UsageLine({ usage }: { usage: Usage | null }) {
   return (
     <div className="d-flex align-items-center flex-wrap gap-3 text-muted fs-8 mt-2 px-1">
       <span className="d-inline-flex align-items-center gap-1"><RobotOutlined /> {BMATE_VERSION}</span>
+      <SmallChangesSwitch />
       <Tooltip title={usage?.last?.context_tokens != null
         ? `${usage.last.context_tokens.toLocaleString("en-GB")} of ${usage.context_window.toLocaleString("en-GB")} tokens of context used by the last answer (${usage.context_used_pct}%)`
         : "How much of the model's memory this chat uses"}>

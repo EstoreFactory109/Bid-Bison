@@ -15,6 +15,8 @@ export interface MakeApiCallResult<T = unknown> {
   status: boolean;
   data?: T;
   message?: string;
+  /** Failure only: the error response body (e.g. a 409's `conflicts`). */
+  body?: unknown;
 }
 
 export const MakeApiCall = async <T = unknown>(
@@ -37,6 +39,9 @@ export const MakeApiCall = async <T = unknown>(
     const msg = (result.data as Record<string, unknown> | null)?.['message'] as string | undefined;
     return { status: true, data: result.data, message: msg };
   } else {
-    return { status: false, message: (result as ApiFailure).message };
+    const failure: MakeApiCallResult<T> = { status: false, message: (result as ApiFailure).message };
+    const body = (result as ApiFailure).body;
+    if (body !== undefined) Object.defineProperty(failure, "body", { value: body, enumerable: false });
+    return failure;
   }
 };

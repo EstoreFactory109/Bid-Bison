@@ -45,6 +45,10 @@ export const aiCheckRuns = mysqlTable(
     left_alone:     int('left_alone').notNull().default(0),
     /** Keywords in the comparison group: never changed by AI bid rules, measured against. */
     holdout:        int('holdout').notNull().default(0),
+    /** Changes the AI wanted but held back (thin evidence, the seller's own lower bid...). */
+    held:           int('held').notNull().default(0),
+    /** Keywords with spend and no sale yet that no rule could act on: the reason is in bid_decisions. */
+    watching:       int('watching').notNull().default(0),
     /** Earlier changes whose result came in during this check. */
     judged_worked:  int('judged_worked').notNull().default(0),
     judged_flat:    int('judged_flat').notNull().default(0),
@@ -81,7 +85,11 @@ export const bidDecisions = mysqlTable(
     match_type:     varchar('match_type', { length: 50 }),
     campaign_id:    varchar('campaign_id', { length: 50 }),
     campaign_name:  varchar('campaign_name', { length: 255 }),
-    /** raise | lower | measuring | kept | holdout (comparison group: decided, not sent) */
+    /**
+     * raise | lower | measuring | kept | holdout (comparison group: decided, not sent) |
+     * held (a change the AI wanted and held back, with why) | watching (spend, no sale yet, and
+     * why no rule acted on it)
+     */
     action:         varchar('action', { length: 12 }).notNull(),
     old_bid:        float('old_bid'),
     new_bid:        float('new_bid'),

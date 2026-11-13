@@ -18,6 +18,13 @@ router.get('/rule-presets', authMiddleware, (req, res) =>
 router.get('/rule-presets/active', authMiddleware, (req, res) =>
   rulePresetController.listActive(req, res),
 );
+// Before '/rule-presets/:id/...' so 'overlaps' is never read as an id.
+router.get('/rule-presets/overlaps', authMiddleware, (req, res) =>
+  rulePresetController.listOverlaps(req, res),
+);
+router.post('/rule-presets/overlaps/resolve', authMiddleware, (req, res) =>
+  rulePresetController.resolveOverlap(req, res),
+);
 router.post('/rule-presets/apply', authMiddleware, (req, res) =>
   rulePresetController.applyPreset(req, res),
 );

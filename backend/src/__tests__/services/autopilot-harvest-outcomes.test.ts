@@ -178,7 +178,7 @@ describe('the no-destination diary line', () => {
     expect(params[0]).toBe(MKT);
     expect(params[1]).toBe(HARVEST_NO_DESTINATION_KIND);
     expect(params[2]).toBe('3 search terms sold well in automatic campaigns, but there is no manual campaign for those products to add them to.');
-    expect(JSON.parse(String(params[3]))).toEqual({ terms: 3 });
+    expect(JSON.parse(String(params[3]))).toEqual({ terms: 3, harvested: 0 });
   });
 
   it('is not written twice on the same day', async () => {
@@ -193,9 +193,15 @@ describe('the no-destination diary line', () => {
     expect(inserts()).toHaveLength(1);
   });
 
-  it('is not written when something was harvested, or nothing was skipped', async () => {
+  it('is written when some winners were added and others had nowhere to go', async () => {
     route({ events: [] });
-    await noteNoHarvestDestination(DB, MKT, { harvested: 1, skippedAutoTerms: 3 });
+    await noteNoHarvestDestination(DB, MKT, { harvested: 2, skippedAutoTerms: 3 });
+    expect(inserts()).toHaveLength(1);
+    expect(JSON.parse(String((inserts()[0]![1] as unknown[])[3]))).toEqual({ terms: 3, harvested: 2 });
+  });
+
+  it('is not written when nothing was skipped', async () => {
+    route({ events: [] });
     await noteNoHarvestDestination(DB, MKT, { harvested: 0, skippedAutoTerms: 0 });
     expect(query).not.toHaveBeenCalled();
   });

@@ -36,7 +36,8 @@ import {
   type Judgement,
   type WindowStats,
 } from '../utils/ai-check.util.js';
-import { ROLLBACK_PREFIX } from '../utils/ai-raise.util.js';
+import { MANUAL_CAP_HOLD_DAYS, ROLLBACK_PREFIX, manualCeilings, raiseBrokeCeiling, type ManualCap } from '../utils/ai-raise.util.js';
+import { loadAveragePriceByAsin } from '../repositories/inventory.repository.js';
 import { ymd, nowSec as now, daysBetween as daysBetweenYmd, shiftYmdUtc as addDaysYmd } from '../utils/time.util.js';
 import { chunk } from '../utils/number.util.js';
 import { TARGETING_REPORT, type TargetingReportCols } from '../utils/targeting-report.util.js';
@@ -85,7 +86,24 @@ export interface MasterScope {
   /** Last day of data the engine may use this run (the sweep ends a day early). */
   windowEnd: string;
   holds: Map<string, Promise<Set<string>>>;
+  /** Preloads memoised per campaign list (manual ceilings, order values). */
+  loads: Map<string, Promise<void>>;
+  /** Expected value of one order, for the allowed cost per order (aiOrderValues). */
+  orderValue: { byAdGroup: Map<string, number>; byCampaign: Map<string, number>; account: number | null };
 }
+
+/** Identity of a keyword for a `held` / `watching` row. */
+export interface NoteInfo {
+  label: string;
+  matchType?: string | null;
+  campaignId?: string | null;
+  campaignName?: string | null;
+  oldBid?: number | null;
+  newBid?: number | null;
+  metrics?: Record<string, number>;
+}
+
+type Note = { action: 'held' | 'watching'; reason: string; info: NoteInfo; adType: AdTypeKey; masterId: number };
 
 /** Set by the worker around each AI-strategy master; read by entitiesToSkip / writeLog. */
 export const aiCheckStore = new AsyncLocalStorage<MasterScope | undefined>();
@@ -141,6 +159,30 @@ export class AiCheck {
    * (the same rollback sent twice, a cut on top of a raise, Nov 2026).
    */
   readonly touched = new Set<string>();
+  /** The seller's own lower bids (utils/ai-raise.util.ts manualCeilings), loaded per scope. */
+  readonly manualCaps = new Map<string, ManualCap>();
+  /** Raises held (or made smaller) at the seller's own lower bid. */
+  readonly manualHeld = new Set<string>();
+  /** Keywords the no-sale tier cut for spending more than an order may cost. */
+  readonly wasteFlagged = new Set<string>();
+  /**
+   * Why a keyword was not changed, written at finish() as `held` or `watching` rows for the ones
+   * nothing else recorded: the report says why, instead of "on track".
+   */
+  readonly notes = new Map<string, Note>();
+
+  note(scope: MasterScope, entityId: string, action: 'held' | 'watching', reason: string, info: NoteInfo): void {
+    if (!entityId) return;
+    // A hold says more than "watching": never replace it with the weaker one.
+    if (action === 'watching' && this.notes.get(entityId)?.action === 'held') return;
+    this.notes.set(entityId, { action, reason, info, adType: scope.adType, masterId: scope.masterId });
+  }
+
+  /** Notes for keywords no other decision covers. */
+  private openNotes(): Array<[string, Note]> {
+    const decided = new Set<string>([...this.raised, ...this.lowered, ...this.measuring, ...this.kept, ...this.holdout]);
+    return [...this.notes].filter(([id]) => !decided.has(id));
+  }
 
   private constructor(
     private readonly pool: Pool,
@@ -177,7 +219,10 @@ export class AiCheck {
 
   scopeFor(masterId: number, adType: AdTypeKey, targetAcos: number | null, windowEnd: string): MasterScope {
     this.strategies.add(masterId);
-    return { check: this, masterId, adType, targetAcos, windowEnd, holds: new Map() };
+    return {
+      check: this, masterId, adType, targetAcos, windowEnd, holds: new Map(), loads: new Map(),
+      orderValue: { byAdGroup: new Map(), byCampaign: new Map(), account: null },
+    };
   }
 
   noteCampaigns(ids: string[]): void {
@@ -230,7 +275,8 @@ export class AiCheck {
   }
 
   counts(): CheckCounts {
-    const acted = new Set<string>([...this.raised, ...this.lowered, ...this.measuring, ...this.kept, ...this.holdout, ...this.raiseHeld.keys(), ...this.cutHeld.keys()]);
+    const acted = new Set<string>([...this.raised, ...this.lowered, ...this.measuring, ...this.kept, ...this.holdout, ...this.raiseHeld.keys(), ...this.cutHeld.keys(), ...this.manualHeld, ...this.notes.keys()]);
+    const open = this.openNotes();
     let left = 0;
     for (const id of this.seen) if (!acted.has(id)) left++;
     return {
@@ -246,6 +292,10 @@ export class AiCheck {
       raise_held: [...this.raiseHeld.keys()].filter((id) => !this.raised.has(id)).length,
       cut_held: [...this.cutHeld.keys()].filter((id) => !this.lowered.has(id)).length,
       rolled_back: [...this.rolledBack].filter((id) => this.lowered.has(id) || this.raised.has(id)).length,
+      manual_cap: [...this.manualHeld].filter((id) => !this.lowered.has(id)).length,
+      waste_cut: [...this.wasteFlagged].filter((id) => this.lowered.has(id)).length,
+      held: open.filter(([, n]) => n.action === 'held').length,
+      watching: open.filter(([, n]) => n.action === 'watching').length,
       judged_worked: this.judgedWorked,
       judged_flat: this.judgedFlat,
       judged_worse: this.judgedWorse,
@@ -271,8 +321,34 @@ export class AiCheck {
         [Math.max(this.inScope.size, c.campaigns), skipped.length ? JSON.stringify(skipped.slice(0, 300)) : null, this.id],
       ).catch(() => null);
       await this.pool.query(`UPDATE ai_check_runs SET holdout = ? WHERE id = ?`, [c.holdout ?? 0, this.id]).catch(() => null);
+      await this.pool.query(`UPDATE ai_check_runs SET held = ?, watching = ? WHERE id = ?`, [c.held ?? 0, c.watching ?? 0, this.id]).catch(() => null);
+      await this.writeNotes();
     } catch (err) {
       logger.warn(`ai-check: could not close check ${this.id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** The `held` / `watching` rows (best-effort, like every record here). */
+  private async writeNotes(): Promise<void> {
+    const rows = this.openNotes();
+    if (!this.id || !rows.length) return;
+    try {
+      for (const part of chunk(rows, 400)) {
+        await this.pool.query(
+          `INSERT INTO bid_decisions
+             (check_id, marketplace_id, ad_type, entity_id, entity_label, match_type, campaign_id, campaign_name,
+              action, old_bid, new_bid, reason, metrics, master_rule_id, created_at)
+           VALUES ${part.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').join(',')}`,
+          part.flatMap(([id, n]) => [
+            this.id, this.marketplaceId, n.adType, id, n.info.label.slice(0, 255), n.info.matchType ?? null,
+            n.info.campaignId ?? null, String(n.info.campaignName ?? '').slice(0, 255), n.action,
+            n.info.oldBid ?? null, n.info.newBid ?? null, n.reason.slice(0, 500),
+            n.info.metrics ? JSON.stringify(n.info.metrics) : null, n.masterId, now(),
+          ]),
+        );
+      }
+    } catch (err) {
+      logger.warn(`ai-check: could not record held/watching rows: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -563,6 +639,9 @@ export function aiHoldSet(pool: Pool, scope: MasterScope, scopeIds: string[]): P
         scope.check.prior.set(c.entityId, { ...j, date: c.date, direction: c.direction, oldBid: c.oldBid, newBid: c.newBid, rollback: c.rollback });
         if (j.verdict !== 'measuring') await scope.check.recordOutcome(scope, c, j);
         if (plan.action === 'free') continue;
+        // An AI raise that went above the seller's own lower bid is not held: the executor
+        // takes it back to that bid (manualCapRestore).
+        if (raiseBrokeCeiling(c, scope.check.manualCaps.get(c.entityId))) continue;
         holds.add(c.entityId);
         recorded.push({ change: c, action: plan.action, reason: plan.reason });
       }
@@ -596,4 +675,95 @@ export async function lastScheduledCheckAt(pool: Pool, marketplaceId: string): P
   } catch {
     return undefined;
   }
+}
+
+/** Runs `load` once per scope and campaign list; fails open (logged). */
+function onceFor(scope: MasterScope, kind: string, scopeIds: string[], load: () => Promise<void>): Promise<void> {
+  const key = `${kind}|${[...scopeIds].sort().join(',')}`;
+  let run = scope.loads.get(key);
+  if (!run) {
+    run = load().catch((err: unknown) => {
+      logger.warn(`ai-check: ${kind} not loaded for master=${scope.masterId}, acting without it: ${err instanceof Error ? err.message : String(err)}`);
+    });
+    scope.loads.set(key, run);
+  }
+  return run;
+}
+
+/**
+ * The seller's own lower bids in these campaigns (History, the last MANUAL_CAP_HOLD_DAYS), into
+ * check.manualCaps: the AI never raises above them (utils/ai-raise.util.ts). One query.
+ */
+export function aiManualCaps(pool: Pool, scope: MasterScope, scopeIds: string[]): Promise<void> {
+  if (!scopeIds.length) return Promise.resolve();
+  return onceFor(scope, 'manual ceilings', scopeIds, async () => {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT entity_id, old_value, new_value, source, created_at FROM change_events
+        WHERE marketplace_id = ? AND field = 'bid' AND created_at >= ?
+          AND campaign_id IN (${scopeIds.map(() => '?').join(',')})
+        ORDER BY created_at ASC, id ASC`,
+      [scope.check.marketplaceId, now() - MANUAL_CAP_HOLD_DAYS * 86_400, ...scopeIds],
+    );
+    for (const [id, cap] of manualCeilings(rows ?? [])) scope.check.manualCaps.set(id, cap);
+  });
+}
+
+/** Days of sales and orders the expected order value is read from. */
+export const ORDER_VALUE_DAYS = 60;
+
+/**
+ * Expected value of one order, for the allowed cost per order: the product's average selling
+ * price when an SP ad group advertises one product (orders report), else the campaign's ad
+ * sales per order, else the account's. Into scope.orderValue.
+ */
+export function aiOrderValues(pool: Pool, scope: MasterScope, scopeIds: string[]): Promise<void> {
+  if (!scopeIds.length) return Promise.resolve();
+  return onceFor(scope, 'order values', scopeIds, async () => {
+    const t = REPORT[scope.adType];
+    const mkt = scope.check.marketplaceId;
+    const from = addDaysYmd(scope.windowEnd, -ORDER_VALUE_DAYS);
+    const marks = scopeIds.map(() => '?').join(',');
+    const [camp] = await pool.query<RowDataPacket[]>(
+      `SELECT campaign_id, SUM(${t.sales}) AS s, SUM(${t.orders}) AS o FROM ${t.table}
+        WHERE marketplace_id = ? AND report_date BETWEEN ? AND ? AND campaign_id IN (${marks})
+        GROUP BY campaign_id`,
+      [mkt, from, scope.windowEnd, ...scopeIds],
+    );
+    for (const r of camp ?? []) {
+      const o = Number(r['o']) || 0;
+      if (o > 0) scope.orderValue.byCampaign.set(String(r['campaign_id']), (Number(r['s']) || 0) / o);
+    }
+    if (scope.orderValue.account == null) {
+      const [acc] = await pool.query<RowDataPacket[]>(
+        `SELECT SUM(${t.sales}) AS s, SUM(${t.orders}) AS o FROM ${t.table} WHERE marketplace_id = ? AND report_date BETWEEN ? AND ?`,
+        [mkt, from, scope.windowEnd],
+      );
+      const o = Number(acc?.[0]?.['o']) || 0;
+      if (o > 0) scope.orderValue.account = (Number(acc?.[0]?.['s']) || 0) / o;
+    }
+    if (scope.adType !== 'SP') return;
+    const [groups] = await pool.query<RowDataPacket[]>(
+      `SELECT ad_group_id, COUNT(DISTINCT advertised_asin) AS n, MAX(advertised_asin) AS asin
+         FROM sp_advertised_product_report
+        WHERE marketplace_id = ? AND report_date BETWEEN ? AND ? AND campaign_id IN (${marks})
+          AND advertised_asin IS NOT NULL AND advertised_asin <> ''
+        GROUP BY ad_group_id`,
+      [mkt, from, scope.windowEnd, ...scopeIds],
+    );
+    const single = (groups ?? []).filter((g) => Number(g['n']) === 1 && g['ad_group_id']);
+    if (!single.length) return;
+    const prices = await loadAveragePriceByAsin(pool, mkt, [...new Set(single.map((g) => String(g['asin']).toUpperCase()))], from, scope.windowEnd);
+    for (const g of single) {
+      const p = prices.get(String(g['asin']).toUpperCase());
+      if (p != null && p > 0) scope.orderValue.byAdGroup.set(String(g['ad_group_id']), p);
+    }
+  });
+}
+
+/** The expected order value for one keyword (see aiOrderValues), or null. */
+export function orderValueFor(scope: MasterScope, adGroupId: string | null | undefined, campaignId: string | null | undefined): number | null {
+  const v = scope.orderValue;
+  return (adGroupId ? v.byAdGroup.get(String(adGroupId)) : undefined)
+    ?? (campaignId ? v.byCampaign.get(String(campaignId)) : undefined)
+    ?? v.account;
 }

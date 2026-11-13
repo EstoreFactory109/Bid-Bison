@@ -10,6 +10,11 @@
  * campaign or ad group counts as running, so a brand-new campaign never triggers the popup).
  *
  * One Amazon listing per account, cached for 6 hours and dropped when a campaign is created.
+ *
+ * B Mate asks the same question through this service (never a copy of it), so the chat and the
+ * popup always give the same list. It can also ask the stricter "no product ad at all, not even
+ * a paused or archived one" (scope `any`), and read every live product ad (`liveAds`) to answer
+ * "which campaigns advertise this ASIN".
  */
 
 import { productLaunchRepository, type LaunchInfo } from '../repositories/product-launch.repository.js';
@@ -42,6 +47,39 @@ export interface UnadvertisedResult {
   products: UnadvertisedProduct[];
   /** Still being worked out (a large account's ad list); ask again in a minute. */
   pending?: boolean;
+  /**
+   * Set when Amazon's ad list could not be read: the empty list then means "unknown", never
+   * "every product is advertised". The popup shows nothing; B Mate says so.
+   */
+  unavailable?: string;
+  /** Ad types whose list could not be read (the answer may then include products they advertise). */
+  skipped?: string[];
+}
+
+/**
+ * Which ads count as "advertising" a product:
+ *   running: an ENABLED ad in a campaign and ad group that are not paused or archived (the popup);
+ *   any:     any product ad at all, enabled, paused or archived, in SP, SD or SB.
+ */
+export type AdScope = 'running' | 'any';
+
+/** One live product ad from Amazon. SB ads carry the ASINs of their creative. */
+export interface LiveProductAd {
+  adId: string;
+  adType: 'SP' | 'SD' | 'SB';
+  state: string;
+  campaignId: string;
+  adGroupId: string;
+  asin?: string;
+  sku?: string;
+}
+
+export interface LiveAdList {
+  ads: LiveProductAd[];
+  /** When Amazon was read (ms). */
+  readAt: number;
+  /** Ad types whose list could not be read (SD, SB); SP failing fails the whole read. */
+  skipped: string[];
 }
 
 /** How long a request waits for a fresh computation before answering "pending". */
@@ -49,7 +87,9 @@ const WAIT_MS = 8_000;
 const inFlight = new Map<string, Promise<UnadvertisedResult>>();
 
 const cache = new Map<string, { at: number; value: UnadvertisedResult }>();
-const key = (dbName: string, marketplaceId: string): string => `${dbName}|${marketplaceId}`;
+const key = (dbName: string, marketplaceId: string, scope: AdScope = 'running'): string => `${dbName}|${marketplaceId}|${scope}`;
+const adsCache = new Map<string, { at: number; value: LiveAdList }>();
+const adsInFlight = new Map<string, Promise<LiveAdList>>();
 
 const OFF = new Set(['PAUSED', 'ARCHIVED', 'DISABLED']);
 
@@ -70,6 +110,37 @@ export function advertisedAsins(
     if (OFF.has((adGroupState.get(ad.adGroupId) ?? '').toUpperCase())) continue;
     const asin = (ad.asin || (ad.sku ? skuToAsin.get(ad.sku) : '') || '').toUpperCase();
     if (asin) out.add(asin);
+  }
+  return out;
+}
+
+/**
+ * The ASINs with any product ad at all (enabled, paused or archived, any campaign state).
+ * Pure, for the tests.
+ */
+export function anyAdAsins(ads: Array<{ asin?: string; sku?: string }>, skuToAsin: Map<string, string>): Set<string> {
+  const out = new Set<string>();
+  for (const ad of ads) {
+    const asin = (ad.asin || (ad.sku ? skuToAsin.get(ad.sku) : '') || '').toUpperCase();
+    if (asin) out.add(asin);
+  }
+  return out;
+}
+
+/** One row per ASIN of an SB ad's creative (an SB ad advertises several products). Pure, for the tests. */
+export function sbAdRows(raw: Array<Record<string, unknown>>): LiveProductAd[] {
+  const out: LiveProductAd[] = [];
+  for (const ad of raw) {
+    const creative = (ad['creative'] ?? {}) as Record<string, unknown>;
+    const asins = Array.isArray(creative['asins']) ? (creative['asins'] as unknown[]) : [];
+    for (const a of asins) {
+      const asin = String(a ?? '').trim().toUpperCase();
+      if (!asin) continue;
+      out.push({
+        adId: String(ad['adId'] ?? ''), adType: 'SB', state: String(ad['state'] ?? '').toUpperCase(),
+        campaignId: String(ad['campaignId'] ?? ''), adGroupId: String(ad['adGroupId'] ?? ''), asin,
+      });
+    }
   }
   return out;
 }
@@ -100,30 +171,90 @@ export function newFirst(products: UnadvertisedProduct[], launch: Map<string, La
     .map((x) => x.p);
 }
 
+/** Reads the product ads from Amazon (see liveAds). Reads only, never a change. */
+async function readLiveAds(dbName: string, marketplaceId: string, scope: AdScope): Promise<LiveAdList> {
+  const client = new AmazonAdvertisingClient(dbName, marketplaceId);
+  const skipped: string[] = [];
+  const any = scope === 'any';
+  const failed = (type: string) => (err: Error) => {
+    logger.warn(`unadvertised-products: ${type} ad listing failed db=${dbName} mkt=${marketplaceId}: ${err.message}`);
+    skipped.push(type);
+  };
+  const [sp, sd, sb] = await Promise.all([
+    client.listAllSpProductAds(any ? ['ENABLED', 'PAUSED', 'ARCHIVED'] : ['ENABLED']),
+    client.listSdProductAds({ states: any ? ['enabled', 'paused', 'archived'] : ['enabled'] })
+      .catch((err: Error) => { failed('SD')(err); return []; }),
+    any
+      ? client.listSbAds().catch((err: Error) => { failed('SB')(err); return [] as Array<Record<string, unknown>>; })
+      : Promise.resolve([] as Array<Record<string, unknown>>),
+  ]);
+  return {
+    ads: [
+      ...sp.map((a) => ({ ...a, adType: 'SP' as const })),
+      ...sd.map((a) => ({ ...a, adType: 'SD' as const })),
+      ...sbAdRows(sb),
+    ],
+    readAt: Date.now(),
+    skipped,
+  };
+}
+
 export const unadvertisedProductsService = {
   /**
    * The cached answer, or a fresh one if it is ready within WAIT_MS. Listing every ad of a
    * large account takes close to a minute, so past that the work carries on in the
    * background and the caller hears `pending` (the popup asks again later).
    */
-  async list(userId: string, marketplaceId: string): Promise<UnadvertisedResult> {
+  async list(userId: string, marketplaceId: string, opts: { scope?: AdScope; waitMs?: number; all?: boolean } = {}): Promise<UnadvertisedResult> {
     const user = await userRepository.findById(Number(userId));
     if (!user?.db_name) return { count: 0, products: [] };
     const dbName = user.db_name;
-    const k = key(dbName, marketplaceId);
+    const scope = opts.scope ?? 'running';
+    const k = key(dbName, marketplaceId, scope);
+    // The popup gets the first MAX_LISTED; B Mate (`all`) gets every product, to filter on stock.
+    const shape = (v: UnadvertisedResult): UnadvertisedResult => (opts.all ? v : { ...v, products: v.products.slice(0, MAX_LISTED) });
     const hit = cache.get(k);
-    if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+    if (hit && Date.now() - hit.at < CACHE_MS) return shape(hit.value);
 
     let run = inFlight.get(k);
     if (!run) {
-      run = this.compute(dbName, marketplaceId).finally(() => inFlight.delete(k));
+      run = this.compute(dbName, marketplaceId, scope).finally(() => inFlight.delete(k));
       inFlight.set(k, run);
     }
-    const timeout = new Promise<UnadvertisedResult>((r) => setTimeout(() => r({ count: 0, products: [], pending: true }), WAIT_MS));
-    return Promise.race([run, timeout]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<UnadvertisedResult>((r) => { timer = setTimeout(() => r({ count: 0, products: [], pending: true }), opts.waitMs ?? WAIT_MS); });
+    try {
+      return shape(await Promise.race([run, timeout]));
+    } finally {
+      clearTimeout(timer);
+    }
   },
 
-  async compute(dbName: string, marketplaceId: string): Promise<UnadvertisedResult> {
+  /**
+   * Every product ad on Amazon for this account, cached like the popup. `running` reads only
+   * enabled SP/SD ads (what the popup needs, the cheapest read); `any` reads every state, SB
+   * included. A fresh `any` read also answers `running`. Throws when the SP list cannot be read;
+   * an SD or SB failure is named in `skipped`.
+   */
+  async liveAds(dbName: string, marketplaceId: string, scope: AdScope, opts: { fresh?: boolean } = {}): Promise<LiveAdList> {
+    const k = key(dbName, marketplaceId, scope);
+    if (!opts.fresh) {
+      const hit = adsCache.get(k);
+      if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+      const wide = scope === 'running' ? adsCache.get(key(dbName, marketplaceId, 'any')) : undefined;
+      if (wide && Date.now() - wide.at < CACHE_MS) return wide.value;
+    }
+    let run = adsInFlight.get(k);
+    if (!run) {
+      run = readLiveAds(dbName, marketplaceId, scope)
+        .then((value) => { adsCache.set(k, { at: Date.now(), value }); return value; })
+        .finally(() => adsInFlight.delete(k));
+      adsInFlight.set(k, run);
+    }
+    return run;
+  },
+
+  async compute(dbName: string, marketplaceId: string, scope: AdScope = 'running'): Promise<UnadvertisedResult> {
     const pool = getTenantPool(dbName);
     const [listingRows] = await pool.query<RowDataPacket[]>(
       `SELECT UPPER(asin1) AS asin, MAX(seller_sku) AS sku, MAX(item_name) AS title, MAX(NULLIF(image_url, '')) AS image
@@ -136,23 +267,19 @@ export const unadvertisedProductsService = {
       asin: String(r['asin']), sku: r['sku'] ? String(r['sku']) : null,
       title: r['title'] ? String(r['title']) : null, image: r['image'] ? String(r['image']) : null,
     }));
-    if (!listings.length) return this.remember(dbName, marketplaceId, { count: 0, products: [] });
+    if (!listings.length) return this.remember(dbName, marketplaceId, { count: 0, products: [] }, scope);
 
     // Without the live ad list nothing can be said: report nothing rather than every product.
-    let ads: Array<{ asin?: string; sku?: string; state: string; campaignId: string; adGroupId: string }>;
+    let live: LiveAdList;
     try {
-      const client = new AmazonAdvertisingClient(dbName, marketplaceId);
-      const [sp, sd] = await Promise.all([
-        client.listAllSpProductAds(),
-        client.listSdProductAds({ states: ['enabled'] }).catch(() => []),
-      ]);
-      ads = [...sp, ...sd];
+      live = await this.liveAds(dbName, marketplaceId, scope);
     } catch (err) {
       logger.warn(`unadvertised-products: ad listing failed db=${dbName} mkt=${marketplaceId}: ${(err as Error).message}`);
-      const value = { count: 0, products: [] };
-      cache.set(key(dbName, marketplaceId), { at: Date.now() - CACHE_MS + FAILURE_RETRY_MS, value });
+      const value: UnadvertisedResult = { count: 0, products: [], unavailable: "Amazon's list of product ads could not be read just now." };
+      cache.set(key(dbName, marketplaceId, scope), { at: Date.now() - CACHE_MS + FAILURE_RETRY_MS, value });
       return value;
     }
+    const ads = live.ads;
 
     const [[campaignRows], [adGroupRows], [skuRows], stock] = await Promise.all([
       pool.query<RowDataPacket[]>(`SELECT campaign_id, MAX(state) AS state FROM all_campaign_list WHERE marketplace_id = ? GROUP BY campaign_id`, [marketplaceId]),
@@ -162,25 +289,33 @@ export const unadvertisedProductsService = {
       loadStockByAsin(pool, marketplaceId, listings.map((l) => l.asin)),
     ]);
     const toMap = (rows: RowDataPacket[], k: string, v: string) => new Map(rows.map((r) => [String(r[k]), String(r[v] ?? '')]));
-    const advertised = advertisedAsins(
-      ads,
-      toMap(campaignRows as RowDataPacket[], 'campaign_id', 'state'),
-      toMap(adGroupRows as RowDataPacket[], 'ad_group_id', 'state'),
-      toMap(skuRows as RowDataPacket[], 'seller_sku', 'asin'),
-    );
+    const skuToAsin = toMap(skuRows as RowDataPacket[], 'seller_sku', 'asin');
+    const advertised = scope === 'any'
+      ? anyAdAsins(ads, skuToAsin)
+      : advertisedAsins(
+        // A wider `any` snapshot may answer a `running` ask: SB is not part of the popup's rule.
+        ads.filter((a) => a.adType !== 'SB'),
+        toMap(campaignRows as RowDataPacket[], 'campaign_id', 'state'),
+        toMap(adGroupRows as RowDataPacket[], 'ad_group_id', 'state'),
+        skuToAsin,
+      );
     const qty = new Map([...stock.stock].map(([asin, r]) => [asin, r.qty]));
     const launch = await productLaunchRepository.launchInfo(dbName, marketplaceId).catch(() => new Map<string, LaunchInfo>());
     const all = newFirst(unadvertised(listings, qty, advertised), launch);
-    return this.remember(dbName, marketplaceId, { count: all.length, products: all.slice(0, MAX_LISTED) });
+    // The whole list is kept; `list` hands the popup its first MAX_LISTED.
+    return this.remember(dbName, marketplaceId, { count: all.length, products: all, ...(live.skipped.length ? { skipped: live.skipped } : {}) }, scope);
   },
 
-  remember(dbName: string, marketplaceId: string, value: UnadvertisedResult): UnadvertisedResult {
-    cache.set(key(dbName, marketplaceId), { at: Date.now(), value });
+  remember(dbName: string, marketplaceId: string, value: UnadvertisedResult, scope: AdScope = 'running'): UnadvertisedResult {
+    cache.set(key(dbName, marketplaceId, scope), { at: Date.now(), value });
     return value;
   },
 
-  /** A campaign was created: recompute on the next ask. */
+  /** A campaign was created: recompute (and re-read the ads) on the next ask. */
   forget(dbName: string, marketplaceId: string): void {
-    cache.delete(key(dbName, marketplaceId));
+    for (const scope of ['running', 'any'] as const) {
+      cache.delete(key(dbName, marketplaceId, scope));
+      adsCache.delete(key(dbName, marketplaceId, scope));
+    }
   },
 };

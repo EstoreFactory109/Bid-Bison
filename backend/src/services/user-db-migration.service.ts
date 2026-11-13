@@ -6,7 +6,7 @@ import { pool } from '../config/db.js';
 import {
   users, subscriptionPlans, agencySellerMapping, emailClickEvents, agencyBroadcastStatus, subscriptionCancellations,
   subscriptionPauses, lifecycleFlowState, lifecycleEvents, lifecycleEmailLog, emailLogs, amsSubscriptions,
-  bmateConversations, bmateMessages, bmateActions, bmateTasks, bmateTaskSteps, keywordVolumeCache, accountNotices,
+  bmateConversations, bmateMessages, bmateActions, bmateTasks, bmateTaskSteps, bmateAdminSettings, keywordVolumeCache, accountNotices,
   accountManagerAccounts, accountManagerInvites,
 } from '../db/schema.js';
 import { spAdvertisedProductReport } from '../migration/user_migrations/advertising/sp_advertised_product_report.js';
@@ -36,6 +36,7 @@ import { automationBaseline } from '../migration/user_migrations/automation_base
 import { automationChangeSummary } from '../migration/user_migrations/automation_change_summary.js';
 import { changeEvents } from '../migration/user_migrations/change_events.js';
 import { accountMaxBids } from '../migration/user_migrations/account_max_bids.js';
+import { stockBidCaps } from '../migration/user_migrations/stock_bid_caps.js';
 import { allCampaignList } from '../migration/user_migrations/all_campaign_list.js';
 import { advertisingCampaignAdGroups } from '../migration/user_migrations/advertising_campaign_ad_groups.js';
 import { allTargetingList } from '../migration/user_migrations/advertising/all_targeting_list.js';
@@ -826,6 +827,7 @@ export const autopilotSchemaBackfillService = {
       // reason as the pair above.
       await applyTable(connection, changeEvents as unknown as DrizzleTable);
       await applyTable(connection, accountMaxBids as unknown as DrizzleTable);
+      await applyTable(connection, stockBidCaps as unknown as DrizzleTable);
       await applyTable(connection, autopilotEvents as unknown as DrizzleTable);
       await applyTable(connection, autopilotBudgetState as unknown as DrizzleTable);
       await applyTable(connection, aiCheckRuns as unknown as DrizzleTable);
@@ -926,6 +928,8 @@ export const maxBidSchemaService = {
     try {
       await connection.query(`USE ${quoteIdentifier(dbName)}`);
       await applyTable(connection, accountMaxBids as unknown as DrizzleTable);
+      // stock_bid_caps (a stock rule's max bid by days of stock), read beside the max bid.
+      await applyTable(connection, stockBidCaps as unknown as DrizzleTable);
       await applyTable(connection, allCampaignList as unknown as DrizzleTable);
       // all_targeting_list.bid_synced_at (outside-change detection, bid-sync).
       await applyTable(connection, allTargetingList as unknown as DrizzleTable);
@@ -959,6 +963,7 @@ export const mainDbMigrationService = {
         bmateActions as unknown as DrizzleTable,
         bmateTasks as unknown as DrizzleTable,
         bmateTaskSteps as unknown as DrizzleTable,
+        bmateAdminSettings as unknown as DrizzleTable,
         keywordVolumeCache as unknown as DrizzleTable,
         accountNotices as unknown as DrizzleTable,
         accountManagerAccounts as unknown as DrizzleTable,
