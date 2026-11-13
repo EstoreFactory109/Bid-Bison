@@ -2584,6 +2584,60 @@ export async function sendAiHealthAlert(payload: { accounts: number; rows: AiHea
   }
 }
 
+// ─── AI progress report (team, weekly, PDF attached) ─────────────────────────
+
+/** The team inboxes (NOTIFY_EMAILS); empty = every team notification is a no-op. */
+export function teamRecipients(): string[] {
+  return [...NOTIFY_EMAILS];
+}
+
+/**
+ * The weekly AI progress report (services/ai-progress-report.service.ts): a short summary,
+ * anything that hurt, and the full report as a PDF. Team email, so not logged.
+ */
+export async function sendAiProgressReport(payload: {
+  from: string;
+  to: string;
+  totals: { accounts: number; failed: number; changes: number; raised: number; lowered: number; worked: number; flat: number; worse: number; hurt: string[] };
+  engineChanges: string[];
+  pdf: Buffer;
+}): Promise<void> {
+  if (!NOTIFY_EMAILS.length) return;
+  const t = payload.totals;
+  const li = (items: string[], color: string) => items.map((x) => `<li style="margin-bottom:4px;color:${color};">${escHtml(x)}</li>`).join('');
+  const body = `
+    <p style="font-size:14px;color:#0F1923;margin:0 0 12px;">${t.accounts} account${t.accounts === 1 ? '' : 's'} with AI activity${t.failed ? ` (${t.failed} could not be read)` : ''}. The AI made <strong>${t.changes}</strong> bid change${t.changes === 1 ? '' : 's'}: ${t.raised} raised, ${t.lowered} lowered.</p>
+    <p style="font-size:14px;color:#0F1923;margin:0 0 12px;">Verdicts on changes made in this period: <strong style="color:#166534;">${t.worked} worked</strong>, ${t.flat} no real change, <strong style="color:#991B1B;">${t.worse} made it worse</strong> (the rest are still measuring).</p>
+    ${t.hurt.length
+      ? `<p style="font-size:13px;font-weight:700;color:#991B1B;margin:0 0 6px;">Where the AI hurt</p><ul style="margin:0 0 12px;padding-left:20px;font-size:13px;">${li(t.hurt.slice(0, 20), '#991B1B')}</ul>`
+      : '<p style="font-size:13px;color:#166534;margin:0 0 12px;">No account where the AI&#39;s changes did more harm than good.</p>'}
+    ${payload.engineChanges.length
+      ? `<p style="font-size:13px;font-weight:700;color:#0F1923;margin:0 0 6px;">Engine changes in this period</p><ul style="margin:0 0 12px;padding-left:20px;font-size:13px;">${li(payload.engineChanges, '#334155')}</ul>`
+      : ''}
+    <p style="font-size:12px;color:#64748B;margin:0;">Every change with its reason and effect is in the attached PDF.</p>`;
+  try {
+    const info = await send({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      NOTIFY_EMAILS,
+      subject: `AI progress ${payload.from} to ${payload.to}: ${t.changes} changes, ${t.worked} worked, ${t.worse} worse${t.hurt.length ? `, ${t.hurt.length} account${t.hurt.length === 1 ? '' : 's'} hurt` : ''}`,
+      html: adminShell({
+        title:      'AI progress, Bid Bison',
+        badge:      '&#129302; AI progress',
+        badgeBg:    t.hurt.length ? '#FEE2E2' : '#DCFCE7',
+        badgeColor: t.hurt.length ? '#991B1B' : '#166534',
+        heading:    `AI progress, ${payload.from} to ${payload.to}`,
+        intro:      'What the AI did across every account it manages, and what came of it.',
+        body,
+      }),
+      attachments: [{ filename: `ai-progress-${payload.from}-to-${payload.to}.pdf`, content: payload.pdf, contentType: 'application/pdf' }],
+    });
+    console.log(`[mail] AI progress report sent to ${NOTIFY_EMAILS.join(', ')}, messageId: ${info.messageId}`);
+  } catch (err) {
+    console.error('[mail] Failed to send AI progress report:', err);
+    throw err;
+  }
+}
+
 // ─── Integration complete (sent to the user once the full backfill lands) ────
 
 export type IntegrationSummary = {

@@ -11,7 +11,7 @@
  * than dropped, so an outage never makes the list look healthier.
  */
 
-import type { RowDataPacket } from 'mysql2/promise';
+import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { pool } from '../config/db.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { logger } from '../utils/logger.js';
@@ -49,10 +49,11 @@ const marketplaceName = (id: string): string => getMarketplaceById(id)?.name ?? 
 type Q = [RowDataPacket[]];
 const none = [[]] as unknown as Q;
 
-/** The rows for one tenant: every marketplace with an active AI strategy or Autopilot settings. */
-async function tenantRows(u: RowDataPacket): Promise<AiHealthRow[]> {
-  const dbName = String(u['db_name']);
-  const tp = getTenantPool(dbName);
+/**
+ * One tenant's AI scope: its active AI strategies, its Autopilot settings (on), and the
+ * marketplaces either covers. Shared with the AI progress report. Unreadable tables count as none.
+ */
+export async function aiMarketsOf(tp: Pool): Promise<{ masters: RowDataPacket[]; autopilot: RowDataPacket[]; markets: string[] }> {
   const [masters] = await tp.query<RowDataPacket[]>(
     `SELECT m.id, m.marketplace_id, m.rule_type, m.campaign_list,
             (SELECT COUNT(*) FROM rule_management r WHERE r.master_rule_id = m.id AND r.deleted_at IS NULL) AS subs
@@ -62,11 +63,35 @@ async function tenantRows(u: RowDataPacket): Promise<AiHealthRow[]> {
   const [autopilot] = await tp.query<RowDataPacket[]>(
     `SELECT marketplace_id, mode, paused_at, paused_reason FROM autopilot_settings WHERE mode IN ('auto','suggest')`,
   ).catch(() => none);
-
-  const markets = new Set<string>([
+  const markets = [...new Set<string>([
     ...masters.map((m) => String(m['marketplace_id'] ?? '')),
     ...autopilot.map((a) => String(a['marketplace_id'] ?? '')),
-  ].filter(Boolean));
+  ].filter(Boolean))];
+  return { masters, autopilot, markets };
+}
+
+/**
+ * Accounts the AI is meant to be working for today: sellers/organizations with background
+ * work running (not cut off for having no card) and a live plan (agency clients and the ESF
+ * Pro plan have no Stripe state). A lapsed account's stale data is not a fault.
+ */
+export async function aiManagedUsers(): Promise<RowDataPacket[]> {
+  const [users] = await pool.query<RowDataPacket[]>(
+    `SELECT id, name, email, db_name FROM users
+      WHERE deleted_at IS NULL AND user_type IN (3, 4)
+        AND db_name IS NOT NULL AND db_name <> '' AND migration_status = 1
+        AND data_fetch_paused_at IS NULL
+        AND (parent <> 0 OR managed_plan_at IS NOT NULL OR stripe_status IN ('trialing','active','canceling','past_due'))
+      ORDER BY id`,
+  );
+  return users;
+}
+
+/** The rows for one tenant: every marketplace with an active AI strategy or Autopilot settings. */
+async function tenantRows(u: RowDataPacket): Promise<AiHealthRow[]> {
+  const dbName = String(u['db_name']);
+  const tp = getTenantPool(dbName);
+  const { masters, autopilot, markets } = await aiMarketsOf(tp);
   const rows: AiHealthRow[] = [];
 
   for (const mkt of markets) {
@@ -154,17 +179,7 @@ export const aiHealthService = {
   async report(opts: { fresh?: boolean } = {}): Promise<AiHealthReport> {
     if (!opts.fresh && cache && Date.now() - cache.at < CACHE_MS) return cache.value;
 
-    const [users] = await pool.query<RowDataPacket[]>(
-      `SELECT id, name, email, db_name FROM users
-        WHERE deleted_at IS NULL AND user_type IN (3, 4)
-          AND db_name IS NOT NULL AND db_name <> '' AND migration_status = 1
-          -- Only accounts the AI is meant to be working for today: background work running
-          -- (not cut off for having no card) and a live plan (agency clients and the ESF Pro
-          -- plan have no Stripe state). A lapsed account's stale data is not a fault.
-          AND data_fetch_paused_at IS NULL
-          AND (parent <> 0 OR managed_plan_at IS NOT NULL OR stripe_status IN ('trialing','active','canceling','past_due'))
-        ORDER BY id`,
-    );
+    const users = await aiManagedUsers();
     const rows: AiHealthRow[] = [];
     let next = 0;
     const worker = async (): Promise<void> => {

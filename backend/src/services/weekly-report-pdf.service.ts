@@ -14,6 +14,8 @@ function _loadLogo(rel: string): string {
 }
 const _esfLogo = _loadLogo('../../../../client/public/assets/media/esf_logo.png');
 const _bbLogo  = _loadLogo('../../../../client/public/assets/media/bidbison_logo.png');
+/** The Bid Bison logo as a data URI ('' when the file is not there), for other PDFs. */
+export const BIDBISON_LOGO = _bbLogo;
 
 const _require = createRequire(import.meta.url);
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -128,7 +130,7 @@ function makeDateRanges() {
 const num = (n: number) => n.toLocaleString('en-US');
 const pct = (n: number) => n.toFixed(2) + '%';
 
-function makeCurrencyFmt(symbol: string, code: string): (n: number) => string {
+export function makeCurrencyFmt(symbol: string, code: string): (n: number) => string {
   const noDecimals = code === 'JPY' || code === 'KRW';
   return (n: number) =>
     symbol + n.toLocaleString('en-US', {
@@ -617,7 +619,7 @@ function lineChartSvg(weeks: WeeklyCombinedHistory[], fmt: (n: number) => string
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function metricCard(label: string, value: string, change: { text: string; color: string }): any {
+export function metricCard(label: string, value: string, change: { text: string; color: string }): any {
   return {
     stack: [
       { text: label, fontSize: 7, bold: true, color: '#94A3B8', characterSpacing: 0.4, margin: [0, 0, 0, 5] },
@@ -628,7 +630,7 @@ function metricCard(label: string, value: string, change: { text: string; color:
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function sectionTitle(text: string): any[] {
+export function sectionTitle(text: string): any[] {
   return [
     { text, fontSize: 11, bold: true, color: '#1E293B', margin: [0, 18, 0, 3] },
     { canvas: [{ type: 'line', x1: 0, y1: 0, x2: 535, y2: 0, lineWidth: 0.5, lineColor: '#CBD5E1' }], margin: [0, 0, 0, 8] },
@@ -636,7 +638,7 @@ function sectionTitle(text: string): any[] {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const metricLayout: any = {
+export const metricLayout: any = {
   hLineWidth: (i: number, node: any) => (i === 0 || i === node.table.body.length) ? 1 : 0,
   vLineWidth: () => 1,
   hLineColor: () => '#E2E8F0',
@@ -649,7 +651,7 @@ const metricLayout: any = {
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const dataLayout: any = {
+export const dataLayout: any = {
   hLineWidth: (i: number, node: any) => (i <= 1 || i === node.table.body.length) ? 1 : 0.5,
   vLineWidth: () => 0,
   hLineColor: (i: number) => i <= 1 ? '#CBD5E1' : '#E2E8F0',
@@ -661,11 +663,11 @@ const dataLayout: any = {
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function th(text: string): any {
+export function th(text: string): any {
   return { text, fontSize: 7.5, bold: true, color: '#475569' };
 }
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function td(text: string, align: 'left' | 'right' = 'right'): any {
+export function td(text: string, align: 'left' | 'right' = 'right'): any {
   return { text, fontSize: 8, color: '#1E293B', alignment: align };
 }
 
@@ -927,4 +929,11 @@ export async function generateWeeklyReportPdf(data: WeeklyReportData, userName: 
   ensurePdfmake();
   const doc = pdfmakeLib.createPdf(buildDoc(data, userName));
   return doc.getBuffer() as Promise<Buffer>;
+}
+
+/** Renders any pdfmake document definition with the shared fonts (used by other PDF reports). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function renderPdfDoc(doc: any): Promise<Buffer> {
+  ensurePdfmake();
+  return pdfmakeLib.createPdf(doc).getBuffer() as Promise<Buffer>;
 }

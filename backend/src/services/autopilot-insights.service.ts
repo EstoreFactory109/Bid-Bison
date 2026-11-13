@@ -201,6 +201,17 @@ export interface Outcomes {
 /** Automated History rows: everything Bid Bison did, not the seller. */
 const AUTO_SOURCES = `source IN ('rule','autopilot','harvest','stock_guard')`;
 
+/** Ad spend, sales and orders of every campaign (SP+SB+SD) over [from, to]; zeros when unreadable. */
+export async function adTotals(dbName: string, marketplaceId: string, from: string, to: string): Promise<{ spend: number; sales: number; orders: number }> {
+  if (to < from) return { spend: 0, sales: 0, orders: 0 };
+  const buckets = await advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, from, to)
+    .catch(() => ({ sp: [], sb: [], sd: [] }));
+  return sumKpi([...flattenBuckets(buckets as never).values()].map((v) => v.kpi));
+}
+
+/** A window for outcomes(): unix seconds, `to` exclusive. Default: the last 90 days (bids: 30). */
+export interface OutcomeWindow { from?: number; to?: number; performance?: boolean }
+
 export const autopilotInsightsService = {
   async status(userId: string, dbName: string, marketplaceId: string): Promise<AutopilotStatus> {
     const now = Math.floor(Date.now() / 1000);
@@ -261,12 +272,7 @@ export const autopilotInsightsService = {
     const day = (n: number): string => ymd(new Date(today.getTime() - n * DAY * 1000));
     const monthStart = `${ymd(today).slice(0, 8)}01`;
     const yesterday = day(1);
-    const totals = async (from: string, to: string) => {
-      if (to < from) return { spend: 0, sales: 0, orders: 0 };
-      const buckets = await advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, from, to)
-        .catch(() => ({ sp: [], sb: [], sd: [] }));
-      return sumKpi([...flattenBuckets(buckets as never).values()].map((v) => v.kpi));
-    };
+    const totals = (from: string, to: string) => adTotals(dbName, marketplaceId, from, to);
     const [month, last30, prev30, prevDays, dataThrough] = await Promise.all([
       totals(monthStart, yesterday), totals(day(30), yesterday), totals(day(60), day(31)),
       daysWithData(dbName, marketplaceId, day(60), day(31)),
@@ -283,9 +289,10 @@ export const autopilotInsightsService = {
     };
   },
 
-  async outcomes(dbName: string, marketplaceId: string): Promise<Outcomes> {
+  async outcomes(dbName: string, marketplaceId: string, win: OutcomeWindow = {}): Promise<Outcomes> {
     const pool = getTenantPool(dbName);
-    const since = Math.floor(Date.now() / 1000) - 90 * DAY;
+    const since = win.from ?? Math.floor(Date.now() / 1000) - 90 * DAY;
+    const until = win.to ?? Math.floor(Date.now() / 1000) + DAY;
 
     // Search terms Bid Bison blocked in the last 90 days (negative keywords and negative
     // ASINs), one row per term AND campaign, each with the day it was blocked there. A term
@@ -293,9 +300,9 @@ export const autopilotInsightsService = {
     const [negRows] = await pool.query<RowDataPacket[]>(
       `SELECT LOWER(entity_label) AS term, campaign_id, MIN(created_at) AS at FROM change_events
         WHERE marketplace_id = ? AND entity_type IN ('negative_keyword','negative_target') AND field = 'created'
-          AND ${AUTO_SOURCES} AND created_at >= ? AND entity_label IS NOT NULL AND campaign_id IS NOT NULL
+          AND ${AUTO_SOURCES} AND created_at >= ? AND created_at < ? AND entity_label IS NOT NULL AND campaign_id IS NOT NULL
         GROUP BY LOWER(entity_label), campaign_id LIMIT 500`,
-      [marketplaceId, since],
+      [marketplaceId, since, until],
     ).catch(() => [[] as RowDataPacket[], null] as const);
     const negs = (negRows as RowDataPacket[]).map((r) => ({
       t: String(r['term']), c: String(r['campaign_id']), d: ymd(new Date(Number(r['at']) * 1000)),
@@ -321,9 +328,9 @@ export const autopilotInsightsService = {
     const [kwRows] = await pool.query<RowDataPacket[]>(
       `SELECT entity_id, MIN(created_at) AS at FROM change_events
         WHERE marketplace_id = ? AND entity_type IN ('keyword','target') AND field = 'created'
-          AND ${AUTO_SOURCES} AND created_at >= ? AND entity_id IS NOT NULL
+          AND ${AUTO_SOURCES} AND created_at >= ? AND created_at < ? AND entity_id IS NOT NULL
         GROUP BY entity_id LIMIT 1000`,
-      [marketplaceId, since],
+      [marketplaceId, since, until],
     ).catch(() => [[] as RowDataPacket[], null] as const);
     const kws = kwRows as RowDataPacket[];
     let salesSince = 0, ordersSince = 0;
@@ -357,12 +364,14 @@ export const autopilotInsightsService = {
                        THEN (CAST(old_value AS DECIMAL(12,2)) - CAST(new_value AS DECIMAL(12,2))) / CAST(old_value AS DECIMAL(12,2)) * 100 END) AS cut
          FROM change_events
         WHERE marketplace_id = ? AND field = 'bid' AND ${AUTO_SOURCES} AND old_value IS NOT NULL
-          AND created_at >= ?`,
-      [marketplaceId, Math.floor(Date.now() / 1000) - 30 * DAY],
+          AND created_at >= ? AND created_at < ?`,
+      [marketplaceId, win.from ?? Math.floor(Date.now() / 1000) - 30 * DAY, until],
     ).catch(() => [[] as RowDataPacket[], null] as const);
     const b = (bidRows as RowDataPacket[])[0] ?? {};
 
-    const performance = await changeHistoryService.getPerformance(dbName, marketplaceId).catch(() => null);
+    const performance = win.performance === false
+      ? null
+      : await changeHistoryService.getPerformance(dbName, marketplaceId).catch(() => null);
     return {
       currency: currencySymbolFor(marketplaceId),
       wasted_spend_stopped: { amount: r2(wasted), terms: new Set(negs.map((n) => n.t)).size },

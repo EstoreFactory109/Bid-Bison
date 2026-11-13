@@ -730,6 +730,24 @@ async function scheduleAiHealthAlert(): Promise<void> {
     .catch((err: Error) => logger.warn(`scheduler: failed to register AI health alert: ${err.message}`));
 }
 
+/**
+ * The weekly AI progress report to the team (PDF of the last 7 days). Monday 10:00 IST by
+ * default; override with AI_PROGRESS_CRON / AI_PROGRESS_TZ. Fixed jobId (no date): a
+ * repeatable's id must stay the same across restarts. Registered after the weekly purge.
+ */
+export async function scheduleAiWeeklyProgress(): Promise<void> {
+  const pattern = process.env['AI_PROGRESS_CRON'] ?? '0 10 * * 1';
+  const tz      = process.env['AI_PROGRESS_TZ']   ?? 'Asia/Kolkata';
+  await emailSequenceQueue
+    .add(
+      'ai-weekly-progress',
+      { type: 'ai-weekly-progress', userId: '0', email: '', name: '' },
+      { jobId: 'ai-weekly-progress', repeat: { pattern, tz } },
+    )
+    .then(() => logger.info(`scheduler: AI weekly progress report registered (${pattern} ${tz})`))
+    .catch((err: Error) => logger.warn(`scheduler: failed to register AI weekly progress report: ${err.message}`));
+}
+
 async function scheduleOpsDigest(): Promise<void> {
   const pattern = process.env['OPS_DIGEST_CRON'] ?? '59 23 * * *';
   const tz      = process.env['OPS_DIGEST_TZ']   ?? 'Asia/Kolkata';
@@ -866,6 +884,7 @@ export const schedulerService = {
     // concurrently would race that purge and lose it until the next restart.
     await scheduleOpsDigest();
     await scheduleAiHealthAlert();
+    await scheduleAiWeeklyProgress();
 
     logger.info('scheduler: all recurring jobs registered');
 

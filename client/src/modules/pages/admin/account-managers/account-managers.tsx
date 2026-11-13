@@ -98,11 +98,17 @@ const AccountManagers = () => {
           <div className="row g-5 mb-5">
             <div className="col-md-6">
               <Input
-                style={{ width: "280px" }}
-                prefix={<i className="ki-outline ki-magnifier text-gray-800 fs-1" />}
-                className="form-control form-control-solid"
+                style={{ width: "300px", display: "flex", alignItems: "center" }}
+                prefix={
+                  <i
+                    className="ki-outline ki-magnifier text-gray-800 fs-3"
+                    style={{ display: "flex", lineHeight: 1 }}
+                  />
+                }
+                className="manage-user-search"
                 placeholder="Search name / email..."
                 size="large"
+                allowClear
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
               />

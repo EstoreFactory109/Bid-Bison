@@ -42,7 +42,9 @@ export type EmailJobData = {
     // userId/email/name fields below are unused (and empty) for this type.
     | 'ops-daily-digest'
     // Daily AI health alert to the team (services/ai-health.service.ts). Carries no user.
-    | 'ai-health-alert';
+    | 'ai-health-alert'
+    // Weekly AI progress report (PDF) to the team (services/ai-progress-report.service.ts). Carries no user.
+    | 'ai-weekly-progress';
   userId: string;
   email: string;
   name: string;

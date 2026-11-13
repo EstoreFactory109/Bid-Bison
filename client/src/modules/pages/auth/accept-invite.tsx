@@ -1,8 +1,9 @@
 import { Input } from "antd";
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification } from "../../../config";
+import AuthShell from "./lib/auth-shell";
 
 const MIN_PASSWORD_LENGTH = 8;
 
@@ -55,93 +56,78 @@ function AcceptInvite() {
   };
 
   return (
-    <div
-      className="d-flex flex-column flex-column-fluid flex-lg-row bgi-size-cover bgi-attachment-fixed bgi-position-center bgi-no-repeat"
-      style={{ height: "100%", backgroundImage: `url(/assets/media/login_bg_3.jpg)` }}
-    >
-      <div className="d-flex flex-column-fluid flex-lg-row-auto justify-content-center justify-content-lg-end p-12 p-lg-40 mx-auto position-relative">
-        <div className="b1" />
-        <div className="b2" />
-        <div
-          className="d-flex flex-column align-items-stretch flex-center rounded-4 w-md-600px p-20"
-          style={{ backgroundColor: "#a3a3a3a3", backdropFilter: "blur(11px)", border: "2px solid #6c6c6c" }}
-        >
-          <div className="text-center">
-            <img src="/assets/media/bidbison_logo.png" style={{ height: "150px" }} alt="Bid Bison" />
-          </div>
-          <div className="d-flex flex-center flex-column flex-column-fluid px-lg-10 pb-15 pb-lg-10">
-            <div className="form w-100">
-              <div className="text-center mb-12">
-                <h1 className="text-gray-100 fw-bold fs-2x mb-3">
-                  Set your <b className="fw-boldest">Password</b>
-                </h1>
-                {invite && (
-                  <div className="text-gray-200 fw-semibold fs-6">
-                    Welcome, {invite.name}. You have been invited as an Account Manager.
-                    Choose a password for <b>{invite.email}</b>.
-                  </div>
-                )}
+    <AuthShell>
+      <div className="d-flex flex-center flex-column flex-column-fluid px-lg-10 pb-15 pb-lg-10">
+        <div className="form w-100">
+          <div className="text-center mb-12 auth-heading-wrap">
+            <h1 className="tracking-in-expand-fwd text-gray-900 fw-bold fs-2x mb-3 auth-heading">
+              Set your <span className="text-primary">Password</span>
+            </h1>
+            {invite && (
+              <div className="text-gray-500 fw-semibold fs-6 auth-subheading">
+                Welcome, {invite.name}. You have been invited as an Account Manager.
+                Choose a password for <b>{invite.email}</b>.
               </div>
-
-              {checking ? (
-                <div className="text-center py-10">
-                  <span className="spinner-border text-white" role="status" />
-                </div>
-              ) : linkError ? (
-                <div className="text-center">
-                  <div className="text-white fw-semibold fs-5 mb-8">{linkError}</div>
-                  <Link to="/sign-in" className="btn btn-primary h-50px px-10 d-inline-flex align-items-center">
-                    Go to sign in
-                  </Link>
-                </div>
-              ) : (
-                <>
-                  <div className="fv-row mb-2">
-                    <Input.Password
-                      className="ant_common_input"
-                      size="large"
-                      autoComplete="new-password"
-                      placeholder={`New password (at least ${MIN_PASSWORD_LENGTH} characters)`}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                    />
-                  </div>
-                  <div className="text-danger fs-7 mb-6" style={{ minHeight: 18 }}>
-                    {tooShort ? `Use at least ${MIN_PASSWORD_LENGTH} characters.` : ""}
-                  </div>
-                  <div className="fv-row mb-2">
-                    <Input.Password
-                      className="ant_common_input"
-                      size="large"
-                      autoComplete="new-password"
-                      placeholder="Confirm password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      onPressEnter={submit}
-                    />
-                  </div>
-                  <div className="text-danger fs-7 mb-6" style={{ minHeight: 18 }}>
-                    {mismatch ? "Passwords do not match." : ""}
-                  </div>
-                  <div className="d-grid mb-10">
-                    <button disabled={!canSubmit} className="btn btn-primary h-50px" onClick={submit}>
-                      {saving ? (
-                        <span className="indicator-progress" style={{ display: "block" }}>
-                          Please wait...
-                          <span className="spinner-border spinner-border-sm align-middle ms-2" />
-                        </span>
-                      ) : (
-                        <span className="indicator-label">Set password</span>
-                      )}
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
+            )}
           </div>
+
+          {checking ? (
+            <div className="text-center py-10">
+              <span className="spinner-border text-primary" role="status" />
+            </div>
+          ) : linkError ? (
+            <div className="text-center">
+              <div className="text-gray-500 fw-semibold fs-5 mb-8 auth-subheading">{linkError}</div>
+              <Link to="/sign-in" className="btn h-50px px-10 d-inline-flex align-items-center auth-submit-btn">
+                Go to sign in
+              </Link>
+            </div>
+          ) : (
+            <>
+              <div className="fv-row mb-2">
+                <Input.Password
+                  className="ant_common_input auth-input h-60px bg-transparent"
+                  size="large"
+                  autoComplete="new-password"
+                  placeholder={`New password (at least ${MIN_PASSWORD_LENGTH} characters)`}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+              </div>
+              <div className="text-danger fs-7 mb-6" style={{ minHeight: 18 }}>
+                {tooShort ? `Use at least ${MIN_PASSWORD_LENGTH} characters.` : ""}
+              </div>
+              <div className="fv-row mb-2">
+                <Input.Password
+                  className="ant_common_input auth-input h-60px bg-transparent"
+                  size="large"
+                  autoComplete="new-password"
+                  placeholder="Confirm password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  onPressEnter={submit}
+                />
+              </div>
+              <div className="text-danger fs-7 mb-6" style={{ minHeight: 18 }}>
+                {mismatch ? "Passwords do not match." : ""}
+              </div>
+              <div className="d-grid mb-10">
+                <button disabled={!canSubmit} className="btn h-50px auth-submit-btn" onClick={submit}>
+                  {saving ? (
+                    <span className="indicator-progress" style={{ display: "block" }}>
+                      Please wait...
+                      <span className="spinner-border spinner-border-sm align-middle ms-2" />
+                    </span>
+                  ) : (
+                    <span className="indicator-label">Set password</span>
+                  )}
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </div>
-    </div>
+    </AuthShell>
   );
 }
 

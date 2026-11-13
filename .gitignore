@@ -25,3 +25,5 @@ export/
 
 *.md
 dist/
+# Generated AI progress reports (backend/scripts/ai-progress-report.ts)
+ai-reports/

@@ -1,0 +1,127 @@
+/**
+ * ai-engine-changelog.ts
+ *
+ * When the AI's bid rules and conditions changed in code, in plain words. The AI progress
+ * report (services/ai-progress-report.service.ts) prints the entries inside its window, so a
+ * reader can tie a change in the results to a change in the engine.
+ *
+ * ADD AN ENTRY WHENEVER THE AI'S CONDITIONS CHANGE (raise/cut rules, the check cycle, verdict
+ * rules, the comparison group, caps, Autopilot planning or harvesting). Date = the day the
+ * change was committed (YYYY-MM-DD). Report text: no em dashes.
+ *
+ * Derived from git history and CLAUDE.md (4.7a-2, 4.7a-3, 4.7c) on 13 Nov 2026.
+ */
+
+export interface EngineChange {
+  date: string;
+  title: string;
+  description: string;
+}
+
+export const AI_ENGINE_CHANGELOG: readonly EngineChange[] = [
+  {
+    date: '2026-06-16',
+    title: 'AI Strategies launched',
+    description: 'Bid presets for SP, SB and SD. Each strategy is a master rule with ordered tiers whose conditions are multiples of the target ACoS.',
+  },
+  {
+    date: '2026-07-21',
+    title: 'SB and SD bid automation runs',
+    description: 'AI strategies on Sponsored Brands and Sponsored Display campaigns started changing bids; SP apply failures fixed.',
+  },
+  {
+    date: '2026-09-25',
+    title: 'Autopilot introduced',
+    description: 'An AI plan picks one strategy per campaign and switches it on, within the seller\'s bid floor and ceiling.',
+  },
+  {
+    date: '2026-10-06',
+    title: 'Autopilot starts on "Do it for me"',
+    description: 'New Autopilot setups apply plans automatically instead of waiting for approval.',
+  },
+  {
+    date: '2026-10-13',
+    title: 'Autopilot product scope and monthly budget',
+    description: 'Autopilot can be limited to chosen products, and a monthly budget cap is paced daily (practice mode unless switched live).',
+  },
+  {
+    date: '2026-10-14',
+    title: 'AI check with hold and keep',
+    description: 'Every change is measured before it is touched again: under 7 days or 20 clicks it is left alone; a change that worked is kept for up to 14 days; a flat or worse change lets the rules run again.',
+  },
+  {
+    date: '2026-10-27',
+    title: 'One 48-hour check per account',
+    description: 'All AI strategies of an account run in the same check every 48 hours, instead of each on its own cycle.',
+  },
+  {
+    date: '2026-10-27',
+    title: 'Autopilot harvesting and blocking live',
+    description: 'Autopilot adds winning search terms as keywords and blocks wasteful ones in the campaign where they wasted money.',
+  },
+  {
+    date: '2026-10-27',
+    title: 'Circuit breaker counts established campaigns only',
+    description: 'The spend breaker ignores campaigns under 14 days old and does not pause in the 7 days after a resume.',
+  },
+  {
+    date: '2026-10-28',
+    title: 'Breaker pause lifts itself',
+    description: 'A circuit-breaker pause is re-checked daily and Autopilot resumes when the last 7 days no longer trip it.',
+  },
+  {
+    date: '2026-11-04',
+    title: 'One plan, no overlapping strategies',
+    description: 'A new Autopilot plan retires every earlier Autopilot strategy, and two switched-on AI strategies on the same campaign are refused.',
+  },
+  {
+    date: '2026-11-05',
+    title: 'Bids never below the marketplace minimum',
+    description: 'Strategies saved with a floor under Amazon\'s minimum bid are lifted to it.',
+  },
+  {
+    date: '2026-11-05',
+    title: 'Comparison group (10%)',
+    description: 'A fixed 10% of each account\'s keywords is never changed by AI bid rules; their would-be changes are recorded to measure the AI against.',
+  },
+  {
+    date: '2026-11-05',
+    title: 'Cautious raises and rollback of bad raises',
+    description: 'A raise needs 20 clicks, 2 orders and ACoS at or under target, no earlier raise judged flat or worse, and moves at most 15%. A raise judged worse is taken back.',
+  },
+  {
+    date: '2026-11-06',
+    title: 'Comparison group set to 5%',
+    description: 'The share of keywords kept unchanged as the comparison group was lowered to 5%.',
+  },
+  {
+    date: '2026-11-12',
+    title: 'Cautious cuts on selling keywords',
+    description: 'On a keyword with orders, a cut needs 20 clicks (30 with one order), moves at most 10%, and is not repeated after a cut that cost sales. A cut judged worse is rolled back.',
+  },
+  {
+    date: '2026-11-12',
+    title: 'Direction guard and one change per check',
+    description: 'A raise rule never lowers a bid and a cut rule never raises one; each keyword is changed at most once per check.',
+  },
+  {
+    date: '2026-11-12',
+    title: 'Fairer verdicts, comparison group back to 10%',
+    description: 'Changes are judged against how untouched keywords of the campaign (or account) moved; a cut on a no-sales keyword that brought spend down 10% counts as worked. Comparison group back to 10%.',
+  },
+  {
+    date: '2026-11-13',
+    title: 'Your own lower bid is the AI\'s ceiling',
+    description: 'A bid a person lowered (console, app or B Mate) is a ceiling for the AI for 14 days: it may lower it, never raise above it.',
+  },
+  {
+    date: '2026-11-13',
+    title: 'Waste rule and stock bands',
+    description: 'Keywords with no order and spend above the allowed cost per order are cut, at most 20% a check. Stock rules can cap the SP max bid by days of stock cover.',
+  },
+];
+
+/** The entries dated inside [from, to] (YYYY-MM-DD, inclusive), oldest first. */
+export function engineChangesBetween(from: string, to: string, list: readonly EngineChange[] = AI_ENGINE_CHANGELOG): EngineChange[] {
+  return list.filter((e) => e.date >= from && e.date <= to).sort((a, b) => a.date.localeCompare(b.date));
+}

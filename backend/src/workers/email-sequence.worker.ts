@@ -40,6 +40,7 @@ import {
 } from '../services/mail.service.js';
 import { opsDigestService } from '../services/ops-digest.service.js';
 import { aiHealthService } from '../services/ai-health.service.js';
+import { aiProgressReportService } from '../services/ai-progress-report.service.js';
 import { isLifecycleFlowEnabled, WEEKLY_REPORT_FLOW } from '../config/lifecycle-flows.js';
 import { lifecycleRepository } from '../repositories/lifecycle.repository.js';
 import { fetchIntegrationSummary } from '../services/integration-complete-email.service.js';
@@ -650,6 +651,11 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
 
     case 'ai-health-alert': {
       await aiHealthService.sendDailyAlert();
+      break;
+    }
+
+    case 'ai-weekly-progress': {
+      await aiProgressReportService.sendWeekly();
       break;
     }
 

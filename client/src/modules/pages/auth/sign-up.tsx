@@ -4,6 +4,7 @@ import { GlobalContext } from "../../../commonContext";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification, safeJsonParse } from "../../../config";
 import { Alert, Input, Select } from "antd";
+import AuthShell from "./lib/auth-shell";
 import { hasAuthToken, setAuthToken, setSubUserToken } from "../../../core/auth/tokenStorage";
 import { capturePlanFromUrl, withPendingPlan } from "../../../core/auth/planSelection";
 import { getAcquisition } from "../../../core/tracking/acquisition";
@@ -266,28 +267,7 @@ function SignUp() {
 
   return (
     <>
-      <div
-        className="d-flex flex-column flex-column-fluid flex-lg-row bgi-size-cover bgi-attachment-fixed bgi-position-center bgi-no-repeat auth-shell"
-        style={{
-          minHeight: "100vh",
-          overflowY: "hidden",
-          backgroundImage: `url(/assets/media/bg.jpg)`,
-        }}
-      >
-        <div className="d-flex flex-column-fluid flex-lg-row-auto justify-content-center justify-content-lg-end p-12 p-lg-40 mx-auto position-relative">
-          <div className="b1" />
-          <div className="b2" />
-
-          <div
-            className="d-flex flex-column align-items-stretch flex-center rounded-4 w-md-600px p-20 auth-card auth-card-signup"
-          >
-            <div className=" text-center">
-              <img
-                src="/assets/media/bidbison_logo.png"
-                style={{ height: "120px" }}
-                alt=""
-              />
-            </div>
+      <AuthShell cardClassName="auth-card-signup">
             <div className="d-flex flex-center flex-column flex-column-fluid px-lg-10 pb-15 pb-lg-10">
               <form
                 className="form w-100"
@@ -588,9 +568,7 @@ function SignUp() {
                 </Link>
               </div>
             </div>
-          </div>
-        </div>
-      </div>
+      </AuthShell>
     </>
   );
 }
