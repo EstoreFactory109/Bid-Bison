@@ -26,6 +26,7 @@ import { makeJobId, makeMarketplaceJobId } from '../utils/job-id.util.js';
 import { logger } from '../utils/logger.js';
 import { enabledLifecycleFlows } from '../config/lifecycle-flows.js';
 import type { RowDataPacket } from 'mysql2/promise';
+import type { RecommendationJobData } from '../types/advertising.types.js';
 import type { Queue } from 'bullmq';
 
 async function getActiveMarketplaces(
@@ -187,6 +188,43 @@ async function scheduleTokenRefreshForAll(
   }
 }
 
+/**
+ * The daily recommendation repeatable for one user+marketplace. ONE definition, used by both
+ * start() and registerForUser(): the job data must carry userEmail/userName (the worker sends
+ * no alert email without them), and the jobId/pattern must be identical in both places or a
+ * tenant registered after boot would get a second scheduler.
+ */
+function recommendationJobData(
+  userId: string,
+  dbName: string,
+  marketplaceId: string,
+  contact?: { email: string; name: string },
+): RecommendationJobData {
+  return contact
+    ? { userId, dbName, marketplaceId, userEmail: contact.email, userName: contact.name }
+    : { userId, dbName, marketplaceId };
+}
+
+function addRecommendationRepeat(data: RecommendationJobData): Promise<unknown> {
+  // Phase 6: leaf queue, no cross-queue dependency — full 0-59 window, independent per tenant.
+  const minute = jitterMinute(`${data.userId}:${data.marketplaceId}`);
+  return recommendationQueue.add(
+    'generate-recommendations',
+    data,
+    {
+      // A repeatable's jobId MUST be stable for the lifetime of the schedule. BullMQ derives
+      // the scheduler key from md5(`${name}:${jobId}:${endDate}:${tz}:${pattern}`), so a jobId
+      // carrying today's date (the old makeDailyJobId) minted a brand-new scheduler every
+      // calendar day while the previous day's kept firing forever — 26 concurrent copies of
+      // this job per user+marketplace in production, each sending its own alert digest on the
+      // Mon/Thu gate in recommendation.worker.ts. Date-stamped ids belong only on the
+      // one-shot `_init_`/`_onboard_` jobs, never on anything with `repeat`.
+      jobId: makeMarketplaceJobId(QUEUE_NAMES.RECOMMENDATION, data.userId, data.marketplaceId, 'daily'),
+      repeat: { pattern: `${minute} 4 * * *` }, // daily at 4 AM, jittered per user+marketplace
+    },
+  );
+}
+
 async function scheduleRecommendationGeneration(
   users: UserWithMarketplaces[],
 ): Promise<void> {
@@ -194,31 +232,12 @@ async function scheduleRecommendationGeneration(
 
   for (const user of users) {
     for (const { marketplace_id } of user.marketplaces) {
-      const jobData = {
-        userId: user.id,
-        dbName: user.db_name,
-        marketplaceId: marketplace_id,
-        userEmail: user.email,
-        userName: user.name,
-      };
-      // Phase 6: leaf queue, no cross-queue dependency — full 0-59 window, independent per tenant.
-      const minute = jitterMinute(`${user.id}:${marketplace_id}`);
+      const jobData = recommendationJobData(
+        user.id, user.db_name, marketplace_id, { email: user.email, name: user.name },
+      );
 
-      await recommendationQueue.add(
-        'generate-recommendations',
-        jobData,
-        {
-          // A repeatable's jobId MUST be stable for the lifetime of the schedule. BullMQ derives
-          // the scheduler key from md5(`${name}:${jobId}:${endDate}:${tz}:${pattern}`), so a jobId
-          // carrying today's date (the old makeDailyJobId) minted a brand-new scheduler every
-          // calendar day while the previous day's kept firing forever — 26 concurrent copies of
-          // this job per user+marketplace in production, each sending its own alert digest on the
-          // Mon/Thu gate in recommendation.worker.ts. Date-stamped ids belong only on the
-          // one-shot `_init_`/`_onboard_` jobs below, never on anything with `repeat`.
-          jobId: makeMarketplaceJobId(QUEUE_NAMES.RECOMMENDATION, user.id, marketplace_id, 'daily'),
-          repeat: { pattern: `${minute} 4 * * *` }, // daily at 4 AM, jittered per user+marketplace
-        },
-      ).catch((err: Error) => logger.warn(`scheduler: failed to add recommendation job: ${err.message}`));
+      await addRecommendationRepeat(jobData)
+        .catch((err: Error) => logger.warn(`scheduler: failed to add recommendation job: ${err.message}`));
 
       // Immediate one-shot on every startup so alerts are never stale after a cold
       // start or Redis outage. jobId includes date to allow one re-run per day.
@@ -388,6 +407,26 @@ async function scheduleDayparting(
   }
 }
 
+/**
+ * The 4-hourly targeting-sync repeatable for one user (per user, not per marketplace).
+ * ONE definition, used by both start() and registerForUser(), so a tenant registered after
+ * boot gets exactly the scheduler the next restart would create.
+ *
+ * Every 4 hours, jittered per user — keeps all_targeting_list fresh after ts_pipeline
+ * downloads new reports. ts_pipeline requester runs every 30 min, Amazon takes ~30-60 min,
+ * downloader every 5 min, so data appears in sp_targeting_report within ~2 hours; 4-hour
+ * cadence catches it promptly.
+ */
+function addTargetingSyncRepeat(userId: string, dbName: string): Promise<unknown> {
+  // Phase 6 Group A: shares targetingBidSyncMinute with bid-sync so their ~1-hour gap
+  // (this tick → bid-sync's daily tick) stays exactly as wide as today for every tenant.
+  const minute = targetingBidSyncMinute(userId);
+  return targetingSyncQueue.add('sync-targeting', { userId, dbName }, {
+    jobId: makeJobId(QUEUE_NAMES.TARGETING_SYNC, userId, 'repeat'),
+    repeat: { pattern: `${minute} */4 * * *` },
+  });
+}
+
 async function scheduleTargetingSync(
   users: UserWithMarketplaces[],
 ): Promise<void> {
@@ -395,18 +434,9 @@ async function scheduleTargetingSync(
 
   for (const user of users) {
     const jobData = { userId: user.id, dbName: user.db_name };
-    // Phase 6 Group A: shares targetingBidSyncMinute with bid-sync so their ~1-hour gap
-    // (this tick → bid-sync's daily tick) stays exactly as wide as today for every tenant.
-    const minute = targetingBidSyncMinute(user.id);
 
-    // Every 4 hours, jittered per user — keeps all_targeting_list fresh after ts_pipeline
-    // downloads new reports. ts_pipeline requester runs every 30 min, Amazon takes ~30-60 min,
-    // downloader every 5 min, so data appears in sp_targeting_report within ~2 hours; 4-hour
-    // cadence catches it promptly.
-    await targetingSyncQueue.add('sync-targeting', jobData, {
-      jobId: makeJobId(QUEUE_NAMES.TARGETING_SYNC, user.id, 'repeat'),
-      repeat: { pattern: `${minute} */4 * * *` },
-    }).catch((err: Error) => logger.warn(`scheduler: failed to add targeting-sync job: ${err.message}`));
+    await addTargetingSyncRepeat(user.id, user.db_name)
+      .catch((err: Error) => logger.warn(`scheduler: failed to add targeting-sync job: ${err.message}`));
 
     // Immediate rebuild on startup (once per day)
     const today = new Date().toISOString().slice(0, 10);
@@ -867,6 +897,26 @@ export const schedulerService = {
     // bid-sync job shares targeting-sync's per-user minute — see targetingBidSyncMinute.
     const groupAMinute = targetingBidSyncMinute(userId);
 
+    // The recommendation worker sends its alert email only when the job carries userEmail,
+    // so load it here exactly as start() does. A failed lookup must not stop the
+    // registration: the job is then added without the email fields, as before.
+    let contact: { email: string; name: string } | undefined;
+    try {
+      const user = await userRepository.findById(userId);
+      if (user) contact = { email: user.email ?? '', name: user.name ?? '' };
+      else logger.warn(`scheduler: user ${userId} not found, recommendation job added without email`);
+    } catch (err) {
+      logger.warn(
+        `scheduler: user lookup failed for userId=${userId}, recommendation job added without email: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    // 4-hourly targeting-sync (per user): the same scheduler start() creates, so a tenant
+    // registered after boot does not wait for the next restart to get it.
+    await addTargetingSyncRepeat(userId, dbName)
+      .catch((err: Error) => logger.warn(`scheduler: failed to add targeting-sync job: ${err.message}`));
+
     for (const { marketplace_id } of marketplaces) {
       const base = { userId, dbName, marketplaceId: marketplace_id };
 
@@ -875,53 +925,49 @@ export const schedulerService = {
       const adMinute = jitterMinute(seed, 30);
       // Phase 6 Group B: shared minute for campaign-sync/report-sync/rule-evaluation.
       const groupBMinute = campaignReportRuleMinute(userId, marketplace_id);
-      // Phase 6: leaf queue, independent per user+marketplace.
-      const recMinute = jitterMinute(seed);
-
-      await Promise.allSettled([
-        tokenRefreshQueue.add('refresh-sp-api', { ...base, credentialType: 'SP-API' as const }, {
+      const firstBatch: Array<[string, Promise<unknown>]> = [
+        ['token-refresh SP-API', tokenRefreshQueue.add('refresh-sp-api', { ...base, credentialType: 'SP-API' as const }, {
           jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, userId, marketplace_id, 'sp-api'),
           repeat: { pattern: `${spMinute} * * * *` },
-        }),
-        tokenRefreshQueue.add('refresh-ad-api', { ...base, credentialType: 'Advertising-API' as const }, {
+        })],
+        ['token-refresh AD-API', tokenRefreshQueue.add('refresh-ad-api', { ...base, credentialType: 'Advertising-API' as const }, {
           jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, userId, marketplace_id, 'ad-api'),
           repeat: { pattern: `${adMinute} * * * *` },
-        }),
-        recommendationQueue.add('generate-recommendations', base, {
-          jobId: makeMarketplaceJobId(QUEUE_NAMES.RECOMMENDATION, userId, marketplace_id, 'daily'),
-          repeat: { pattern: `${recMinute} 4 * * *` },
-        }),
-        ruleEvaluationQueue.add('evaluate-rules', { ...base, mode: 'live' as const }, {
+        })],
+        // Same spec and data (with userEmail/userName) as start(): see addRecommendationRepeat.
+        ['recommendation', addRecommendationRepeat(recommendationJobData(userId, dbName, marketplace_id, contact))],
+        ['rule-evaluation', ruleEvaluationQueue.add('evaluate-rules', { ...base, mode: 'live' as const }, {
           jobId: makeMarketplaceJobId(QUEUE_NAMES.RULE_EVALUATION, userId, marketplace_id, 'daily'),
           repeat: { pattern: `${groupBMinute} 12 * * *` }, // noon, after campaign-sync (09:00) + report-sync (11:00)
-        }),
+        })],
         // Daily 9 AM repeat, jittered
-        campaignSyncQueue.add('sync-campaigns', base, {
+        ['campaign-sync', campaignSyncQueue.add('sync-campaigns', base, {
           jobId: makeMarketplaceJobId(QUEUE_NAMES.CAMPAIGN_SYNC, userId, marketplace_id, 'daily'),
           repeat: { pattern: `${groupBMinute} 9 * * *` },
-        }),
+        })],
         // Immediate one-shot so new user sees campaign data without waiting until 9 AM
-        campaignSyncQueue.add('sync-campaigns', base, {
+        ['immediate campaign-sync', campaignSyncQueue.add('sync-campaigns', base, {
           jobId: `${QUEUE_NAMES.CAMPAIGN_SYNC}_onboard_${userId}_${marketplace_id}`,
-        }),
+        })],
         // Immediate one-shot so new user sees recommendation alerts without waiting until 4 AM
-        recommendationQueue.add('generate-recommendations', base, {
+        ['immediate recommendation', recommendationQueue.add('generate-recommendations', base, {
           jobId: `${QUEUE_NAMES.RECOMMENDATION}_onboard_${userId}_${marketplace_id}`,
-        }),
+        })],
         // Immediate targeting list rebuild for new user
-        targetingSyncQueue.add('sync-targeting', { userId, dbName }, {
+        ['immediate targeting-sync', targetingSyncQueue.add('sync-targeting', { userId, dbName }, {
           jobId: `${QUEUE_NAMES.TARGETING_SYNC}_onboard_${userId}`,
-        }),
+        })],
         // Delayed follow-up 2 hours after onboarding — ts_pipeline needs ~1-2 hours
         // to request reports from Amazon and download them into sp_targeting_report.
         // This ensures all_targeting_list is populated once the pipeline finishes.
-        targetingSyncQueue.add('sync-targeting', { userId, dbName }, {
+        ['follow-up targeting-sync', targetingSyncQueue.add('sync-targeting', { userId, dbName }, {
           jobId: `${QUEUE_NAMES.TARGETING_SYNC}_onboard_followup_${userId}`,
           delay: 2 * 60 * 60 * 1000,
-        }),
+        })],
         // report-sync: one job per ad-type so each can fail/retry independently, all sharing
         // groupBMinute (Phase 6 Group B)
-        ...adTypes.map(adType =>
+        ...adTypes.map((adType): [string, Promise<unknown>] => [
+          `report-sync (${adType})`,
           reportSyncQueue.add(
             'sync-report',
             { ...base, adType, reportDate: '' },
@@ -930,8 +976,16 @@ export const schedulerService = {
               repeat: { pattern: `${groupBMinute} 11 * * *` },
             },
           ),
-        ),
-      ]);
+        ]),
+      ];
+      const settled = await Promise.allSettled(firstBatch.map(([, p]) => p));
+      settled.forEach((r, i) => {
+        if (r.status !== 'rejected') return;
+        const reason = r.reason instanceof Error ? r.reason.message : String(r.reason);
+        logger.warn(
+          `scheduler: failed to add ${firstBatch[i]![0]} job for userId=${userId} marketplace=${marketplace_id}: ${reason}`,
+        );
+      });
 
       // Bid sync: daily 5 AM, jittered (Phase 6 Group A, shares groupAMinute with targeting-sync)
       // — populates keyword_bid after targeting-sync zeros it out

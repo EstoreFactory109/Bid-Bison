@@ -1227,7 +1227,8 @@ export const advertisingRepository = {
               ROUND(IFNULL(SUM(${spc.sales})/NULLIF(SUM(cost),0),0),2) AS ROAS,
               ROUND(IFNULL(SUM(cost)/NULLIF(SUM(${spc.sales}),0),0),2) AS ACoS,
               ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100,0),2) AS ACoS_percentage,
-              ROUND(IFNULL(SUM(clicks)/NULLIF(SUM(impressions),0),0),2) AS CTR,
+              -- CTR as a percent: the dashboard's active-keywords modal (its only reader) renders "{CTR}%".
+              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
               ROUND(IFNULL((SUM(${spc.orders})/NULLIF(SUM(clicks),0))*100,0),2) AS CVR
        FROM sp_targeting_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ? AND ad_keyword_status='ENABLED'${profCond}

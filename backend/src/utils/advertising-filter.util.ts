@@ -57,7 +57,9 @@ function buildSpHavingMap({ sales, orders }: SpAttributionColumns): Record<strin
     SPM: `ROUND(IFNULL((SUM(${sales})/NULLIF(SUM(impressions),0))*1000,0),2)`,
     CTR: 'ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2)',
     SPC: `ROUND(IFNULL(SUM(${sales})/NULLIF(SUM(clicks),0),0),2)`,
-    CVR: `ROUND(IFNULL(SUM(${orders})/NULLIF(SUM(clicks),0),0),2)`,
+    // Percent, like CTR and ACoS: the filter UIs label CVR as a percent and users type
+    // "CVR > 10" for 10%. A fraction here (0.12) never matched any typed value.
+    CVR: `ROUND(IFNULL((SUM(${orders})/NULLIF(SUM(clicks),0))*100,0),2)`,
   };
 }
 
@@ -87,7 +89,7 @@ const SB_SD_HAVING_MAP: Record<string, string> = {
   RoAS_per: 'ROUND(IFNULL((SUM(sales)/NULLIF(SUM(cost),0))*100,0),2)',
   SPM: 'ROUND(IFNULL((SUM(sales)/NULLIF(SUM(impressions),0))*1000,0),2)',
   SPC: 'ROUND(IFNULL(SUM(sales)/NULLIF(SUM(clicks),0),0),2)',
-  CVR: 'ROUND(IFNULL(SUM(purchases)/NULLIF(SUM(clicks),0),0),2)',
+  CVR: 'ROUND(IFNULL((SUM(purchases)/NULLIF(SUM(clicks),0))*100,0),2)',
 };
 
 /** The HAVING expression a metric-filter key resolves to, or undefined for an unknown key. */

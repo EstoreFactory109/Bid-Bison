@@ -18,6 +18,7 @@ import EsfTable from "../../../../component/esf-table";
 import Pagination from "../../../../component/esf-table/lib/pagination";
 import { GlobalContext } from "../../../../commonContext";
 import CreatePortfolio from "./lib/create-portfolio";
+import { budgetErrorMessage } from "./lib/budget-error";
 import { metrics_filter } from "../../../../config";
 import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
 import AttributionToggle from "../../../../component/attribution-toggle";
@@ -168,7 +169,7 @@ const PortfolioList = (props) => {
       set_sum_of_all_data(response?.data?.sum_of_column_data);
     } else {
       setLoading(false);
-      // DisplayNotification("error", "Error", response?.message);
+      DisplayNotification("error", "Error", response?.message || "Could not load portfolios");
     }
   };
 
@@ -257,12 +258,7 @@ const PortfolioList = (props) => {
       DisplayNotification("success", "Success", response?.message);
     } else {
       message.destroy();
-      const errorMsg = Object.entries(response?.data);
-      DisplayNotification(
-        "error",
-        "Error",
-        errorMsg?.[0]?.[1] || response?.message
-      );
+      DisplayNotification("error", "Error", budgetErrorMessage(response));
     }
   };
 
@@ -1244,6 +1240,7 @@ const PortfolioList = (props) => {
           }}
           data={selectedPortfolioData}
           marketplace_id={selected_marketplace}
+          onSaved={() => onPageNo(all_filters?.page)}
         />
       )}
     </>

@@ -2,7 +2,6 @@ import { Radio } from "antd";
 import React, { useState } from "react";
 import CampaignList from "./campaign-list/campaign-list";
 import CampaignCreation from "./campaign-creation/campaign-creation";
-import PortfolioList from "./portfolio/portfolio-list";
 
 export default function (props) {
   const { setSelctedCampaignData } = props;
@@ -83,31 +82,6 @@ export default function (props) {
             ref={setActionsSlot}
             className="d-flex align-items-center flex-wrap pb-2 pe-2"
           />
-          {/* <button
-            className="btn btn-sm mx-2 px-7 fs-6"
-            style={{
-              background: "rgba(229, 72, 77, 0.06)",
-              borderRadius: "20px 20px 0px 0px",
-              color: "#E5484D",
-              borderColor:
-                mode === "portfolio" ? "rgba(229, 72, 77, 0.76)" : "rgba(229, 72, 77, 0.12)",
-              borderStyle: "solid",
-              borderWidth: "1px 1px 0px 1px",
-            }}
-            // style={{
-            //   background:
-            //     mode === "portfolio"
-            //       ? "#E5484D"
-            //       : "rgb(230 51 42 / 9%)",
-            //   color: mode === "portfolio" ? "#fff" : "#E5484D",
-            //   border: "1px dashed #E5484D59",
-            // }}
-            onClick={() => {
-              setMode("portfolio");
-            }}
-          >
-            Portfolio
-          </button> */}
           {/* <Radio.Group
             onChange={handleModeChange}
             value={mode}
@@ -148,7 +122,6 @@ export default function (props) {
           />
         )}
       </div>
-      {/* <div>{mode === "portfolio" && <PortfolioList setMode={setMode} />}</div> */}
     </div>
   );
 }
