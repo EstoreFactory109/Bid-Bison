@@ -2374,8 +2374,13 @@ async function executeInventoryGuardRule(
         capRows.push({ asin: p.asin, campaign_id: ad.campaignId || null, ad_group_id: ad.adGroupId, max_bid: band.max_bid, days_of_cover: p.metrics.daysRemaining });
       }
     }
-    if (bands.length || judged.length) {
+    if (bands.length) {
       await stockBidCapRepository.replaceForRule(data.dbName, data.marketplaceId, masterId, judged.map((p) => p.asin), capRows);
+    } else if (judged.length) {
+      // No bands (the usual case): only lift caps a band left behind earlier. Quietly, so a
+      // rule that never used bands never reports a band problem in its run summary.
+      await stockBidCapRepository.replaceForRule(data.dbName, data.marketplaceId, masterId, judged.map((p) => p.asin), [])
+        .catch((err: unknown) => logger.warn(`rule-eval: inventory guard rule=${ruleId} could not clear old band caps: ${err instanceof Error ? err.message : String(err)}`));
     }
     if (capRows.length) {
       const { maxBidService } = await import('../services/max-bid.service.js');

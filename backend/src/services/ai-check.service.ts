@@ -92,6 +92,9 @@ export interface MasterScope {
   orderValue: { byAdGroup: Map<string, number>; byCampaign: Map<string, number>; account: number | null };
 }
 
+/** At most this many `watching` rows are stored per check (the biggest spenders). */
+const MAX_WATCHING_ROWS = 300;
+
 /** Identity of a keyword for a `held` / `watching` row. */
 export interface NoteInfo {
   label: string;
@@ -330,7 +333,15 @@ export class AiCheck {
 
   /** The `held` / `watching` rows (best-effort, like every record here). */
   private async writeNotes(): Promise<void> {
-    const rows = this.openNotes();
+    // Every hold is kept; "watching" rows (spend, no sale yet) only for the biggest spenders,
+    // so a large account does not add thousands of rows to a kept-forever table each check.
+    // The counts on the run are unaffected (they come from openNotes()).
+    const all = this.openNotes();
+    const spendOf = (n: Note): number => Number((n.info.metrics as { spend?: number } | undefined)?.spend ?? 0);
+    const watching = all.filter(([, n]) => n.action === 'watching')
+      .sort((a, b) => spendOf(b[1]) - spendOf(a[1]))
+      .slice(0, MAX_WATCHING_ROWS);
+    const rows = [...all.filter(([, n]) => n.action !== 'watching'), ...watching];
     if (!this.id || !rows.length) return;
     try {
       for (const part of chunk(rows, 400)) {

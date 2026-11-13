@@ -3850,6 +3850,9 @@ export const advertisingService = {
         const sdTargets  = body.updates.filter(u => u.campaign_type === 'SPONSORED_DISPLAY' && !amazonSet.has(String(u.keyword_id)));
         const untyped    = body.updates.filter(u => !u.campaign_type);
         const why = new Map<string, string>(amazonSet);
+        // Ids that got the batch's unnamed refusal reason: never used to flag an SD ad group
+        // as "Set by Amazon", since that reason may belong to a different ad group.
+        const reasonGuessed = new Set<string>();
         // Amazon's reason per refused id. v3 answers list successes before errors and an
         // error may carry no id, so an unmatched refusal's reason goes to the group's
         // unaccepted ids rather than being matched by position.
@@ -3862,7 +3865,7 @@ export const advertisingService = {
             if (id != null && id !== '') why.set(String(id), amazonReason(r));
             else fallback ??= amazonReason(r);
           }
-          if (fallback) for (const id of ids) if (!accepted.has(id) && !why.has(id)) why.set(id, fallback);
+          if (fallback) for (const id of ids) if (!accepted.has(id) && !why.has(id)) { why.set(id, fallback); reasonGuessed.add(id); }
         };
 
         if (spKeywords.length || untyped.length) {
@@ -3889,7 +3892,7 @@ export const advertisingService = {
           // Amazon's own refusal ("... enabled optimization rule") flags the ad group, so the
           // next edit, the pages and the rules know Amazon sets this bid.
           await flagFromRefusals(dbName, body.marketplace_id, sdTargets
-            .filter(u => !accepted.has(String(u.keyword_id)))
+            .filter(u => !accepted.has(String(u.keyword_id)) && !reasonGuessed.has(String(u.keyword_id)))
             .map(u => ({
               reason: why.get(String(u.keyword_id)),
               adGroupId: (u as { ad_group_id?: string }).ad_group_id ?? before.get(String(u.keyword_id))?.ad_group_id ?? null,

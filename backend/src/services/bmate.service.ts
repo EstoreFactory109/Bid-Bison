@@ -844,7 +844,12 @@ export const bmateSettings = {
       `INSERT INTO bmate_admin_settings (admin_id, confirm_small_changes, updated_at) VALUES (?, ?, ?)
        ON DUPLICATE KEY UPDATE confirm_small_changes = VALUES(confirm_small_changes), updated_at = VALUES(updated_at)`,
       [adminId, confirmSmall ? 1 : 0, nowSec()],
-    );
+    ).catch((err: unknown) => {
+      // The table is created by the main-DB schema sync at startup; right after a deploy it
+      // may not exist yet.
+      logger.warn(`bmate: settings save failed admin=${adminId}: ${err instanceof Error ? err.message : String(err)}`);
+      throw new BmateRefused('The setting could not be saved just now. Please try again in a minute.');
+    });
     return { confirm_small_changes: confirmSmall, small_changes_switched_off: !autoSmallChanges() };
   },
 };

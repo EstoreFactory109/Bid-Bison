@@ -29,6 +29,11 @@ import type {
 
 
 const ADS_REQUEST_TIMEOUT_MS = 120_000;
+
+/** A caller that must not wait on retries gets the decision with retry switched off. */
+function noRetryIf<D extends { retry: boolean }>(noRetry: boolean | undefined, d: D): D {
+  return noRetry && d.retry ? { ...d, retry: false } : d;
+}
 const AD_API_BASE: Record<string, string> = {
   na: 'https://advertising-api.amazon.com',
   eu: 'https://advertising-api-eu.amazon.com',
@@ -568,7 +573,7 @@ export class AmazonAdvertisingClient {
   private async send<T>(
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     path: string,
-    o: { query?: Record<string, string>; body?: unknown; contentType?: string; acceptOverride?: string; acceptType?: string; ok207?: boolean } = {},
+    o: { query?: Record<string, string>; body?: unknown; contentType?: string; acceptOverride?: string; acceptType?: string; ok207?: boolean; noRetry?: boolean } = {},
   ): Promise<T> {
     const cred = await this.getCredential();
     const url = new URL(path, this.baseUrl(cred.region ?? 'na'));
@@ -589,7 +594,7 @@ export class AmazonAdvertisingClient {
           signal: AbortSignal.timeout(ADS_REQUEST_TIMEOUT_MS),
         });
       } catch (err) {
-        const d = retryDecision({ method, path: url.pathname, status: null, attempt, waitedMs: waited });
+        const d = noRetryIf(o.noRetry, retryDecision({ method, path: url.pathname, status: null, attempt, waitedMs: waited }));
         if (!d.retry) {
           throw new AmazonAdsError(`Amazon Ads API request failed: ${(err as Error).message}`, null, d.reason === 'ambiguous');
         }
@@ -620,7 +625,7 @@ export class AmazonAdvertisingClient {
         }
         return (text.trim() ? JSON.parse(text) : {}) as T;
       }
-      const d = retryDecision({ method, path: url.pathname, status: resp.status, attempt, retryAfter: resp.headers.get('retry-after'), waitedMs: waited });
+      const d = noRetryIf(o.noRetry, retryDecision({ method, path: url.pathname, status: resp.status, attempt, retryAfter: resp.headers.get('retry-after'), waitedMs: waited }));
       if (!d.retry) {
         const text = await resp.text().catch((err: unknown) => `(body unreadable: ${(err as Error).message})`);
         throw new AmazonAdsError(`Amazon Ads API ${resp.status}: ${text}`, resp.status, d.reason === 'ambiguous');
@@ -2376,7 +2381,9 @@ export class AmazonAdvertisingClient {
    * parses the answer; its populated shape is not confirmed, so it is passed through raw).
    */
   async getSdAdGroupOptimizationRules(adGroupId: string): Promise<unknown> {
-    return this.get<unknown>(`/sd/adGroups/${encodeURIComponent(String(adGroupId))}/optimizationRules`);
+    // A probe run up to 30 times per sync: no retries, so an endpoint that answers 5xx
+    // costs one quick call instead of a 30 s retry budget each time.
+    return this.send<unknown>('GET', `/sd/adGroups/${encodeURIComponent(String(adGroupId))}/optimizationRules`, { noRetry: true });
   }
 
   /**
