@@ -8,6 +8,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
+  minBidFromRefusal,
   getBidLimits,
   getBidLimitsForCurrency,
   roundBidForMarketplace,
@@ -80,5 +81,13 @@ describe('roundBidForMarketplace', () => {
 
   it('falls back to cents for an unknown marketplace', () => {
     expect(roundBidForMarketplace(1.239, 'nope')).toBe(1.24);
+  });
+});
+
+describe('minBidFromRefusal', () => {
+  it("reads Amazon's minimum from a refusal", () => {
+    expect(minBidFromRefusal('Keyword was specified with a wrong bid or empty value : 0.14 [minBid: 0.15, maxBid: 31.0]')).toBe(0.15);
+    expect(minBidFromRefusal('Bid is lower than the minimum allowed by the marketplace')).toBeNull();
+    expect(minBidFromRefusal(null)).toBeNull();
   });
 });

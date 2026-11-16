@@ -119,6 +119,11 @@ export const AI_ENGINE_CHANGELOG: readonly EngineChange[] = [
     title: 'Waste rule and stock bands',
     description: 'Keywords with no order and spend above the allowed cost per order are cut, at most 20% a check. Stock rules can cap the SP max bid by days of stock cover.',
   },
+  {
+    date: '2026-11-16',
+    title: 'Amazon\'s own minimum bid per ad type',
+    description: 'Bids are never cut below the minimum Amazon has stated for that ad type on the account (Sponsored Brands UK: 0.15), so those cuts are no longer refused.',
+  },
 ];
 
 /** The entries dated inside [from, to] (YYYY-MM-DD, inclusive), oldest first. */

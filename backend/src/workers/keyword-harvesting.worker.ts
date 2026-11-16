@@ -69,6 +69,7 @@ import { todayYmd as today, ymd } from '../utils/time.util.js';
 import { negateLogSql, HARVEST_NO_DESTINATION_KIND, noDestinationMessage } from '../utils/harvest-log.util.js';
 import { emptyHarvestDestinationIndex, pickHarvestDestination } from '../utils/harvest-destination.util.js';
 import type { CreateNegativeKeywordItem } from '../types/advertising.types.js';
+import { unixSecondsSql } from '../utils/sql-time.util.js';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -176,7 +177,7 @@ async function alreadyHarvestedToday(
 ): Promise<Set<string>> {
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT keyword_text FROM adv_applied_rule_logs
-     WHERE rule_id = ? AND marketplace_id = ? AND DATE(created_at) = ?
+     WHERE rule_id = ? AND marketplace_id = ? AND date = ?
        AND rule_type = 'search_term'`,
     [ruleId, marketplaceId, today()],
   ).catch(() => [[] as RowDataPacket[], null]);
@@ -216,7 +217,7 @@ async function getExistingKeywords(
        WHERE campaign_id = ? AND marketplace_id = ? AND rule_type = 'search_term'
          AND status = 'success'
          AND NOT ${negateLogSql()}
-         AND created_at >= NOW() - INTERVAL 30 DAY`,
+         AND ${unixSecondsSql('created_at')} >= UNIX_TIMESTAMP() - 30 * 86400`,
       [campaignId, marketplaceId],
     ).catch(() => [[] as RowDataPacket[], null] as const),
   ]);
@@ -251,7 +252,7 @@ async function writeLog(
         campaign_id, campaign_name, ad_group_id, ad_group_name,
         keyword_text, match_type, new_bid,
         display_change_text, remark, marketplace_id, status, created_at, updated_at)
-     VALUES (?,?,?,?,?, ?,?,?,?, ?,?,?, ?,?,?,?, NOW(),NOW())`,
+     VALUES (?,?,?,?,?, ?,?,?,?, ?,?,?, ?,?,?,?, UNIX_TIMESTAMP()*1000,UNIX_TIMESTAMP()*1000)`,
     [
       today(), 'search_term', p.ruleId, p.masterId, 'SPONSORED_PRODUCTS',
       p.campaignId, p.campaignName, p.adGroupId, p.adGroupName,

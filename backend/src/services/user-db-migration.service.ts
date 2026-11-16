@@ -48,6 +48,8 @@ import { dayPartingHistoryLogs } from '../migration/user_migrations/day_parting_
 import { userRepository } from '../repositories/user.repository.js';
 import { userDbMigrationQueue } from '../queues/user-db-migration.queue.js';
 import { logger } from '../utils/logger.js';
+import { getTenantPool } from '../lib/tenant-db.js';
+import { DATETIME_NUMBER_MIN, unixSecondsSql } from '../utils/sql-time.util.js';
 
 type DrizzleColumn = {
   name: string;
@@ -612,6 +614,40 @@ export const schemaIndexBackfillService = {
  * Idempotent (checks INFORMATION_SCHEMA before issuing ALTER TABLE).
  * Non-blocking, non-fatal — a failure on one tenant never blocks startup.
  */
+/**
+ * adv_applied_rule_logs.created_at / updated_at are Unix MILLISECONDS, but the harvest
+ * writers stored a YYYYMMDDHHMMSS number (MySQL NOW() into a BIGINT) until Nov 2026, so time
+ * sorts and ranges mixed two scales. Converts those rows once per tenant; idempotent (only
+ * rows still in the old format match), so later boots change nothing.
+ */
+export const appliedRuleLogTimeBackfillService = {
+  async ensureForAllTenants(): Promise<void> {
+    const tenants = await userRepository.findActiveWithDb().catch(() => []);
+    let rows = 0;
+    let failed = 0;
+    for (const tenant of tenants) {
+      if (!tenant.db_name) continue;
+      try {
+        const [res] = await getTenantPool(tenant.db_name).query(
+          `UPDATE adv_applied_rule_logs
+              SET created_at = ${unixSecondsSql('created_at')} * 1000,
+                  updated_at = CASE WHEN updated_at >= ${DATETIME_NUMBER_MIN}
+                                    THEN ${unixSecondsSql('updated_at')} * 1000 ELSE updated_at END
+            WHERE created_at >= ${DATETIME_NUMBER_MIN}`,
+        );
+        rows += Number((res as { affectedRows?: number }).affectedRows ?? 0);
+      } catch (err) {
+        // A tenant without the table yet has nothing to convert.
+        if ((err as { code?: string }).code !== 'ER_NO_SUCH_TABLE') {
+          failed += 1;
+          logger.warn(`appliedRuleLogTimeBackfill: failed for tenant ${tenant.db_name} - ${(err as Error).message}`);
+        }
+      }
+    }
+    logger.info(`appliedRuleLogTimeBackfill: ${rows} log rows converted to milliseconds (${failed} tenants failed)`);
+  },
+};
+
 export const negativeCriteriaBackfillService = {
   async ensureForAllTenants(): Promise<void> {
     const tenants = await userRepository.findActiveWithDb().catch(() => []);

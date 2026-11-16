@@ -42,6 +42,12 @@ describe('AI health problems', () => {
     expect(problemsOf({ ...ok, active_strategies: 0, last_check_at: null }, NOW)).toEqual([]);
   });
 
+  it('says when Autopilot is on but nothing runs yet', () => {
+    expect(problemsOf({ ...ok, active_strategies: 0, autopilot_status: 'auto' }, NOW).map((x) => x.text))
+      .toEqual(['Autopilot is on but nothing is running yet (no plan applied).']);
+    expect(problemsOf({ ...ok, active_strategies: 0, autopilot_status: 'paused' }, NOW)).toEqual([]);
+  });
+
   it('sorts errors first, then warnings, then the rest', () => {
     const rows = sortRows([
       { name: 'b', problems: [] },

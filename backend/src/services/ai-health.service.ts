@@ -51,7 +51,7 @@ const none = [[]] as unknown as Q;
 
 /**
  * One tenant's AI scope: its active AI strategies, its Autopilot settings (on), and the
- * marketplaces either covers. Shared with the AI progress report. Unreadable tables count as none.
+ * marketplaces either covers (a person's Autopilot pause does not count, a breaker pause does). Shared with the AI progress report. Unreadable tables count as none.
  */
 export async function aiMarketsOf(tp: Pool): Promise<{ masters: RowDataPacket[]; autopilot: RowDataPacket[]; markets: string[] }> {
   const [masters] = await tp.query<RowDataPacket[]>(
@@ -63,9 +63,13 @@ export async function aiMarketsOf(tp: Pool): Promise<{ masters: RowDataPacket[];
   const [autopilot] = await tp.query<RowDataPacket[]>(
     `SELECT marketplace_id, mode, paused_at, paused_reason FROM autopilot_settings WHERE mode IN ('auto','suggest')`,
   ).catch(() => none);
+  // Autopilot paused by a person (seller or admin) is not managing anything, so it does not put a
+  // marketplace in scope on its own; a circuit-breaker pause does, since that is a fault to watch.
+  // Its settings row stays in `autopilot` so a marketplace kept in scope by a strategy shows it paused.
+  const autopilotOn = autopilot.filter((a) => a['paused_at'] == null || isBreakerPause(a['paused_reason'] as string | null));
   const markets = [...new Set<string>([
     ...masters.map((m) => String(m['marketplace_id'] ?? '')),
-    ...autopilot.map((a) => String(a['marketplace_id'] ?? '')),
+    ...autopilotOn.map((a) => String(a['marketplace_id'] ?? '')),
   ].filter(Boolean))];
   return { masters, autopilot, markets };
 }

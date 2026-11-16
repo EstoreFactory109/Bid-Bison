@@ -35,6 +35,7 @@ import { nowSec } from '../utils/time.util.js';
 import { negateLogSql } from '../utils/harvest-log.util.js';
 import { chunk } from '../utils/number.util.js';
 import { emptyHarvestDestinationIndex, type HarvestDestinationIndex } from '../utils/harvest-destination.util.js';
+import { unixSecondsSql } from '../utils/sql-time.util.js';
 
 /**
  * (campaign, ad group, ASIN) of Sponsored Products ads, by campaign or by ASIN, from the two
@@ -455,7 +456,7 @@ export const autopilotRepository = {
       // Blocks and harvests share the log; the shared predicate tells them apart (the card
       // used to call 79 blocked terms "79 keywords added").
       const [logs] = await pool.query<RowDataPacket[]>(
-        `SELECT status, ${negateLogSql()} AS negate, COUNT(*) n, MAX(created_at) last FROM adv_applied_rule_logs
+        `SELECT status, ${negateLogSql()} AS negate, COUNT(*) n, MAX(${unixSecondsSql('created_at')}) last FROM adv_applied_rule_logs
           WHERE master_rule_id = ? GROUP BY status, negate`,
         [harvestMaster.id],
       ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);

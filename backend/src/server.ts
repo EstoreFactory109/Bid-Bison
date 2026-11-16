@@ -2,7 +2,7 @@ import 'dotenv/config';
 import app from './app/app.js';
 import { logger } from './utils/logger.js';
 import { schedulerService } from './services/scheduler.service.js';
-import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService, dayPartingBroadcastMarkerBackfillService, dayPartingBidStateBackfillService, inventoryGuardStateBackfillService, autopilotSchemaBackfillService, migrationReconcileService } from './services/user-db-migration.service.js';
+import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService, appliedRuleLogTimeBackfillService, dayPartingBroadcastMarkerBackfillService, dayPartingBidStateBackfillService, inventoryGuardStateBackfillService, autopilotSchemaBackfillService, migrationReconcileService } from './services/user-db-migration.service.js';
 import { aiStrategyReportBackfillService, refreshWindowBackfillService } from './services/event-seeder.service.js';
 import { integrationCompleteEmailService } from './services/integration-complete-email.service.js';
 import { getEnvPlans } from './lib/stripe-plans.js';
@@ -162,6 +162,10 @@ mainDbMigrationService.syncSchema()
         // (cancellations never seen, Total Sales high) and ad reports lost every
         // conversion attributed on days 8-14 (ad sales low). Changes config rows
         // only; the next nightly seeding pass creates the re-download events.
+        // Harvest log rows written with a YYYYMMDDHHMMSS time -> milliseconds like the rest.
+        .then(() => appliedRuleLogTimeBackfillService.ensureForAllTenants()
+          .catch((err: Error) => logger.error(`applied-rule-log time backfill failed: ${err.message}`))
+        )
         .then(() => refreshWindowBackfillService.ensureForAllTenants()
           .then(() => logger.info('refresh-window backfill complete'))
           .catch((err: Error) => logger.error(`refresh-window backfill failed: ${err.message}`))

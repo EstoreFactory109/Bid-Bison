@@ -12,6 +12,7 @@
 
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
+import { unixSecondsSql } from '../utils/sql-time.util.js';
 
 export type ActivityKind = 'connected' | 'disconnected' | 'sync' | 'strategy' | 'rule' | 'autopilot';
 
@@ -29,19 +30,6 @@ export interface AccountActivity {
 }
 
 const MAX_ITEMS = 100;
-
-/**
- * Unix seconds from a timestamp column that holds any of the three formats found in tenant
- * tables: Unix seconds, Unix milliseconds, or a YYYYMMDDHHMMSS number (system_event_processes
- * rows written by the pipeline carry the last one).
- */
-function unixSql(col: string): string {
-  return `(CASE
-    WHEN ${col} >= 10000000000000 THEN UNIX_TIMESTAMP(STR_TO_DATE(CAST(${col} AS CHAR), '%Y%m%d%H%i%s'))
-    WHEN ${col} >= 1000000000000 THEN FLOOR(${col} / 1000)
-    ELSE ${col}
-  END)`;
-}
 
 const REPORT_LABEL: Record<string, string> = {
   'Advertising Report': 'advertising report',
@@ -70,20 +58,20 @@ export const historyActivityService = {
 
     const [creds, syncs, masters, diary] = await Promise.all([
       rows(dbName,
-        `SELECT credential_type, ${unixSql('created_at')} AS at, ${unixSql('deleted_at')} AS gone
+        `SELECT credential_type, ${unixSecondsSql('created_at')} AS at, ${unixSecondsSql('deleted_at')} AS gone
            FROM user_credentials WHERE marketplace_id = ?`, [mp]),
       rows(dbName,
         `SELECT DATE(FROM_UNIXTIME(t)) AS day, MAX(t) AS at, event_type, COUNT(*) AS n
-           FROM (SELECT ${unixSql('updated_at')} AS t, event_type
+           FROM (SELECT ${unixSecondsSql('updated_at')} AS t, event_type
                    FROM system_event_processes
                   WHERE marketplace_id = ? AND event_status = 'DONE') e
           WHERE t BETWEEN ? AND ?
           GROUP BY day, event_type`, [mp, since, until]),
       rows(dbName,
-        `SELECT name, rule_mode, rule_status, ${unixSql('created_at')} AS at
+        `SELECT name, rule_mode, rule_status, ${unixSecondsSql('created_at')} AS at
            FROM master_rule_data WHERE marketplace_id = ?`, [mp]),
       rows(dbName,
-        `SELECT message, ${unixSql('created_at')} AS at FROM autopilot_events
+        `SELECT message, ${unixSecondsSql('created_at')} AS at FROM autopilot_events
           WHERE marketplace_id = ? ORDER BY id DESC LIMIT ${MAX_ITEMS}`, [mp]),
     ]);
 

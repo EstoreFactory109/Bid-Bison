@@ -1,6 +1,6 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
-import { getBidLimits } from '../utils/bid-limits.util.js';
+import { getBidLimits, minBidFromRefusal } from '../utils/bid-limits.util.js';
 import { capBid, hasAnyMax, MAX_BID_AD_TYPES, maxBidAdType, NO_MAX_BIDS, type MaxBidAdType, type MaxBids } from '../utils/max-bid.util.js';
 import { logger } from '../utils/logger.js';
 import { sdBidControlRepository } from './sd-bid-control.repository.js';
@@ -275,6 +275,36 @@ export async function maxBidResolver(
     logger.warn(`max-bid: lookup failed db=${dbName} mkt=${marketplaceId}: ${String(err)}`);
     return (adType, _c, adGroupId) => withStock(maxBidAdType(adType), null, adGroupId);
   }
+}
+
+/** How far back Amazon's minimum-bid refusals are read. */
+export const LEARNED_MIN_BID_DAYS = 90;
+
+/**
+ * The minimum Amazon has told us per ad type for this account and marketplace, from the
+ * refusals it gave (`adv_applied_rule_logs`, "[minBid: 0.15, ...]"), highest seen wins: a
+ * floor at or above Amazon's minimum is always accepted. Empty when there is none, and on a
+ * lookup error (fails open to the currency floor; logged).
+ */
+export async function learnedMinBids(dbName: string, marketplaceId: string): Promise<Partial<Record<MaxBidAdType, number>>> {
+  const out: Partial<Record<MaxBidAdType, number>> = {};
+  try {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT advertising_type, remark FROM adv_applied_rule_logs
+        WHERE marketplace_id = ? AND status = 'failed' AND remark LIKE '%minBid:%'
+          AND date >= DATE_SUB(UTC_DATE(), INTERVAL ? DAY)
+        GROUP BY advertising_type, remark`,
+      [marketplaceId, LEARNED_MIN_BID_DAYS],
+    );
+    for (const r of rows) {
+      const t = maxBidAdType(r['advertising_type'] as string | null);
+      const v = minBidFromRefusal(r['remark'] as string | null);
+      if (t && v != null && v > (out[t] ?? 0)) out[t] = v;
+    }
+  } catch (err) {
+    logger.warn(`max-bid: learned minimum lookup failed db=${dbName} mkt=${marketplaceId}: ${String(err)}`);
+  }
+  return out;
 }
 
 /** Test hook: forget cached limits. */

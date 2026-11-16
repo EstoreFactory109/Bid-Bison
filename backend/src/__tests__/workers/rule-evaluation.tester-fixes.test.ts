@@ -89,7 +89,7 @@ vi.mock('../../lib/amazon-advertising.client.js', () => ({
     listSpProductAds = listSpProductAds;
   },
 }));
-vi.mock('../../repositories/max-bid.repository.js', () => ({ maxBidResolver: async () => () => null }));
+vi.mock('../../repositories/max-bid.repository.js', () => ({ maxBidResolver: async () => () => null, learnedMinBids: async () => ({}) }));
 vi.mock('../../repositories/placement.repository.js', () => ({ placementRepository: { placementsOf: async () => new Map() } }));
 
 const replaceForRule = vi.fn(async () => undefined);

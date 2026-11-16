@@ -2512,7 +2512,7 @@ export const advertisingRepository = {
     await ensureAppliedRuleLogSchema(pool);
     const today = new Date().toISOString().slice(0, 10);
     const values = rows.map(() =>
-      `(?, 'search_term', 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'success', NOW(), NOW())`,
+      `(?, 'search_term', 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'success', UNIX_TIMESTAMP()*1000, UNIX_TIMESTAMP()*1000)`,
     ).join(',');
     const params: unknown[] = [];
     for (const r of rows) {
@@ -3101,7 +3101,7 @@ export const advertisingRepository = {
     for (const t of real) {
       await pool.query(
         `UPDATE adv_applied_rule_logs
-         SET status = 'reverted', updated_at = NOW()
+         SET status = 'reverted', updated_at = UNIX_TIMESTAMP()*1000
          WHERE marketplace_id = ? AND rule_type = 'search_term' AND status = 'success'
            AND remark = 'manual' AND LOWER(keyword_text) = ?
            ${t.campaign_id ? 'AND campaign_id = ?' : ''}`,

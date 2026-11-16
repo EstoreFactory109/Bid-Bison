@@ -108,3 +108,15 @@ export function roundBidForMarketplace(bid: number, marketplaceId: string | null
   const factor = 10 ** decimals;
   return Math.round(bid * factor) / factor;
 }
+
+/**
+ * Amazon's own minimum, read from a refusal such as "Keyword was specified with a wrong bid
+ * or empty value : 0.14 [minBid: 0.15, maxBid: 31.0]". The table above is per currency, but
+ * Amazon's minimum also varies by ad type (Sponsored Brands UK refused 0.10 and 0.14 on Jack,
+ * Nov 2026, against our 0.02). Null when the text carries no figure.
+ */
+export function minBidFromRefusal(text: string | null | undefined): number | null {
+  const m = /minBid:\s*([0-9]+(?:\.[0-9]+)?)/i.exec(String(text ?? ''));
+  const v = m ? Number(m[1]) : NaN;
+  return Number.isFinite(v) && v > 0 ? v : null;
+}

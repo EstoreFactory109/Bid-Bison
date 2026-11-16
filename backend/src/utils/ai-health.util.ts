@@ -71,6 +71,9 @@ export function problemsOf(f: AiHealthFacts, nowSec: number): AiHealthProblem[] 
   if (f.overlapping_campaigns > 0) {
     out.push({ level: 'warn', text: `${f.overlapping_campaigns} campaign${f.overlapping_campaigns === 1 ? ' is' : 's are'} in two or more active AI strategies.` });
   }
+  if ((f.autopilot_status === 'auto' || f.autopilot_status === 'suggest') && f.active_strategies === 0) {
+    out.push({ level: 'warn', text: 'Autopilot is on but nothing is running yet (no plan applied).' });
+  }
   if (f.breaker_paused) out.push({ level: 'warn', text: 'Autopilot paused itself (spend jumped with a worse ACoS).' });
   const judged = f.worked + f.flat + f.worse;
   if (judged >= RATE_MIN_JUDGED && f.worked / judged < LOW_SUCCESS_RATE) {

@@ -885,6 +885,9 @@ Every AI strategy (`rule_mode = 'AI_STRATEGY'`, including Autopilot's) is checke
   - Strategy create removes the master if its tiers fail to write; change strategy and Rule Book edit write the new sub-rules before deleting the old (`maxSubRuleId` / `deleteSubRulesUpTo` / `deleteSubRulesAbove`), so a failure never leaves an empty rule.
   - Two switched-on AI strategies on one campaign are refused (409, `StrategyConflictError`, `strategyOverlaps`) on apply-and-activate and on switching on; Autopilot's own activation passes `{ internal: true }`.
   - The Autopilot planner skips accounts the data-fetch gate has cut off (the pacer still runs to hand budgets back). With no data and the Advertising connection flagged for reconnect, it writes `needs_reconnect` and stops retrying.
+  - **Amazon's minimum per ad type (16 Nov 2026):** Amazon refused Jack's Sponsored Brands cuts to 0.10 / 0.14 ("[minBid: 0.15, ...]") against our 0.02 currency floor. The three bid executors now floor at the higher of `getBidLimits` and `learnedMinBids` (`repositories/max-bid.repository.ts`: the highest `minBid` Amazon gave in its refusals for that marketplace and ad type in the last 90 days, read with `minBidFromRefusal`; fails open).
+  - **`adv_applied_rule_logs` times are all milliseconds:** the harvest writers stored a YYYYMMDDHHMMSS number (NOW() into a BIGINT). They now write `UNIX_TIMESTAMP()*1000`; the harvest readers use the `date` column or `unixSecondsSql`; `appliedRuleLogTimeBackfillService` (startup, idempotent) converts the old rows.
+  - **AI health scope:** Autopilot paused by a person (seller or admin) no longer puts a marketplace in scope (`aiMarketsOf`; a breaker pause still does), and Autopilot on with no active strategy shows "Autopilot is on but nothing is running yet".
   - `nextAiCheckAt` uses the real time of the last scheduled check (+2 days), so the shown time follows each account's jittered slot (the sweep runs 12:xx server time; production servers and the DB session are UTC).
 - **Comparison group (holdout) and real impact (Nov 2026):**
   - A fixed share (`DEFAULT_HOLDOUT_PCT` in code, 10 since 12 Nov 2026 (was 5); `AI_HOLDOUT_PCT` in the env overrides it; max 20, `0` = off) of each account's keywords is never changed by AI bid rules (`utils/ai-holdout.util.ts`, FNV hash of marketplace + keyword id, so the same keywords every run).
@@ -1004,6 +1007,7 @@ Super admin → Account Managers page → invite (name, email). `accountManagerS
   - `utils/time.util.ts` (`nowSec`, `ymd`, `todayYmd`, `addDays`, `shiftYmdUtc`, `dateValueToYmd`)
   - `utils/number.util.ts` (`round2`, `round1`, `chunk`, `finiteOrNull`)
   - `utils/json.util.ts`, `utils/html.util.ts` (`escapeHtml`), `utils/timeout.util.ts`
+  - `utils/sql-time.util.ts` (`unixSecondsSql`: seconds from a column holding seconds, ms or YYYYMMDDHHMMSS)
   - `utils/targeting-report.util.ts` (per-ad-type report columns), `utils/report-day-sql.util.ts`
   - `constants/subscription-status.ts`
   - `repositories/tenant-lookup.repository.ts` (`requireTenantDbName`)

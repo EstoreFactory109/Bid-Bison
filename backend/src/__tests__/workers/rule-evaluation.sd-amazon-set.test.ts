@@ -40,7 +40,7 @@ vi.mock('../../lib/amazon-advertising.client.js', () => ({
     bulkUpdateSdTargetBids = bulkUpdateSdTargetBids;
   },
 }));
-vi.mock('../../repositories/max-bid.repository.js', () => ({ maxBidResolver: async () => () => null }));
+vi.mock('../../repositories/max-bid.repository.js', () => ({ maxBidResolver: async () => () => null, learnedMinBids: async () => ({}) }));
 const controlledAdGroups = vi.fn();
 const markControlled = vi.fn();
 vi.mock('../../repositories/sd-bid-control.repository.js', () => ({

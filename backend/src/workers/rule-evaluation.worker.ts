@@ -38,7 +38,7 @@ import { atLeastFloor } from '../utils/max-bid.util.js';
 import { holdoutPct, inHoldout } from '../utils/ai-holdout.util.js';
 import { allowedCostPerOrder, applyManualCeiling, cautiousCut, cautiousRaise, changeText, directionGuard, heldText, isNoConvertTier, manualCapRestore, manualCapText, manualRestoreText, rollbackBid, rollbackText, tierMinClicks, wasteStep, wasteVerdict } from '../utils/ai-raise.util.js';
 import { capBid } from '../utils/max-bid.util.js';
-import { maxBidResolver } from '../repositories/max-bid.repository.js';
+import { learnedMinBids, maxBidResolver } from '../repositories/max-bid.repository.js';
 import { sdBidControlRepository } from '../repositories/sd-bid-control.repository.js';
 import { flagFromRefusals } from '../services/sd-bid-control.service.js';
 import { placementRepository } from '../repositories/placement.repository.js';
@@ -769,7 +769,8 @@ async function executeBidRule(
     ? await placementRepository.placementsOf(data.dbName, data.marketplaceId).catch(() => new Map())
     : new Map();
   let heldForPlacements = 0;
-  const bidFloor     = minBid ?? 0.02;
+  // Amazon's own minimum for SP, when a refusal has told us one (it can sit above the currency floor).
+  const bidFloor     = Math.max(minBid ?? 0.02, (await learnedMinBids(data.dbName, data.marketplaceId))['SP'] ?? 0);
   const cur          = currencySymbolFor(data.marketplaceId);
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
   const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
@@ -2443,7 +2444,8 @@ async function executeSbBidRule(
   // The seller's max bid per ad type (account_max_bids): a rule never raises past it, and a
   // bid already above it comes down to it when the rule touches the keyword.
   const maxOf = await maxBidResolver(data.dbName, data.marketplaceId);
-  const bidFloor     = minBid ?? 0.02;
+  // Amazon's own minimum for SB, when a refusal has told us one (it can sit above the currency floor).
+  const bidFloor     = Math.max(minBid ?? 0.02, (await learnedMinBids(data.dbName, data.marketplaceId))['SB'] ?? 0);
   const cur          = currencySymbolFor(data.marketplaceId);
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
   const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
@@ -2666,7 +2668,8 @@ async function executeSdBidRule(
   // The seller's max bid per ad type (account_max_bids): a rule never raises past it, and a
   // bid already above it comes down to it when the rule touches the keyword.
   const maxOf = await maxBidResolver(data.dbName, data.marketplaceId);
-  const bidFloor     = minBid ?? 0.02;
+  // Amazon's own minimum for SD, when a refusal has told us one (it can sit above the currency floor).
+  const bidFloor     = Math.max(minBid ?? 0.02, (await learnedMinBids(data.dbName, data.marketplaceId))['SD'] ?? 0);
   const cur          = currencySymbolFor(data.marketplaceId);
   const criteria     = safeJson<unknown[]>(sub['criteria'], []);
   const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
