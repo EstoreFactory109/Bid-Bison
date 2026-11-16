@@ -260,12 +260,13 @@ describe('the hash itself', () => {
 });
 
 /**
- * The autopilot weekly schedule is registered from TWO places — scheduleAutopilot() at
- * boot and registerForUser() when a tenant onboards afterwards. If those two ever build a
- * different jobId for the same user+marketplace, the tenant ends up with two schedulers
- * and the next boot's purge only recognises one of them. That is precisely the failure
- * makeDailyJobId caused before it was removed (~15.6k live schedulers), so it is pinned
- * here rather than left to review.
+ * The autopilot schedules are registered by start() at boot and by registerForUser() when a
+ * tenant onboards afterwards. If those two ever built a different jobId for the same
+ * user+marketplace, the tenant would end up with two schedulers and the next boot's purge
+ * would only recognise one of them. That is precisely the failure makeDailyJobId caused
+ * before it was removed (~15.6k live schedulers). Both paths now enqueue ONE spec list
+ * (jobSpecsFor), so each jobId must be built in exactly one place; the golden test
+ * (scheduler.golden.test.ts) pins what the two paths actually enqueue.
  *
  * Asserted against the source text because the alternative — booting the scheduler with a
  * mocked BullMQ and diffing what it enqueued — tests the mock, not the contract. There is
@@ -277,16 +278,12 @@ describe('autopilot schedule registration', () => {
     'utf8',
   );
 
-  it('builds each autopilot jobId identically in both call sites', () => {
+  it('builds each autopilot jobId in exactly one place', () => {
     const matches = source.match(/makeMarketplaceJobId\(QUEUE_NAMES\.AUTOPILOT,[^)]*\)/g) ?? [];
-    // Two schedules (weekly plan, daily budget pacer), each registered in two places.
+    // Two schedules (weekly plan, daily budget pacer), each defined once and shared by both paths.
     for (const kind of ['weekly', 'pace']) {
       const mine = matches.filter((m) => m.includes(`'${kind}'`));
-      expect(mine.length, `expected exactly two ${kind} jobId call sites`).toBe(2);
-      // Normalise the variable spelling only — scheduleAutopilot reads `user.id` from the
-      // boot snapshot while registerForUser takes a bare `userId` argument.
-      const normalised = mine.map((m) => m.replace(/user\.id/g, 'userId').replace(/\s+/g, ' '));
-      expect(normalised[0]).toBe(normalised[1]);
+      expect(mine.length, `expected exactly one ${kind} jobId call site`).toBe(1);
     }
   });
 
@@ -298,12 +295,12 @@ describe('autopilot schedule registration', () => {
   });
 
   // start() and registerForUser() must agree, or an account signing up between deploys
-  // gets a different weekly slot from the one the next restart assigns. They now share
-  // ONE helper rather than repeating the pattern, so this checks both call it.
-  it('uses the same weekly cron pattern in both call sites', () => {
+  // gets a different weekly slot from the one the next restart assigns. Both enqueue the
+  // one spec list, so the helper has exactly one call site.
+  it('uses the same weekly cron pattern in both paths', () => {
     const calls = source.match(/autopilotCronPattern\(/g) ?? [];
-    // Two call sites plus the definition itself.
-    expect(calls.length).toBe(3);
+    // One call site plus the definition itself.
+    expect(calls.length).toBe(2);
     expect(source).not.toMatch(/\} 7 \* \* 1`/);
   });
 

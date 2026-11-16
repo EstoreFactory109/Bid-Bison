@@ -27,7 +27,7 @@ import { logger } from '../utils/logger.js';
 import { enabledLifecycleFlows } from '../config/lifecycle-flows.js';
 import type { RowDataPacket } from 'mysql2/promise';
 import type { RecommendationJobData } from '../types/advertising.types.js';
-import type { Queue } from 'bullmq';
+import type { JobsOptions, Queue } from 'bullmq';
 
 async function getActiveMarketplaces(
   _userId: string,
@@ -95,7 +95,7 @@ export function campaignReportRuleMinute(userId: string, marketplaceId: string):
 // whenever a pattern changes: BullMQ does not replace an existing repeatable just because
 // a later `.add()` call under the same jobId carries a different pattern — the old cadence
 // keeps firing indefinitely alongside the new one until purged (this is the exact issue
-// scheduleTokenRefreshForAll's stale-purge step and scheduleEventSeeding's stale-purge step
+// the token-refresh purge in start() and scheduleEventSeeding's stale-purge step
 // already exist to prevent — see their inline comments — generalized here so every jittered
 // queue in this file gets the same protection).
 // BullMQ identifies a scheduler by `key`, never by `id`: getJobSchedulers() builds its rows via
@@ -152,358 +152,12 @@ async function fetchAllUsersWithMarketplaces(): Promise<UserWithMarketplaces[]> 
   return result;
 }
 
-async function scheduleTokenRefreshForAll(
-  users: UserWithMarketplaces[],
-): Promise<void> {
-  // Purge every repeat entry that already exists in Redis for this queue.
-  // Without this, old hourly entries (added before the jitter change) keep firing
-  // indefinitely alongside the new ones, causing burst errors on every server restart.
-  await purgeStaleRepeatables(tokenRefreshQueue, 'token-refresh');
-
-  for (const user of users) {
-    for (const { marketplace_id } of user.marketplaces) {
-      const baseData = { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id };
-      const seed = `${user.id}:${marketplace_id}`;
-      const spMinute  = jitterMinute(seed, 0);
-      const adMinute  = jitterMinute(seed, 30);  // offset so SP and AD don't collide
-
-      await tokenRefreshQueue.add(
-        'refresh-sp-api',
-        { ...baseData, credentialType: 'SP-API' as const },
-        {
-          jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, user.id, marketplace_id, 'sp-api'),
-          repeat: { pattern: `${spMinute} * * * *` },
-        },
-      ).catch((err: Error) => logger.warn(`scheduler: failed to add token-refresh SP-API job: ${err.message}`));
-
-      await tokenRefreshQueue.add(
-        'refresh-ad-api',
-        { ...baseData, credentialType: 'Advertising-API' as const },
-        {
-          jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, user.id, marketplace_id, 'ad-api'),
-          repeat: { pattern: `${adMinute} * * * *` },
-        },
-      ).catch((err: Error) => logger.warn(`scheduler: failed to add token-refresh AD-API job: ${err.message}`));
-    }
-  }
-}
-
-/**
- * The daily recommendation repeatable for one user+marketplace. ONE definition, used by both
- * start() and registerForUser(): the job data must carry userEmail/userName (the worker sends
- * no alert email without them), and the jobId/pattern must be identical in both places or a
- * tenant registered after boot would get a second scheduler.
- */
-function recommendationJobData(
-  userId: string,
-  dbName: string,
-  marketplaceId: string,
-  contact?: { email: string; name: string },
-): RecommendationJobData {
-  return contact
-    ? { userId, dbName, marketplaceId, userEmail: contact.email, userName: contact.name }
-    : { userId, dbName, marketplaceId };
-}
-
-function addRecommendationRepeat(data: RecommendationJobData): Promise<unknown> {
-  // Phase 6: leaf queue, no cross-queue dependency — full 0-59 window, independent per tenant.
-  const minute = jitterMinute(`${data.userId}:${data.marketplaceId}`);
-  return recommendationQueue.add(
-    'generate-recommendations',
-    data,
-    {
-      // A repeatable's jobId MUST be stable for the lifetime of the schedule. BullMQ derives
-      // the scheduler key from md5(`${name}:${jobId}:${endDate}:${tz}:${pattern}`), so a jobId
-      // carrying today's date (the old makeDailyJobId) minted a brand-new scheduler every
-      // calendar day while the previous day's kept firing forever — 26 concurrent copies of
-      // this job per user+marketplace in production, each sending its own alert digest on the
-      // Mon/Thu gate in recommendation.worker.ts. Date-stamped ids belong only on the
-      // one-shot `_init_`/`_onboard_` jobs, never on anything with `repeat`.
-      jobId: makeMarketplaceJobId(QUEUE_NAMES.RECOMMENDATION, data.userId, data.marketplaceId, 'daily'),
-      repeat: { pattern: `${minute} 4 * * *` }, // daily at 4 AM, jittered per user+marketplace
-    },
-  );
-}
-
-async function scheduleRecommendationGeneration(
-  users: UserWithMarketplaces[],
-): Promise<void> {
-  await purgeStaleRepeatables(recommendationQueue, 'recommendation-generation');
-
-  for (const user of users) {
-    for (const { marketplace_id } of user.marketplaces) {
-      const jobData = recommendationJobData(
-        user.id, user.db_name, marketplace_id, { email: user.email, name: user.name },
-      );
-
-      await addRecommendationRepeat(jobData)
-        .catch((err: Error) => logger.warn(`scheduler: failed to add recommendation job: ${err.message}`));
-
-      // Immediate one-shot on every startup so alerts are never stale after a cold
-      // start or Redis outage. jobId includes date to allow one re-run per day.
-      const today = new Date().toISOString().slice(0, 10);
-      await recommendationQueue.add(
-        'generate-recommendations',
-        jobData,
-        {
-          jobId: `${QUEUE_NAMES.RECOMMENDATION}_init_v9_${user.id}_${marketplace_id}_${today}`,
-        },
-      ).catch((err: Error) => logger.warn(`scheduler: failed to add immediate recommendation job: ${err.message}`));
-    }
-  }
-}
-
-// NOTE: intentionally add-only — this function is called both once at boot (with a fresh
-// tenant snapshot) and every hour by the self-heal interval in schedulerService.start()
-// (with that same snapshot, now stale). It must never purge: purging here would delete
-// schedulers for any tenant who ran registerForUser() after boot (new signup, admin/agency-
-// created client, credential reconnect) since they aren't in the stale snapshot and would
-// never be re-added. The one-time pattern-migration purge this queue needs on a jitter/pattern
-// change lives in schedulerService.start(), run once, before this function is ever called.
-async function scheduleRuleEvaluation(
-  users: UserWithMarketplaces[],
-): Promise<void> {
-  for (const user of users) {
-    for (const { marketplace_id } of user.marketplaces) {
-      // Phase 6 Group B: shares campaignReportRuleMinute with campaign-sync/report-sync so
-      // this stays exactly 3 hours after campaign-sync for every tenant, regardless of jitter.
-      const minute = campaignReportRuleMinute(user.id, marketplace_id);
-      await ruleEvaluationQueue.add(
-        'evaluate-rules',
-        {
-          userId: user.id,
-          dbName: user.db_name,
-          marketplaceId: marketplace_id,
-          mode: 'live' as const,
-        },
-        {
-          jobId: makeMarketplaceJobId(QUEUE_NAMES.RULE_EVALUATION, user.id, marketplace_id, 'daily'),
-          // Noon, AFTER campaign-sync (09:00) and report-sync (11:00) land, so budget/
-          // campaign-state rules read fresh all_campaign_list instead of ~22h-stale data.
-          repeat: { pattern: `${minute} 12 * * *` },
-        },
-      ).catch((err: Error) => logger.warn(`scheduler: failed to add rule-evaluation job: ${err.message}`));
-    }
-  }
-}
-
-async function scheduleCampaignSync(
-  users: UserWithMarketplaces[],
-): Promise<void> {
-  await purgeStaleRepeatables(campaignSyncQueue, 'campaign-sync');
-
-  for (const user of users) {
-    for (const { marketplace_id } of user.marketplaces) {
-      const jobData = { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id };
-      // Phase 6 Group B: shared minute with report-sync/rule-evaluation — see campaignReportRuleMinute.
-      const minute = campaignReportRuleMinute(user.id, marketplace_id);
-
-      // Daily cron at 9 AM, jittered per user+marketplace
-      await campaignSyncQueue.add('sync-campaigns', jobData, {
-        jobId: makeMarketplaceJobId(QUEUE_NAMES.CAMPAIGN_SYNC, user.id, marketplace_id, 'daily'),
-        repeat: { pattern: `${minute} 9 * * *` },
-      }).catch((err: Error) => logger.warn(`scheduler: failed to add campaign-sync job: ${err.message}`));
-
-      // Immediate one-shot on every startup so all_campaign_list is never stale
-      // after a cold start or Redis outage. jobId includes date to allow one re-run per day.
-      const today = new Date().toISOString().slice(0, 10);
-      await campaignSyncQueue.add('sync-campaigns', jobData, {
-        jobId: `${QUEUE_NAMES.CAMPAIGN_SYNC}_init_${user.id}_${marketplace_id}_${today}`,
-      }).catch((err: Error) => logger.warn(`scheduler: failed to add immediate campaign-sync job: ${err.message}`));
-    }
-  }
-}
-
-/**
- * Wire the previously-dormant report-sync worker by enqueuing daily jobs for
- * every active user × marketplace × ad-type combination.
- *
- * The worker (`report-sync.worker.ts`) reads raw SP/SB/SD report rows already
- * written to the tenant DB by the Python Lambda, normalises them, and marks
- * the associated `system_event_processes` row as DONE.  Running this at 11 AM
- * gives the Python Lambda pipeline (which starts at 9 AM) two hours to land
- * data before the Node normalisation pass runs.
- *
- * Jobs are idempotent — BullMQ deduplicates by `jobId` so re-registering on
- * server restart never double-queues.
- */
-async function scheduleReportSync(
-  users: UserWithMarketplaces[],
-): Promise<void> {
-  await purgeStaleRepeatables(reportSyncQueue, 'report-sync');
-
-  const adTypes = ['SP', 'SB', 'SD', 'ST'] as const;
-
-  for (const user of users) {
-    for (const { marketplace_id } of user.marketplaces) {
-      // Phase 6 Group B: same minute reused across all 4 ad-types for this user+marketplace,
-      // and shared with campaign-sync/rule-evaluation — see campaignReportRuleMinute.
-      const minute = campaignReportRuleMinute(user.id, marketplace_id);
-      for (const adType of adTypes) {
-        await reportSyncQueue.add(
-          'sync-report',
-          {
-            userId:        user.id,
-            dbName:        user.db_name,
-            marketplaceId: marketplace_id,
-            adType,
-            // reportDate is resolved at job-execution time (yesterday's date)
-            reportDate:    '',
-          },
-          {
-            jobId: makeMarketplaceJobId(QUEUE_NAMES.REPORT_SYNC, user.id, marketplace_id, adType),
-            repeat: { pattern: `${minute} 11 * * *` }, // daily at 11 AM, after Lambda pipeline
-          },
-        ).catch((err: Error) =>
-          logger.warn(`scheduler: failed to add report-sync job (${adType}): ${err.message}`),
-        );
-      }
-    }
-  }
-}
-
-async function scheduleKeywordHarvesting(
-  users: UserWithMarketplaces[],
-): Promise<void> {
-  await purgeStaleRepeatables(keywordHarvestingQueue, 'keyword-harvesting');
-
-  for (const user of users) {
-    for (const { marketplace_id } of user.marketplaces) {
-      // GATED FOR TESTING PHASE: scheduled harvest runs in dry_run (logs suggestions to the
-      // Action Log, applies nothing) so deploying on the real DB never auto-changes accounts
-      // unsupervised. Deliberate validation uses the manual "Run" button (live). Flip back to
-      // 'live' for production launch once validated. See also the onboarding enqueue below.
-      const jobData = { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id, mode: 'dry_run' };
-      // Phase 6: leaf queue, no cross-queue dependency — full 0-59 window, independent per tenant.
-      const minute = jitterMinute(`${user.id}:${marketplace_id}`);
-
-      // 06:00 AM daily, jittered — after fresh search-term report data lands (pipeline finishes ~3-5 AM)
-      await keywordHarvestingQueue.add('harvest-keywords', jobData, {
-        jobId: `${QUEUE_NAMES.KEYWORD_HARVESTING}:${user.id}:${marketplace_id}`,
-        repeat: { pattern: `${minute} 6 * * *` },
-      }).catch((err: Error) => logger.warn(`scheduler: failed to add keyword-harvesting job: ${err.message}`));
-    }
-  }
-}
-
-async function scheduleDayparting(
-  users: UserWithMarketplaces[],
-): Promise<void> {
-  await purgeStaleRepeatables(daypartingExecutionQueue, 'dayparting-execution');
-
-  for (const user of users) {
-    for (const { marketplace_id } of user.marketplaces) {
-      const jobData = { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id };
-      // Phase 6: leaf queue, no cross-queue dependency — full 0-59 window, independent per
-      // tenant. Still fires once per hour for every tenant, just not all at minute 0.
-      const minute = jitterMinute(`${user.id}:${marketplace_id}`);
-
-      // Once per hour, at this tenant's jittered minute — day-parting windows are hour-aligned
-      await daypartingExecutionQueue.add('execute-dayparting', jobData, {
-        jobId: `${QUEUE_NAMES.DAYPARTING_EXECUTION}:${user.id}:${marketplace_id}`,
-        repeat: { pattern: `${minute} * * * *` },
-      }).catch((err: Error) => logger.warn(`scheduler: failed to add dayparting job: ${err.message}`));
-    }
-  }
-}
-
-/**
- * The 4-hourly targeting-sync repeatable for one user (per user, not per marketplace).
- * ONE definition, used by both start() and registerForUser(), so a tenant registered after
- * boot gets exactly the scheduler the next restart would create.
- *
- * Every 4 hours, jittered per user — keeps all_targeting_list fresh after ts_pipeline
- * downloads new reports. ts_pipeline requester runs every 30 min, Amazon takes ~30-60 min,
- * downloader every 5 min, so data appears in sp_targeting_report within ~2 hours; 4-hour
- * cadence catches it promptly.
- */
-function addTargetingSyncRepeat(userId: string, dbName: string): Promise<unknown> {
-  // Phase 6 Group A: shares targetingBidSyncMinute with bid-sync so their ~1-hour gap
-  // (this tick → bid-sync's daily tick) stays exactly as wide as today for every tenant.
-  const minute = targetingBidSyncMinute(userId);
-  return targetingSyncQueue.add('sync-targeting', { userId, dbName }, {
-    jobId: makeJobId(QUEUE_NAMES.TARGETING_SYNC, userId, 'repeat'),
-    repeat: { pattern: `${minute} */4 * * *` },
-  });
-}
-
-async function scheduleTargetingSync(
-  users: UserWithMarketplaces[],
-): Promise<void> {
-  await purgeStaleRepeatables(targetingSyncQueue, 'targeting-sync');
-
-  for (const user of users) {
-    const jobData = { userId: user.id, dbName: user.db_name };
-
-    await addTargetingSyncRepeat(user.id, user.db_name)
-      .catch((err: Error) => logger.warn(`scheduler: failed to add targeting-sync job: ${err.message}`));
-
-    // Immediate rebuild on startup (once per day)
-    const today = new Date().toISOString().slice(0, 10);
-    await targetingSyncQueue.add('sync-targeting', jobData, {
-      jobId: `${QUEUE_NAMES.TARGETING_SYNC}_init_${user.id}_${today}`,
-    }).catch((err: Error) => logger.warn(`scheduler: failed to add immediate targeting-sync job: ${err.message}`));
-  }
-}
-
-async function scheduleBidSync(
-  users: UserWithMarketplaces[],
-): Promise<void> {
-  await purgeStaleRepeatables(bidSyncQueue, 'bid-sync');
-
-  for (const user of users) {
-    // Phase 6 Group A: shared minute with targeting-sync — see targetingBidSyncMinute.
-    // Computed once per user (not per marketplace) so every marketplace of this user's
-    // bid-sync jobs land on the same minute, matching targeting-sync's own per-user grain.
-    const minute = targetingBidSyncMinute(user.id);
-    for (const { marketplace_id } of user.marketplaces) {
-      const jobData = { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id };
-      // Daily 5 AM, jittered — runs after targeting-sync so real bids overwrite the 0s from Amazon reports
-      await bidSyncQueue.add('sync-bids', jobData, {
-        jobId: makeMarketplaceJobId(QUEUE_NAMES.BID_SYNC, user.id, marketplace_id, 'daily'),
-        repeat: { pattern: `${minute} 5 * * *` },
-      }).catch((err: Error) => logger.warn(`scheduler: failed to add bid-sync job: ${err.message}`));
-    }
-  }
-}
-
-async function scheduleNegativeSync(
-  users: UserWithMarketplaces[],
-): Promise<void> {
-  await purgeStaleRepeatables(negativeSyncQueue, 'negative-sync');
-
-  for (const user of users) {
-    // Phase 6 leaf queue — independent per user+marketplace, full 0-59 window.
-    for (const { marketplace_id } of user.marketplaces) {
-      const jobData = { userId: user.id, dbName: user.db_name, marketplaceId: marketplace_id };
-      // Daily 8 AM, jittered — an hour before campaign-sync, so the manage-negatives list's
-      // campaign/ad-group name joins resolve against a list that is at most a day stale.
-      await negativeSyncQueue.add('sync-negatives', jobData, {
-        jobId: makeMarketplaceJobId(QUEUE_NAMES.NEGATIVE_SYNC, user.id, marketplace_id, 'daily'),
-        repeat: { pattern: `${jitterMinute(`${user.id}:${marketplace_id}`)} 8 * * *` },
-      }).catch((err: Error) => logger.warn(`scheduler: failed to add negative-sync job: ${err.message}`));
-    }
-  }
-}
-
-/**
- * Autopilot weekly planner.
- *
- * Registered for EVERY user, not only those who enabled Autopilot — the same approach
- * hourly day-parting takes. The alternative (create the repeatable when a seller switches
- * Autopilot on) needs a second code path that purgeStaleRepeatables would delete on the
- * next boot anyway. The worker's shouldSkip() makes the tick free for everyone else.
- *
- * Monday 07:xx, jittered: after the 06:00 harvest and before the 09:00 campaign sync, so a
- * plan is built against data that has already settled for the week.
- */
 /**
  * The weekly Autopilot slot for one account, as a cron pattern.
  *
- * ONE definition, used by both start() and registerForUser(). Those two used to carry the
- * pattern inline, and a change applied to only one of them would give an account signing up
- * between deploys a different slot from the one the next restart assigns — a schedule that
- * silently moves.
+ * Monday 07:xx used to be the slot for everyone; now jittered over the week (see jitterDay).
+ * After the 06:00 harvest and before the 09:00 campaign sync, so a plan is built against data
+ * that has already settled.
  */
 export function autopilotCronPattern(seed: string): string {
   return `${jitterMinute(seed)} 7 * * ${jitterDay(seed)}`;
@@ -511,62 +165,334 @@ export function autopilotCronPattern(seed: string): string {
 
 /**
  * The daily budget-pacer slot: 08:xx UTC, after the overnight reports have landed so
- * "spent so far this month" includes yesterday. Shared by start() and registerForUser()
- * for the same reason as autopilotCronPattern.
+ * "spent so far this month" includes yesterday.
  */
 export function budgetPacerCronPattern(seed: string): string {
   return `${jitterMinute(seed)} 8 * * *`;
 }
 
-async function scheduleAutopilot(
-  users: UserWithMarketplaces[],
-): Promise<void> {
-  await purgeStaleRepeatables(autopilotQueue, 'autopilot');
+/** One job the scheduler adds for a tenant: exactly the arguments of `queue.add`. */
+export type JobSpec = {
+  queue: Queue<any>;
+  name: string;
+  data: object;
+  opts: JobsOptions;
+  /** Names the job in the failure log, e.g. `report-sync (SP)`. */
+  label: string;
+  /** Whose job it is, for the failure log: `userId=42` or `userId=42 marketplace=ATVPDKIKX0DER`. */
+  owner: string;
+};
 
-  for (const user of users) {
-    // Leaf queue — independent per user+marketplace, full 0-59 window.
-    for (const { marketplace_id } of user.marketplaces) {
-      const jobData = {
-        userId: user.id,
-        dbName: user.db_name,
-        marketplaceId: marketplace_id,
-        trigger: 'weekly' as const,
-      };
-      await autopilotQueue.add('weekly-plan', jobData, {
-        jobId: makeMarketplaceJobId(QUEUE_NAMES.AUTOPILOT, user.id, marketplace_id, 'weekly'),
-        repeat: { pattern: autopilotCronPattern(`${user.id}:${marketplace_id}`) },
-      }).catch((err: Error) => logger.warn(`scheduler: failed to add autopilot job: ${err.message}`));
-      // Daily monthly-budget pacer. A no-op for every account without a cap.
-      await autopilotQueue.add('budget-pace', { ...jobData, task: 'pace' as const }, {
-        jobId: makeMarketplaceJobId(QUEUE_NAMES.AUTOPILOT, user.id, marketplace_id, 'pace'),
-        repeat: { pattern: budgetPacerCronPattern(`${user.id}:${marketplace_id}`) },
-      }).catch((err: Error) => logger.warn(`scheduler: failed to add budget pacer job: ${err.message}`));
+/**
+ * Which one-off jobs ride along with the repeatables:
+ *  - `boot`: start()'s once-a-day `_init_` refreshes (jobId carries today's date, so a restart
+ *    re-runs them at most once a day), so data is never stale after a cold start or Redis outage.
+ *  - `onboard`: registerForUser()'s `_onboard_` jobs, so a tenant connected after boot sees its
+ *    data without waiting for the first scheduled tick.
+ */
+export type JobSpecMode = 'boot' | 'onboard';
+
+export type JobSpecUser = {
+  id: string;
+  dbName: string;
+  /** Carried on the recommendation job: the worker sends no alert email without userEmail. */
+  contact?: { email: string; name: string };
+};
+
+const REPORT_AD_TYPES = ['SP', 'SB', 'SD', 'ST'] as const;
+
+/**
+ * Every job one tenant gets, in the order registerForUser() adds them. THE one definition of
+ * each per-user / per-marketplace job: start() (boot, every tenant) and registerForUser()
+ * (a tenant connected after boot) both enqueue this list. They used to carry the specs twice,
+ * and any drift between the two (jobId, name, pattern, data) left a tenant registered after
+ * boot with a second scheduler in Redis (BullMQ keys a scheduler on name + jobId + pattern).
+ *
+ * A repeatable's jobId MUST be stable for the lifetime of the schedule. BullMQ derives the
+ * scheduler key from md5(`${name}:${jobId}:${endDate}:${tz}:${pattern}`), so a jobId carrying
+ * today's date (the old makeDailyJobId) minted a brand-new scheduler every calendar day while
+ * the previous day's kept firing forever. Date-stamped ids belong only on the one-shot
+ * `_init_` jobs, never on anything with `repeat`.
+ *
+ * Pure: no I/O. `today` only feeds the boot `_init_` jobIds.
+ */
+export function jobSpecsFor(
+  user: JobSpecUser,
+  marketplaces: ReadonlyArray<{ marketplace_id: string }>,
+  mode: JobSpecMode,
+  today: string = new Date().toISOString().slice(0, 10),
+): JobSpec[] {
+  const { id: userId, dbName, contact } = user;
+  const boot = mode === 'boot';
+  const userOwner = `userId=${userId}`;
+  const specs: JobSpec[] = [];
+
+  // Every 4 hours, per user (not per marketplace). Keeps all_targeting_list fresh after
+  // ts_pipeline downloads new reports: data reaches sp_targeting_report within ~2 hours, so a
+  // 4-hour cadence catches it promptly. Phase 6 Group A: shares targetingBidSyncMinute with
+  // bid-sync so their gap (this tick → bid-sync's daily tick) stays as wide for every tenant.
+  const targetingData = { userId, dbName };
+  specs.push({
+    queue: targetingSyncQueue, name: 'sync-targeting', data: targetingData, label: 'targeting-sync', owner: userOwner,
+    opts: {
+      jobId: makeJobId(QUEUE_NAMES.TARGETING_SYNC, userId, 'repeat'),
+      repeat: { pattern: `${targetingBidSyncMinute(userId)} */4 * * *` },
+    },
+  });
+  if (boot) {
+    specs.push({
+      queue: targetingSyncQueue, name: 'sync-targeting', data: targetingData, label: 'immediate targeting-sync', owner: userOwner,
+      opts: { jobId: `${QUEUE_NAMES.TARGETING_SYNC}_init_${userId}_${today}` },
+    });
+  }
+
+  for (const { marketplace_id } of marketplaces) {
+    const owner = `userId=${userId} marketplace=${marketplace_id}`;
+    const add = (spec: Omit<JobSpec, 'owner'>): void => { specs.push({ ...spec, owner }); };
+    const base = { userId, dbName, marketplaceId: marketplace_id };
+    const seed = `${userId}:${marketplace_id}`;
+    // Leaf queues (no cross-queue dependency): the full 0-59 window, independent per tenant.
+    const leafMinute = jitterMinute(seed);
+    // Phase 6 Group B: one minute shared by campaign-sync (09:00), report-sync (11:00) and
+    // rule-evaluation (12:00), so their freshness margins stay exactly as wide for every tenant.
+    const groupBMinute = campaignReportRuleMinute(userId, marketplace_id);
+
+    // Hourly LWA refresh; the Advertising-API one 30 minutes off the SP-API one so they never collide.
+    add({
+      queue: tokenRefreshQueue, name: 'refresh-sp-api', label: 'token-refresh SP-API',
+      data: { ...base, credentialType: 'SP-API' as const },
+      opts: {
+        jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, userId, marketplace_id, 'sp-api'),
+        repeat: { pattern: `${jitterMinute(seed, 0)} * * * *` },
+      },
+    });
+    add({
+      queue: tokenRefreshQueue, name: 'refresh-ad-api', label: 'token-refresh AD-API',
+      data: { ...base, credentialType: 'Advertising-API' as const },
+      opts: {
+        jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, userId, marketplace_id, 'ad-api'),
+        repeat: { pattern: `${jitterMinute(seed, 30)} * * * *` },
+      },
+    });
+
+    // Daily at 04:xx (leaf queue).
+    const recommendationData: RecommendationJobData = contact
+      ? { ...base, userEmail: contact.email, userName: contact.name }
+      : { ...base };
+    add({
+      queue: recommendationQueue, name: 'generate-recommendations', data: recommendationData, label: 'recommendation',
+      opts: {
+        jobId: makeMarketplaceJobId(QUEUE_NAMES.RECOMMENDATION, userId, marketplace_id, 'daily'),
+        repeat: { pattern: `${leafMinute} 4 * * *` },
+      },
+    });
+    if (boot) {
+      // So alerts are never stale after a cold start or Redis outage.
+      add({
+        queue: recommendationQueue, name: 'generate-recommendations', data: recommendationData, label: 'immediate recommendation',
+        opts: { jobId: `${QUEUE_NAMES.RECOMMENDATION}_init_v9_${userId}_${marketplace_id}_${today}` },
+      });
     }
-  }
-}
 
-async function scheduleWeeklyEmails(
-  users: UserWithMarketplaces[],
-): Promise<void> {
-  await purgeStaleRepeatables(emailSequenceQueue, 'weekly-performance-email');
+    // Noon, AFTER campaign-sync (09:00) and report-sync (11:00) land, so budget/campaign-state
+    // rules read fresh all_campaign_list instead of ~22h-stale data.
+    add({
+      queue: ruleEvaluationQueue, name: 'evaluate-rules', label: 'rule-evaluation',
+      data: { ...base, mode: 'live' as const },
+      opts: {
+        jobId: makeMarketplaceJobId(QUEUE_NAMES.RULE_EVALUATION, userId, marketplace_id, 'daily'),
+        repeat: { pattern: `${groupBMinute} 12 * * *` },
+      },
+    });
 
-  for (const user of users) {
-    // Phase 6: leaf queue, per-user only (no marketplace dimension) — full 0-59 window.
-    const minute = jitterMinute(user.id);
-    await emailSequenceQueue
-      .add(
-        'weekly-performance',
-        { type: 'weekly-performance', userId: user.id, email: '', name: '', dbName: user.db_name },
-        {
-          jobId:  `email-weekly-${user.id}`,
-          repeat: { pattern: `${minute} 8 * * 1` }, // every Monday, jittered per user
+    // Daily at 09:xx, plus a one-shot so all_campaign_list is fresh without waiting for it.
+    add({
+      queue: campaignSyncQueue, name: 'sync-campaigns', data: base, label: 'campaign-sync',
+      opts: {
+        jobId: makeMarketplaceJobId(QUEUE_NAMES.CAMPAIGN_SYNC, userId, marketplace_id, 'daily'),
+        repeat: { pattern: `${groupBMinute} 9 * * *` },
+      },
+    });
+    add({
+      queue: campaignSyncQueue, name: 'sync-campaigns', data: base, label: 'immediate campaign-sync',
+      opts: {
+        jobId: boot
+          ? `${QUEUE_NAMES.CAMPAIGN_SYNC}_init_${userId}_${marketplace_id}_${today}`
+          : `${QUEUE_NAMES.CAMPAIGN_SYNC}_onboard_${userId}_${marketplace_id}`,
+      },
+    });
+
+    if (!boot) {
+      // So a new tenant sees recommendation alerts without waiting until 04:00. Without the
+      // contact fields, as it always has been: a one-shot sends no alert email.
+      add({
+        queue: recommendationQueue, name: 'generate-recommendations', data: base, label: 'immediate recommendation',
+        opts: { jobId: `${QUEUE_NAMES.RECOMMENDATION}_onboard_${userId}_${marketplace_id}` },
+      });
+      // Immediate targeting list rebuild, and a follow-up 2 hours later: ts_pipeline needs
+      // ~1-2 hours to request and download the reports into sp_targeting_report. Per
+      // marketplace but with a per-user jobId, so BullMQ keeps one of each.
+      add({
+        queue: targetingSyncQueue, name: 'sync-targeting', data: targetingData, label: 'immediate targeting-sync',
+        opts: { jobId: `${QUEUE_NAMES.TARGETING_SYNC}_onboard_${userId}` },
+      });
+      add({
+        queue: targetingSyncQueue, name: 'sync-targeting', data: targetingData, label: 'follow-up targeting-sync',
+        opts: { jobId: `${QUEUE_NAMES.TARGETING_SYNC}_onboard_followup_${userId}`, delay: 2 * 60 * 60 * 1000 },
+      });
+    }
+
+    // report-sync normalises the report rows ts_pipeline has written: daily at 11:xx, two hours
+    // after the pipeline starts. One job per ad type so each can fail and retry on its own.
+    for (const adType of REPORT_AD_TYPES) {
+      add({
+        queue: reportSyncQueue, name: 'sync-report', label: `report-sync (${adType})`,
+        // reportDate is resolved at job-execution time (yesterday's date)
+        data: { ...base, adType, reportDate: '' },
+        opts: {
+          jobId: makeMarketplaceJobId(QUEUE_NAMES.REPORT_SYNC, userId, marketplace_id, adType),
+          repeat: { pattern: `${groupBMinute} 11 * * *` },
         },
-      )
-      .catch((err: Error) =>
-        logger.warn(`scheduler: failed to add weekly-email job for userId=${user.id}: ${err.message}`),
-      );
+      });
+    }
+
+    // Daily at 05:xx, after targeting-sync, so real bids overwrite the 0s from Amazon reports.
+    // Phase 6 Group A: the per-USER minute, shared with targeting-sync, for every marketplace.
+    add({
+      queue: bidSyncQueue, name: 'sync-bids', data: { ...base }, label: 'bid-sync',
+      opts: {
+        jobId: makeMarketplaceJobId(QUEUE_NAMES.BID_SYNC, userId, marketplace_id, 'daily'),
+        repeat: { pattern: `${targetingBidSyncMinute(userId)} 5 * * *` },
+      },
+    });
+    if (!boot) {
+      add({
+        queue: bidSyncQueue, name: 'sync-bids', data: { ...base }, label: 'immediate bid-sync',
+        opts: { jobId: `${QUEUE_NAMES.BID_SYNC}_onboard_${userId}_${marketplace_id}` },
+      });
+    }
+
+    // Daily at 08:xx, an hour before campaign-sync, so the manage-negatives list's name joins
+    // resolve against a list at most a day stale. The list is empty until this has run once
+    // (negatives exist only on Amazon), hence the onboarding one-shot.
+    add({
+      queue: negativeSyncQueue, name: 'sync-negatives', data: { ...base }, label: 'negative-sync',
+      opts: {
+        jobId: makeMarketplaceJobId(QUEUE_NAMES.NEGATIVE_SYNC, userId, marketplace_id, 'daily'),
+        repeat: { pattern: `${leafMinute} 8 * * *` },
+      },
+    });
+    if (!boot) {
+      add({
+        queue: negativeSyncQueue, name: 'sync-negatives', data: { ...base }, label: 'immediate negative-sync',
+        opts: { jobId: `${QUEUE_NAMES.NEGATIVE_SYNC}_onboard_${userId}_${marketplace_id}` },
+      });
+    }
+
+    // Daily at 06:xx, after the search-term reports land (pipeline finishes ~3-5 AM).
+    // GATED FOR TESTING PHASE: scheduled harvest runs in dry_run (logs suggestions to the
+    // Action Log, applies nothing) so deploying on the real DB never auto-changes accounts
+    // unsupervised. Deliberate validation uses the manual "Run" button (live).
+    add({
+      queue: keywordHarvestingQueue, name: 'harvest-keywords', label: 'keyword-harvesting',
+      data: { ...base, mode: 'dry_run' },
+      opts: {
+        jobId: `${QUEUE_NAMES.KEYWORD_HARVESTING}:${userId}:${marketplace_id}`,
+        repeat: { pattern: `${leafMinute} 6 * * *` },
+      },
+    });
+
+    // Once an hour at this tenant's minute: day-parting windows are hour-aligned.
+    add({
+      queue: daypartingExecutionQueue, name: 'execute-dayparting', data: { ...base }, label: 'dayparting',
+      opts: {
+        jobId: `${QUEUE_NAMES.DAYPARTING_EXECUTION}:${userId}:${marketplace_id}`,
+        repeat: { pattern: `${leafMinute} * * * *` },
+      },
+    });
+
+    // Autopilot weekly planner and daily monthly-budget pacer. Registered for EVERY tenant, not
+    // only those who enabled Autopilot (the worker's shouldSkip() makes the tick free for
+    // everyone else; the pacer is a no-op without a cap). No one-shot: enabling Autopilot
+    // enqueues its own first plan, and one here would plan for an account that has not
+    // configured the feature.
+    const autopilotData = { ...base, trigger: 'weekly' as const };
+    add({
+      queue: autopilotQueue, name: 'weekly-plan', data: autopilotData, label: 'autopilot',
+      opts: {
+        jobId: makeMarketplaceJobId(QUEUE_NAMES.AUTOPILOT, userId, marketplace_id, 'weekly'),
+        repeat: { pattern: autopilotCronPattern(seed) },
+      },
+    });
+    add({
+      queue: autopilotQueue, name: 'budget-pace', data: { ...autopilotData, task: 'pace' as const }, label: 'budget pacer',
+      opts: {
+        jobId: makeMarketplaceJobId(QUEUE_NAMES.AUTOPILOT, userId, marketplace_id, 'pace'),
+        repeat: { pattern: budgetPacerCronPattern(seed) },
+      },
+    });
+  }
+
+  // Weekly performance email, every Monday at 08:xx (leaf queue, per user only).
+  specs.push({
+    queue: emailSequenceQueue, name: 'weekly-performance', label: 'weekly-email', owner: userOwner,
+    data: { type: 'weekly-performance', userId, email: '', name: '', dbName },
+    opts: { jobId: `email-weekly-${userId}`, repeat: { pattern: `${jitterMinute(userId)} 8 * * 1` } },
+  });
+
+  return specs;
+}
+
+/** Adds one job. Never rejects: a failure is logged with the job and its tenant, and the rest go on. */
+async function addJob(spec: JobSpec): Promise<void> {
+  try {
+    await spec.queue.add(spec.name, spec.data, spec.opts);
+  } catch (err) {
+    logger.warn(
+      `scheduler: failed to add ${spec.label} job for ${spec.owner}: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
 }
+
+/** Adds the specs of one queue, one after another, in list order. */
+async function addQueueJobs(specs: JobSpec[], queue: Queue<any>): Promise<void> {
+  for (const spec of specs) {
+    if (spec.queue === queue) await addJob(spec);
+  }
+}
+
+/**
+ * The per-user queues start() schedules, each with the label of the stale-repeatable purge it
+ * runs first. Rule evaluation is not here: start() purges it once before the fan-out, and the
+ * hourly self-heal re-adds its jobs WITHOUT purging (a purge from the boot snapshot would delete
+ * the schedulers of every tenant registered after boot).
+ */
+// A function, not a module-level array: reading the queue exports at import time breaks every
+// test that imports this module (transitively) with a partial mock of lib/queue.js.
+function purgedPerUserQueues(): ReadonlyArray<[Queue<any>, string]> {
+  return [
+    [tokenRefreshQueue,        'token-refresh'],
+    [recommendationQueue,      'recommendation-generation'],
+    [campaignSyncQueue,        'campaign-sync'],
+    [reportSyncQueue,          'report-sync'],
+    [targetingSyncQueue,       'targeting-sync'],
+    [bidSyncQueue,             'bid-sync'],
+    [negativeSyncQueue,        'negative-sync'],
+    [daypartingExecutionQueue, 'dayparting-execution'],
+    [keywordHarvestingQueue,   'keyword-harvesting'],
+    [autopilotQueue,           'autopilot'],
+    // Purges EVERY repeatable on the email-sequence queue, so the team emails on that queue
+    // are registered strictly after this (see start()).
+    [emailSequenceQueue,       'weekly-performance-email'],
+  ];
+}
+
+/** Purge a queue's stale repeatables, then add its jobs. */
+async function purgeAndAdd(queue: Queue<any>, label: string, specs: JobSpec[]): Promise<void> {
+  await purgeStaleRepeatables(queue, label);
+  await addQueueJobs(specs, queue);
+}
+
 
 /**
  * Register the recurring job that seeds `system_event_processes` rows from each
@@ -708,7 +634,7 @@ async function scheduleSalesSnapshot(): Promise<void> {
  * 23:59 Asia/Kolkata by default — the end of the working day for the team that
  * calls these accounts. Override with OPS_DIGEST_CRON / OPS_DIGEST_TZ.
  *
- * No purge of its own: scheduleWeeklyEmails already purges every repeatable on
+ * No purge of its own: start() already purges every repeatable on
  * the email-sequence queue, and this runs strictly after that (see start()), so
  * a changed pattern cannot leave the old cadence firing alongside the new one.
  */
@@ -832,9 +758,9 @@ export const schedulerService = {
     logger.info('scheduler: initialising recurring jobs...');
 
     // Fetch every user's marketplaces ONCE — sequentially, one tenant-DB
-    // connection at a time — then reuse the result in all scheduling functions
-    // below.  Previously each of the 5 parallel functions queried every tenant
-    // DB independently, opening up to 5×N connections simultaneously and
+    // connection at a time — then reuse the result for every queue below.
+    // Previously each scheduling function queried every tenant DB
+    // independently, opening up to 5×N connections simultaneously and
     // exhausting MySQL max_connections before the first token-refresh fired.
     const users = await fetchAllUsersWithMarketplaces();
 
@@ -852,36 +778,32 @@ export const schedulerService = {
       return;
     }
 
+    const specs = users.flatMap((user) => jobSpecsFor(
+      { id: user.id, dbName: user.db_name, contact: { email: user.email, name: user.name } },
+      user.marketplaces,
+      'boot',
+    ));
+
     // One-time migration purge for rule-evaluation: run exactly once here, before the fan-out,
     // using this fresh/complete snapshot — so any pre-existing repeatable whose pattern format
-    // changed (e.g. the Phase 6 jitter change) gets correctly rebuilt below. scheduleRuleEvaluation
-    // itself is intentionally add-only (see its own comment) so the hourly self-heal call can
-    // never delete a scheduler created by registerForUser() after this boot.
+    // changed (e.g. the Phase 6 jitter change) gets correctly rebuilt below. Its jobs are
+    // otherwise added without a purge (see purgedPerUserQueues) so the hourly self-heal call
+    // can never delete a scheduler created by registerForUser() after this boot.
     await purgeStaleRepeatables(ruleEvaluationQueue, 'rule-evaluation');
 
     await Promise.allSettled([
-      scheduleTokenRefreshForAll(users),
-      scheduleRecommendationGeneration(users),
-      scheduleRuleEvaluation(users),
-      scheduleCampaignSync(users),
-      scheduleReportSync(users),
-      scheduleTargetingSync(users),
-      scheduleBidSync(users),
-      scheduleNegativeSync(users),
-      scheduleDayparting(users),
-      scheduleKeywordHarvesting(users),
-      scheduleAutopilot(users),
+      addQueueJobs(specs, ruleEvaluationQueue),
+      ...purgedPerUserQueues().map(([queue, label]) => purgeAndAdd(queue, label, specs)),
       scheduleEventSeeding(),
       scheduleFirstAnalysisEmailCheck(),
       scheduleLifecycleEmailSweep(),
       scheduleLogRetention(),
       scheduleSalesSnapshot(),
-      scheduleWeeklyEmails(users),
     ]);
 
-    // Sequential, after the fan-out: scheduleWeeklyEmails purges every
-    // repeatable on the email-sequence queue, so registering the digest
-    // concurrently would race that purge and lose it until the next restart.
+    // Sequential, after the fan-out: the email-sequence purge above removes every
+    // repeatable on that queue, so registering the digest concurrently would race
+    // that purge and lose it until the next restart.
     await scheduleOpsDigest();
     await scheduleAiHealthAlert();
     await scheduleAiWeeklyProgress();
@@ -899,9 +821,10 @@ export const schedulerService = {
     // C7: self-heal — periodically re-ensure rule-eval repeatables exist. A transient Redis
     // failure during boot can drop a marketplace's repeatable until the next full restart;
     // re-adding is idempotent (BullMQ dedupes by jobId), so this is a cheap safety net.
-    // Uses the boot-time `users` snapshot (newly onboarded users are covered by registerForUser).
+    // Uses the boot-time snapshot (newly onboarded users are covered by registerForUser).
+    // Add-only, never a purge: see purgedPerUserQueues.
     setInterval(() => {
-      void scheduleRuleEvaluation(users)
+      void addQueueJobs(specs, ruleEvaluationQueue)
         .then(() => logger.info('scheduler: rule-eval repeatables re-ensured (self-heal tick)'))
         .catch((e) => logger.warn(`scheduler: self-heal tick failed: ${e instanceof Error ? e.message : String(e)}`));
     }, 60 * 60 * 1000).unref();
@@ -910,11 +833,6 @@ export const schedulerService = {
   /** Re-register jobs for a single user (called after user onboarding). */
   async registerForUser(userId: string, dbName: string): Promise<void> {
     const marketplaces = await getActiveMarketplaces(userId, dbName);
-    const adTypes = ['SP', 'SB', 'SD', 'ST'] as const;
-
-    // Phase 6 Group A: computed once per user (not per marketplace) so every marketplace's
-    // bid-sync job shares targeting-sync's per-user minute — see targetingBidSyncMinute.
-    const groupAMinute = targetingBidSyncMinute(userId);
 
     // The recommendation worker sends its alert email only when the job carries userEmail,
     // so load it here exactly as start() does. A failed lookup must not stop the
@@ -931,149 +849,17 @@ export const schedulerService = {
       );
     }
 
-    // 4-hourly targeting-sync (per user): the same scheduler start() creates, so a tenant
-    // registered after boot does not wait for the next restart to get it.
-    await addTargetingSyncRepeat(userId, dbName)
-      .catch((err: Error) => logger.warn(`scheduler: failed to add targeting-sync job: ${err.message}`));
+    // The same repeatables start() creates (one definition, jobSpecsFor), plus the onboarding
+    // one-shots. All added together; addJob logs each failure and never rejects.
+    const specs = jobSpecsFor({ id: userId, dbName, contact }, marketplaces, 'onboard');
+    await Promise.all(specs.map(addJob));
+    logger.debug(
+      `scheduler: registered ${specs.length} jobs for userId=${userId} (${marketplaces.length} marketplace(s))`,
+    );
 
-    for (const { marketplace_id } of marketplaces) {
-      const base = { userId, dbName, marketplaceId: marketplace_id };
-
-      const seed = `${userId}:${marketplace_id}`;
-      const spMinute = jitterMinute(seed, 0);
-      const adMinute = jitterMinute(seed, 30);
-      // Phase 6 Group B: shared minute for campaign-sync/report-sync/rule-evaluation.
-      const groupBMinute = campaignReportRuleMinute(userId, marketplace_id);
-      const firstBatch: Array<[string, Promise<unknown>]> = [
-        ['token-refresh SP-API', tokenRefreshQueue.add('refresh-sp-api', { ...base, credentialType: 'SP-API' as const }, {
-          jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, userId, marketplace_id, 'sp-api'),
-          repeat: { pattern: `${spMinute} * * * *` },
-        })],
-        ['token-refresh AD-API', tokenRefreshQueue.add('refresh-ad-api', { ...base, credentialType: 'Advertising-API' as const }, {
-          jobId: makeMarketplaceJobId(QUEUE_NAMES.TOKEN_REFRESH, userId, marketplace_id, 'ad-api'),
-          repeat: { pattern: `${adMinute} * * * *` },
-        })],
-        // Same spec and data (with userEmail/userName) as start(): see addRecommendationRepeat.
-        ['recommendation', addRecommendationRepeat(recommendationJobData(userId, dbName, marketplace_id, contact))],
-        ['rule-evaluation', ruleEvaluationQueue.add('evaluate-rules', { ...base, mode: 'live' as const }, {
-          jobId: makeMarketplaceJobId(QUEUE_NAMES.RULE_EVALUATION, userId, marketplace_id, 'daily'),
-          repeat: { pattern: `${groupBMinute} 12 * * *` }, // noon, after campaign-sync (09:00) + report-sync (11:00)
-        })],
-        // Daily 9 AM repeat, jittered
-        ['campaign-sync', campaignSyncQueue.add('sync-campaigns', base, {
-          jobId: makeMarketplaceJobId(QUEUE_NAMES.CAMPAIGN_SYNC, userId, marketplace_id, 'daily'),
-          repeat: { pattern: `${groupBMinute} 9 * * *` },
-        })],
-        // Immediate one-shot so new user sees campaign data without waiting until 9 AM
-        ['immediate campaign-sync', campaignSyncQueue.add('sync-campaigns', base, {
-          jobId: `${QUEUE_NAMES.CAMPAIGN_SYNC}_onboard_${userId}_${marketplace_id}`,
-        })],
-        // Immediate one-shot so new user sees recommendation alerts without waiting until 4 AM
-        ['immediate recommendation', recommendationQueue.add('generate-recommendations', base, {
-          jobId: `${QUEUE_NAMES.RECOMMENDATION}_onboard_${userId}_${marketplace_id}`,
-        })],
-        // Immediate targeting list rebuild for new user
-        ['immediate targeting-sync', targetingSyncQueue.add('sync-targeting', { userId, dbName }, {
-          jobId: `${QUEUE_NAMES.TARGETING_SYNC}_onboard_${userId}`,
-        })],
-        // Delayed follow-up 2 hours after onboarding — ts_pipeline needs ~1-2 hours
-        // to request reports from Amazon and download them into sp_targeting_report.
-        // This ensures all_targeting_list is populated once the pipeline finishes.
-        ['follow-up targeting-sync', targetingSyncQueue.add('sync-targeting', { userId, dbName }, {
-          jobId: `${QUEUE_NAMES.TARGETING_SYNC}_onboard_followup_${userId}`,
-          delay: 2 * 60 * 60 * 1000,
-        })],
-        // report-sync: one job per ad-type so each can fail/retry independently, all sharing
-        // groupBMinute (Phase 6 Group B)
-        ...adTypes.map((adType): [string, Promise<unknown>] => [
-          `report-sync (${adType})`,
-          reportSyncQueue.add(
-            'sync-report',
-            { ...base, adType, reportDate: '' },
-            {
-              jobId: makeMarketplaceJobId(QUEUE_NAMES.REPORT_SYNC, userId, marketplace_id, adType),
-              repeat: { pattern: `${groupBMinute} 11 * * *` },
-            },
-          ),
-        ]),
-      ];
-      const settled = await Promise.allSettled(firstBatch.map(([, p]) => p));
-      settled.forEach((r, i) => {
-        if (r.status !== 'rejected') return;
-        const reason = r.reason instanceof Error ? r.reason.message : String(r.reason);
-        logger.warn(
-          `scheduler: failed to add ${firstBatch[i]![0]} job for userId=${userId} marketplace=${marketplace_id}: ${reason}`,
-        );
-      });
-
-      // Bid sync: daily 5 AM, jittered (Phase 6 Group A, shares groupAMinute with targeting-sync)
-      // — populates keyword_bid after targeting-sync zeros it out
-      await bidSyncQueue.add('sync-bids',
-        { userId, dbName, marketplaceId: marketplace_id },
-        { jobId: makeMarketplaceJobId(QUEUE_NAMES.BID_SYNC, userId, marketplace_id, 'daily'), repeat: { pattern: `${groupAMinute} 5 * * *` } },
-      ).catch((err: Error) => logger.warn(`scheduler: failed to add bid-sync job: ${err.message}`));
-
-      // Also run immediately on onboarding so new user sees real bids right away
-      await bidSyncQueue.add('sync-bids',
-        { userId, dbName, marketplaceId: marketplace_id },
-        { jobId: `${QUEUE_NAMES.BID_SYNC}_onboard_${userId}_${marketplace_id}` },
-      ).catch((err: Error) => logger.warn(`scheduler: failed to add immediate bid-sync job: ${err.message}`));
-
-      // Negative sync: daily 8 AM, jittered — populates the manage-negatives list, which is
-      // empty until this has run at least once (negatives exist only on Amazon).
-      await negativeSyncQueue.add('sync-negatives',
-        { userId, dbName, marketplaceId: marketplace_id },
-        { jobId: makeMarketplaceJobId(QUEUE_NAMES.NEGATIVE_SYNC, userId, marketplace_id, 'daily'), repeat: { pattern: `${jitterMinute(seed)} 8 * * *` } },
-      ).catch((err: Error) => logger.warn(`scheduler: failed to add negative-sync job: ${err.message}`));
-
-      // Immediate one-shot so a new user's existing negatives are listed without waiting for 8 AM
-      await negativeSyncQueue.add('sync-negatives',
-        { userId, dbName, marketplaceId: marketplace_id },
-        { jobId: `${QUEUE_NAMES.NEGATIVE_SYNC}_onboard_${userId}_${marketplace_id}` },
-      ).catch((err: Error) => logger.warn(`scheduler: failed to add immediate negative-sync job: ${err.message}`));
-
-      // Keyword harvesting: daily 6AM, jittered (Phase 6 leaf queue). GATED FOR TESTING PHASE
-      // — dry_run (see scheduleKeywordHarvesting).
-      await keywordHarvestingQueue.add('harvest-keywords',
-        { userId, dbName, marketplaceId: marketplace_id, mode: 'dry_run' },
-        { jobId: `${QUEUE_NAMES.KEYWORD_HARVESTING}:${userId}:${marketplace_id}`, repeat: { pattern: `${jitterMinute(seed)} 6 * * *` } },
-      ).catch((err: Error) => logger.warn(`scheduler: failed to add keyword-harvesting job: ${err.message}`));
-
-      // Day-parting: hourly execution for new user, jittered (Phase 6 leaf queue)
-      await daypartingExecutionQueue.add('execute-dayparting',
-        { userId, dbName, marketplaceId: marketplace_id },
-        { jobId: `${QUEUE_NAMES.DAYPARTING_EXECUTION}:${userId}:${marketplace_id}`, repeat: { pattern: `${jitterMinute(seed)} * * * *` } },
-      ).catch((err: Error) => logger.warn(`scheduler: failed to add dayparting job: ${err.message}`));
-
-      // Autopilot: weekly planner, Monday 07:xx, jittered (leaf queue). The jobId MUST be
-      // byte-identical to the one scheduleAutopilot() uses, or a user registered here would
-      // end up with two schedulers — one of which the next boot's purge would not recognise.
-      // No immediate one-shot: enabling Autopilot enqueues its own first plan, and firing
-      // one here would plan for an account that has not configured the feature.
-      await autopilotQueue.add('weekly-plan',
-        { userId, dbName, marketplaceId: marketplace_id, trigger: 'weekly' as const },
-        { jobId: makeMarketplaceJobId(QUEUE_NAMES.AUTOPILOT, userId, marketplace_id, 'weekly'), repeat: { pattern: autopilotCronPattern(seed) } },
-      ).catch((err: Error) => logger.warn(`scheduler: failed to add autopilot job: ${err.message}`));
-      await autopilotQueue.add('budget-pace',
-        { userId, dbName, marketplaceId: marketplace_id, trigger: 'weekly' as const, task: 'pace' as const },
-        { jobId: makeMarketplaceJobId(QUEUE_NAMES.AUTOPILOT, userId, marketplace_id, 'pace'), repeat: { pattern: budgetPacerCronPattern(seed) } },
-      ).catch((err: Error) => logger.warn(`scheduler: failed to add budget pacer job: ${err.message}`));
-
-      logger.debug(`scheduler: registered jobs for userId=${userId} marketplace=${marketplace_id}`);
-    }
-
-    // Weekly performance email for new user, jittered (Phase 6 leaf queue, per-user only)
-    await emailSequenceQueue
-      .add(
-        'weekly-performance',
-        { type: 'weekly-performance', userId, email: '', name: '', dbName },
-        { jobId: `email-weekly-${userId}`, repeat: { pattern: `${jitterMinute(userId)} 8 * * 1` } },
-      )
-      .catch((err: Error) => logger.warn(`scheduler: failed to add weekly-email for userId=${userId}: ${err.message}`));
-
-    // Seed initial system_event_processes rows immediately so the Python
-    // scheduler doesn't have to wait until 01:00 AM for the first cycle.
-    // Non-fatal — the daily job is the safety net.
+    // Seed initial system_event_processes rows immediately so the first report
+    // fetch does not wait for the next hourly seeder tick.
+    // Non-fatal — the hourly job is the safety net.
     await eventSeederService.seedForUser(userId, dbName).catch((err: Error) =>
       logger.warn(`scheduler: seedForUser failed for userId=${userId}: ${err.message}`),
     );
