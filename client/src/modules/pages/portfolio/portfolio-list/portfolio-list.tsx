@@ -1,29 +1,22 @@
-import React, { useContext, useEffect, useRef, useState } from "react";
+import React, { useState } from "react";
 import dayjs from "dayjs";
 import {
-  ConvertParams,
   DateFormat,
   DefaultPerPage,
   DisplayNotification,
-  GetMarketplaceDropdown,
-  getPreferredMarketplaceId,
   GetMarketplaceList,
   NumberWithCommas,
-  safeJsonParse,
 } from "../../../../config";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { Input, message, Popover, Select, Table, Tag } from "antd";
 import RangePickerESF from "../../../../component/range-picker";
 import EsfTable from "../../../../component/esf-table";
 import Pagination from "../../../../component/esf-table/lib/pagination";
-import { GlobalContext } from "../../../../commonContext";
 import CreatePortfolio from "./lib/create-portfolio";
 import { budgetErrorMessage } from "./lib/budget-error";
 import { metrics_filter } from "../../../../config";
-import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
 import AttributionToggle from "../../../../component/attribution-toggle";
-import { useAttributionWindow } from "../../../../core/attribution/attributionWindow";
-import { advertisingProfileId } from "../../../../utils/profile-id";
+import { useReportList } from "../../../../core/report/useReportList";
 const PortfolioList = (props) => {
   const {
     selectedPortfolioData,
@@ -31,200 +24,52 @@ const PortfolioList = (props) => {
     isVisible,
     setIsVisible,
   } = props;
-  const contextValue = useContext(GlobalContext);
-
-  const getProfileId = () => advertisingProfileId(contextValue?.data?.selected_account);
-  const [loading, setLoading] = useState(true);
-  const [list, set_list] = useState([]);
-  const [totalPage, setTotalPage] = useState(1);
-  const [selected_marketplace, set_selected_marketplace] = useState(null);
-  const [marketplace_list, set_marketplace_list] = useState([]);
-  const [currency_list, set_currency_list] = useState({});
-  const [selected_currency_sign, set_selected_currency_sign] = useState("");
   const [campaignView, setCampaignView] = useState(false);
   const [isOpenModal, setIsOpenModal] = useState(false);
-  const [allowApi, setAllowApi] = useState(false);
-
-  // Metrics Filter Start
   const [isOpenMetricsPopover, setIsOpenMetricsPopover] = useState(false);
-  const [metrics_filter_obj, set_metrics_filter_obj] = useState([]);
   const [sum_of_all_data, set_sum_of_all_data] = useState({});
   const [budgetAmount, setBudgetAmount] = useState("");
-  // const [metrics_filter, set_metrics_filter] = useState({
-  //   attributes_dd_data: {
-  //     ACoS: "ACOS",
-  //     RoAS: "ROAS",
-  //     spends: "Spends",
-  //     sales: "Total Sales",
-  //     cpc: "CPC",
-  //     cvr: "Conversion Rate",
-  //     unit_ordered: "Orders",
-  //     clicks: "Clicks",
-  //     impressions: "Impressions",
-  //     ctr: "CTR",
-  //     ad_sales_percentage: "Ad Sales Percentage",
-  //     total_sales: "Total Sales",
-  //     total_orders: "Total Orders",
-  //     total_acos: "Total ACOS",
-  //     SPC: "Selection price and convenience (SPC)",
-  //     SPM: "Sales Performance Management (SPM)",
-  //   },
-  //   operators_dd_data: {
-  //     ">=": ">=",
-  //     "<=": "<=",
-  //     ">": ">",
-  //     "<": "<",
-  //     "==": "=",
-  //   },
-  // });
-
-  // Metrics Filter Start
-  const [sortFilters, setSortFilters] = useState("");
-  const [sortOrderColumns, setSortOrderColumns] = useState("");
-
-  const [all_filters, set_all_filters] = useState({
-    page: 1,
-    "per-page": DefaultPerPage,
-    marketplace_id: null,
-    ad_keyword_status: null,
-    keyword_type: null,
-    search: null,
-    campaign_status: null,
-    campaign_type: null,
-    start_date: dayjs().subtract(30, "d"),
-    end_date: dayjs().subtract(1, "d"),
-  });
-
-  useEffect(() => {
-    localStorage.setItem("token_type", "");
-    // Determine if API calls are allowed based on user_data.stripe_status
-    const userDataRaw = localStorage.getItem("user_data");
-    const userData = safeJsonParse(userDataRaw);
-    const stripeStatus = userData?.stripe_status;
-    const isAllowed = canLoadPageData(stripeStatus);
-
-    setAllowApi(isAllowed);
-    if (!isAllowed) {
-      setLoading(false);
-      return; // Do not call any API on this page
-    }
-    if (isAllowed) {
-      if (contextValue?.data?.user_type == 2) {
-        if (localStorage.getItem("sub_user_list")) {
-          GetMarketplace();
-        } else {
-          setLoading(false);
-          DisplayNotification("error", "Error", "User not found");
-        }
-      } else {
-        GetMarketplace();
-      }
-    }
-  }, [contextValue?.data?.selected_sub_user, contextValue?.data?.selected_account]);
-
-  const GetMarketplace = async () => {
-    const marketplace = await GetMarketplaceDropdown();
-    if (marketplace?.marketplace_list?.length > 0) {
-      set_marketplace_list(marketplace?.marketplace_list);
-      set_selected_marketplace(
-        getPreferredMarketplaceId(marketplace?.marketplace_list)
-      );
-      set_currency_list(marketplace?.currency_list);
-      set_selected_currency_sign(
-        marketplace?.currency_list[
-          getPreferredMarketplaceId(marketplace?.marketplace_list)
-        ]
-      );
-      set_all_filters({
-        ...all_filters,
-        marketplace_id: getPreferredMarketplaceId(marketplace?.marketplace_list),
-      });
-      GetPortfolioList({
-        ...all_filters,
-        start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-        end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-        marketplace_id: getPreferredMarketplaceId(marketplace?.marketplace_list),
-        profile_id: getProfileId(),
-        metric_filter: metrics_filter_obj?.length > 0 ? metrics_filter_obj : [],
-        order_column: sortOrderColumns,
-        order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-      });
-    } else {
-      setLoading(false);
-    }
-  };
-
-  const GetPortfolioList = async (data) => {
-    setLoading(true);
-    const response = await MakeApiCall(
-      `advertising/get-all-portfolios`,
-      `post`,
-      data,
-      true
-    );
-    if (response?.status) {
-      setLoading(false);
-      set_list(response?.data?.records);
-      setTotalPage(response?.data?.pagination?.totalCount);
-      set_sum_of_all_data(response?.data?.sum_of_column_data);
-    } else {
-      setLoading(false);
-      DisplayNotification("error", "Error", response?.message || "Could not load portfolios");
-    }
-  };
-
-  // Attribution window changed: refetch the current page with the current filters.
-  const [attributionWindow] = useAttributionWindow();
-  const attributionFirstRun = useRef(true);
-  useEffect(() => {
-    if (attributionFirstRun.current) {
-      attributionFirstRun.current = false;
-      return;
-    }
-    if (!allowApi || !selected_marketplace) return;
-    GetPortfolioList({
-      ...all_filters,
-      marketplace_id: selected_marketplace,
-      profile_id: getProfileId(),
-      start_date: dayjs(all_filters?.start_date).format("YYYY-MM-DD"),
-      end_date: dayjs(all_filters?.end_date).format("YYYY-MM-DD"),
-      metric_filter: metrics_filter_obj?.length > 0 ? metrics_filter_obj : [],
-      order_column: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-    });
-  }, [attributionWindow]);
-
-  const onPageNo = (e) => {
-    set_all_filters({ ...all_filters, page: e });
-    setLoading(true);
-    const apiObj = {
-      ...all_filters,
-      page: e,
-      "per-page": all_filters?.["per-page"],
-      start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-      end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-      metric_filter: metrics_filter_obj?.length > 0 ? metrics_filter_obj : [],
-      order_column: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-    };
-    GetPortfolioList(apiObj);
-  };
-
-  const onPerPage = (e) => {
-    set_all_filters({ ...all_filters, page: 1, "per-page": e });
-    setLoading(true);
-    const apiObj = {
-      ...all_filters,
+  const {
+    loading,
+    list,
+    setList: set_list,
+    totalPage,
+    filters: all_filters,
+    setFilters: set_all_filters,
+    sortFilters,
+    setSortFilters,
+    setSortOrderColumns,
+    metricRows: metrics_filter_obj,
+    setMetricRows: set_metrics_filter_obj,
+    marketplaceList: marketplace_list,
+    selectedMarketplace: selected_marketplace,
+    currencySign: selected_currency_sign,
+    applyFilters,
+    onSortChange,
+    applyMetrics,
+    clearMetrics,
+    onPageNo,
+    onPerPage,
+  } = useReportList<any>({
+    path: "advertising/get-all-portfolios",
+    post: true,
+    initialFilters: {
       page: 1,
-      "per-page": e,
-      start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-      end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-      metric_filter: metrics_filter_obj?.length > 0 ? metrics_filter_obj : [],
-      order_column: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-    };
-    GetPortfolioList(apiObj);
-  };
+      "per-page": DefaultPerPage,
+      marketplace_id: null,
+      ad_keyword_status: null,
+      keyword_type: null,
+      search: null,
+      campaign_status: null,
+      campaign_type: null,
+      start_date: dayjs().subtract(30, "d"),
+      end_date: dayjs().subtract(1, "d"),
+    },
+    metrics: true,
+    resetPerPageOnFilter: true,
+    onData: (data) => set_sum_of_all_data(data?.sum_of_column_data),
+    legacyProfile: "load-only",
+  });
 
   const UpdatePortfolioBudget = async (body) => {
     message.destroy();
@@ -238,23 +83,7 @@ const PortfolioList = (props) => {
     );
     if (response?.status) {
       message.destroy();
-      set_all_filters({
-        ...all_filters,
-        page: 1,
-        "per-page": DefaultPerPage,
-      });
-      const apiObj = {
-        ...all_filters,
-        page: 1,
-        "per-page": DefaultPerPage,
-        start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-        end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-        metric_filter: metrics_filter_obj?.length > 0 ? metrics_filter_obj : [],
-        order_column: sortOrderColumns,
-        order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-      };
-      setLoading(true);
-      GetPortfolioList(apiObj);
+      applyFilters({});
       DisplayNotification("success", "Success", response?.message);
     } else {
       message.destroy();
@@ -597,35 +426,7 @@ const PortfolioList = (props) => {
                           search: e.target.value,
                         });
                       }}
-                      onPressEnter={(e) => {
-                        set_all_filters({
-                          ...all_filters,
-                          page: 1,
-                          "per-page": DefaultPerPage,
-                        });
-                        const apiObj = {
-                          ...all_filters,
-                          page: 1,
-                          "per-page": DefaultPerPage,
-                          search: e.target.value,
-                          start_date: dayjs(all_filters?.start_date?.$d).format(
-                            "YYYY-MM-DD"
-                          ),
-                          end_date: dayjs(all_filters?.end_date?.$d).format(
-                            "YYYY-MM-DD"
-                          ),
-                          metric_filter:
-                            metrics_filter_obj?.length > 0
-                              ? metrics_filter_obj
-                              : [],
-                          order_column: sortOrderColumns,
-                          order_value: sortFilters?.startsWith("-")
-                            ? "SORT_ASC"
-                            : "SORT_DESC",
-                        };
-                        setLoading(true);
-                        GetPortfolioList(apiObj);
-                      }}
+                      onPressEnter={(e) => applyFilters({ search: (e.target as HTMLInputElement).value })}
                     />
                   </div>
                 </div>
@@ -643,32 +444,7 @@ const PortfolioList = (props) => {
                         getPopupContainer={(triggerNode) =>
                           triggerNode.parentNode
                         }
-                        onChange={(e) => {
-                          const filters_ = all_filters;
-                          filters_.start_date = e?.[0];
-                          filters_.end_date = e?.[1];
-                          set_all_filters({
-                            ...filters_,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                          });
-                          const apiObj = {
-                            ...filters_,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            start_date: dayjs(e?.[0]?.$d).format("YYYY-MM-DD"),
-                            end_date: dayjs(e?.[1]?.$d).format("YYYY-MM-DD"),
-                            metric_filter:
-                              metrics_filter_obj?.length > 0
-                                ? metrics_filter_obj
-                                : [],
-                            order_column: sortOrderColumns,
-                            order_value: sortFilters?.startsWith("-")
-                              ? "SORT_ASC"
-                              : "SORT_DESC",
-                          };
-                          GetPortfolioList(apiObj);
-                        }}
+                        onChange={(e) => applyFilters({ start_date: e?.[0], end_date: e?.[1] })}
                       />
                     </div>
                     {/* <div className="position-relative me-1">
@@ -1001,21 +777,7 @@ const PortfolioList = (props) => {
                               <button
                                 className="btn btn-light-danger btn-sm"
                                 onClick={() => {
-                                  set_metrics_filter_obj([]);
-                                  setLoading(true);
-                                  GetPortfolioList({
-                                    ...all_filters,
-                                    order_value: sortFilters?.startsWith("-")
-                                      ? "SORT_ASC"
-                                      : "SORT_DESC",
-                                    start_date: dayjs(
-                                      all_filters?.start_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    end_date: dayjs(
-                                      all_filters?.end_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    metric_filter: [],
-                                  });
+                                  clearMetrics();
                                   setIsOpenMetricsPopover(false);
                                 }}
                               >
@@ -1033,28 +795,7 @@ const PortfolioList = (props) => {
                                 }
                                 className="btn btn-primary btn-sm"
                                 onClick={() => {
-                                  const apiObj = {
-                                    ...all_filters,
-                                    metric_filter: metrics_filter_obj || [],
-                                  };
-                                  set_all_filters({
-                                    ...all_filters,
-                                  });
-                                  setLoading(true);
-                                  GetPortfolioList({
-                                    ...apiObj,
-
-                                    start_date: dayjs(
-                                      all_filters?.start_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    end_date: dayjs(
-                                      all_filters?.end_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    metric_filter:
-                                      metrics_filter_obj?.length > 0
-                                        ? metrics_filter_obj
-                                        : [],
-                                  });
+                                  applyMetrics();
                                   setIsOpenMetricsPopover(false);
                                 }}
                               >
@@ -1127,34 +868,9 @@ const PortfolioList = (props) => {
                     setSortFilters={setSortFilters}
                     sortFilters={sortFilters}
                     setSortOrderColumns={setSortOrderColumns}
-                    onSortChange={(
-                      sort,
-                      currentPage,
-                      pageSize,
-                      order_column
-                    ) => {
-                      set_all_filters({
-                        ...all_filters,
-                        page: 1,
-                        "per-page": DefaultPerPage,
-                      });
+                    onSortChange={(sort, _page, _size, order_column) => {
                       set_list([]);
-                      setLoading(true);
-                      GetPortfolioList({
-                        ...all_filters,
-                        page: 1,
-                        "per-page": DefaultPerPage,
-                        start_date: dayjs(all_filters?.start_date?.$d).format(
-                          "YYYY-MM-DD"
-                        ),
-                        end_date: dayjs(all_filters?.end_date?.$d).format(
-                          "YYYY-MM-DD"
-                        ),
-                        order_column: order_column,
-                        order_value: sort?.startsWith("-")
-                          ? "SORT_ASC"
-                          : "SORT_DESC",
-                      });
+                      onSortChange(sort, order_column);
                     }}
                     summary={() => (
                       <Table.Summary fixed>

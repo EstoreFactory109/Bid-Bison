@@ -27,6 +27,8 @@ export interface ReportQueryOptions {
    * there are none. Leave undefined for a page that has no metric filter.
    */
   metrics?: unknown[] | null;
+  /** Send the metric rows as they are (a POST body) instead of as JSON text. */
+  rawMetrics?: boolean;
   sort?: ReportSort;
   /**
    * false leaves the profile_id out. Only for the request paths that did not send it
@@ -50,12 +52,14 @@ export const metricFilterParam = (rows: unknown[] | null | undefined): string | 
  */
 export const buildReportQuery = <F extends Record<string, any>>(
   filters: F,
-  { selectedAccount, metrics, sort, withProfile = true }: ReportQueryOptions = {}
+  { selectedAccount, metrics, rawMetrics = false, sort, withProfile = true }: ReportQueryOptions = {}
 ): Record<string, any> => {
   const query: Record<string, any> = { ...filters };
   if ("start_date" in filters) query.start_date = reportDate(filters.start_date);
   if ("end_date" in filters) query.end_date = reportDate(filters.end_date);
-  if (metrics !== undefined) query.metric_filter = metricFilterParam(metrics);
+  if (metrics !== undefined) {
+    query.metric_filter = rawMetrics ? (metrics?.length > 0 ? metrics : []) : metricFilterParam(metrics);
+  }
   if (sort) {
     query[sort.key ?? "order_column"] = sort.column;
     query.order_value = sort.value?.startsWith("-") ? "SORT_ASC" : "SORT_DESC";

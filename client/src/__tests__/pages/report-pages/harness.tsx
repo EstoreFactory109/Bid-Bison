@@ -93,18 +93,25 @@ export const parseUrl = (url: string) => {
   return { path, params };
 };
 
-/** Every request the page sent to `path` (MakeApiCall's first argument), parsed. */
-export const requestsTo = (call: { mock: { calls: unknown[][] } }, path: string) =>
+/**
+ * Every request the page sent to `path`: the parsed query of a GET, or for a POST the
+ * JSON body as it goes over the wire (undefined fields dropped).
+ */
+export const requestsTo = (call: { mock: { calls: unknown[][] } }, path: string): any[] =>
   call.mock.calls
-    .map((c) => parseUrl(String(c[0])))
-    .filter((r) => r.path === path)
+    .map((c) => {
+      const { path: p, params } = parseUrl(String(c[0]));
+      const isPost = String(c[1]).toLowerCase() === "post";
+      return { p, params: isPost ? JSON.parse(JSON.stringify(c[2] ?? {})) : params };
+    })
+    .filter((r) => r.p === path)
     .map((r) => r.params);
 
 /** The newest request to `path` must carry exactly these params (order does not matter). */
 export const expectLastRequest = (
   call: { mock: { calls: unknown[][] } },
   path: string,
-  params: Record<string, string>
+  params: Record<string, unknown>
 ) => {
   const all = requestsTo(call, path);
   expect(all.length).toBeGreaterThan(0);
@@ -159,7 +166,7 @@ export const stubMatchMedia = () => {
 /** Stand-in for EsfTable: the tests are about requests, not about rendering every cell. */
 export const FakeTable = (props: any) => <div data-testid="esf-table">{props?.dataSource?.length ?? 0} rows</div>;
 
-type Params = Record<string, string>;
+type Params = Record<string, unknown>;
 
 export interface ReportSuite {
   name: string;

@@ -12,6 +12,8 @@ import { useReportPageInit } from "./useReportPageInit";
 export interface ReportListOptions<F> {
   /** The list endpoint, e.g. "targeting/keyword-search-term". */
   path: string;
+  /** POST the query as the body instead of a GET with it in the URL (metric rows sent as is). */
+  post?: boolean;
   /** The filters the page starts with (page, per-page, dates, filter fields). */
   initialFilters: F;
   /** Cache answers for 5 minutes under this key prefix (utils/api-cache). Omit for no cache. */
@@ -50,6 +52,7 @@ type ReloadOptions = { sort?: string; column?: string; withProfile?: boolean };
 export function useReportList<F extends Record<string, any>>(opts: ReportListOptions<F>) {
   const {
     path,
+    post = false,
     initialFilters,
     cachePrefix,
     sortKey = "order_column",
@@ -77,6 +80,7 @@ export function useReportList<F extends Record<string, any>>(opts: ReportListOpt
     buildReportQuery(f, {
       selectedAccount: contextValue?.data?.selected_account,
       metrics: hasMetrics ? rows : undefined,
+      rawMetrics: post,
       sort: { value: sort, column, key: sortKey },
       withProfile: legacyProfile === "never" ? false : (withProfile ?? !legacyProfile),
     });
@@ -98,7 +102,9 @@ export function useReportList<F extends Record<string, any>>(opts: ReportListOpt
       setInitialLoading(false);
       return;
     }
-    const response = await MakeApiCall(reportUrl(path, query), "get", null, true);
+    const response = post
+      ? await MakeApiCall(path, "post", query, true)
+      : await MakeApiCall(reportUrl(path, query), "get", null, true);
     if (!isLatest()) return;
     if (response?.status) {
       if (cacheKey) setCached(cacheKey, response?.data);
