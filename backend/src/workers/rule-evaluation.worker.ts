@@ -42,7 +42,7 @@ import { learnedMinBids, maxBidResolver } from '../repositories/max-bid.reposito
 import { sdBidControlRepository } from '../repositories/sd-bid-control.repository.js';
 import { flagFromRefusals } from '../services/sd-bid-control.service.js';
 import { placementRepository } from '../repositories/placement.repository.js';
-import { holdForPlacements } from '../utils/placement-cpc.util.js';
+import { holdForPlacements, type Placements } from '../utils/placement-cpc.util.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger }                       from '../utils/logger.js';
 import { loadDailyUnitsByAsin, loadFirstSeenDates, loadOutOfStockDates, loadStockByAsin } from '../repositories/inventory.repository.js';
@@ -741,6 +741,276 @@ export function shouldSkipUnscoped(sub: Record<string, unknown>, campaignIds: st
   return true;
 }
 
+// ─── bid executors: the shared pieces ─────────────────────────────────────────
+//
+// The three bid executors (Sponsored Products, Brands, Display) differ in where their data
+// comes from (report table and columns, where the current bid is read, what is skipped before
+// a rule looks at an entity) and in the Amazon routes. Everything from "does the rule match"
+// to "what is sent and logged" is the same, and lives here: bidRuleSetup (limits), decideBid
+// (the AI steps in order), bidPending (the log row) and sendBids (the Amazon route per ad type).
+
+type BidAdKey = 'SP' | 'SB' | 'SD';
+
+/**
+ * What really differs between the ad types once a bid is decided: the log's ad type, whether an
+ * entity goes to the targets route, and the Amazon client methods.
+ */
+const BID_SPECS: Record<BidAdKey, {
+  advertisingType: string;
+  isTarget: (matchType: string | undefined) => boolean;
+  appliers: (client: AmazonAdvertisingClient, data: RuleEvaluationJobData, pending: PendingApply[]) => Appliers;
+}> = {
+  SP: {
+    advertisingType: 'SPONSORED_PRODUCTS',
+    // Keywords → keywords API, targeting clauses → targets API.
+    isTarget: (m) => isTargetingClause(m),
+    appliers: (client) => ({
+      keyword: (u) => client.bulkUpdateKeywordBids(u),
+      target:  (u) => client.bulkUpdateSpTargetBids(u),
+    }),
+  },
+  SB: {
+    advertisingType: 'SPONSORED_BRANDS',
+    // SB product/category targets are their own Amazon resource (/sb/targets); sent to
+    // /sb/keywords they were refused every time.
+    isTarget: (m) => isTargetingClause(m),
+    appliers: (client) => ({
+      keyword: (u) => client.bulkUpdateSbKeywordBids(u),
+      target:  (u) => client.bulkUpdateSbTargetBids(u),
+    }),
+  },
+  SD: {
+    advertisingType: 'SPONSORED_DISPLAY',
+    isTarget: () => true, // SD path is target-based
+    appliers: (client, data, pending) => {
+      const groupOf = new Map(pending.map((p) => [p.entityId, { adGroupId: p.log.ad_group_id, campaignId: p.log.campaign_id }]));
+      return {
+        target: async (u) => {
+          const resp = await client.bulkUpdateSdTargetBids(u);
+          // Amazon's refusal "... enabled optimization rule" flags the ad group, so the next run
+          // skips it instead of failing on it every time.
+          const refused = [...buildResultMap(resp)].filter(([, r]) => !r.ok)
+            .map(([id, r]) => ({ reason: r.reason, adGroupId: groupOf.get(id)?.adGroupId ?? null, campaignId: groupOf.get(id)?.campaignId ?? null }));
+          await flagFromRefusals(data.dbName, data.marketplaceId, refused);
+          return resp;
+        },
+      };
+    },
+  },
+};
+
+/** The marketplace's bid limits and the sub-rule, parsed once per bid sub-rule. */
+interface BidRuleSetup {
+  ruleId: number;
+  decimals: number;
+  /** The currency floor, or Amazon's own minimum for the ad type when a refusal told us a higher one. */
+  floor: number;
+  cur: string;
+  /** The seller's max bid per ad type (account_max_bids), and the SP stock cap per ad group. */
+  maxOf: Awaited<ReturnType<typeof maxBidResolver>>;
+  /** Placement adjustments per campaign; empty unless the placement hold applies (SP AI strategies). */
+  placements: Map<string, Placements>;
+  criteria: unknown[];
+  campaignIds: string[];
+  filteredBy: Array<{ field: string; value: string }>;
+}
+
+async function bidRuleSetup(
+  data: RuleEvaluationJobData, sub: Record<string, unknown>, key: BidAdKey, withPlacements = false,
+): Promise<BidRuleSetup> {
+  // Currency precision and floor for THIS marketplace. JPY has no minor unit, so its bids
+  // are whole yen; everywhere else this is the familiar 2 decimals and a US-cent-scale
+  // floor. `minBid` is null only for a marketplace whose currency we do not record.
+  const { minBid, decimals } = getBidLimits(data.marketplaceId);
+  // The seller's max bid per ad type (account_max_bids): a rule never raises past it, and a
+  // bid already above it comes down to it when the rule touches the keyword.
+  const maxOf = await maxBidResolver(data.dbName, data.marketplaceId);
+  // AI strategies keep the REAL cost per click under their max and the account max: Amazon
+  // charges up to bid x (1 + the highest placement %), so the bid ceiling is the max divided by
+  // that (That Mouse, Oct 2026: Top of search +20% took 25p bids to 30p a click). Placements as
+  // campaign-sync last read them; none read yet = no adjustment known, nothing changes.
+  const placements = withPlacements
+    ? await placementRepository.placementsOf(data.dbName, data.marketplaceId).catch(() => new Map<string, Placements>())
+    : new Map<string, Placements>();
+  // Amazon's own minimum for the ad type, when a refusal has told us one (it can sit above the currency floor).
+  const floor = Math.max(minBid ?? 0.02, (await learnedMinBids(data.dbName, data.marketplaceId))[key] ?? 0);
+  const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
+  return {
+    ruleId: Number(sub['id']), decimals, floor, maxOf, placements,
+    cur: currencySymbolFor(data.marketplaceId),
+    criteria: safeJson<unknown[]>(sub['criteria'], []),
+    campaignIds: Object.keys(campaignList).filter(Boolean),
+    filteredBy: safeJson<Array<{ field: string; value: string }>>(sub['filtered_by'], []),
+  };
+}
+
+/** `t.campaign_id IN (...)` when the sub-rule names campaigns. */
+function addCampaignFilter(conds: string[], params: unknown[], campaignIds: string[]): void {
+  if (!campaignIds.length) return;
+  conds.push(`t.campaign_id IN (${campaignIds.map(() => '?').join(',')})`);
+  params.push(...campaignIds);
+}
+
+/**
+ * The sub-rule's match type filter (SP / SB). Enabled status is already in the query, and the
+ * campaign type is handled through campaign_list.
+ */
+function addMatchTypeFilter(conds: string[], params: unknown[], filteredBy: Array<{ field: string; value: string }>): void {
+  for (const f of filteredBy) {
+    if (!f.field || !f.value) continue;
+    if (f.field === 'match_type') { conds.push('t.match_type = ?'); params.push(f.value); }
+  }
+}
+
+/** Current bids from all_targeting_list (kept fresh by bid-sync), for SB/SD whose reports carry none. */
+async function currentBidsById(pool: Pool, marketplaceId: string, campaignIds: string[]): Promise<Map<string, number>> {
+  // MEMORY: scoped to this sub-rule's campaigns instead of the whole marketplace: every lookup
+  // only ever asks for an id drawn from a report fetch already filtered to the same campaigns.
+  const [bidRows] = await pool.query<RowDataPacket[]>(
+    `SELECT keyword_id, MAX(keyword_bid) AS bid FROM all_targeting_list
+     WHERE marketplace_id = ? AND keyword_bid > 0
+       AND campaign_id IN (${campaignIds.map(() => '?').join(',')})
+     GROUP BY keyword_id`,
+    [marketplaceId, ...campaignIds],
+  ).catch(() => [[] as RowDataPacket[], null]);
+  const out = new Map<string, number>();
+  for (const r of bidRows as RowDataPacket[]) out.set(String(r['keyword_id'] ?? ''), Number(r['bid'] ?? 0));
+  return out;
+}
+
+/** The metrics every ad type's report gives a keyword/target, as numbers. */
+function reportMetrics(row: RowDataPacket) {
+  return {
+    impressions: Number(row['impressions'] ?? 0),
+    clicks:      Number(row['clicks'] ?? 0),
+    spend:       Number(row['spend'] ?? 0),
+    sales:       Number(row['sales'] ?? 0),
+    orders:      Number(row['orders'] ?? 0),
+    acos:        Number(row['acos'] ?? 0),
+    roas:        Number(row['roas'] ?? 0),
+    cpc:         Number(row['cpc'] ?? 0),
+    ctr:         Number(row['ctr'] ?? 0),
+    cvr:         Number(row['cvr'] ?? 0),
+  };
+}
+
+/** What happens before the entity loop: today's skips and whether the no-sale tier also cuts waste. */
+async function startBidLoop(pool: Pool, data: RuleEvaluationJobData, s: BidRuleSetup, sub: Record<string, unknown>) {
+  const applied = await entitiesToSkip(pool, s.ruleId, data.marketplaceId, s.campaignIds, { bids: true });
+  return {
+    applied,
+    td: today(),
+    // AI strategies: the no-sale tier also cuts spend above what an order may cost (aiWaste).
+    wasteTier: Boolean(currentAiScope()) && isNoConvertTier(s.criteria, sub['bid_change_type']),
+  };
+}
+
+/** A keyword/target an executor hands to decideBid. */
+interface BidCandidate {
+  id: string;
+  /** The bid the rule works from, the rollback compares with and the log shows as old. */
+  baseBid: number;
+  metrics: ReturnType<typeof reportMetrics> & Record<string, number>;
+  /** For the AI (held / watching rows, waste) and the log row: SD targets have no match type. */
+  info: AiInfo & { adGroupId: string; campaignId: string; campaignName: string; matchType?: string };
+  adGroupName: string;
+  /** SP only: the ad group whose stock cap also applies (maxBidResolver). */
+  capAdGroupId?: string;
+}
+
+/** The rule's own words for the change, e.g. "INCREASE 10%" or "DECREASE $0.25". */
+function ruleLabel(sub: Record<string, unknown>, cur: string): string {
+  return sub['bid_value_type'] === 'PERCENTAGE'
+    ? `${sub['bid_change_type']} ${sub['bid_value']}%`
+    : `${sub['bid_change_type']} ${cur}${sub['bid_value']}`;
+}
+
+/** The rule's bid, held at the max (account / stock cap) and the floor. */
+function ruleBid(sub: Record<string, unknown>, s: BidRuleSetup, base: number, cap: number | null): number {
+  // The floor AND the rounding both have to come from the marketplace. A yen bid rounded
+  // to 2 decimals is not a bid; a yen bid floored at 0.02 then rounded to whole yen is
+  // ZERO, which is worse than the bug it replaces. The two go together or neither works.
+  return atLeastFloor(capBid(computeNewBid(base, {
+    bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
+    bid_value:       Number(sub['bid_value'] ?? 0),
+    bid_value_type:  (sub['bid_value_type'] as never) ?? 'FIXED',
+    min_bid:         sub['min_bid'] != null ? Number(sub['min_bid']) : undefined,
+    max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
+    max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
+  }, s.decimals), cap, s.decimals), s.floor);
+}
+
+/**
+ * One keyword/target through the rule, in this order: the AI's rollback of a change judged worse
+ * (before any rule is looked at), the rule's criteria, the waste check of the no-sale tier, the
+ * rule's bid held at the max and the floor, the placement hold (SP AI strategies), then the AI's
+ * guards (aiAdjust). Null when the rule does not match. `newBid` equal to the base bid = no change.
+ */
+function decideBid(
+  s: BidRuleSetup, sub: Record<string, unknown>, key: BidAdKey, wasteTier: boolean, c: BidCandidate,
+): { newBid: number; displayText: string; heldForPlacements: boolean } | null {
+  // A raise by the AI that made things worse is taken back before any rule is looked at.
+  const rollback = aiRollback(c.id, c.baseBid, s.decimals);
+  let passed = rollback ? true : evaluateRule({ criteria: s.criteria as never }, c.metrics).passed;
+  const waste = !passed && wasteTier ? aiWaste(c.id, s.criteria, c.metrics, c.info) : null;
+  if (waste) passed = true;
+  if (!passed) return null;
+
+  const cap = s.maxOf(key, c.info.campaignId, c.capAdGroupId);
+  let newBid = ruleBid(sub, s, c.baseBid, cap);
+  let heldForPlacements = false;
+  const placements = s.placements.get(c.info.campaignId);
+  if (placements) {
+    const held = holdForPlacements(newBid, [
+      sub['max_bid'] != null ? Number(sub['max_bid']) : null,
+      sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : null,
+      cap,
+    ], placements, s.floor, s.decimals);
+    if (held.held) { newBid = held.bid; heldForPlacements = true; }
+  }
+  const adj = rollback ? { bid: rollback.bid, adjusted: false }
+    : aiAdjust(c.id, String(sub['bid_change_type'] ?? 'INCREASE'), c.baseBid, newBid, c.metrics, s.decimals, c.info);
+  return {
+    newBid: adj.bid,
+    heldForPlacements,
+    displayText: bidChangeText(rollback, waste, ruleLabel(sub, s.cur), s.cur, c.baseBid, adj.bid, adj),
+  };
+}
+
+/** The pending change and its adv_applied_rule_logs row. */
+function bidPending(
+  data: RuleEvaluationJobData, masterId: number, s: BidRuleSetup, key: BidAdKey, td: string,
+  c: BidCandidate, newBid: number, displayText: string,
+): PendingApply {
+  const spec = BID_SPECS[key];
+  return {
+    entityId: c.id,
+    isTarget: spec.isTarget(c.info.matchType),
+    bid: newBid,
+    log: {
+      date: td, rule_type: 'bid', rule_id: s.ruleId, master_rule_id: masterId,
+      advertising_type: spec.advertisingType,
+      campaign_id:   c.info.campaignId,
+      campaign_name: c.info.campaignName,
+      ad_group_id:   c.info.adGroupId,
+      ad_group_name: c.adGroupName,
+      keyword_id:    c.id, // SD: the target id is stored in keyword_id
+      keyword_text:  c.info.label,
+      ...(c.info.matchType !== undefined ? { match_type: c.info.matchType } : {}),
+      old_bid: c.baseBid, new_bid: newBid,
+      display_change_text: displayText,
+      marketplace_id: data.marketplaceId,
+      ai_metrics: { clicks: c.metrics.clicks, orders: c.metrics.orders, acos: c.metrics.acos },
+    },
+  };
+}
+
+/** Sends the bids through the ad type's Amazon routes and logs each entity's real result. */
+async function sendBids(pool: Pool, data: RuleEvaluationJobData, key: BidAdKey, pending: PendingApply[]): Promise<number> {
+  const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
+  return applyAndLog(pool, data.mode, pending, BID_SPECS[key].appliers(client, data, pending));
+}
+
 // ─── bid rule ─────────────────────────────────────────────────────────────────
 
 async function executeBidRule(
@@ -753,31 +1023,11 @@ async function executeBidRule(
   /** An AI strategy (or Autopilot) rule: its bids allow for the campaign's placement adjustments. */
   aiStrategy = false,
 ): Promise<void> {
-  const ruleId       = Number(sub['id']);
-  // Currency precision and floor for THIS marketplace. JPY has no minor unit, so its bids
-  // are whole yen; everywhere else this is the familiar 2 decimals and a US-cent-scale
-  // floor. `minBid` is null only for a marketplace whose currency we do not record.
-  const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
-  // The seller's max bid per ad type (account_max_bids): a rule never raises past it, and a
-  // bid already above it comes down to it when the rule touches the keyword.
-  const maxOf = await maxBidResolver(data.dbName, data.marketplaceId);
-  // AI strategies keep the REAL cost per click under their max and the account max: Amazon
-  // charges up to bid x (1 + the highest placement %), so the bid ceiling is the max divided by
-  // that (That Mouse, Oct 2026: Top of search +20% took 25p bids to 30p a click). Placements as
-  // campaign-sync last read them; none read yet = no adjustment known, nothing changes.
-  const placementsByCampaign = aiStrategy
-    ? await placementRepository.placementsOf(data.dbName, data.marketplaceId).catch(() => new Map())
-    : new Map();
+  const s = await bidRuleSetup(data, sub, 'SP', aiStrategy);
+  const { ruleId, campaignIds } = s;
   let heldForPlacements = 0;
-  // Amazon's own minimum for SP, when a refusal has told us one (it can sit above the currency floor).
-  const bidFloor     = Math.max(minBid ?? 0.02, (await learnedMinBids(data.dbName, data.marketplaceId))['SP'] ?? 0);
-  const cur          = currencySymbolFor(data.marketplaceId);
-  const criteria     = safeJson<unknown[]>(sub['criteria'], []);
-  const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
-  const filteredBy   = safeJson<Array<{ field: string; value: string }>>(sub['filtered_by'], []);
-  const campaignIds  = Object.keys(campaignList).filter(Boolean);
 
-  if (!criteria.length) {
+  if (!s.criteria.length) {
     logger.info(`rule-eval: bid rule=${ruleId} has no criteria, skipping`);
     return;
   }
@@ -792,18 +1042,8 @@ async function executeBidRule(
     't.keyword_id != ""',
   ];
   const params: unknown[] = [data.marketplaceId, start, end];
-
-  if (campaignIds.length) {
-    conds.push(`t.campaign_id IN (${campaignIds.map(() => '?').join(',')})`);
-    params.push(...campaignIds);
-  }
-
-  for (const f of filteredBy) {
-    if (!f.field || !f.value) continue;
-    if (f.field === 'match_type')        { conds.push('t.match_type = ?');        params.push(f.value); }
-    else if (f.field === 'ad_keyword_status') { /* already filtered to ENABLED above */ }
-    else if (f.field === 'campaign_type') { /* handled via campaign_list */ }
-  }
+  addCampaignFilter(conds, params, campaignIds);
+  addMatchTypeFilter(conds, params, s.filteredBy);
 
   const [kwRows] = await pool.query<RowDataPacket[]>(
     `SELECT
@@ -841,12 +1081,9 @@ async function executeBidRule(
     return;
   }
 
-  const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds, { bids: true });
-  const td         = today();
+  const { applied, td, wasteTier } = await startBidLoop(pool, data, s, sub);
   const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0;
-  // AI strategies: the no-sale tier also cuts spend above what an order may cost (aiWaste).
-  const wasteTier = Boolean(currentAiScope()) && isNoConvertTier(criteria, sub['bid_change_type']);
 
   for (const kw of keywords) {
     evaluated++;
@@ -854,99 +1091,35 @@ async function executeBidRule(
     aiSeen(keywordId);
     if (applied.has(keywordId)) continue; // already processed today
 
-    const metrics = {
-      impressions: Number(kw['impressions'] ?? 0),
-      clicks:      Number(kw['clicks'] ?? 0),
-      spend:       Number(kw['spend'] ?? 0),
-      sales:       Number(kw['sales'] ?? 0),
-      orders:      Number(kw['orders'] ?? 0),
-      acos:        Number(kw['acos'] ?? 0),
-      roas:        Number(kw['roas'] ?? 0),
-      cpc:         Number(kw['cpc'] ?? 0),
-      ctr:         Number(kw['ctr'] ?? 0),
-      cvr:         Number(kw['cvr'] ?? 0),
+    // The report's bid, never below the floor (a missing bid is the floor).
+    const currentBid = Math.max(Number(kw['current_bid'] ?? s.floor), s.floor);
+    const adGroupId = String(kw['ad_group_id'] ?? '');
+    const c: BidCandidate = {
+      id: keywordId, baseBid: currentBid, metrics: reportMetrics(kw),
+      adGroupName: String(kw['ad_group_name'] ?? ''), capAdGroupId: adGroupId,
+      info: {
+        label: String(kw['keyword'] ?? ''), matchType: String(kw['match_type'] ?? ''), cur: s.cur,
+        campaignId: String(kw['campaign_id'] ?? ''), campaignName: String(kw['campaign_name'] ?? ''),
+        adGroupId, oldBid: Number(kw['current_bid'] ?? 0),
+      },
     };
-
-    const info: AiInfo & { adGroupId: string } = {
-      label: String(kw['keyword'] ?? ''), matchType: String(kw['match_type'] ?? ''), cur,
-      campaignId: String(kw['campaign_id'] ?? ''), campaignName: String(kw['campaign_name'] ?? ''),
-      adGroupId: String(kw['ad_group_id'] ?? ''), oldBid: Number(kw['current_bid'] ?? 0),
-    };
-    // A raise by the AI that made things worse is taken back before any rule is looked at.
-    const rollback = aiRollback(keywordId, Math.max(Number(kw['current_bid'] ?? bidFloor), bidFloor), bidDecimals);
-    let passed = rollback ? true : evaluateRule({ criteria: criteria as never }, metrics).passed;
-    const waste = !passed && wasteTier ? aiWaste(keywordId, criteria, metrics, info) : null;
-    if (waste) passed = true;
-    if (!passed) continue;
-
+    const d = decideBid(s, sub, 'SP', wasteTier, c);
+    if (!d) continue;
     matched++;
-    // The floor AND the rounding both have to come from the marketplace. A yen bid rounded
-    // to 2 decimals is not a bid; a yen bid floored at 0.02 then rounded to whole yen is
-    // ZERO, which is worse than the bug it replaces. The two go together or neither works.
-    const currentBid = Math.max(Number(kw['current_bid'] ?? bidFloor), bidFloor);
-    let newBid       = atLeastFloor(capBid(computeNewBid(currentBid, {
-      bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
-      bid_value:       Number(sub['bid_value'] ?? 0),
-      bid_value_type:  (sub['bid_value_type'] as never) ?? 'FIXED',
-      min_bid:         sub['min_bid'] != null ? Number(sub['min_bid']) : undefined,
-      max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
-      max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
-    }, bidDecimals), maxOf('SP', String(kw['campaign_id'] ?? ''), String(kw['ad_group_id'] ?? '')), bidDecimals), bidFloor);
-    if (aiStrategy) {
-      const held = holdForPlacements(newBid, [
-        sub['max_bid'] != null ? Number(sub['max_bid']) : null,
-        sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : null,
-        maxOf('SP', String(kw['campaign_id'] ?? ''), String(kw['ad_group_id'] ?? '')),
-      ], placementsByCampaign.get(String(kw['campaign_id'] ?? '')), bidFloor, bidDecimals);
-      if (held.held) { newBid = held.bid; heldForPlacements++; }
-    }
-    const adj = rollback ? { bid: rollback.bid, adjusted: false }
-      : aiAdjust(keywordId, String(sub['bid_change_type'] ?? 'INCREASE'), currentBid, newBid, metrics, bidDecimals, info);
-    newBid = adj.bid;
+    if (d.heldForPlacements) heldForPlacements++;
 
     // Diagnostic: show why a matched keyword does/doesn't change bid.
     logger.info(
-      `rule-eval: bid rule=${ruleId} kw=${keywordId} current=${currentBid} new=${newBid} ` +
+      `rule-eval: bid rule=${ruleId} kw=${keywordId} current=${currentBid} new=${d.newBid} ` +
       `action=${String(sub['bid_change_type'])} value=${String(sub['bid_value'])} ` +
       `type=${String(sub['bid_value_type'])} min=${String(sub['min_bid'])} max=${String(sub['max_bid'])}`,
     );
 
-    if (newBid === currentBid) continue; // bid unchanged
-
-    const label = sub['bid_value_type'] === 'PERCENTAGE'
-      ? `${sub['bid_change_type']} ${sub['bid_value']}%`
-      : `${sub['bid_change_type']} ${cur}${sub['bid_value']}`;
-    const displayText = bidChangeText(rollback, waste, label, cur, currentBid, newBid, adj);
-
-    pending.push({
-      entityId: keywordId,
-      isTarget: isTargetingClause(kw['match_type']),
-      bid: newBid,
-      log: {
-        date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
-        advertising_type: 'SPONSORED_PRODUCTS',
-        campaign_id:   String(kw['campaign_id'] ?? ''),
-        campaign_name: String(kw['campaign_name'] ?? ''),
-        ad_group_id:   String(kw['ad_group_id'] ?? ''),
-        ad_group_name: String(kw['ad_group_name'] ?? ''),
-        keyword_id:    keywordId,
-        keyword_text:  String(kw['keyword'] ?? ''),
-        match_type:    String(kw['match_type'] ?? ''),
-        old_bid: currentBid, new_bid: newBid,
-        display_change_text: displayText,
-        marketplace_id: data.marketplaceId,
-        ai_metrics: { clicks: metrics.clicks, orders: metrics.orders, acos: metrics.acos },
-      },
-    });
+    if (d.newBid === currentBid) continue; // bid unchanged
+    pending.push(bidPending(data, masterId, s, 'SP', td, c, d.newBid, d.displayText));
   }
 
-  // Apply to Amazon (keywords → keywords API, targeting clauses → targets API) and
-  // log each entity's real result.
-  const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
-  const appliedCount = await applyAndLog(pool, data.mode, pending, {
-    keyword: (u) => client.bulkUpdateKeywordBids(u),
-    target:  (u) => client.bulkUpdateSpTargetBids(u),
-  });
+  const appliedCount = await sendBids(pool, data, 'SP', pending);
 
   logger.info(
     `rule-eval: bid rule=${ruleId} evaluated=${evaluated} matched=${matched} ` +
@@ -2436,23 +2609,10 @@ async function executeSbBidRule(
   start: string,
   end: string,
 ): Promise<void> {
-  const ruleId       = Number(sub['id']);
-  // Currency precision and floor for THIS marketplace. JPY has no minor unit, so its bids
-  // are whole yen; everywhere else this is the familiar 2 decimals and a US-cent-scale
-  // floor. `minBid` is null only for a marketplace whose currency we do not record.
-  const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
-  // The seller's max bid per ad type (account_max_bids): a rule never raises past it, and a
-  // bid already above it comes down to it when the rule touches the keyword.
-  const maxOf = await maxBidResolver(data.dbName, data.marketplaceId);
-  // Amazon's own minimum for SB, when a refusal has told us one (it can sit above the currency floor).
-  const bidFloor     = Math.max(minBid ?? 0.02, (await learnedMinBids(data.dbName, data.marketplaceId))['SB'] ?? 0);
-  const cur          = currencySymbolFor(data.marketplaceId);
-  const criteria     = safeJson<unknown[]>(sub['criteria'], []);
-  const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
-  const filteredBy   = safeJson<Array<{ field: string; value: string }>>(sub['filtered_by'], []);
-  const campaignIds  = Object.keys(campaignList).filter(Boolean);
+  const s = await bidRuleSetup(data, sub, 'SB');
+  const { ruleId, campaignIds } = s;
 
-  if (!criteria.length) {
+  if (!s.criteria.length) {
     logger.info(`rule-eval(SB): sub-rule ${ruleId} has no criteria, skipping`);
     return;
   }
@@ -2465,15 +2625,8 @@ async function executeSbBidRule(
     't.keyword_id IS NOT NULL',
   ];
   const params: unknown[] = [data.marketplaceId, start, end];
-
-  if (campaignIds.length) {
-    conds.push(`t.campaign_id IN (${campaignIds.map(() => '?').join(',')})`);
-    params.push(...campaignIds);
-  }
-  for (const f of filteredBy) {
-    if (!f.field || !f.value) continue;
-    if (f.field === 'match_type') { conds.push('t.match_type = ?'); params.push(f.value); }
-  }
+  addCampaignFilter(conds, params, campaignIds);
+  addMatchTypeFilter(conds, params, s.filteredBy);
 
   const [kwRows] = await pool.query<RowDataPacket[]>(
     `SELECT
@@ -2509,29 +2662,13 @@ async function executeSbBidRule(
     return;
   }
 
-  // Current bids from all_targeting_list (kept fresh by bid-sync worker).
-  // sb_targeting_report.keyword_bid is not populated by Amazon's report API,
-  // so we look up actual live bids here instead.
-  // MEMORY: scoped to this sub-rule's campaigns (already known from the fetch above) instead
-  // of the whole marketplace — every lookup below only ever queries a keyword_id drawn from
-  // `keywords`, which is itself already filtered to the same campaignIds.
-  const [bidRows] = await pool.query<RowDataPacket[]>(
-    `SELECT keyword_id, MAX(keyword_bid) AS bid FROM all_targeting_list
-     WHERE marketplace_id = ? AND keyword_bid > 0
-       AND campaign_id IN (${campaignIds.map(() => '?').join(',')})
-     GROUP BY keyword_id`,
-    [data.marketplaceId, ...campaignIds],
-  ).catch(() => [[] as RowDataPacket[], null]);
-  const bidByKeyword = new Map<string, number>();
-  for (const r of bidRows as RowDataPacket[]) {
-    bidByKeyword.set(String(r['keyword_id'] ?? ''), Number(r['bid'] ?? 0));
-  }
+  // sb_targeting_report.keyword_bid is not populated by Amazon's report API, so the live bids
+  // come from all_targeting_list.
+  const bidByKeyword = await currentBidsById(pool, data.marketplaceId, campaignIds);
 
-  const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds, { bids: true });
-  const td         = today();
+  const { applied, td, wasteTier } = await startBidLoop(pool, data, s, sub);
   const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0, skippedNoBid = 0, skippedTheme = 0;
-  const wasteTier = Boolean(currentAiScope()) && isNoConvertTier(criteria, sub['bid_change_type']);
 
   for (const kw of keywords) {
     const keywordId = String(kw['keyword_id'] ?? '');
@@ -2542,50 +2679,20 @@ async function executeSbBidRule(
     if (!currentBid || currentBid <= 0) { skippedNoBid++; continue; }
 
     evaluated++;
-    const metrics = {
-      impressions:     Number(kw['impressions'] ?? 0),
-      clicks:          Number(kw['clicks'] ?? 0),
-      spend:           Number(kw['spend'] ?? 0),
-      sales:           Number(kw['sales'] ?? 0),
-      orders:          Number(kw['orders'] ?? 0),
-      acos:            Number(kw['acos'] ?? 0),
-      roas:            Number(kw['roas'] ?? 0),
-      cpc:             Number(kw['cpc'] ?? 0),
-      ctr:             Number(kw['ctr'] ?? 0),
-      cvr:             Number(kw['cvr'] ?? 0),
-      ntb_order_share: Number(kw['ntb_order_share'] ?? 0),
+    const c: BidCandidate = {
+      id: keywordId, baseBid: currentBid,
+      metrics: { ...reportMetrics(kw), ntb_order_share: Number(kw['ntb_order_share'] ?? 0) },
+      adGroupName: String(kw['ad_group_name'] ?? ''),
+      info: {
+        label: String(kw['keyword'] ?? ''), matchType: String(kw['match_type'] ?? ''), cur: s.cur,
+        campaignId: String(kw['campaign_id'] ?? ''), campaignName: String(kw['campaign_name'] ?? ''),
+        adGroupId: String(kw['ad_group_id'] ?? ''), oldBid: currentBid,
+      },
     };
-
-    const info: AiInfo & { adGroupId: string } = {
-      label: String(kw['keyword'] ?? ''), matchType: String(kw['match_type'] ?? ''), cur,
-      campaignId: String(kw['campaign_id'] ?? ''), campaignName: String(kw['campaign_name'] ?? ''),
-      adGroupId: String(kw['ad_group_id'] ?? ''), oldBid: currentBid,
-    };
-    const rollback = aiRollback(keywordId, currentBid, bidDecimals);
-    let passed = rollback ? true : evaluateRule({ criteria: criteria as never }, metrics).passed;
-    const waste = !passed && wasteTier ? aiWaste(keywordId, criteria, metrics, info) : null;
-    if (waste) passed = true;
-    if (!passed) continue;
-
+    const d = decideBid(s, sub, 'SB', wasteTier, c);
+    if (!d) continue;
     matched++;
-    const proposed   = atLeastFloor(capBid(computeNewBid(currentBid, {
-      bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
-      bid_value:       Number(sub['bid_value'] ?? 0),
-      bid_value_type:  (sub['bid_value_type'] as never) ?? 'FIXED',
-      min_bid:         sub['min_bid'] != null ? Number(sub['min_bid']) : undefined,
-      max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
-      max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
-    }, bidDecimals), maxOf('SB', String(kw['campaign_id'] ?? '')), bidDecimals), bidFloor);
-    const adj = rollback ? { bid: rollback.bid, adjusted: false }
-      : aiAdjust(keywordId, String(sub['bid_change_type'] ?? 'INCREASE'), currentBid, proposed, metrics, bidDecimals, info);
-    const newBid = adj.bid;
-
-    if (newBid === currentBid) continue;
-
-    const label = sub['bid_value_type'] === 'PERCENTAGE'
-      ? `${sub['bid_change_type']} ${sub['bid_value']}%`
-      : `${sub['bid_change_type']} ${cur}${sub['bid_value']}`;
-    const displayText = bidChangeText(rollback, waste, label, cur, currentBid, newBid, adj);
+    if (d.newBid === currentBid) continue;
 
     // SB theme targeting ("keywords related to your brand / landing page") is its own Amazon
     // resource (/sb/themes), not a keyword: sent to /sb/keywords it was refused with
@@ -2593,35 +2700,10 @@ async function executeSbBidRule(
     // verified route.
     if (String(kw['match_type'] ?? '').toUpperCase() === 'THEME') { skippedTheme++; continue; }
 
-    pending.push({
-      entityId: keywordId,
-      // SB product/category targets are their own Amazon resource (/sb/targets); sent to
-      // /sb/keywords they were refused every time.
-      isTarget: isTargetingClause(kw['match_type']),
-      bid: newBid,
-      log: {
-        date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
-        advertising_type: 'SPONSORED_BRANDS',
-        campaign_id:   String(kw['campaign_id'] ?? ''),
-        campaign_name: String(kw['campaign_name'] ?? ''),
-        ad_group_id:   String(kw['ad_group_id'] ?? ''),
-        ad_group_name: String(kw['ad_group_name'] ?? ''),
-        keyword_id:    keywordId,
-        keyword_text:  String(kw['keyword'] ?? ''),
-        match_type:    String(kw['match_type'] ?? ''),
-        old_bid: currentBid, new_bid: newBid,
-        display_change_text: displayText,
-        marketplace_id: data.marketplaceId,
-        ai_metrics: { clicks: metrics.clicks, orders: metrics.orders, acos: metrics.acos },
-      },
-    });
+    pending.push(bidPending(data, masterId, s, 'SB', td, c, d.newBid, d.displayText));
   }
 
-  const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
-  const appliedCount = await applyAndLog(pool, data.mode, pending, {
-    keyword: (u) => client.bulkUpdateSbKeywordBids(u),
-    target:  (u) => client.bulkUpdateSbTargetBids(u),
-  });
+  const appliedCount = await sendBids(pool, data, 'SB', pending);
 
   logger.info(
     `rule-eval(SB): rule=${ruleId} evaluated=${evaluated} matched=${matched} ` +
@@ -2660,22 +2742,10 @@ async function executeSdBidRule(
   start: string,
   end: string,
 ): Promise<void> {
-  const ruleId       = Number(sub['id']);
-  // Currency precision and floor for THIS marketplace. JPY has no minor unit, so its bids
-  // are whole yen; everywhere else this is the familiar 2 decimals and a US-cent-scale
-  // floor. `minBid` is null only for a marketplace whose currency we do not record.
-  const { minBid, decimals: bidDecimals } = getBidLimits(data.marketplaceId);
-  // The seller's max bid per ad type (account_max_bids): a rule never raises past it, and a
-  // bid already above it comes down to it when the rule touches the keyword.
-  const maxOf = await maxBidResolver(data.dbName, data.marketplaceId);
-  // Amazon's own minimum for SD, when a refusal has told us one (it can sit above the currency floor).
-  const bidFloor     = Math.max(minBid ?? 0.02, (await learnedMinBids(data.dbName, data.marketplaceId))['SD'] ?? 0);
-  const cur          = currencySymbolFor(data.marketplaceId);
-  const criteria     = safeJson<unknown[]>(sub['criteria'], []);
-  const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
-  const campaignIds  = Object.keys(campaignList).filter(Boolean);
+  const s = await bidRuleSetup(data, sub, 'SD');
+  const { ruleId, campaignIds } = s;
 
-  if (!criteria.length) return;
+  if (!s.criteria.length) return;
   if (shouldSkipUnscoped(sub, campaignIds, ruleId)) return;
 
   // vCPM campaigns to skip (never run click/ACoS rules on vCPM — "silent damage" guard).
@@ -2696,18 +2766,7 @@ async function executeSdBidRule(
   }
 
   // Current SD target bids (the report has none) — keyed by target/keyword id.
-  // MEMORY: scoped to this sub-rule's campaigns — same reasoning as the SB bid map above.
-  const [bidRows] = await pool.query<RowDataPacket[]>(
-    `SELECT keyword_id, MAX(keyword_bid) AS bid FROM all_targeting_list
-     WHERE marketplace_id = ? AND keyword_bid > 0
-       AND campaign_id IN (${campaignIds.map(() => '?').join(',')})
-     GROUP BY keyword_id`,
-    [data.marketplaceId, ...campaignIds],
-  ).catch(() => [[] as RowDataPacket[], null]);
-  const bidByTarget = new Map<string, number>();
-  for (const r of bidRows as RowDataPacket[]) {
-    bidByTarget.set(String(r['keyword_id'] ?? ''), Number(r['bid'] ?? 0));
-  }
+  const bidByTarget = await currentBidsById(pool, data.marketplaceId, campaignIds);
 
   // Ad groups with an Amazon cost control rule on: Amazon sets their bids and refuses every
   // change, so their targets are skipped like vCPM ones (never sent). Fails open to none.
@@ -2721,10 +2780,7 @@ async function executeSdBidRule(
     't.targeting_id != ""',
   ];
   const params: unknown[] = [data.marketplaceId, start, end];
-  if (campaignIds.length) {
-    conds.push(`t.campaign_id IN (${campaignIds.map(() => '?').join(',')})`);
-    params.push(...campaignIds);
-  }
+  addCampaignFilter(conds, params, campaignIds);
 
   const [tgtRows] = await pool.query<RowDataPacket[]>(
     `SELECT
@@ -2755,11 +2811,9 @@ async function executeSdBidRule(
   const targets = tgtRows as RowDataPacket[];
   if (!targets.length) return;
 
-  const applied    = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds, { bids: true });
-  const td         = today();
+  const { applied, td, wasteTier } = await startBidLoop(pool, data, s, sub);
   const pending: PendingApply[] = [];
   let evaluated = 0, matched = 0, skippedVcpm = 0, skippedNoBid = 0, skippedAmazonSets = 0;
-  const wasteTier = Boolean(currentAiScope()) && isNoConvertTier(criteria, sub['bid_change_type']);
 
   for (const tg of targets) {
     const targetId  = String(tg['targeting_id'] ?? '');
@@ -2772,85 +2826,25 @@ async function executeSdBidRule(
     if (!currentBid || currentBid <= 0) { skippedNoBid++; continue; } // no reliable bid → skip
     evaluated++;
 
-    const metrics = {
-      impressions:  Number(tg['impressions'] ?? 0),
-      clicks:       Number(tg['clicks'] ?? 0),
-      spend:        Number(tg['spend'] ?? 0),
-      sales:        Number(tg['sales'] ?? 0),
-      orders:       Number(tg['orders'] ?? 0),
-      acos:         Number(tg['acos'] ?? 0),
-      roas:         Number(tg['roas'] ?? 0),
-      cpc:          Number(tg['cpc'] ?? 0),
-      ctr:          Number(tg['ctr'] ?? 0),
-      cvr:          Number(tg['cvr'] ?? 0),
-      cost_per_dpv: Number(tg['cost_per_dpv'] ?? 0),
-    };
-
-    const info: AiInfo & { adGroupId: string } = {
-      label: String(tg['target_text'] ?? ''), cur, campaignId, campaignName: String(tg['campaign_name'] ?? ''),
-      adGroupId: String(tg['ad_group_id'] ?? ''), oldBid: currentBid,
-    };
-    const rollback = aiRollback(targetId, Math.max(currentBid, bidFloor), bidDecimals);
-    let passed = rollback ? true : evaluateRule({ criteria: criteria as never }, metrics).passed;
-    const waste = !passed && wasteTier ? aiWaste(targetId, criteria, metrics, info) : null;
-    if (waste) passed = true;
-    if (!passed) continue;
-
-    matched++;
-    const baseBid = Math.max(currentBid, bidFloor);
-    const proposed = atLeastFloor(capBid(computeNewBid(baseBid, {
-      bid_change_type: (sub['bid_change_type'] as never) ?? 'INCREASE',
-      bid_value:       Number(sub['bid_value'] ?? 0),
-      bid_value_type:  (sub['bid_value_type'] as never) ?? 'FIXED',
-      min_bid:         sub['min_bid'] != null ? Number(sub['min_bid']) : undefined,
-      max_bid:         sub['max_bid'] != null ? Number(sub['max_bid']) : undefined,
-      max_afford_bid:  sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : undefined,
-    }, bidDecimals), maxOf('SD', campaignId), bidDecimals), bidFloor);
-    const adj = rollback ? { bid: rollback.bid, adjusted: false }
-      : aiAdjust(targetId, String(sub['bid_change_type'] ?? 'INCREASE'), baseBid, proposed, metrics, bidDecimals, info);
-    const newBid = adj.bid;
-
-    if (newBid === baseBid) continue;
-
-    const label = sub['bid_value_type'] === 'PERCENTAGE'
-      ? `${sub['bid_change_type']} ${sub['bid_value']}%`
-      : `${sub['bid_change_type']} ${cur}${sub['bid_value']}`;
-    const displayText = bidChangeText(rollback, waste, label, cur, baseBid, newBid, adj);
-
-    pending.push({
-      entityId: targetId,
-      isTarget: true, // SD path is target-based
-      bid: newBid,
-      log: {
-        date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
-        advertising_type: 'SPONSORED_DISPLAY',
-        campaign_id:   campaignId,
-        campaign_name: String(tg['campaign_name'] ?? ''),
-        ad_group_id:   String(tg['ad_group_id'] ?? ''),
-        ad_group_name: String(tg['ad_group_name'] ?? ''),
-        keyword_id:    targetId,                       // SD target id stored in keyword_id column
-        keyword_text:  String(tg['target_text'] ?? ''),
-        old_bid: baseBid, new_bid: newBid,
-        display_change_text: displayText,
-        marketplace_id: data.marketplaceId,
-        ai_metrics: { clicks: metrics.clicks, orders: metrics.orders, acos: metrics.acos },
+    const baseBid = Math.max(currentBid, s.floor);
+    const c: BidCandidate = {
+      id: targetId, baseBid,
+      metrics: { ...reportMetrics(tg), cost_per_dpv: Number(tg['cost_per_dpv'] ?? 0) },
+      adGroupName: String(tg['ad_group_name'] ?? ''),
+      info: {
+        label: String(tg['target_text'] ?? ''), cur: s.cur, campaignId, campaignName: String(tg['campaign_name'] ?? ''),
+        adGroupId: String(tg['ad_group_id'] ?? ''), oldBid: currentBid,
       },
-    });
+    };
+    const d = decideBid(s, sub, 'SD', wasteTier, c);
+    if (!d) continue;
+    matched++;
+    if (d.newBid === baseBid) continue;
+
+    pending.push(bidPending(data, masterId, s, 'SD', td, c, d.newBid, d.displayText));
   }
 
-  const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
-  const groupOf = new Map(pending.map((p) => [p.entityId, { adGroupId: p.log.ad_group_id, campaignId: p.log.campaign_id }]));
-  const appliedCount = await applyAndLog(pool, data.mode, pending, {
-    target: async (u) => {
-      const resp = await client.bulkUpdateSdTargetBids(u);
-      // Amazon's refusal "... enabled optimization rule" flags the ad group, so the next run
-      // skips it instead of failing on it every time.
-      const refused = [...buildResultMap(resp)].filter(([, r]) => !r.ok)
-        .map(([id, r]) => ({ reason: r.reason, adGroupId: groupOf.get(id)?.adGroupId ?? null, campaignId: groupOf.get(id)?.campaignId ?? null }));
-      await flagFromRefusals(data.dbName, data.marketplaceId, refused);
-      return resp;
-    },
-  });
+  const appliedCount = await sendBids(pool, data, 'SD', pending);
 
   logger.info(
     `rule-eval(SD): rule=${ruleId} evaluated=${evaluated} matched=${matched} applied=${appliedCount}/${pending.length} ` +
