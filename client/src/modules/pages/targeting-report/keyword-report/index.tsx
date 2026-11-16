@@ -8,292 +8,96 @@ import {
   Dropdown,
   Checkbox,
 } from "antd";
-import React, { useContext, useEffect, useRef, useState } from "react";
+import React, { useContext, useState } from "react";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { GlobalContext } from "../../../../commonContext";
 import EsfTable from "../../../../component/esf-table";
 import Pagination from "../../../../component/esf-table/lib/pagination";
 import NoDataTable from "../../../../component/no-data-table";
 import {
-  ConvertParams,
   DateFormat,
   DefaultPerPage,
   DisplayNotification,
-  GetMarketplaceDropdown,
-  getPreferredMarketplaceId,
   GetMarketplaceList,
   NumberWithCommas,
-  safeJsonParse,
 } from "../../../../config";
 import CampaignModal from "./lib/campaign-modal";
 import dayjs from "dayjs";
 import RangePickerESF from "../../../../component/range-picker";
 import AttributionToggle from "../../../../component/attribution-toggle";
-import { useAttributionWindow } from "../../../../core/attribution/attributionWindow";
 import { metrics_filter } from "../../../../config";
 import ReportBulkAction from "./lib/report-bulk-action";
 import MaxBidBar from "../../../../component/max-bid/max-bid-bar";
 import AmazonSetBid, { isAmazonSetBid } from "../../../../component/amazon-set-bid/amazon-set-bid";
 import TableSkeleton from "../../../../component/table-skeleton";
-import { clearCacheByPrefix, getCached, setCached } from "../../../../utils/api-cache";
-import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
+import { clearCacheByPrefix, } from "../../../../utils/api-cache";
 import { formatTargetingText } from "../../../../utils/targeting-text";
 import AiBadge, { useAiBadges } from "../../../../component/ai-activity/ai-badge";
+import { useReportList } from "../../../../core/report/useReportList";
 
 const Keyword = () => {
   const contextValue = useContext(GlobalContext);
   const isAdmin = (contextValue as any)?.data?.isAdmin == 1;
-  const getProfileId = () => {
-    const acc = safeJsonParse(contextValue?.data?.selected_account);
-    return acc?.credential_type === "Advertising-API" ? acc?.profile_id : undefined;
-  };
-  const [loading, setLoading] = useState(true);
-  const [initialLoading, setInitialLoading] = useState(true);
-  const [list, set_list] = useState([]);
-  const [totalPage, setTotalPage] = useState(1);
-  const [selected_marketplace, set_selected_marketplace] = useState(null);
+  const [selectedCamp, setSelectedCamp] = useState([]);
+  const [campaignView, setCampaignView] = useState(false);
+  const [isOpenMetricsPopover, setIsOpenMetricsPopover] = useState(false);
+  const [sum_of_all_data, set_sum_of_all_data] = useState({});
+  const [budgetAmount, setBudgetAmount] = useState("");
+  const [keywordStatus, setKeywordStatus] = useState(null);
+  const [openEditor, setOpenEditor] = useState<string | null>(null);
+  const [syncBidsLoading, setSyncBidsLoading] = useState(false);
+  const [selectedKeyword, setSelectedKeyword] = useState([]);
+  const [isOpenBulkOperationModal, setIsOpenBulkOperationModal] = useState();
+  const [bulkOperationType, setbulkOperationType] = useState();
+  const {
+    loading,
+    setLoading,
+    initialLoading,
+    list,
+    setList: set_list,
+    totalPage,
+    filters: all_filters,
+    setFilters: set_all_filters,
+    sortFilters,
+    setSortFilters,
+    setSortOrderColumns,
+    metricRows: metrics_filter_obj,
+    setMetricRows: set_metrics_filter_obj,
+    marketplaceList: marketplace_list,
+    selectedMarketplace: selected_marketplace,
+    currencySign: selected_currency_sign,
+    applyFilters,
+    onSortChange,
+    applyMetrics,
+    clearMetrics,
+    refresh: refreshList,
+    onPageNo,
+    onPerPage,
+  } = useReportList<any>({
+    path: "targeting/keyword-list",
+    cachePrefix: "keyword-list:",
+    initialFilters: {
+      page: 1,
+      "per-page": DefaultPerPage,
+      marketplace_id: null,
+      ad_keyword_status: null,
+      keyword_type: null,
+      keyword: null,
+      campaign_status: null,
+      campaign_type: null,
+      start_date: dayjs().subtract(30, "d"),
+      end_date: dayjs().subtract(1, "d"),
+    },
+    metrics: true,
+    resetPerPageOnFilter: true,
+    scrollOnPage: true,
+    onData: (data) => set_sum_of_all_data(data?.keyword_sum_data ?? {}),
+    profileOnLoadOnly: true,
+  });
   const aiBadges = useAiBadges(
     selected_marketplace,
     (list as any[]).map((r) => String(r?.keyword_id ?? "")).filter(Boolean),
   );
-  const [marketplace_list, set_marketplace_list] = useState([]);
-  const [currency_list, set_currency_list] = useState({});
-  const [selected_currency_sign, set_selected_currency_sign] = useState("");
-  const [selectedCamp, setSelectedCamp] = useState([]);
-  const [campaignView, setCampaignView] = useState(false);
-  // Metrics Filter Start
-  const [isOpenMetricsPopover, setIsOpenMetricsPopover] = useState(false);
-  const [metrics_filter_obj, set_metrics_filter_obj] = useState([]);
-  const [sum_of_all_data, set_sum_of_all_data] = useState({});
-  const [budgetAmount, setBudgetAmount] = useState("");
-  const [keywordStatus, setKeywordStatus] = useState(null);
-  // Which row's pencil editor is open ("bid:<id>" / "state:<id>"), so a save can close it.
-  const [openEditor, setOpenEditor] = useState<string | null>(null);
-  const [syncBidsLoading, setSyncBidsLoading] = useState(false);
-
-  const [selectedKeyword, setSelectedKeyword] = useState([]);
-  const [isOpenBulkOperationModal, setIsOpenBulkOperationModal] = useState();
-  const [bulkOperationType, setbulkOperationType] = useState();
-
-  const [sortFilters, setSortFilters] = useState("");
-  const [sortOrderColumns, setSortOrderColumns] = useState("");
-  const [allowApi, setAllowApi] = useState(false);
-
-  const [all_filters, set_all_filters] = useState({
-    page: 1,
-    "per-page": DefaultPerPage,
-    marketplace_id: null,
-    ad_keyword_status: null,
-    keyword_type: null,
-    keyword: null,
-    campaign_status: null,
-    campaign_type: null,
-    start_date: dayjs().subtract(30, "d"),
-    end_date: dayjs().subtract(1, "d"),
-  });
-
-  // console.log("metrics_filter_obj", metrics_filter_obj)
-
-  // const [metrics_filter, set_metrics_filter] = useState({
-  //   attributes_dd_data: {
-  //     ACoS: "ACOS",
-  //     RoAS: "ROAS",
-  //     spends: "Spends",
-  //     sales: "Total Sales",
-  //     cpc: "CPC",
-  //     cvr: "Conversion Rate",
-  //     unit_ordered: "Orders",
-  //     clicks: "Clicks",
-  //     impressions: "Impressions",
-  //     ctr: "CTR",
-  //     ad_sales_percentage: "Ad Sales Percentage",
-  //     total_sales: "Total Sales",
-  //     total_orders: "Total Orders",
-  //     total_acos: "Total ACOS",
-  //     SPC: "Selection price and convenience (SPC)",
-  //     SPM: "Sales Performance Management (SPM)",
-  //   },
-  //   operators_dd_data: {
-  //     ">=": ">=",
-  //     "<=": "<=",
-  //     ">": ">",
-  //     "<": "<",
-  //     "==": "=",
-  //   },
-  // });
-
-  useEffect(() => {
-    localStorage.setItem("token_type", "");
-    const userDataRaw = localStorage.getItem("user_data");
-    const userData = safeJsonParse(userDataRaw);
-    const stripeStatus = userData?.stripe_status;
-    const isAllowed = canLoadPageData(stripeStatus);
-
-    setAllowApi(isAllowed);
-    if (!isAllowed) {
-      setLoading(false);
-      return; // Do not call any API on this page
-    }
-    if (isAllowed) {
-      if (contextValue?.data?.user_type == 2) {
-        if (localStorage.getItem("sub_user_list")) {
-          GetMarketplace();
-        } else {
-          setLoading(false);
-          DisplayNotification("error", "Error", "User not found");
-        }
-      } else {
-        GetMarketplace();
-      }
-    }
-  }, [contextValue?.data?.selected_sub_user, contextValue?.data?.selected_account]);
-
-  // Attribution window changed (AttributionToggle): refetch on the current filters,
-  // page, sort and metric filters. The request interceptor adds the window itself.
-  const [attributionWindow] = useAttributionWindow();
-  const attributionFirstRun = useRef(true);
-  useEffect(() => {
-    if (attributionFirstRun.current) {
-      attributionFirstRun.current = false;
-      return;
-    }
-    if (!allowApi || !selected_marketplace) return;
-    setLoading(true);
-    GetKeywordList({
-      ...all_filters,
-      marketplace_id: selected_marketplace,
-      profile_id: getProfileId(),
-      start_date: dayjs(all_filters?.start_date).format("YYYY-MM-DD"),
-      end_date: dayjs(all_filters?.end_date).format("YYYY-MM-DD"),
-      metric_filter:
-        metrics_filter_obj?.length > 0
-          ? JSON.stringify(metrics_filter_obj)
-          : [],
-      order_column: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-    });
-  }, [attributionWindow]);
-
-  const GetMarketplace = async () => {
-    const marketplace = await GetMarketplaceDropdown();
-    if (marketplace?.marketplace_list?.length > 0) {
-      const preferredId = getPreferredMarketplaceId(marketplace?.marketplace_list);
-      set_marketplace_list(marketplace?.marketplace_list);
-      set_selected_marketplace(preferredId);
-      set_currency_list(marketplace?.currency_list);
-      set_selected_currency_sign(
-        marketplace?.currency_list[preferredId]
-      );
-      set_all_filters({
-        ...all_filters,
-        marketplace_id: preferredId,
-      });
-      GetKeywordList({
-        ...all_filters,
-        marketplace_id: preferredId,
-        profile_id: getProfileId(),
-        start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-        end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-        metric_filter:
-          metrics_filter_obj?.length > 0
-            ? JSON.stringify(metrics_filter_obj)
-            : [],
-        order_column: sortOrderColumns,
-        order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-      });
-    } else {
-      setLoading(false);
-    }
-  };
-
-  const GetKeywordList = async (filters) => {
-    setLoading(true);
-    const cacheKey = `keyword-list:${JSON.stringify(filters)}`;
-    const cached = getCached(cacheKey);
-    if (cached) {
-      set_list(cached.records);
-      setTotalPage(cached.pagination?.totalCount);
-      set_sum_of_all_data(cached.keyword_sum_data ?? {});
-      setLoading(false);
-      setInitialLoading(false);
-      return;
-    }
-    const response = await MakeApiCall(
-      `targeting/keyword-list${ConvertParams(filters)}`,
-      `get`,
-      null,
-      true
-    );
-    if (response?.status) {
-      setCached(cacheKey, response?.data);
-      setLoading(false);
-      setInitialLoading(false);
-      set_list(response?.data?.records);
-      setTotalPage(response?.data?.pagination?.totalCount);
-      set_sum_of_all_data(response?.data?.keyword_sum_data);
-    } else {
-      setLoading(false);
-      setInitialLoading(false);
-      DisplayNotification("error", "Error", response?.message);
-    }
-  };
-  const onPageNo = (e) => {
-    window.scrollTo({ top: 0, behavior: "smooth" });
-    set_all_filters({ ...all_filters, page: e });
-    setLoading(true);
-    const apiObj = {
-      ...all_filters,
-      page: e,
-      "per-page": all_filters?.["per-page"],
-      start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-      end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-      metric_filter:
-        metrics_filter_obj?.length > 0
-          ? JSON.stringify(metrics_filter_obj)
-          : [],
-      order_column: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-    };
-    GetKeywordList(apiObj);
-  };
-
-  const onPerPage = (e) => {
-    window.scrollTo({ top: 0, behavior: "smooth" });
-    set_all_filters({ ...all_filters, page: 1, "per-page": e });
-    setLoading(true);
-    const apiObj = {
-      ...all_filters,
-      page: 1,
-      "per-page": e,
-      start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-      end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-      metric_filter:
-        metrics_filter_obj?.length > 0
-          ? JSON.stringify(metrics_filter_obj)
-          : [],
-      order_column: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-    };
-    GetKeywordList(apiObj);
-  };
-  // Reloads the page the seller is on, from the server: after a change the cached copy is
-  // stale, and jumping back to page 1 with 10 rows lost their place in the list.
-  const refreshList = () => {
-    clearCacheByPrefix("keyword-list:");
-    const apiObj = {
-      ...all_filters,
-      start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-      end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-      metric_filter:
-        metrics_filter_obj?.length > 0
-          ? JSON.stringify(metrics_filter_obj)
-          : [],
-      order_column: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-    };
-    setLoading(true);
-    GetKeywordList(apiObj);
-  };
 
   /**
    * After a save, shows what Amazon accepted in the rows themselves (the bid actually sent,
@@ -885,30 +689,7 @@ const Keyword = () => {
                             keyword: e.target.value,
                           });
                         }}
-                        onPressEnter={(e) => {
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            keyword: e.target.value,
-                            start_date: dayjs(
-                              all_filters?.start_date?.$d
-                            ).format("YYYY-MM-DD"),
-                            end_date: dayjs(all_filters?.end_date?.$d).format(
-                              "YYYY-MM-DD"
-                            ),
-                            metric_filter:
-                              metrics_filter_obj?.length > 0
-                                ? JSON.stringify(metrics_filter_obj)
-                                : [],
-                            order_column: sortOrderColumns,
-                            order_value: sortFilters?.startsWith("-")
-                              ? "SORT_ASC"
-                              : "SORT_DESC",
-                          };
-                          setLoading(true);
-                          GetKeywordList(apiObj);
-                        }}
+                        onPressEnter={(e) => applyFilters({ keyword: (e.target as HTMLInputElement).value })}
                       />
                     </div>
                     <AttributionToggle />
@@ -924,32 +705,7 @@ const Keyword = () => {
                         getPopupContainer={(triggerNode) =>
                           triggerNode.parentNode
                         }
-                        onChange={(e) => {
-                          const filters_ = all_filters;
-                          filters_.start_date = e?.[0];
-                          filters_.end_date = e?.[1];
-                          set_all_filters({
-                            ...filters_,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                          });
-                          const apiObj = {
-                            ...filters_,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            start_date: dayjs(e?.[0]?.$d).format("YYYY-MM-DD"),
-                            end_date: dayjs(e?.[1]?.$d).format("YYYY-MM-DD"),
-                            metric_filter:
-                              metrics_filter_obj?.length > 0
-                                ? JSON.stringify(metrics_filter_obj)
-                                : [],
-                            order_column: sortOrderColumns,
-                            order_value: sortFilters?.startsWith("-")
-                              ? "SORT_ASC"
-                              : "SORT_DESC",
-                          };
-                          GetKeywordList(apiObj);
-                        }}
+                        onChange={(e) => applyFilters({ start_date: e?.[0], end_date: e?.[1] })}
                       />
                     </div>
                     <div className="position-relative me-1">
@@ -976,33 +732,7 @@ const Keyword = () => {
                         ]}
                         allowClear
                         value={all_filters?.campaign_type}
-                        onChange={(e) => {
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            campaign_type: e,
-                          };
-                          set_all_filters(apiObj);
-                          setLoading(true);
-                          GetKeywordList({
-                            ...apiObj,
-                            start_date: dayjs(
-                              all_filters?.start_date?.$d
-                            ).format("YYYY-MM-DD"),
-                            end_date: dayjs(all_filters?.end_date?.$d).format(
-                              "YYYY-MM-DD"
-                            ),
-                            metric_filter:
-                              metrics_filter_obj?.length > 0
-                                ? JSON.stringify(metrics_filter_obj)
-                                : [],
-                            order_column: sortOrderColumns,
-                            order_value: sortFilters?.startsWith("-")
-                              ? "SORT_ASC"
-                              : "SORT_DESC",
-                          });
-                        }}
+                        onChange={(e) => applyFilters({ campaign_type: e })}
                       />
                     </div>
                     <div className="position-relative me-1">
@@ -1016,33 +746,7 @@ const Keyword = () => {
                         ]}
                         allowClear
                         value={all_filters?.campaign_status}
-                        onChange={(e) => {
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            campaign_status: e,
-                          };
-                          set_all_filters(apiObj);
-                          setLoading(true);
-                          GetKeywordList({
-                            ...apiObj,
-                            start_date: dayjs(
-                              all_filters?.start_date?.$d
-                            ).format("YYYY-MM-DD"),
-                            end_date: dayjs(all_filters?.end_date?.$d).format(
-                              "YYYY-MM-DD"
-                            ),
-                            metric_filter:
-                              metrics_filter_obj?.length > 0
-                                ? JSON.stringify(metrics_filter_obj)
-                                : [],
-                            order_column: sortOrderColumns,
-                            order_value: sortFilters?.startsWith("-")
-                              ? "SORT_ASC"
-                              : "SORT_DESC",
-                          });
-                        }}
+                        onChange={(e) => applyFilters({ campaign_status: e })}
                       />
                     </div>
 
@@ -1067,33 +771,7 @@ const Keyword = () => {
                         ]}
                         allowClear
                         value={all_filters?.ad_keyword_status}
-                        onChange={(e) => {
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            ad_keyword_status: e,
-                          };
-                          set_all_filters(apiObj);
-                          setLoading(true);
-                          GetKeywordList({
-                            ...apiObj,
-                            start_date: dayjs(
-                              all_filters?.start_date?.$d
-                            ).format("YYYY-MM-DD"),
-                            end_date: dayjs(all_filters?.end_date?.$d).format(
-                              "YYYY-MM-DD"
-                            ),
-                            metric_filter:
-                              metrics_filter_obj?.length > 0
-                                ? JSON.stringify(metrics_filter_obj)
-                                : [],
-                            order_column: sortOrderColumns,
-                            order_value: sortFilters?.startsWith("-")
-                              ? "SORT_ASC"
-                              : "SORT_DESC",
-                          });
-                        }}
+                        onChange={(e) => applyFilters({ ad_keyword_status: e })}
                       />
                     </div>
                     <div className="position-relative me-1">
@@ -1117,33 +795,7 @@ const Keyword = () => {
                         ]}
                         allowClear
                         value={all_filters?.keyword_type}
-                        onChange={(e) => {
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            keyword_type: e,
-                          };
-                          set_all_filters(apiObj);
-                          setLoading(true);
-                          GetKeywordList({
-                            ...apiObj,
-                            start_date: dayjs(
-                              all_filters?.start_date?.$d
-                            ).format("YYYY-MM-DD"),
-                            end_date: dayjs(all_filters?.end_date?.$d).format(
-                              "YYYY-MM-DD"
-                            ),
-                            metric_filter:
-                              metrics_filter_obj?.length > 0
-                                ? JSON.stringify(metrics_filter_obj)
-                                : [],
-                            order_column: sortOrderColumns,
-                            order_value: sortFilters?.startsWith("-")
-                              ? "SORT_ASC"
-                              : "SORT_DESC",
-                          });
-                        }}
+                        onChange={(e) => applyFilters({ keyword_type: e })}
                       />
                     </div>
                     <div className="position-relative">
@@ -1300,21 +952,7 @@ const Keyword = () => {
                               <button
                                 className="btn btn-light-danger btn-sm"
                                 onClick={() => {
-                                  set_metrics_filter_obj([]);
-                                  setLoading(true);
-                                  GetKeywordList({
-                                    ...all_filters,
-                                    order_value: sortFilters?.startsWith("-")
-                                      ? "SORT_ASC"
-                                      : "SORT_DESC",
-                                    start_date: dayjs(
-                                      all_filters?.start_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    end_date: dayjs(
-                                      all_filters?.end_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    metric_filter: [],
-                                  });
+                                  clearMetrics();
                                   setIsOpenMetricsPopover(false);
                                 }}
                               >
@@ -1332,38 +970,7 @@ const Keyword = () => {
                                 }
                                 className="btn btn-primary btn-sm"
                                 onClick={() => {
-                                  const apiObj = {
-                                    ...all_filters,
-                                    page: 1,
-                                    "per-page": DefaultPerPage,
-                                    metric_filter:
-                                      metrics_filter_obj?.length > 0
-                                        ? JSON.stringify(metrics_filter_obj)
-                                        : [],
-                                  };
-                                  set_all_filters({
-                                    ...all_filters,
-                                    page: 1,
-                                    "per-page": DefaultPerPage,
-                                  });
-                                  setLoading(true);
-                                  GetKeywordList({
-                                    ...apiObj,
-                                    start_date: dayjs(
-                                      all_filters?.start_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    end_date: dayjs(
-                                      all_filters?.end_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    metric_filter:
-                                      metrics_filter_obj?.length > 0
-                                        ? JSON.stringify(metrics_filter_obj)
-                                        : [],
-                                    order_column: sortOrderColumns,
-                                    order_value: sortFilters?.startsWith("-")
-                                      ? "SORT_ASC"
-                                      : "SORT_DESC",
-                                  });
+                                  applyMetrics();
                                   setIsOpenMetricsPopover(false);
                                 }}
                               >
@@ -1459,34 +1066,9 @@ const Keyword = () => {
                       setSortFilters={setSortFilters}
                       sortFilters={sortFilters}
                       setSortOrderColumns={setSortOrderColumns}
-                      onSortChange={(
-                        sort,
-                        currentPage,
-                        pageSize,
-                        order_column
-                      ) => {
-                        set_all_filters({
-                          ...all_filters,
-                          page: 1,
-                          "per-page": DefaultPerPage,
-                        });
+                      onSortChange={(sort, _page, _size, order_column) => {
                         set_list([]);
-                        setLoading(true);
-                        GetKeywordList({
-                          ...all_filters,
-                          page: 1,
-                          "per-page": DefaultPerPage,
-                          start_date: dayjs(all_filters?.start_date?.$d).format(
-                            "YYYY-MM-DD"
-                          ),
-                          end_date: dayjs(all_filters?.end_date?.$d).format(
-                            "YYYY-MM-DD"
-                          ),
-                          order_column: order_column,
-                          order_value: sort?.startsWith("-")
-                            ? "SORT_ASC"
-                            : "SORT_DESC",
-                        });
+                        onSortChange(sort, order_column);
                       }}
                     />
                   </div>
@@ -1529,24 +1111,7 @@ const Keyword = () => {
             setIsOpenBulkOperationModal(false);
           }}
           onSuccess={() => {
-            clearCacheByPrefix("keyword-list:");
-            setLoading(true);
-            GetKeywordList({
-              ...all_filters,
-              marketplace_id: selected_marketplace,
-              start_date: dayjs(all_filters?.start_date?.$d).format(
-                "YYYY-MM-DD"
-              ),
-              end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-              metric_filter:
-                metrics_filter_obj?.length > 0
-                  ? JSON.stringify(metrics_filter_obj)
-                  : [],
-              order_column: sortOrderColumns,
-              order_value: sortFilters?.startsWith("-")
-                ? "SORT_ASC"
-                : "SORT_DESC",
-            });
+            refreshList();
             setbulkOperationType("");
             setSelectedKeyword([]);
             setIsOpenBulkOperationModal(false);
