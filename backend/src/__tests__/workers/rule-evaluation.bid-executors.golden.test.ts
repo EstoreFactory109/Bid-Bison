@@ -179,6 +179,8 @@ function aiRows(adType: AdType): K[] {
   if (adType === 'SB') {
     rows.push({ id: 'theme', match: 'THEME', bid: 1, clicks: 30, spend: 20 });
     rows.push({ id: 'nobid', bid: null, clicks: 30, spend: 20 });
+    // SB video campaigns can bill per thousand impressions: never touched (16 Nov 2026).
+    rows.push({ id: 'vcpm', campaign: 'c3', adGroup: 'ag3', bid: 1, clicks: 30, spend: 20 });
   }
   if (adType === 'SD') {
     rows.push({ id: 'vcpm', campaign: 'c3', adGroup: 'ag3', bid: 1, clicks: 30, spend: 20 });
@@ -288,7 +290,7 @@ describe.each(['SP', 'SB', 'SD'] as const)('%s bid executor, golden', (adType) =
     expect(sent).not.toContain('meas');
     expect(sent).not.toContain('young');
     expect(r.logs.find((l) => l['keyword_id'] === 'rb')?.['display_change_text']).toMatch(/^Rolled back/);
-    if (adType === 'SB') expect(sent).not.toContain('theme');
+    if (adType === 'SB') { expect(sent).not.toContain('theme'); expect(sent).not.toContain('vcpm'); }
     if (adType === 'SD') { expect(sent).not.toContain('vcpm'); expect(sent).not.toContain('amzset'); }
     if (adType !== 'SD') expect(r.amazon.some((a) => /Target/.test(a.method))).toBe(true);
     expect(r).toMatchSnapshot();
@@ -310,6 +312,12 @@ describe.each(['SP', 'SB', 'SD'] as const)('%s bid executor, golden', (adType) =
   it('Rule Book rule, live', async () => {
     const r = await run(manualScenario(adType, 'live'));
     expect(r.logs.some((l) => l['status'] === 'failed')).toBe(true);
+    // A cut never sends a bid above the live one (SB sent 0.05 -> 0.12 before 16 Nov 2026).
+    for (const l of r.logs) {
+      if (/DECREASE/.test(String(l['display_change_text'] ?? '')) && l['old_bid'] != null && l['new_bid'] != null) {
+        expect(Number(l['new_bid'])).toBeLessThanOrEqual(Number(l['old_bid']));
+      }
+    }
     expect(r).toMatchSnapshot();
   });
 

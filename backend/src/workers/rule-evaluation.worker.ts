@@ -878,6 +878,27 @@ async function currentBidsById(pool: Pool, marketplaceId: string, campaignIds: s
   return out;
 }
 
+/**
+ * The SB/SD campaigns billed per thousand viewable impressions (vCPM), from Amazon's cost type
+ * as campaign-sync saved it (the campaign reports never carry it). Click and ACoS rules never
+ * touch them ("silent damage" guard). Scoped to the sub-rule's campaigns; unknown = not vCPM;
+ * fails open to none.
+ */
+async function vcpmCampaignsOf(pool: Pool, marketplaceId: string, campaignIds: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (!campaignIds.length) return out;
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT campaign_id, MAX(cost_type) AS cost_type FROM all_campaign_list
+     WHERE marketplace_id = ? AND campaign_id IN (${campaignIds.map(() => '?').join(',')})
+     GROUP BY campaign_id`,
+    [marketplaceId, ...campaignIds],
+  ).catch(() => [[] as RowDataPacket[], null]);
+  for (const r of rows as RowDataPacket[]) {
+    if (String(r['cost_type'] ?? '').toLowerCase() === 'vcpm') out.add(String(r['campaign_id'] ?? ''));
+  }
+  return out;
+}
+
 /** The metrics every ad type's report gives a keyword/target, as numbers. */
 function reportMetrics(row: RowDataPacket) {
   return {
@@ -2665,22 +2686,33 @@ async function executeSbBidRule(
   // sb_targeting_report.keyword_bid is not populated by Amazon's report API, so the live bids
   // come from all_targeting_list.
   const bidByKeyword = await currentBidsById(pool, data.marketplaceId, campaignIds);
+  // SB video/brand campaigns can bill per thousand impressions too; skipped like SD's.
+  const vcpmCampaigns = await vcpmCampaignsOf(pool, data.marketplaceId, campaignIds);
 
   const { applied, td, wasteTier } = await startBidLoop(pool, data, s, sub);
   const pending: PendingApply[] = [];
-  let evaluated = 0, matched = 0, skippedNoBid = 0, skippedTheme = 0;
+  let evaluated = 0, matched = 0, skippedNoBid = 0, skippedTheme = 0, skippedVcpm = 0;
 
   for (const kw of keywords) {
     const keywordId = String(kw['keyword_id'] ?? '');
+    // SB theme targeting ("keywords related to your brand / landing page") is its own Amazon
+    // resource (/sb/themes), not a keyword: sent to /sb/keywords it was refused with
+    // INVALID_ARGUMENT on every run (account audit, Nov 2026). Left alone until themes have a
+    // verified route, and kept out of the AI check's counts (nothing is ever sent for it).
+    if (String(kw['match_type'] ?? '').toUpperCase() === 'THEME') { skippedTheme++; continue; }
     if (keywordId) aiSeen(keywordId);
     if (!keywordId || applied.has(keywordId)) continue;
+    if (vcpmCampaigns.has(String(kw['campaign_id'] ?? ''))) { skippedVcpm++; continue; } // never touch vCPM
 
     const currentBid = bidByKeyword.get(keywordId);
     if (!currentBid || currentBid <= 0) { skippedNoBid++; continue; }
 
     evaluated++;
+    // From the floor, as SP and SD: a bid below Amazon's minimum is decided from the minimum,
+    // so a cut can never send a HIGHER bid than the one live (a 0.05 bid cut by 50% sent 0.12).
+    const baseBid = Math.max(currentBid, s.floor);
     const c: BidCandidate = {
-      id: keywordId, baseBid: currentBid,
+      id: keywordId, baseBid,
       metrics: { ...reportMetrics(kw), ntb_order_share: Number(kw['ntb_order_share'] ?? 0) },
       adGroupName: String(kw['ad_group_name'] ?? ''),
       info: {
@@ -2692,13 +2724,7 @@ async function executeSbBidRule(
     const d = decideBid(s, sub, 'SB', wasteTier, c);
     if (!d) continue;
     matched++;
-    if (d.newBid === currentBid) continue;
-
-    // SB theme targeting ("keywords related to your brand / landing page") is its own Amazon
-    // resource (/sb/themes), not a keyword: sent to /sb/keywords it was refused with
-    // INVALID_ARGUMENT on every run (account audit, Nov 2026). Left alone until themes have a
-    // verified route.
-    if (String(kw['match_type'] ?? '').toUpperCase() === 'THEME') { skippedTheme++; continue; }
+    if (d.newBid === baseBid) continue;
 
     pending.push(bidPending(data, masterId, s, 'SB', td, c, d.newBid, d.displayText));
   }
@@ -2707,7 +2733,7 @@ async function executeSbBidRule(
 
   logger.info(
     `rule-eval(SB): rule=${ruleId} evaluated=${evaluated} matched=${matched} ` +
-    `skippedNoBid=${skippedNoBid} skippedTheme=${skippedTheme} applied=${appliedCount}/${pending.length} mode=${data.mode} userId=${data.userId}`,
+    `skippedNoBid=${skippedNoBid} skippedTheme=${skippedTheme} skippedVcpm=${skippedVcpm} applied=${appliedCount}/${pending.length} mode=${data.mode} userId=${data.userId}`,
   );
 }
 
@@ -2749,21 +2775,7 @@ async function executeSdBidRule(
   if (shouldSkipUnscoped(sub, campaignIds, ruleId)) return;
 
   // vCPM campaigns to skip (never run click/ACoS rules on vCPM — "silent damage" guard).
-  // MEMORY: scoped to this sub-rule's campaigns — vcpmCampaigns is only ever consulted for
-  // campaign_id values drawn from `targets` below, itself already filtered to campaignIds.
-  const [costRows] = await pool.query<RowDataPacket[]>(
-    // Amazon's cost type, saved by campaign-sync (sd_campaigns_report never carries it).
-    `SELECT campaign_id, MAX(cost_type) AS cost_type FROM all_campaign_list
-     WHERE marketplace_id = ? AND campaign_id IN (${campaignIds.map(() => '?').join(',')})
-     GROUP BY campaign_id`,
-    [data.marketplaceId, ...campaignIds],
-  ).catch(() => [[] as RowDataPacket[], null]);
-  const vcpmCampaigns = new Set<string>();
-  for (const r of costRows as RowDataPacket[]) {
-    if (String(r['cost_type'] ?? '').toLowerCase() === 'vcpm') {
-      vcpmCampaigns.add(String(r['campaign_id'] ?? ''));
-    }
-  }
+  const vcpmCampaigns = await vcpmCampaignsOf(pool, data.marketplaceId, campaignIds);
 
   // Current SD target bids (the report has none) — keyed by target/keyword id.
   const bidByTarget = await currentBidsById(pool, data.marketplaceId, campaignIds);

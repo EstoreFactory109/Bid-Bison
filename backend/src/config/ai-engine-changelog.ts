@@ -124,6 +124,11 @@ export const AI_ENGINE_CHANGELOG: readonly EngineChange[] = [
     title: 'Amazon\'s own minimum bid per ad type',
     description: 'Bids are never cut below the minimum Amazon has stated for that ad type on the account (Sponsored Brands UK: 0.15), so those cuts are no longer refused.',
   },
+  {
+    date: '2026-11-16',
+    title: 'Sponsored Brands guards match Display',
+    description: 'Sponsored Brands bids are decided from the minimum when below it (a cut can no longer raise a bid), campaigns billed per thousand impressions are left alone, and brand theme targets are no longer counted in checks.',
+  },
 ];
 
 /** The entries dated inside [from, to] (YYYY-MM-DD, inclusive), oldest first. */

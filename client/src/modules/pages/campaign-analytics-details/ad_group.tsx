@@ -435,7 +435,7 @@ const AdGroupList = (props) => {
       render: (text) => {
         return (
           <span>
-            {selected_currency_sign} {NumberWithCommas(text)}
+            {NumberWithCommas(text)}%
           </span>
         );
       },
@@ -892,7 +892,7 @@ const AdGroupList = (props) => {
                           </Table.Summary.Cell>
                           <Table.Summary.Cell index={7}>
                             <label className="fw-bold fs-5">
-                              {selected_currency_sign} {column_data_sum?.CTR}
+                              {column_data_sum?.CTR} %
                             </label>
                           </Table.Summary.Cell>
                           <Table.Summary.Cell index={8}>
