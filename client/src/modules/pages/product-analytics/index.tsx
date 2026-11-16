@@ -1,188 +1,70 @@
-import React, { useContext, useEffect, useRef, useState } from "react";
+import React, { useContext, useState } from "react";
 import { GlobalContext } from "../../../commonContext";
 import dayjs from "dayjs";
 import {
-  ConvertParams,
   DateFormat,
   DefaultPerPage,
   DisplayNotification,
-  GetMarketplaceDropdown,
-  getPreferredMarketplaceId,
   GetMarketplaceList,
   NumberWithCommas,
-  safeJsonParse,
 } from "../../../config";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import RangePickerESF from "../../../component/range-picker";
 import AttributionToggle from "../../../component/attribution-toggle";
-import { useAttributionWindow } from "../../../core/attribution/attributionWindow";
 import { Button, Input, Popover, Select, Tag, Table } from "antd";
 import NoDataTable from "../../../component/no-data-table";
 import EsfTable from "../../../component/esf-table";
 import Pagination from "../../../component/esf-table/lib/pagination";
 import CampaignModal from "./lib/campaign-modal";
 import { metrics_filter } from "../../../config";
-import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 import NewBadge from "../../../component/new-badge/new-badge";
+import { useReportList } from "../../../core/report/useReportList";
 const ProductAnalytics = (props) => {
   const { selectedData, setSelectedData, isVisible, setIsVisible } = props;
   const contextValue = useContext(GlobalContext);
-  const [loading, setLoading] = useState(true);
   const [syncLoading, setSyncLoading] = useState(false);
   const [orderSyncLoading, setOrderSyncLoading] = useState(false);
-  const [list, set_list] = useState([]);
-  const [selected_marketplace, set_selected_marketplace] = useState(null);
-  const [marketplace_list, set_marketplace_list] = useState([]);
-  const [currency_list, set_currency_list] = useState({});
-  const [selected_currency_sign, set_selected_currency_sign] = useState("");
-  const [totalPage, setTotalPage] = useState(1);
   const [selectedCamp, setSelectedCamp] = useState([]);
   const [campaignView, setCampaignView] = useState(false);
   const [column_data_sum, set_column_data_sum] = useState({});
-  const [allowApi, setAllowApi] = useState(false);
-
-  const [all_filters, set_all_filters] = useState({
-    page: 1,
-    "per-page": DefaultPerPage,
-    marketplace_id: null,
-    start_date: dayjs().subtract(30, "d"),
-    end_date: dayjs().subtract(1, "d"),
-  });
-
-  // Metrics Filter Start
   const [isOpenMetricsPopover, setIsOpenMetricsPopover] = useState(false);
-  const [metrics_filter_obj, set_metrics_filter_obj] = useState([]);
-
-  // const [metrics_filter, set_metrics_filter] = useState({
-  //   attributes_dd_data: {
-  //     acos: "ACOS",
-  //     roas: "ROAS",
-  //     spends: "Spends",
-  //     sales: "Total Sales",
-  //     cpc: "CPC",
-  //     cvr: "Conversion Rate",
-  //     unit_ordered: "Orders",
-  //     clicks: "Clicks",
-  //     impressions: "Impressions",
-  //     ctr: "CTR",
-  //     ad_sales_percentage: "Ad Sales Percentage",
-  //     total_sales: "Total Sales",
-  //     total_orders: "Total Orders",
-  //     total_acos: "Total ACOS",
-  //   },
-  //   operators_dd_data: {
-  //     ">=": ">=",
-  //     "<=": "<=",
-  //     ">": ">",
-  //     "<": "<",
-  //     "==": "=",
-  //   },
-  // });
-  // Metrics Filter Start
-
-  const [sortFilters, setSortFilters] = useState("");
-  const [sortOrderColumns, setSortOrderColumns] = useState("");
-
-  useEffect(() => {
-    localStorage.setItem("token_type", "");
-    const userDataRaw = localStorage.getItem("user_data");
-    const userData = safeJsonParse(userDataRaw);
-    const stripeStatus = userData?.stripe_status;
-    const isAllowed = canLoadPageData(stripeStatus);
-
-    setAllowApi(isAllowed);
-    if (!isAllowed) {
-      setLoading(false);
-      return; // Do not call any API on this page
-    }
-    if (isAllowed) {
-      if (contextValue?.data?.user_type == 2) {
-        if (localStorage.getItem("sub_user_list")) {
-          GetMarketplace();
-        } else {
-          setLoading(false);
-          DisplayNotification("error", "Error", "User not found");
-        }
-      } else {
-        GetMarketplace();
-      }
-    }
-  }, [contextValue?.data?.selected_sub_user]);
-
-  // Attribution window changed (AttributionToggle): refetch on the current filters,
-  // page, sort and metric filters. The request interceptor adds the window itself.
-  const [attributionWindow] = useAttributionWindow();
-  const attributionFirstRun = useRef(true);
-  useEffect(() => {
-    if (attributionFirstRun.current) {
-      attributionFirstRun.current = false;
-      return;
-    }
-    if (!allowApi || !selected_marketplace) return;
-    setLoading(true);
-    GetProductsList({
-      ...all_filters,
-      marketplace_id: selected_marketplace,
-      start_date: dayjs(all_filters?.start_date).format("YYYY-MM-DD"),
-      end_date: dayjs(all_filters?.end_date).format("YYYY-MM-DD"),
-      metric_filter:
-        metrics_filter_obj?.length > 0
-          ? JSON.stringify(metrics_filter_obj)
-          : [],
-      order_key: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-    });
-  }, [attributionWindow]);
-
-  const GetMarketplace = async () => {
-    const marketplace = await GetMarketplaceDropdown();
-    if (marketplace?.marketplace_list?.length > 0) {
-      const preferredId = getPreferredMarketplaceId(marketplace?.marketplace_list);
-      set_marketplace_list(marketplace?.marketplace_list);
-      set_selected_marketplace(preferredId);
-      set_currency_list(marketplace?.currency_list);
-      set_selected_currency_sign(
-        marketplace?.currency_list[preferredId]
-      );
-      set_all_filters({
-        ...all_filters,
-        marketplace_id: preferredId,
-      });
-      GetProductsList({
-        ...all_filters,
-        start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-        end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-        marketplace_id: preferredId,
-        metric_filter:
-          metrics_filter_obj?.length > 0
-            ? JSON.stringify(metrics_filter_obj)
-            : [],
-        order_key: sortOrderColumns,
-        order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-      });
-    } else {
-      setLoading(false);
-    }
-  };
-
-  const GetProductsList = async (data) => {
-    setLoading(true);
-    const response = await MakeApiCall(
-      `advertising/product-analytics/list${ConvertParams(data)}`,
-      `get`,
-      null,
-      true
-    );
-    if (response?.status) {
-      setLoading(false);
-      set_list(response?.data?.records);
-      setTotalPage(response?.data?.pagination?.totalCount);
-      set_column_data_sum(response?.data?.product_ads_sum_data);
-    } else {
-      setLoading(false);
-      // DisplayNotification("error", "Error", response?.message);
-    }
-  };
+  const {
+    loading,
+    list,
+    totalPage,
+    filters: all_filters,
+    setFilters: set_all_filters,
+    sortFilters,
+    setSortFilters,
+    setSortOrderColumns,
+    metricRows: metrics_filter_obj,
+    setMetricRows: set_metrics_filter_obj,
+    marketplaceList: marketplace_list,
+    selectedMarketplace: selected_marketplace,
+    currencySign: selected_currency_sign,
+    applyFilters,
+    onSortChange,
+    applyMetrics,
+    clearMetrics,
+    refresh,
+    onPageNo,
+    onPerPage,
+  } = useReportList<any>({
+    path: "advertising/product-analytics/list",
+    initialFilters: {
+      page: 1,
+      "per-page": DefaultPerPage,
+      marketplace_id: null,
+      start_date: dayjs().subtract(30, "d"),
+      end_date: dayjs().subtract(1, "d"),
+    },
+    sortKey: "order_key",
+    metrics: true,
+    resetPerPageOnFilter: true,
+    notifyErrors: false,
+    onData: (data) => set_column_data_sum(data?.product_ads_sum_data),
+    legacyProfile: "never",
+  });
 
   const SyncProductImages = async () => {
     if (!selected_marketplace) return;
@@ -200,13 +82,7 @@ const ProductAnalytics = (props) => {
         "Sync Complete",
         `Updated ${response?.data?.updated ?? 0} / ${response?.data?.total ?? 0} product images`
       );
-      GetProductsList({
-        ...all_filters,
-        start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-        end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-        order_key: sortOrderColumns,
-        order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-      });
+      refresh();
     } else {
       DisplayNotification("error", "Sync Failed", response?.message);
     }
@@ -229,42 +105,6 @@ const ProductAnalytics = (props) => {
     }
   };
 
-  const onPageNo = (e) => {
-    set_all_filters({ ...all_filters, page: e });
-    setLoading(true);
-    const apiObj = {
-      ...all_filters,
-      page: e,
-      "per-page": all_filters?.["per-page"],
-      start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-      end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-      metric_filter:
-        metrics_filter_obj?.length > 0
-          ? JSON.stringify(metrics_filter_obj)
-          : [],
-      order_key: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-    };
-    GetProductsList(apiObj);
-  };
-  const onPerPage = (e) => {
-    set_all_filters({ ...all_filters, page: 1, "per-page": e });
-    setLoading(true);
-    const apiObj = {
-      ...all_filters,
-      page: 1,
-      "per-page": e,
-      start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-      end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-      metric_filter:
-        metrics_filter_obj?.length > 0
-          ? JSON.stringify(metrics_filter_obj)
-          : [],
-      order_key: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-    };
-    GetProductsList(apiObj);
-  };
 
   const columns = [
     {
@@ -720,26 +560,7 @@ const ProductAnalytics = (props) => {
                           search: e.target.value,
                         });
                       }}
-                      onPressEnter={(e) => {
-                        const apiObj = {
-                          ...all_filters,
-                          page: 1,
-                          "per-page": DefaultPerPage,
-                          search: e.target.value,
-                          start_date: dayjs(all_filters?.start_date?.$d).format(
-                            "YYYY-MM-DD"
-                          ),
-                          end_date: dayjs(all_filters?.end_date?.$d).format(
-                            "YYYY-MM-DD"
-                          ),
-                          metric_filter:
-                            metrics_filter_obj?.length > 0
-                              ? JSON.stringify(metrics_filter_obj)
-                              : [],
-                        };
-                        setLoading(true);
-                        GetProductsList(apiObj);
-                      }}
+                      onPressEnter={(e) => applyFilters({ search: (e.target as HTMLInputElement).value })}
                     />
                   </div>
                 </div>
@@ -758,33 +579,7 @@ const ProductAnalytics = (props) => {
                         getPopupContainer={(triggerNode) =>
                           triggerNode.parentNode
                         }
-                        onChange={(e) => {
-                          const filters_ = all_filters;
-                          filters_.start_date = e?.[0];
-                          filters_.end_date = e?.[1];
-                          set_all_filters({
-                            ...filters_,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                          });
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            start_date: dayjs(e?.[0]?.$d).format("YYYY-MM-DD"),
-                            end_date: dayjs(e?.[1]?.$d).format("YYYY-MM-DD"),
-                            metric_filter:
-                              metrics_filter_obj?.length > 0
-                                ? JSON.stringify(metrics_filter_obj)
-                                : [],
-                            order_key: sortOrderColumns,
-                            order_value: sortFilters?.startsWith("-")
-                              ? "SORT_ASC"
-                              : "SORT_DESC",
-                          };
-                          setLoading(true);
-                          GetProductsList(apiObj);
-                        }}
+                        onChange={(e) => applyFilters({ start_date: e?.[0], end_date: e?.[1] })}
                       />
                     </div>
                     <div className="position-relative me-2">
@@ -925,21 +720,7 @@ const ProductAnalytics = (props) => {
                               <button
                                 className="btn btn-light-danger btn-sm"
                                 onClick={() => {
-                                  set_metrics_filter_obj([]);
-                                  setLoading(true);
-                                  GetProductsList({
-                                    ...all_filters,
-                                    order_value: sortFilters?.startsWith("-")
-                                      ? "SORT_ASC"
-                                      : "SORT_DESC",
-                                    start_date: dayjs(
-                                      all_filters?.start_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    end_date: dayjs(
-                                      all_filters?.end_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    metric_filter: [],
-                                  });
+                                  clearMetrics();
                                   setIsOpenMetricsPopover(false);
                                 }}
                               >
@@ -957,35 +738,7 @@ const ProductAnalytics = (props) => {
                                 }
                                 className="btn btn-primary btn-sm"
                                 onClick={() => {
-                                  const apiObj = {
-                                    ...all_filters,
-                                    metric_filter: metrics_filter_obj || [],
-                                  };
-                                  set_all_filters({
-                                    page: 1,
-                                    "per-page": DefaultPerPage,
-                                    ...all_filters,
-                                  });
-                                  setLoading(true);
-                                  GetProductsList({
-                                    ...apiObj,
-                                    page: 1,
-                                    "per-page": DefaultPerPage,
-                                    start_date: dayjs(
-                                      all_filters?.start_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    end_date: dayjs(
-                                      all_filters?.end_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    metric_filter:
-                                      metrics_filter_obj?.length > 0
-                                        ? JSON.stringify(metrics_filter_obj)
-                                        : [],
-                                    order_key: sortOrderColumns,
-                                    order_value: sortFilters?.startsWith("-")
-                                      ? "SORT_ASC"
-                                      : "SORT_DESC",
-                                  });
+                                  applyMetrics();
                                   setIsOpenMetricsPopover(false);
                                 }}
                               >
@@ -1070,29 +823,7 @@ const ProductAnalytics = (props) => {
                     setSortFilters={setSortFilters}
                     sortFilters={sortFilters}
                     setSortOrderColumns={setSortOrderColumns}
-                    onSortChange={(sort, currentPage, pageSize, order_key) => {
-                      set_all_filters({
-                        ...all_filters,
-                        page: 1,
-                        "per-page": DefaultPerPage,
-                      });
-                      setLoading(true);
-                      GetProductsList({
-                        ...all_filters,
-                        page: 1,
-                        "per-page": DefaultPerPage,
-                        start_date: dayjs(all_filters?.start_date?.$d).format(
-                          "YYYY-MM-DD"
-                        ),
-                        end_date: dayjs(all_filters?.end_date?.$d).format(
-                          "YYYY-MM-DD"
-                        ),
-                        order_key: order_key,
-                        order_value: sort?.startsWith("-")
-                          ? "SORT_ASC"
-                          : "SORT_DESC",
-                      });
-                    }}
+                    onSortChange={(sort, _page, _size, order_key) => onSortChange(sort, order_key)}
                     summary={() => (
                       <Table.Summary fixed>
                         <Table.Summary.Row>

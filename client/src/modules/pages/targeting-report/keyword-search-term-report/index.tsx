@@ -84,7 +84,7 @@ const KeywordSearchTermsReport = () => {
     resetPerPageOnFilter: true,
     scrollOnPage: true,
     onData: (data) => set_sum_of_all_data(data?.sum_of_column_data),
-    profileOnLoadOnly: true,
+    legacyProfile: "load-only",
   });
 
   const UpdateKeywordState = async (body) => {

@@ -92,7 +92,7 @@ const Keyword = () => {
     resetPerPageOnFilter: true,
     scrollOnPage: true,
     onData: (data) => set_sum_of_all_data(data?.keyword_sum_data ?? {}),
-    profileOnLoadOnly: true,
+    legacyProfile: "load-only",
   });
   const aiBadges = useAiBadges(
     selected_marketplace,

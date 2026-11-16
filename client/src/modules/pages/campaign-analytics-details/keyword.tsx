@@ -52,7 +52,7 @@ const KeywordList = (props) => {
     resetPerPageOnFilter: true,
     notifyErrors: false,
     onData: (data) => set_sum_of_products_ads(data?.product_ads_sum_data),
-    profileOnLoadOnly: true,
+    legacyProfile: "load-only",
   });
 
   const columns = [

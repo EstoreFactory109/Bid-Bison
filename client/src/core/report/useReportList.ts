@@ -33,10 +33,10 @@ export interface ReportListOptions<F> {
   /** The answer's page-specific parts (totals, limits...), also called for a cached answer. */
   onData?: (data: any) => void;
   /**
-   * Temporary: profile_id only on the first load and the attribution refetch, as these
-   * pages did before. Removed by the profile_id fix.
+   * Temporary: where these pages sent profile_id before ("load-only": the first load and
+   * the attribution refetch; "never"). Removed by the profile_id fix.
    */
-  profileOnLoadOnly?: boolean;
+  legacyProfile?: "load-only" | "never";
 }
 
 type ReloadOptions = { sort?: string; column?: string; withProfile?: boolean };
@@ -60,7 +60,7 @@ export function useReportList<F extends Record<string, any>>(opts: ReportListOpt
     checkSubscription = true,
     initExtra,
     onData,
-    profileOnLoadOnly = false,
+    legacyProfile,
   } = opts;
   const contextValue = useContext(GlobalContext);
   const [loading, setLoading] = useState(true);
@@ -78,7 +78,7 @@ export function useReportList<F extends Record<string, any>>(opts: ReportListOpt
       selectedAccount: contextValue?.data?.selected_account,
       metrics: hasMetrics ? rows : undefined,
       sort: { value: sort, column, key: sortKey },
-      withProfile: withProfile ?? !profileOnLoadOnly,
+      withProfile: legacyProfile === "never" ? false : (withProfile ?? !legacyProfile),
     });
 
   const applyData = (data: any) => {

@@ -72,7 +72,7 @@ const PlacementReport = () => {
       setSelectedKeys([]);
       set_sum_of_all_data(data?.sum_of_column_data);
     },
-    profileOnLoadOnly: true,
+    legacyProfile: "load-only",
   });
 
   const money = (n: number) => `${selected_currency_sign}${Number(n).toFixed(2)}`;
