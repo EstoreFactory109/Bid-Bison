@@ -6,6 +6,7 @@ import {
   type AttributionWindow,
   type SpAttributionColumns,
 } from './attribution-window.util.js';
+import { kpiSql, SB_SD_KPI } from './kpi-sql.util.js';
 
 const VALID_OPERATORS = new Set(['=', '!=', '<', '>', '<=', '>=']);
 
@@ -35,7 +36,9 @@ const VALID_OPERATORS = new Set(['=', '!=', '<', '>', '<=', '>=']);
  * not sources: SP, SB and SD rows share that one key. The raw 7d and 14d columns
  * are still stored separately everywhere, so this decision can be re-checked.
  */
-function buildSpHavingMap({ sales, orders }: SpAttributionColumns): Record<string, string> {
+function buildSpHavingMap(cols: SpAttributionColumns): Record<string, string> {
+  const { sales, orders } = cols;
+  const k = kpiSql(cols);
   return {
     impressions: 'SUM(impressions)',
     clicks: 'SUM(clicks)',
@@ -47,19 +50,19 @@ function buildSpHavingMap({ sales, orders }: SpAttributionColumns): Record<strin
     sales: `ROUND(SUM(${sales}),2)`,
     orders: `SUM(${orders})`,
     unit_ordered: `SUM(${orders})`,
-    total_acos: `ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${sales}),0))*100,0),2)`,
+    total_acos: k.acos(),
     sales14d: `ROUND(SUM(${sales}),2)`,
-    ACoS: `ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${sales}),0))*100,0),2)`,
-    RoAS: `ROUND(IFNULL(SUM(${sales})/NULLIF(SUM(cost),0),0),2)`,
-    RoAS_per: `ROUND(IFNULL((SUM(${sales})/NULLIF(SUM(cost),0))*100,0),2)`,
-    CPC: 'ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2)',
-    CPM: 'ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2)',
-    SPM: `ROUND(IFNULL((SUM(${sales})/NULLIF(SUM(impressions),0))*1000,0),2)`,
-    CTR: 'ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2)',
-    SPC: `ROUND(IFNULL(SUM(${sales})/NULLIF(SUM(clicks),0),0),2)`,
+    ACoS: k.acos(),
+    RoAS: k.roas(),
+    RoAS_per: k.roasPercent(),
+    CPC: k.cpc(),
+    CPM: k.cpm(),
+    SPM: k.spm(),
+    CTR: k.ctr(),
+    SPC: k.spc(),
     // Percent, like CTR and ACoS: the filter UIs label CVR as a percent and users type
     // "CVR > 10" for 10%. A fraction here (0.12) never matched any typed value.
-    CVR: `ROUND(IFNULL((SUM(${orders})/NULLIF(SUM(clicks),0))*100,0),2)`,
+    CVR: k.cvr(),
   };
 }
 
@@ -82,14 +85,14 @@ const SB_SD_HAVING_MAP: Record<string, string> = {
   sales: 'ROUND(SUM(sales),2)',
   orders: 'SUM(purchases)',
   unit_ordered: 'SUM(purchases)',
-  total_acos: 'ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2)',
+  total_acos: SB_SD_KPI.acos(),
   sales14d: 'ROUND(SUM(sales),2)',
-  ACoS: 'ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2)',
-  RoAS: 'ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2)',
-  RoAS_per: 'ROUND(IFNULL((SUM(sales)/NULLIF(SUM(cost),0))*100,0),2)',
-  SPM: 'ROUND(IFNULL((SUM(sales)/NULLIF(SUM(impressions),0))*1000,0),2)',
-  SPC: 'ROUND(IFNULL(SUM(sales)/NULLIF(SUM(clicks),0),0),2)',
-  CVR: 'ROUND(IFNULL((SUM(purchases)/NULLIF(SUM(clicks),0))*100,0),2)',
+  ACoS: SB_SD_KPI.acos(),
+  RoAS: SB_SD_KPI.roas(),
+  RoAS_per: SB_SD_KPI.roasPercent(),
+  SPM: SB_SD_KPI.spm(),
+  SPC: SB_SD_KPI.spc(),
+  CVR: SB_SD_KPI.cvr(),
 };
 
 /** The HAVING expression a metric-filter key resolves to, or undefined for an unknown key. */

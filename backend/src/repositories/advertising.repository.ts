@@ -5,6 +5,9 @@ import { buildHavingClause, parseMetricFilters } from '../utils/advertising-filt
 import {
   currentAttributionWindow, spCols, snapshotSalesExpr, snapshotOrdersExpr,
 } from '../utils/attribution-window.util.js';
+import {
+  kpiSql, ratioSql, SB_SD_KPI, AS_FRACTION, BARE, type KpiSql,
+} from '../utils/kpi-sql.util.js';
 import { ensureAppliedRuleLogSchema } from '../lib/applied-rule-log-schema.js';
 import type {
   CampaignListQuery, AdGroupListQuery, AllCampaignsQuery, MetricFilter,
@@ -17,6 +20,40 @@ import { sdBidControlRepository } from './sd-bid-control.repository.js';
 import { logger } from '../utils/logger.js';
 import { negateLogSql } from '../utils/harvest-log.util.js';
 import { daypartingRestoreService } from '../services/dayparting-restore.service.js';
+
+/**
+ * Sponsored Products on the fixed 7-day columns, whatever the request's attribution window:
+ * the campaign snapshot (B Mate, AI context) and the KPI history read these.
+ */
+const SP_7D_KPI = kpiSql({ sales: 'sales7d', orders: 'purchases7d' });
+
+/**
+ * Ratio columns of one all_targeting_list / all_search_term_list row. Those rows already hold
+ * the totals (no SUM); sales follow the request's attribution window (snapshotSalesExpr).
+ */
+function snapshotRowKpis(): string {
+  const k = kpiSql({ sales: snapshotSalesExpr(), sum: false });
+  return `
+              ${k.roas()} AS RoAS,
+              ${k.roasPercent()} AS RoAS_per,
+              ${k.acos()} AS ACoS,
+              ${k.spc()} AS SPC,
+              ${k.cpc()} AS CPC,
+              ${k.cpm()} AS CPM,
+              ${k.spm()} AS SPM,
+              ${k.ctr()} AS CTR`;
+}
+
+/**
+ * cpc, ctr, cvr, roas, acos (lower-case keys, CTR/CVR/ACoS as percents): the per-campaign
+ * snapshot, the KPI history and the top-campaigns query share this column list.
+ */
+const campaignKpiColumns = (k: KpiSql): string => `
+              ${k.cpc()} AS cpc,
+              ${k.ctr()} AS ctr,
+              ${k.cvr()} AS cvr,
+              ${k.roas()} AS roas,
+              ${k.acos()} AS acos`;
 
 // Tenant DBs whose sb_campaigns_list unique index has been ensured this process.
 const sbCampaignIndexEnsured = new Set<string>();
@@ -671,6 +708,19 @@ export const advertisingRepository = {
                 MAX(${table}.campaign_name)
               ) AS campaign_name,`;
 
+    // The ratio columns, identical for the three ad types. CVR here is a FRACTION (0.12 for
+    // 12%), unlike the percent on the campaign list; kept as the ad-group page reads it.
+    const adGroupKpis = (k: KpiSql) => `
+              ${k.acos()} as ACoS,
+              ${k.roas()} as RoAS,
+              ${k.roasPercent()} as RoAS_per,
+              ${k.cpc()} as CPC,
+              ${k.ctr()} as CTR,
+              ${k.cpm()} as CPM,
+              ${k.spm()} as SPM,
+              ${k.spc()} as SPC,
+              ${k.cvr(AS_FRACTION)} as CVR`;
+
     // SP ad groups — sp_targeting_report. Sales/orders read the 7-day columns (the Amazon Ads
     // console's Sponsored Products window); the `sales14d`/`purchases14d` keys are kept only as
     // the wire names the client renders, so SP, SB and SD rows share one column.
@@ -684,16 +734,7 @@ export const advertisingRepository = {
               ROUND(IFNULL(SUM(${spc.sales}),0),2) as sales14d,
               ROUND(IFNULL(SUM(${spc.sales}),0),2) as sales7d,
               ROUND(IFNULL(SUM(${spc.orders}),0),2) as purchases14d,
-              ROUND(IFNULL(SUM(${spc.orders}),0),2) as purchases7d,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100,0),2) as ACoS,
-              ROUND(IFNULL(SUM(${spc.sales})/NULLIF(SUM(cost),0),0),2) as RoAS,
-              ROUND(IFNULL((SUM(${spc.sales})/NULLIF(SUM(cost),0))*100,0),2) as RoAS_per,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) as CPC,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) as CTR,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2) as CPM,
-              ROUND(IFNULL((SUM(${spc.sales})/NULLIF(SUM(impressions),0))*1000,0),2) as SPM,
-              ROUND(IFNULL(SUM(${spc.sales})/NULLIF(SUM(clicks),0),0),2) as SPC,
-              ROUND(IFNULL(SUM(${spc.orders})/NULLIF(SUM(clicks),0),0),2) as CVR
+              ROUND(IFNULL(SUM(${spc.orders}),0),2) as purchases7d,${adGroupKpis(kpiSql(spc))}
        FROM sp_targeting_report
        ${baseWhere} GROUP BY campaign_id, ad_group_id ${spHaving}`,
       [...baseParams, ...spHavingParams],
@@ -715,16 +756,7 @@ export const advertisingRepository = {
               ROUND(IFNULL(SUM(sales),0),2) as sales14d,
               0 as sales7d,
               ROUND(IFNULL(SUM(purchases),0),2) as purchases14d,
-              0 as purchases7d,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) as ACoS,
-              ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2) as RoAS,
-              ROUND(IFNULL((SUM(sales)/NULLIF(SUM(cost),0))*100,0),2) as RoAS_per,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) as CPC,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) as CTR,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2) as CPM,
-              ROUND(IFNULL((SUM(sales)/NULLIF(SUM(impressions),0))*1000,0),2) as SPM,
-              ROUND(IFNULL(SUM(sales)/NULLIF(SUM(clicks),0),0),2) as SPC,
-              ROUND(IFNULL(SUM(purchases)/NULLIF(SUM(clicks),0),0),2) as CVR
+              0 as purchases7d,${adGroupKpis(SB_SD_KPI)}
        FROM sb_ad_group_report
        ${sbWhere} GROUP BY campaign_id, ad_group_id ${sbHaving}`,
       [...sbParams, ...sbHavingParams],
@@ -747,16 +779,7 @@ export const advertisingRepository = {
               ROUND(IFNULL(SUM(sales),0),2) as sales14d,
               0 as sales7d,
               ROUND(IFNULL(SUM(purchases),0),2) as purchases14d,
-              0 as purchases7d,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) as ACoS,
-              ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2) as RoAS,
-              ROUND(IFNULL((SUM(sales)/NULLIF(SUM(cost),0))*100,0),2) as RoAS_per,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) as CPC,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) as CTR,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2) as CPM,
-              ROUND(IFNULL((SUM(sales)/NULLIF(SUM(impressions),0))*1000,0),2) as SPM,
-              ROUND(IFNULL(SUM(sales)/NULLIF(SUM(clicks),0),0),2) as SPC,
-              ROUND(IFNULL(SUM(purchases)/NULLIF(SUM(clicks),0),0),2) as CVR
+              0 as purchases7d,${adGroupKpis(SB_SD_KPI)}
        FROM sd_ad_group_report
        ${baseWhere} GROUP BY campaign_id, ad_group_id ${sbHaving}`,
       [...baseParams, ...sbHavingParams],
@@ -794,6 +817,15 @@ export const advertisingRepository = {
     const pool = getTenantPool(dbName);
     const profCond = profileId ? ' AND profile_id = ?' : '';
     const p = profileId ? [marketplaceId, startDate, endDate, profileId] : [marketplaceId, startDate, endDate];
+    // The daily ratio columns, identical for the three ad types.
+    const dailyKpis = (k: KpiSql) => `
+              ${k.cpc()} AS CPC,
+              ${k.spc()} AS SPC,
+              ${k.ctr()} AS CTR,
+              ${k.cvr()} AS CVR,
+              ${k.roas()} AS ROAS,
+              ${k.acos()} AS ACoS,
+              ${k.acos()} AS ACoS_percentage,`;
 
     const [sp] = await pool.query<RowDataPacket[]>(
       `SELECT report_date,
@@ -801,14 +833,7 @@ export const advertisingRepository = {
               IFNULL(SUM(clicks),0) AS clicks,
               IFNULL(SUM(${spc.orders}),0) AS unit_ordered,
               ROUND(IFNULL(SUM(${spc.sales}),0),2) AS sales,
-              ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL(SUM(${spc.sales})/NULLIF(SUM(clicks),0),0),2) AS SPC,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
-              ROUND(IFNULL((SUM(${spc.orders})/NULLIF(SUM(clicks),0))*100,0),2) AS CVR,
-              ROUND(IFNULL(SUM(${spc.sales})/NULLIF(SUM(cost),0),0),2) AS ROAS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100,0),2) AS ACoS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100,0),2) AS ACoS_percentage,
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,${dailyKpis(kpiSql(spc))}
               ROUND(IFNULL(SUM(${spc.sales})/100,0),2) AS ad_sales_percentage
        FROM sp_targeting_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}
@@ -824,14 +849,7 @@ export const advertisingRepository = {
               -- and on the campaign page); units_sold is a unit count, not an order count.
               IFNULL(SUM(purchases),0) AS unit_ordered,
               ROUND(IFNULL(SUM(sales),0),2) AS sales,
-              ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL(SUM(sales)/NULLIF(SUM(clicks),0),0),2) AS SPC,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
-              ROUND(IFNULL((SUM(purchases)/NULLIF(SUM(clicks),0))*100,0),2) AS CVR,
-              ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2) AS ROAS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS_percentage,
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,${dailyKpis(SB_SD_KPI)}
               ROUND(IFNULL(SUM(sales)/100,0),2) AS ad_sales_percentage
        FROM sb_campaigns_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}
@@ -845,14 +863,7 @@ export const advertisingRepository = {
               IFNULL(SUM(clicks),0) AS clicks,
               IFNULL(SUM(purchases),0) AS unit_ordered,
               ROUND(IFNULL(SUM(sales),0),2) AS sales,
-              ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL(SUM(sales)/NULLIF(SUM(clicks),0),0),2) AS SPC,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
-              ROUND(IFNULL((SUM(purchases)/NULLIF(SUM(clicks),0))*100,0),2) AS CVR,
-              ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2) AS ROAS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS_percentage,
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,${dailyKpis(SB_SD_KPI)}
               ROUND(IFNULL(SUM(sales)/100,0),2) AS ad_sales_percentage
        FROM sd_campaigns_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}
@@ -1028,43 +1039,42 @@ export const advertisingRepository = {
     const profCond = profileId ? ' AND profile_id = ?' : '';
     const profParam = profileId ? [profileId] : [];
     const dateP    = [marketplaceId, startDate, endDate];
+    const spK = kpiSql(spc);
 
+    // Spend, sales, ACoS and RoAS per match type (SB/SD: one row for the ad type).
+    const matchTypeKpis = (k: KpiSql) => `
+      ${k.acos()} AS ACoS_percentage,
+      ${k.roas()} AS ROAS`;
 
     const matchTypeSELECT_SP = `SELECT match_type,
       ROUND(IFNULL(SUM(cost),0),2) AS spend,
-      ROUND(IFNULL(SUM(${spc.sales}),0),2) AS sales,
-      ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100,0),2) AS ACoS_percentage,
-      ROUND(IFNULL(SUM(${spc.sales})/NULLIF(SUM(cost),0),0),2) AS ROAS`;
+      ROUND(IFNULL(SUM(${spc.sales}),0),2) AS sales,${matchTypeKpis(spK)}`;
 
     const matchTypeSELECT_SBST = `SELECT match_type,
       ROUND(IFNULL(SUM(cost),0),2) AS spend,
-      ROUND(IFNULL(SUM(sales),0),2) AS sales,
-      ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS_percentage,
-      ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2) AS ROAS`;
+      ROUND(IFNULL(SUM(sales),0),2) AS sales,${matchTypeKpis(SB_SD_KPI)}`;
+
+    // ACoS is a FRACTION here (0.25), next to ACoS_percentage (25); kept as the graph reads it.
+    const graphKpis = (k: KpiSql) => `
+      ${k.cpo()} AS CPO,
+      ${k.cpc()} AS CPC,
+      ${k.roas()} AS ROAS,
+      ${k.acos(AS_FRACTION)} AS ACoS,
+      ${k.acos()} AS ACoS_percentage`;
 
     const graphSELECT_SP = `SELECT report_date,
       IFNULL(SUM(impressions),0) AS impressions,
       IFNULL(SUM(clicks),0) AS clicks,
       IFNULL(SUM(${spc.orders}),0) AS unit_ordered,
       ROUND(IFNULL(SUM(${spc.sales}),0),2) AS sales,
-      ROUND(IFNULL(SUM(cost),0),2) AS spend,
-      ROUND(IFNULL(SUM(cost)/NULLIF(SUM(${spc.orders}),0),0),2) AS CPO,
-      ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-      ROUND(IFNULL(SUM(${spc.sales})/NULLIF(SUM(cost),0),0),2) AS ROAS,
-      ROUND(IFNULL(SUM(cost)/NULLIF(SUM(${spc.sales}),0),0),2) AS ACoS,
-      ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100,0),2) AS ACoS_percentage`;
+      ROUND(IFNULL(SUM(cost),0),2) AS spend,${graphKpis(spK)}`;
 
     const graphSELECT_SBSDST = `SELECT report_date,
       IFNULL(SUM(impressions),0) AS impressions,
       IFNULL(SUM(clicks),0) AS clicks,
       IFNULL(SUM(purchases),0) AS unit_ordered,
       ROUND(IFNULL(SUM(sales),0),2) AS sales,
-      ROUND(IFNULL(SUM(cost),0),2) AS spend,
-      ROUND(IFNULL(SUM(cost)/NULLIF(SUM(purchases),0),0),2) AS CPO,
-      ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-      ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2) AS ROAS,
-      ROUND(IFNULL(SUM(cost)/NULLIF(SUM(sales),0),0),2) AS ACoS,
-      ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS_percentage`;
+      ROUND(IFNULL(SUM(cost),0),2) AS spend,${graphKpis(SB_SD_KPI)}`;
 
     const [spByMatchType] = await pool.query<RowDataPacket[]>(
       `${matchTypeSELECT_SP} FROM sp_targeting_report
@@ -1077,9 +1087,7 @@ export const advertisingRepository = {
     const [sbByMatchType] = await pool.query<RowDataPacket[]>(
       `SELECT 'SB' AS match_type,
         ROUND(IFNULL(SUM(cost),0),2) AS spend,
-        ROUND(IFNULL(SUM(sales),0),2) AS sales,
-        ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS_percentage,
-        ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2) AS ROAS
+        ROUND(IFNULL(SUM(sales),0),2) AS sales,${matchTypeKpis(SB_SD_KPI)}
        FROM sb_campaigns_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}`,
       [...dateP, ...profParam],
@@ -1088,9 +1096,7 @@ export const advertisingRepository = {
     const [sdByMatchType] = await pool.query<RowDataPacket[]>(
       `SELECT 'SD' AS match_type,
         ROUND(IFNULL(SUM(cost),0),2) AS spend,
-        ROUND(IFNULL(SUM(sales),0),2) AS sales,
-        ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS_percentage,
-        ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2) AS ROAS
+        ROUND(IFNULL(SUM(sales),0),2) AS sales,${matchTypeKpis(SB_SD_KPI)}
        FROM sd_campaigns_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}`,
       [...dateP, ...profParam],
@@ -1182,6 +1188,8 @@ export const advertisingRepository = {
     const spc = spCols();
     const pool = getTenantPool(dbName);
     const profCond  = profileId ? ' AND profile_id = ?' : '';
+    const k = kpiSql(spc);
+    // ACoS and CTR are FRACTIONS here (ACoS beside ACoS_percentage); kept as they were.
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT search_term, keyword,
               IFNULL(SUM(impressions),0) AS impressions,
@@ -1189,12 +1197,12 @@ export const advertisingRepository = {
               IFNULL(SUM(${spc.orders}),0) AS unit_ordered,
               ROUND(IFNULL(SUM(${spc.sales}),0),2) AS sales,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(${spc.orders}),0),0),2) AS CPO,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL(SUM(${spc.sales})/NULLIF(SUM(cost),0),0),2) AS ROAS,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(${spc.sales}),0),0),2) AS ACoS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100,0),2) AS ACoS_percentage,
-              ROUND(IFNULL(SUM(clicks)/NULLIF(SUM(impressions),0),0),2) AS CTR
+              ${k.cpo()} AS CPO,
+              ${k.cpc()} AS CPC,
+              ${k.roas()} AS ROAS,
+              ${k.acos(AS_FRACTION)} AS ACoS,
+              ${k.acos()} AS ACoS_percentage,
+              ${k.ctr(AS_FRACTION)} AS CTR
        FROM sp_search_term_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}
        GROUP BY search_term
@@ -1216,6 +1224,8 @@ export const advertisingRepository = {
     const spc = spCols();
     const pool = getTenantPool(dbName);
     const profCond  = profileId ? ' AND profile_id = ?' : '';
+    const k = kpiSql(spc);
+    // ACoS is a FRACTION here, beside ACoS_percentage; the modal shows both.
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT keyword_id, keyword, keyword_type, match_type, targeting, ad_keyword_status,
               IFNULL(SUM(impressions),0) AS impressions,
@@ -1223,14 +1233,14 @@ export const advertisingRepository = {
               IFNULL(SUM(${spc.orders}),0) AS unit_ordered,
               ROUND(IFNULL(SUM(${spc.sales}),0),2) AS sales,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(${spc.orders}),0),0),2) AS CPO,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL(SUM(${spc.sales})/NULLIF(SUM(cost),0),0),2) AS ROAS,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(${spc.sales}),0),0),2) AS ACoS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100,0),2) AS ACoS_percentage,
+              ${k.cpo()} AS CPO,
+              ${k.cpc()} AS CPC,
+              ${k.roas()} AS ROAS,
+              ${k.acos(AS_FRACTION)} AS ACoS,
+              ${k.acos()} AS ACoS_percentage,
               -- CTR as a percent: the dashboard's active-keywords modal (its only reader) renders "{CTR}%".
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
-              ROUND(IFNULL((SUM(${spc.orders})/NULLIF(SUM(clicks),0))*100,0),2) AS CVR
+              ${k.ctr()} AS CTR,
+              ${k.cvr()} AS CVR
        FROM sp_targeting_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ? AND ad_keyword_status='ENABLED'${profCond}
        GROUP BY keyword`,
@@ -1260,6 +1270,15 @@ export const advertisingRepository = {
     const baseP = profileId
       ? [startDate, endDate, marketplaceId, profileId]
       : [startDate, endDate, marketplaceId];
+    // CTR is a FRACTION here (0.01 for 1%), unlike the campaign list's percent; kept as it was.
+    // Only the SP query carries CVR.
+    const analyticsKpis = (k: KpiSql, withCvr: boolean) => `
+              ${k.cpc()} AS CPC,
+              ${k.ctr(AS_FRACTION)} AS CTR,${withCvr ? `
+              ${k.cvr()} AS CVR,` : ''}
+              ${k.roas()} AS ROAS,
+              ${k.acos()} AS ACoS,
+              ${k.acos()} AS ACoS_percentage`;
 
     const [sp] = await pool.query<RowDataPacket[]>(
       `SELECT campaign_name, campaign_id, campaign_status, profile_id,
@@ -1268,13 +1287,7 @@ export const advertisingRepository = {
               IFNULL(SUM(clicks),0) AS clicks,
               IFNULL(SUM(${spc.orders}),0) AS unit_ordered,
               ROUND(IFNULL(SUM(${spc.sales}),0),2) AS sales,
-              ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL(SUM(clicks)/NULLIF(SUM(impressions),0),0),2) AS CTR,
-              ROUND(IFNULL((SUM(${spc.orders})/NULLIF(SUM(clicks),0))*100,0),2) AS CVR,
-              ROUND(IFNULL(SUM(${spc.sales})/NULLIF(SUM(cost),0),0),2) AS ROAS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100,0),2) AS ACoS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100,0),2) AS ACoS_percentage
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,${analyticsKpis(kpiSql(spc), true)}
        FROM sp_targeting_report
        WHERE ${buildConds()}
        GROUP BY campaign_id ORDER BY report_date DESC`,
@@ -1288,12 +1301,7 @@ export const advertisingRepository = {
               IFNULL(SUM(clicks),0) AS clicks,
               IFNULL(SUM(purchases),0) AS unit_ordered,
               ROUND(IFNULL(SUM(sales),0),2) AS sales,
-              ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL(SUM(clicks)/NULLIF(SUM(impressions),0),0),2) AS CTR,
-              ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2) AS ROAS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS_percentage
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,${analyticsKpis(SB_SD_KPI, false)}
        FROM sb_campaigns_report
        WHERE ${buildConds()}
        GROUP BY campaign_id ORDER BY report_date DESC`,
@@ -1306,12 +1314,7 @@ export const advertisingRepository = {
               IFNULL(SUM(clicks),0) AS clicks,
               IFNULL(SUM(purchases),0) AS unit_ordered,
               ROUND(IFNULL(SUM(sales),0),2) AS sales,
-              ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL(SUM(clicks)/NULLIF(SUM(impressions),0),0),2) AS CTR,
-              ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2) AS ROAS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS_percentage
+              ROUND(IFNULL(SUM(cost),0),2) AS spend,${analyticsKpis(SB_SD_KPI, false)}
        FROM sd_campaigns_report
        WHERE ${buildConds()}
        GROUP BY campaign_id ORDER BY report_date DESC`,
@@ -1337,6 +1340,10 @@ export const advertisingRepository = {
     const spc = spCols();
     if (!campaignIds.length) return { sp: [], sb: [], sd: [] };
     const pool = getTenantPool(dbName);
+    const spK = kpiSql(spc);
+    // New-to-brand shares (SB and SD), as percents.
+    const ntbOrdersPct = ratioSql('SUM(new_to_brand_units_sold)', 'SUM(units_sold)', { scale: 100 });
+    const ntbSalesPct = ratioSql('SUM(new_to_brand_sales)', 'SUM(sales)', { scale: 100 });
 
     // These three queries individually tolerate failure so one missing report table can't blank
     // the whole list — but a silent `catch(() => [])` is exactly what hid the ER_OPERAND_COLUMNS
@@ -1372,15 +1379,15 @@ export const advertisingRepository = {
       `SELECT campaign_id,
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
+              ${spK.ctr()} AS CTR,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
+              ${spK.cpc()} AS CPC,
               ROUND(IFNULL(SUM(${spc.sales}),0),2) AS sales,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100,0),2) AS ACoS,
-              ROUND(IFNULL(SUM(${spc.sales})/NULLIF(SUM(cost),0),0),2) AS RoAS,
-              ROUND(IFNULL(SUM(${spc.sales})/NULLIF(SUM(clicks),0),0),2) AS SPC,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2) AS CPM,
-              ROUND(IFNULL((SUM(${spc.orders})/NULLIF(SUM(clicks),0))*100,0),2) AS CVR,
+              ${spK.acos()} AS ACoS,
+              ${spK.roas()} AS RoAS,
+              ${spK.spc()} AS SPC,
+              ${spK.cpm()} AS CPM,
+              ${spK.cvr()} AS CVR,
               -- Orders, not units: the same purchases7d the dashboard's Orders KPI sums.
               IFNULL(SUM(${spc.orders}),0) AS unit_ordered,
               -- A share, not a count: averaged across the period's rows (SUM would exceed 100%).
@@ -1406,19 +1413,19 @@ export const advertisingRepository = {
               IFNULL(SUM(purchases),0) AS unit_ordered,
               ROUND(IFNULL(SUM(sales),0),2) AS sales,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
-              ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2) AS RoAS,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS,
+              ${SB_SD_KPI.cpc()} AS CPC,
+              ${SB_SD_KPI.ctr()} AS CTR,
+              ${SB_SD_KPI.roas()} AS RoAS,
+              ${SB_SD_KPI.acos()} AS ACoS,
               ROUND(IFNULL(SUM(new_to_brand_units_sold),0)) AS new_to_brand_orders,
-              ROUND(IFNULL(SUM(sales)/NULLIF(SUM(clicks),0),0),2) AS SPC,
+              ${SB_SD_KPI.spc()} AS SPC,
               IFNULL(SUM(detail_page_views),0) AS detail_page_views,
-              ROUND(IFNULL((SUM(new_to_brand_units_sold)/NULLIF(SUM(units_sold),0))*100,0),2) AS new_to_brand_orders_percentage,
+              ${ntbOrdersPct} AS new_to_brand_orders_percentage,
               ROUND(IFNULL(SUM(new_to_brand_sales),0),2) AS new_to_brand_sales,
-              ROUND(IFNULL((SUM(new_to_brand_sales)/NULLIF(SUM(sales),0))*100,0),2) AS new_to_brand_sales_percentage,
+              ${ntbSalesPct} AS new_to_brand_sales_percentage,
               IFNULL(SUM(viewable_impressions),0) AS viewable_impressions,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2) AS CPM,
-              ROUND(IFNULL((SUM(purchases)/NULLIF(SUM(clicks),0))*100,0),2) AS CVR,
+              ${SB_SD_KPI.cpm()} AS CPM,
+              ${SB_SD_KPI.cvr()} AS CVR,
               -- Shares/rates are averaged across the period's rows; counts are summed.
               ROUND(IFNULL(AVG(top_of_search_impression_share),0),2) AS top_of_search_impression_share,
               IFNULL(SUM(video_first_quartile_views),0) AS video_video_first_quartile,
@@ -1436,22 +1443,22 @@ export const advertisingRepository = {
       `SELECT campaign_id,
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
+              ${SB_SD_KPI.ctr()} AS CTR,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
+              ${SB_SD_KPI.cpc()} AS CPC,
               ROUND(IFNULL(SUM(sales),0),2) AS sales,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS ACoS,
-              ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2) AS RoAS,
-              ROUND(IFNULL(SUM(sales)/NULLIF(SUM(clicks),0),0),2) AS SPC,
+              ${SB_SD_KPI.acos()} AS ACoS,
+              ${SB_SD_KPI.roas()} AS RoAS,
+              ${SB_SD_KPI.spc()} AS SPC,
               -- Orders = purchases: the sdCampaigns report never requests unitsSold.
               IFNULL(SUM(purchases),0) AS unit_ordered,
               ROUND(IFNULL(SUM(new_to_brand_units_sold),0)) AS new_to_brand_orders,
-              ROUND(IFNULL((SUM(new_to_brand_units_sold)/NULLIF(SUM(units_sold),0))*100,0),2) AS new_to_brand_orders_percentage,
+              ${ntbOrdersPct} AS new_to_brand_orders_percentage,
               IFNULL(SUM(detail_page_views),0) AS detail_page_views,
               ROUND(IFNULL(SUM(new_to_brand_sales),0),2) AS new_to_brand_sales,
-              ROUND(IFNULL((SUM(new_to_brand_sales)/NULLIF(SUM(sales),0))*100,0),2) AS new_to_brand_sales_percentage,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2) AS CPM,
-              ROUND(IFNULL((SUM(purchases)/NULLIF(SUM(clicks),0))*100,0),2) AS CVR,
+              ${ntbSalesPct} AS new_to_brand_sales_percentage,
+              ${SB_SD_KPI.cpm()} AS CPM,
+              ${SB_SD_KPI.cvr()} AS CVR,
               IFNULL(SUM(video_first_quartile_views),0) AS video_video_first_quartile,
               IFNULL(SUM(video_midpoint_views),0)       AS video_mid_point,
               IFNULL(SUM(video_third_quartile_views),0) AS video_third_quartile,
@@ -2153,11 +2160,7 @@ export const advertisingRepository = {
               IFNULL(SUM(purchases7d),0) AS orders,
               ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS cpc,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS ctr,
-              ROUND(IFNULL((SUM(purchases7d)/NULLIF(SUM(clicks),0))*100,0),2) AS cvr,
-              ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2) AS roas,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS acos
+              ${campaignKpiColumns(SP_7D_KPI)}
        FROM sp_targeting_report
        WHERE ${buildConds('sp_targeting_report', true)}
        GROUP BY campaign_id`,
@@ -2171,11 +2174,7 @@ export const advertisingRepository = {
               IFNULL(SUM(purchases),0) AS orders,
               ROUND(IFNULL(SUM(sales),0),2) AS sales,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS cpc,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS ctr,
-              ROUND(IFNULL((SUM(purchases)/NULLIF(SUM(clicks),0))*100,0),2) AS cvr,
-              ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2) AS roas,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS acos
+              ${campaignKpiColumns(SB_SD_KPI)}
        FROM sb_campaigns_report
        WHERE ${buildConds('sb_campaigns_report', true)}
        GROUP BY campaign_id`,
@@ -2189,11 +2188,7 @@ export const advertisingRepository = {
               IFNULL(SUM(purchases),0) AS orders,
               ROUND(IFNULL(SUM(sales),0),2) AS sales,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS cpc,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS ctr,
-              ROUND(IFNULL((SUM(purchases)/NULLIF(SUM(clicks),0))*100,0),2) AS cvr,
-              ROUND(IFNULL(SUM(sales)/NULLIF(SUM(cost),0),0),2) AS roas,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales),0))*100,0),2) AS acos
+              ${campaignKpiColumns(SB_SD_KPI)}
        FROM sd_campaigns_report
        WHERE ${buildConds('sd_campaigns_report', true)}
        GROUP BY campaign_id`,
@@ -2316,6 +2311,7 @@ export const advertisingRepository = {
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
     const spc = spCols();
     const pool = getTenantPool(dbName);
+    const k = kpiSql(spc);
     const conds: string[] = ['marketplace_id = ?'];
     const params: unknown[] = [q.marketplace_id];
 
@@ -2344,9 +2340,9 @@ export const advertisingRepository = {
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
               ROUND(IFNULL(SUM(${spc.sales}),0),2) AS sales,
               IFNULL(SUM(${spc.orders}),0) AS orders,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100,0),2) AS ACoS
+              ${k.cpc()} AS CPC,
+              ${k.ctr()} AS CTR,
+              ${k.acos()} AS ACoS
        FROM sp_targeting_report ${where}
        GROUP BY keyword_id ORDER BY SUM(cost) DESC LIMIT ? OFFSET ?`,
       [...params, limit, offset],
@@ -2387,6 +2383,8 @@ export const advertisingRepository = {
     } = {},
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
     const pool = getTenantPool(dbName);
+    // The search-term source aliases every ad type to the SP 7-day column names.
+    const k = kpiSql({ alias: 's', sales: 'sales7d', orders: 'purchases7d' });
     const SAFE_COLS = new Set(['search_term', 'clicks', 'spend', 'sales', 'orders', 'ACoS', 'CTR']);
     // The marketplace is applied inside each UNION branch (see searchTermSource); the outer
     // WHERE starts from a tautology so the optional filters below can all be ANDed on.
@@ -2467,9 +2465,9 @@ export const advertisingRepository = {
                 ROUND(IFNULL(SUM(s.cost),0),2) AS spend,
                 ROUND(IFNULL(SUM(s.sales7d),0),2) AS sales,
                 IFNULL(SUM(s.purchases7d),0) AS orders,
-                ROUND(IFNULL(SUM(s.cost)/NULLIF(SUM(s.clicks),0),0),2) AS CPC,
-                ROUND(IFNULL((SUM(s.clicks)/NULLIF(SUM(s.impressions),0))*100,0),2) AS CTR,
-                ROUND(IFNULL((SUM(s.cost)/NULLIF(SUM(s.sales7d),0))*100,0),2) AS ACoS
+                ${k.cpc()} AS CPC,
+                ${k.ctr()} AS CTR,
+                ${k.acos()} AS ACoS
          FROM ${from} ${where}
          ${groupBy} ${having} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
         [...fromParams, ...params, ...havingParams, limit, offset],
@@ -3122,6 +3120,7 @@ export const advertisingRepository = {
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
     const spc = spCols();
     const pool = getTenantPool(dbName);
+    const k = kpiSql(spc);
     const conds: string[] = ['marketplace_id = ?'];
     const params: unknown[] = [q.marketplace_id];
 
@@ -3146,8 +3145,8 @@ export const advertisingRepository = {
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
               ROUND(IFNULL(SUM(${spc.sales}),0),2) AS sales,
               IFNULL(SUM(${spc.orders}),0) AS orders,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100,0),2) AS ACoS
+              ${k.cpc()} AS CPC,
+              ${k.acos()} AS ACoS
        FROM sp_targeting_report ${where}
        GROUP BY targeting ORDER BY SUM(cost) DESC LIMIT ? OFFSET ?`,
       [...params, limit, offset],
@@ -3206,6 +3205,7 @@ export const advertisingRepository = {
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
     const spc = spCols();
     const pool = getTenantPool(dbName);
+    const k = kpiSql({ alias: 'sp', sales: spc.sales, orders: spc.orders });
     const SAFE_COLS = new Set(['spend', 'ads_sales', 'ads_unit_sold', 'clicks', 'impressions', 'ACoS', 'CPC', 'CTR', 'units_sold', 'organic_sales', 'TACoS']);
     const conds: string[] = ['sp.marketplace_id = ?'];
     const params: unknown[] = [q.marketplace_id];
@@ -3247,12 +3247,12 @@ export const advertisingRepository = {
               ROUND(IFNULL(SUM(sp.cost),0),2) AS spend,
               ROUND(IFNULL(SUM(sp.${spc.sales}),0),2) AS ads_sales,
               IFNULL(SUM(sp.${spc.orders}),0) AS ads_unit_sold,
-              ROUND(IFNULL(SUM(sp.cost)/NULLIF(SUM(sp.clicks),0),0),2) AS CPC,
-              ROUND(IFNULL((SUM(sp.clicks)/NULLIF(SUM(sp.impressions),0))*100,0),2) AS CTR,
-              ROUND(IFNULL((SUM(sp.cost)/NULLIF(SUM(sp.${spc.sales}),0))*100,0),2) AS ACoS,
+              ${k.cpc()} AS CPC,
+              ${k.ctr()} AS CTR,
+              ${k.acos()} AS ACoS,
               IFNULL(ord.total_units_sold, 0) AS units_sold,
               ROUND(GREATEST(IFNULL(ord.total_ordered_sales, 0) - IFNULL(SUM(sp.${spc.sales}), 0), 0), 2) AS organic_sales,
-              ROUND(IFNULL((SUM(sp.cost)/NULLIF(ord.total_ordered_sales,0))*100,0),2) AS TACoS,
+              ${ratioSql('SUM(sp.cost)', 'ord.total_ordered_sales', { scale: 100 })} AS TACoS,
               GROUP_CONCAT(DISTINCT sp.campaign_name ORDER BY sp.campaign_name SEPARATOR '|||') AS campaign_names_raw
        FROM sp_advertised_product_report sp
        LEFT JOIN (
@@ -3305,6 +3305,7 @@ export const advertisingRepository = {
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
     const spc = spCols();
     const pool = getTenantPool(dbName);
+    const k = kpiSql(spc);
     const SAFE_COLS = new Set(['spend', 'sales14d', 'clicks', 'impressions', 'ACoS', 'CPC', 'CPM', 'CTR', 'RoAS', 'RoAS_per', 'SPC', 'SPM', 'orders', 'price', 'item_name', 'ad_group_name', 'campaign_name']);
     const conds: string[] = ['marketplace_id = ?'];
     const params: unknown[] = [q.marketplace_id];
@@ -3343,16 +3344,17 @@ export const advertisingRepository = {
       sales:        `SUM(${spc.sales})`,
       sales14d:     `SUM(${spc.sales})`,
       unit_ordered: `SUM(${spc.orders})`,
-      ACoS:         `(SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100`,
-      total_acos:   `(SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100`,
-      RoAS:         `SUM(${spc.sales})/NULLIF(SUM(cost),0)`,
-      RoAS_per:     `(SUM(${spc.sales})/NULLIF(SUM(cost),0))*100`,
-      CPC:          'SUM(cost)/NULLIF(SUM(clicks),0)',
-      CPM:          '(SUM(cost)/NULLIF(SUM(impressions),0))*1000',
-      CTR:          '(SUM(clicks)/NULLIF(SUM(impressions),0))*100',
-      SPC:          `SUM(${spc.sales})/NULLIF(SUM(clicks),0)`,
-      SPM:          `(SUM(${spc.sales})/NULLIF(SUM(impressions),0))*1000`,
-      CVR:          `(SUM(${spc.orders})/NULLIF(SUM(clicks),0))*100`,
+      // Bare ratios: the loop below adds the ROUND(IFNULL(...,0),2) every entry gets.
+      ACoS:         k.acos(BARE),
+      total_acos:   k.acos(BARE),
+      RoAS:         k.roas(BARE),
+      RoAS_per:     k.roasPercent(BARE),
+      CPC:          k.cpc(BARE),
+      CPM:          k.cpm(BARE),
+      CTR:          k.ctr(BARE),
+      SPC:          k.spc(BARE),
+      SPM:          k.spm(BARE),
+      CVR:          k.cvr(BARE),
     };
     const ALLOWED_OPS = new Set(['>=', '<=', '>', '<', '=', '==']);
     const havingParts: string[] = [];
@@ -3426,14 +3428,14 @@ export const advertisingRepository = {
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
               ROUND(IFNULL(SUM(${spc.sales}),0),2) AS sales14d,
               IFNULL(SUM(${spc.orders}),0) AS orders,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100,0),2) AS ACoS,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2) AS CPM,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
-              ROUND(IFNULL(SUM(${spc.sales})/NULLIF(SUM(cost),0),0),2) AS RoAS,
-              ROUND(IFNULL((SUM(${spc.sales})/NULLIF(SUM(cost),0))*100,0),2) AS RoAS_per,
-              ROUND(IFNULL(SUM(${spc.sales})/NULLIF(SUM(clicks),0),0),2) AS SPC,
-              ROUND(IFNULL((SUM(${spc.sales})/NULLIF(SUM(impressions),0))*1000,0),2) AS SPM
+              ${k.acos()} AS ACoS,
+              ${k.cpc()} AS CPC,
+              ${k.cpm()} AS CPM,
+              ${k.ctr()} AS CTR,
+              ${k.roas()} AS RoAS,
+              ${k.roasPercent()} AS RoAS_per,
+              ${k.spc()} AS SPC,
+              ${k.spm()} AS SPM
        FROM sp_advertised_product_report
        ${productJoin}
        ${where}
@@ -3638,15 +3640,17 @@ export const advertisingRepository = {
   ): Promise<{ rows: RowDataPacket[]; total: number; sumData: RowDataPacket | null; byPlacement: RowDataPacket[] }> {
     const spc = spCols();
     const pool = getTenantPool(dbName);
+    const k = kpiSql(spc);
     const ORDER_EXPR: Record<string, string> = {
       spend:                  'SUM(cost)',
       impressions:            'SUM(impressions)',
       clicks:                 'SUM(clicks)',
       sales14d:               `SUM(${spc.sales})`,
-      ACoS:                   `(SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100`,
-      RoAS:                   `SUM(${spc.sales})/NULLIF(SUM(cost),0)`,
-      CPC:                    'SUM(cost)/NULLIF(SUM(clicks),0)',
-      CTR:                    '(SUM(clicks)/NULLIF(SUM(impressions),0))*100',
+      // Sort keys: bare ratios, so a row with no sales sorts as NULL, not 0.
+      ACoS:                   k.acos(BARE),
+      RoAS:                   k.roas(BARE),
+      CPC:                    k.cpc(BARE),
+      CTR:                    k.ctr(BARE),
       placement_classification: 'placement_classification',
       campaign_name:          'MAX(campaign_name)',
     };
@@ -3677,6 +3681,17 @@ export const advertisingRepository = {
     ).catch(() => [[] as RowDataPacket[], null]);
     const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
 
+    // The ratio columns of the per-row list; the summary row adds CVR.
+    const placementKpis = `
+              ${k.cpc()} AS CPC,
+              ${k.ctr()} AS CTR,
+              ${k.cpm()} AS CPM,
+              ${k.spm()} AS SPM,
+              ${k.spc()} AS SPC,
+              ${k.acos()} AS ACoS,
+              ${k.roas()} AS RoAS,
+              ${k.roasPercent()} AS RoAS_per`;
+
     // Totals for the summary row, over the whole filtered range (not just this page). Ratios are
     // computed from the summed numerators/denominators — averaging the per-row ratios would
     // weight a 1-click placement the same as a 1,000-click one. The sales/orders columns here
@@ -3687,16 +3702,8 @@ export const advertisingRepository = {
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
               ROUND(IFNULL(SUM(${spc.sales}),0),2) AS sales14d,
               ROUND(IFNULL(SUM(${spc.sales}),0),2) AS sales,
-              ROUND(IFNULL(SUM(${spc.orders}),0),0) AS orders,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2) AS CPM,
-              ROUND(IFNULL((SUM(${spc.sales})/NULLIF(SUM(impressions),0))*1000,0),2) AS SPM,
-              ROUND(IFNULL(SUM(${spc.sales})/NULLIF(SUM(clicks),0),0),2) AS SPC,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100,0),2) AS ACoS,
-              ROUND(IFNULL(SUM(${spc.sales})/NULLIF(SUM(cost),0),0),2) AS RoAS,
-              ROUND(IFNULL((SUM(${spc.sales})/NULLIF(SUM(cost),0))*100,0),2) AS RoAS_per,
-              ROUND(IFNULL((SUM(${spc.orders})/NULLIF(SUM(clicks),0))*100,0),2) AS CVR
+              ROUND(IFNULL(SUM(${spc.orders}),0),0) AS orders,${placementKpis},
+              ${k.cvr()} AS CVR
        FROM sp_campaign_placement_report ${where}`,
       params,
     ).catch(() => [[] as RowDataPacket[], null]);
@@ -3715,15 +3722,7 @@ export const advertisingRepository = {
               IFNULL(SUM(clicks),0) AS clicks,
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
               ROUND(IFNULL(SUM(${spc.sales}),0),2) AS sales14d,
-              ROUND(IFNULL(SUM(${spc.orders}),0),0) AS orders,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2) AS CPM,
-              ROUND(IFNULL((SUM(${spc.sales})/NULLIF(SUM(impressions),0))*1000,0),2) AS SPM,
-              ROUND(IFNULL(SUM(${spc.sales})/NULLIF(SUM(clicks),0),0),2) AS SPC,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${spc.sales}),0))*100,0),2) AS ACoS,
-              ROUND(IFNULL(SUM(${spc.sales})/NULLIF(SUM(cost),0),0),2) AS RoAS,
-              ROUND(IFNULL((SUM(${spc.sales})/NULLIF(SUM(cost),0))*100,0),2) AS RoAS_per
+              ROUND(IFNULL(SUM(${spc.orders}),0),0) AS orders,${placementKpis}
        FROM sp_campaign_placement_report
        ${where}
        GROUP BY campaign_id, placement_classification
@@ -3992,6 +3991,8 @@ export const advertisingRepository = {
     // Performance subquery params (start_date / end_date)
     const sd = q.start_date || '1970-01-01';
     const ed = q.end_date   || '9999-12-31';
+    // The subquery leaves a ratio NULL when its denominator is 0; the outer IFNULL defaults it.
+    const k = kpiSql(spc);
 
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT c.id, c.campaign_id, c.campaign_name, c.ad_type, c.state, c.bid_strategy,
@@ -4012,10 +4013,10 @@ export const advertisingRepository = {
                 SUM(impressions) AS impressions,
                 SUM(cost)        AS cost,
                 SUM(${spc.sales})    AS sales14d,
-                ROUND((SUM(cost) / NULLIF(SUM(${spc.sales}), 0)) * 100, 2) AS acos,
-                ROUND(SUM(cost)  / NULLIF(SUM(clicks), 0),     4)      AS cpc,
-                ROUND((SUM(clicks) / NULLIF(SUM(impressions), 0)) * 100, 2) AS ctr,
-                ROUND(SUM(${spc.sales}) / NULLIF(SUM(cost), 0),    2)      AS roas
+                ${k.acos({ ifNull: null })} AS acos,
+                ${k.cpc({ ifNull: null, round: 4 })} AS cpc,
+                ${k.ctr({ ifNull: null })} AS ctr,
+                ${k.roas({ ifNull: null })} AS roas
          FROM sp_targeting_report
          WHERE marketplace_id = ? AND report_date BETWEEN ? AND ?
          GROUP BY campaign_id
@@ -4052,11 +4053,7 @@ export const advertisingRepository = {
               ROUND(IFNULL(SUM(cost),0),2) AS spend,
               ROUND(IFNULL(SUM(sales7d),0),2) AS sales,
               IFNULL(SUM(purchases7d),0) AS orders,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS cpc,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS ctr,
-              ROUND(IFNULL((SUM(purchases7d)/NULLIF(SUM(clicks),0))*100,0),2) AS cvr,
-              ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2) AS roas,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2) AS acos
+              ${campaignKpiColumns(SP_7D_KPI)}
        FROM sp_targeting_report
        WHERE ${conds.join(' AND ')}
        GROUP BY campaign_id, report_date
@@ -4083,11 +4080,7 @@ export const advertisingRepository = {
               IFNULL(SUM(t.purchases7d),0) AS orders,
               ROUND(IFNULL(SUM(t.sales7d),0),2) AS sales,
               ROUND(IFNULL(SUM(t.cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(t.cost)/NULLIF(SUM(t.clicks),0),0),2) AS cpc,
-              ROUND(IFNULL((SUM(t.clicks)/NULLIF(SUM(t.impressions),0))*100,0),2) AS ctr,
-              ROUND(IFNULL((SUM(t.purchases7d)/NULLIF(SUM(t.clicks),0))*100,0),2) AS cvr,
-              ROUND(IFNULL(SUM(t.sales7d)/NULLIF(SUM(t.cost),0),0),2) AS roas,
-              ROUND(IFNULL((SUM(t.cost)/NULLIF(SUM(t.sales7d),0))*100,0),2) AS acos
+              ${campaignKpiColumns(kpiSql({ alias: 't', sales: 'sales7d', orders: 'purchases7d' }))}
        FROM sp_targeting_report t
        LEFT JOIN all_campaign_list c ON c.campaign_id = t.campaign_id AND c.marketplace_id = t.marketplace_id
        WHERE t.marketplace_id = ? AND t.report_date BETWEEN ? AND ?
@@ -4603,14 +4596,7 @@ export const advertisingRepository = {
       `SELECT id, ${KEYWORD_TEXT} AS keyword, targeting, campaign_name, campaign_type, campaign_status,
               keyword_id, ad_keyword_status, impressions, clicks, cost, ${snapshotSales} AS sales14d,
               match_type, keyword_bid, targeting_type, ad_group_id, ad_group_name, marketplace_id,
-              ROUND(IFNULL(${snapshotSales}/NULLIF(cost,0),0),2) AS RoAS,
-              ROUND(IFNULL((${snapshotSales}/NULLIF(cost,0))*100,0),2) AS RoAS_per,
-              ROUND(IFNULL((cost/NULLIF(${snapshotSales},0))*100,0),2) AS ACoS,
-              ROUND(IFNULL(${snapshotSales}/NULLIF(clicks,0),0),2) AS SPC,
-              ROUND(IFNULL(cost/NULLIF(clicks,0),0),2) AS CPC,
-              ROUND(IFNULL((cost/NULLIF(impressions,0))*1000,0),2) AS CPM,
-              ROUND(IFNULL((${snapshotSales}/NULLIF(impressions,0))*1000,0),2) AS SPM,
-              ROUND(IFNULL((clicks/NULLIF(impressions,0))*100,0),2) AS CTR
+              ${snapshotRowKpis()}
        FROM all_targeting_list ${where} ORDER BY ${col} ${dir}, clicks DESC, id DESC LIMIT ? OFFSET ?`,
       [...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
@@ -4687,14 +4673,7 @@ export const advertisingRepository = {
               campaign_name, ad_group_name, impressions, clicks,
               cost, ${snapshotSales} AS sales14d, portfolio_name, campaign_type, targeting_type,
               campaign_id, ad_group_id, campaign_status, marketplace_id,
-              ROUND(IFNULL(${snapshotSales}/NULLIF(cost,0),0),2) AS RoAS,
-              ROUND(IFNULL((${snapshotSales}/NULLIF(cost,0))*100,0),2) AS RoAS_per,
-              ROUND(IFNULL((cost/NULLIF(${snapshotSales},0))*100,0),2) AS ACoS,
-              ROUND(IFNULL(${snapshotSales}/NULLIF(clicks,0),0),2) AS SPC,
-              ROUND(IFNULL(cost/NULLIF(clicks,0),0),2) AS CPC,
-              ROUND(IFNULL((cost/NULLIF(impressions,0))*1000,0),2) AS CPM,
-              ROUND(IFNULL((${snapshotSales}/NULLIF(impressions,0))*1000,0),2) AS SPM,
-              ROUND(IFNULL((clicks/NULLIF(impressions,0))*100,0),2) AS CTR
+              ${snapshotRowKpis()}
        FROM all_search_term_list t ${where} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
       [...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
@@ -4727,6 +4706,7 @@ export const advertisingRepository = {
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number; sumData: RowDataPacket | null }> {
     const snapshotSales = snapshotSalesExpr();
+    const sumK = kpiSql({ sales: snapshotSales });
     const pool = getTenantPool(dbName);
     const SAFE_COLS = new Set(['search_term', 'keyword', 'keyword_type', 'match_type', 'clicks', 'cost', 'sales14d', 'ACoS', 'RoAS', 'CTR', 'CPC', 'CPM']);
     // targeting_type is never populated by the targeting-sync worker; filter by
@@ -4769,26 +4749,19 @@ export const advertisingRepository = {
               )) AS ad_keyword_status,
               campaign_id, campaign_name, campaign_type, campaign_status,
               ad_group_id, ad_group_name, impressions, clicks, cost, ${snapshotSales} AS sales14d,
-              ROUND(IFNULL(${snapshotSales}/NULLIF(cost,0),0),2) AS RoAS,
-              ROUND(IFNULL((${snapshotSales}/NULLIF(cost,0))*100,0),2) AS RoAS_per,
-              ROUND(IFNULL((cost/NULLIF(${snapshotSales},0))*100,0),2) AS ACoS,
-              ROUND(IFNULL(${snapshotSales}/NULLIF(clicks,0),0),2) AS SPC,
-              ROUND(IFNULL(cost/NULLIF(clicks,0),0),2) AS CPC,
-              ROUND(IFNULL((cost/NULLIF(impressions,0))*1000,0),2) AS CPM,
-              ROUND(IFNULL((${snapshotSales}/NULLIF(impressions,0))*1000,0),2) AS SPM,
-              ROUND(IFNULL((clicks/NULLIF(impressions,0))*100,0),2) AS CTR
+              ${snapshotRowKpis()}
        FROM all_search_term_list t ${where} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
       [...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
 
     const [sumRows] = await pool.query<RowDataPacket[]>(
       `SELECT SUM(clicks) AS clicks, ROUND(SUM(cost),2) AS spend,
-              ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2) AS CPC,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(impressions),0))*1000,0),2) AS CPM,
-              ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2) AS CTR,
-              ROUND(IFNULL((SUM(cost)/NULLIF(SUM(${snapshotSales}),0))*100,0),2) AS ACoS,
-              ROUND(IFNULL(SUM(${snapshotSales})/NULLIF(SUM(cost),0),0),2) AS RoAS,
-              ROUND(IFNULL((SUM(${snapshotSales})/NULLIF(SUM(cost),0))*100,0),2) AS RoAS_per,
+              ${sumK.cpc()} AS CPC,
+              ${sumK.cpm()} AS CPM,
+              ${sumK.ctr()} AS CTR,
+              ${sumK.acos()} AS ACoS,
+              ${sumK.roas()} AS RoAS,
+              ${sumK.roasPercent()} AS RoAS_per,
               ROUND(SUM(${snapshotSales}),2) AS sales
        FROM all_search_term_list ${where}`,
       params,

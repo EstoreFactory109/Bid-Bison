@@ -1,6 +1,7 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { spCols } from '../utils/attribution-window.util.js';
+import { kpiSql } from '../utils/kpi-sql.util.js';
 import { sdBidControlRepository } from './sd-bid-control.repository.js';
 
 /**
@@ -160,6 +161,9 @@ export const targetingReportRepository = {
     const col = q.order_column && SORTABLE.has(q.order_column) ? q.order_column : 'spend';
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
+    // Ratios over the inner query x (one row per target, spend already summed).
+    const row = kpiSql({ alias: 'x', cost: 'spend', sales: 'sales', sum: false });
+    const totals = kpiSql({ alias: 'x', cost: 'spend', sales: 'sales' });
     const rowsSql = `
       SELECT x.target_id, x.targeting, x.target_type, x.match_type, x.campaign_type,
              x.campaign_id, x.campaign_name, x.ad_group_id, x.ad_group_name, x.state,
@@ -169,10 +173,10 @@ export const targetingReportRepository = {
              ROUND(x.spend, 2) AS spend,
              ROUND(x.sales, 2) AS sales,
              x.orders,
-             ROUND(IFNULL((x.clicks / NULLIF(x.impressions,0)) * 100, 0), 2) AS CTR,
-             ROUND(IFNULL(x.spend / NULLIF(x.clicks,0), 0), 2) AS CPC,
-             ROUND(IFNULL((x.spend / NULLIF(x.sales,0)) * 100, 0), 2) AS ACoS,
-             ROUND(IFNULL(x.sales / NULLIF(x.spend,0), 0), 2) AS RoAS
+             ${row.ctr()} AS CTR,
+             ${row.cpc()} AS CPC,
+             ${row.acos()} AS ACoS,
+             ${row.roas()} AS RoAS
       FROM (${inner}) x
       ${outerWhere}
       ORDER BY ${col} ${dir}, x.target_id
@@ -186,10 +190,10 @@ export const targetingReportRepository = {
              ROUND(IFNULL(SUM(x.spend),0),2) AS total_spend,
              ROUND(IFNULL(SUM(x.sales),0),2) AS total_sales,
              IFNULL(SUM(x.orders),0) AS total_orders,
-             ROUND(IFNULL((SUM(x.clicks) / NULLIF(SUM(x.impressions),0)) * 100, 0), 2) AS total_CTR,
-             ROUND(IFNULL(SUM(x.spend) / NULLIF(SUM(x.clicks),0), 0), 2) AS total_CPC,
-             ROUND(IFNULL((SUM(x.spend) / NULLIF(SUM(x.sales),0)) * 100, 0), 2) AS total_ACoS,
-             ROUND(IFNULL(SUM(x.sales) / NULLIF(SUM(x.spend),0), 0), 2) AS total_RoAS
+             ${totals.ctr()} AS total_CTR,
+             ${totals.cpc()} AS total_CPC,
+             ${totals.acos()} AS total_ACoS,
+             ${totals.roas()} AS total_RoAS
       FROM (${inner}) x
       ${outerWhere}`;
 
