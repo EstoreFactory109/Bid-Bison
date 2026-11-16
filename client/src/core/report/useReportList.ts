@@ -152,11 +152,11 @@ export function useReportList<F extends Record<string, any>>(opts: ReportListOpt
   /** EsfTable's onSortChange: page 1 with the new sort. */
   const onSortChange = (sort: string, column: string) => reload(firstPage(), { sort, column });
 
-  /** The metric filter popover: apply the rows (page 1), or clear them (same page). */
+  /** The metric filter popover: apply the rows (page 1), or clear them (same page unless asked). */
   const applyMetrics = () => reload(firstPage());
-  const clearMetrics = () => {
+  const clearMetrics = (toFirstPage = false) => {
     setMetricRows([]);
-    return reload(filters, {}, []);
+    return reload(toFirstPage ? firstPage() : filters, {}, []);
   };
 
   /** The page the seller is on, fresh from the server (after a change). */
