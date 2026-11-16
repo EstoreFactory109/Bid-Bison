@@ -16,8 +16,9 @@ import {
   UndoOutlined,
   UserOutlined,
 } from "@ant-design/icons";
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { httpClient } from "../../../core/api/httpClient";
+import { useLatestRequest } from "../../../core/report/useLatestRequest";
 import { isDemoMode } from "../../../core/demo/demo-mode";
 import { GlobalContext } from "../../../commonContext";
 import {
@@ -141,7 +142,7 @@ export default function History() {
 
   // Responses can come back out of order when the seller clicks quickly; only the newest
   // request is allowed to fill the list.
-  const requestSeq = useRef(0);
+  const beginRequest = useLatestRequest();
 
   useEffect(() => {
     (async () => {
@@ -164,7 +165,7 @@ export default function History() {
 
   const load = async (nextPage: number) => {
     if (!marketplaceId) return;
-    const seq = ++requestSeq.current;
+    const isLatest = beginRequest();
     const win = windowOf(when, picked);
     if (nextPage === 1) setLoading(true); else setLoadingMore(true);
 
@@ -179,7 +180,7 @@ export default function History() {
       page: nextPage,
     }, true);
 
-    if (seq !== requestSeq.current) return;
+    if (!isLatest()) return;
     if (res.status) {
       const data = (res.data as any)?.data ?? {};
       const rows: HistoryItem[] = Array.isArray(data.items) ? data.items : [];
@@ -201,7 +202,7 @@ export default function History() {
             ...(win.since != null ? { since: win.since } : {}),
             ...(win.until != null ? { until: win.until } : {}),
           }, true);
-          if (seq !== requestSeq.current) return;
+          if (!isLatest()) return;
           const a = act.status ? (act.data as any)?.data : null;
           setActivity(a
             ? { items: Array.isArray(a.items) ? a.items : [], hasActiveStrategy: Boolean(a.has_active_strategy) }
