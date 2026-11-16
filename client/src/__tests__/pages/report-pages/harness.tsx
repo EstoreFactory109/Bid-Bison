@@ -8,8 +8,8 @@
  */
 import React from "react";
 import dayjs from "dayjs";
-import { act, render } from "@testing-library/react";
-import { expect, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GlobalContext } from "../../../commonContext";
 
 export const MARKETPLACE = "ATVPDKIKX0DER";
@@ -158,3 +158,99 @@ export const stubMatchMedia = () => {
 
 /** Stand-in for EsfTable: the tests are about requests, not about rendering every cell. */
 export const FakeTable = (props: any) => <div data-testid="esf-table">{props?.dataSource?.length ?? 0} rows</div>;
+
+type Params = Record<string, string>;
+
+export interface ReportSuite {
+  name: string;
+  /** The vi.fn the file's MakeApiCall mock delegates to. */
+  call: any;
+  ui: () => React.ReactElement;
+  path: string;
+  /** Expected params of each request (order does not matter). */
+  first: Params;
+  page2: Params;
+  perPage25: Params;
+  /** The date picker used on page 2. Omit for a page without dates. */
+  dates?: Params;
+  /** Text search: type `value` in the box with this placeholder, press Enter. */
+  search?: { placeholder: string; value: string; expect: Params };
+  /** The attribution toggle on page 2. Omit for a page without it. */
+  attribution?: Params;
+  /** Extra GlobalContext data (e.g. user type). */
+  context?: Record<string, unknown>;
+  /** Runs before each test (e.g. URL or storage a page reads). */
+  before?: () => void;
+}
+
+const click = async (label: string) => {
+  await act(async () => fireEvent.click(screen.getByText(label)));
+  await flush();
+};
+
+/** The request tests every report page gets: first load, page 2, page size, filters. */
+export const reportRequestSuite = (s: ReportSuite) => {
+  describe(`${s.name} requests`, () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(TODAY);
+      stubMatchMedia();
+      s.call.mockImplementation(fakeApiAnswer);
+      signInSeller();
+      s.before?.();
+    });
+    afterEach(() => {
+      cleanup();
+      vi.useRealTimers();
+    });
+    const open = () => renderWithContext(s.ui(), s.context);
+
+    it("first load", async () => {
+      await open();
+      expect(requestsTo(s.call, s.path)).toEqual([s.first]);
+    });
+
+    it("page 2", async () => {
+      await open();
+      await click("go-page-2");
+      expectLastRequest(s.call, s.path, s.page2);
+    });
+
+    it("page size change goes back to page 1", async () => {
+      await open();
+      await click("go-page-2");
+      await click("per-page-25");
+      expectLastRequest(s.call, s.path, s.perPage25);
+    });
+
+    if (s.dates) {
+      it("date filter on page 2 goes back to page 1", async () => {
+        await open();
+        await click("go-page-2");
+        await click("pick-dates");
+        expectLastRequest(s.call, s.path, s.dates!);
+      });
+    }
+
+    if (s.search) {
+      it("search filter", async () => {
+        await open();
+        await click("go-page-2");
+        const input = screen.getByPlaceholderText(s.search!.placeholder);
+        await act(async () => fireEvent.change(input, { target: { value: s.search!.value } }));
+        await act(async () => fireEvent.keyDown(input, { key: "Enter", code: "Enter", keyCode: 13 }));
+        await flush();
+        expectLastRequest(s.call, s.path, s.search!.expect);
+      });
+    }
+
+    if (s.attribution) {
+      it("attribution window change reloads the current view", async () => {
+        await open();
+        await click("go-page-2");
+        await click("14-day");
+        expectLastRequest(s.call, s.path, s.attribution!);
+      });
+    }
+  });
+};

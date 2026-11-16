@@ -1,26 +1,13 @@
 import { Input, Popover, Select, Table, Tag } from "antd";
-import React, { useContext, useState } from "react";
+import React, { useState } from "react";
 import dayjs from "dayjs";
-import { MakeApiCall } from "../../../../apis/make-api-call";
-import { GlobalContext } from "../../../../commonContext";
 import EsfTable from "../../../../component/esf-table";
 import Pagination from "../../../../component/esf-table/lib/pagination";
 import NoDataTable from "../../../../component/no-data-table";
 import RangePickerESF from "../../../../component/range-picker";
 import AttributionToggle from "../../../../component/attribution-toggle";
-import {
-  DateFormat,
-  DefaultPerPage,
-  DisplayNotification,
-  GetMarketplaceList,
-  NumberWithCommas,
-} from "../../../../config";
-import { useReportPageInit } from "../../../../core/report/useReportPageInit";
-import { useAttributionRefetch } from "../../../../core/report/useAttributionRefetch";
-import { useLatestRequest } from "../../../../core/report/useLatestRequest";
-import { usePagination } from "../../../../core/report/usePagination";
-import { buildReportQuery, reportUrl } from "../../../../utils/report-query";
-import { getCached, setCached } from "../../../../utils/api-cache";
+import { DateFormat, DefaultPerPage, GetMarketplaceList, NumberWithCommas } from "../../../../config";
+import { useReportList } from "../../../../core/report/useReportList";
 import { formatTargetingText } from "../../../../utils/targeting-text";
 import AmazonSetBid, { isAmazonSetBid } from "../../../../component/amazon-set-bid/amazon-set-bid";
 
@@ -48,91 +35,42 @@ const MATCH_TYPE_LABEL = {
   TARGETING_EXPRESSION: "Manual targeting",
 };
 
-const PATH = "targeting/product-audience-list";
-
 const ProductAudienceTargeting = () => {
-  const contextValue = useContext(GlobalContext);
-  const [loading, setLoading] = useState(true);
-  const [list, set_list] = useState([]);
-  const [totalPage, setTotalPage] = useState(1);
   const [sum_data, set_sum_data] = useState<any>({});
-  const [sortFilters, setSortFilters] = useState("");
-  const [sortOrderColumns, setSortOrderColumns] = useState("");
-  const beginRequest = useLatestRequest();
-
-  const [all_filters, set_all_filters] = useState<any>({
-    page: 1,
-    "per-page": DefaultPerPage,
-    search: "",
-    marketplace_id: null,
-    campaign_type: null,
-    target_type: null,
-    state: null,
-    start_date: dayjs().subtract(30, "d"),
-    end_date: dayjs().subtract(1, "d"),
-  });
-
-  // Filter state → query params (dates formatted, current sort and account applied).
-  const toApiParams = (filters, sort = sortFilters, sortCol = sortOrderColumns) =>
-    buildReportQuery(filters, {
-      selectedAccount: contextValue?.data?.selected_account,
-      sort: { value: sort, column: sort ? sortCol : "" },
-    });
-
-  const GetTargetingList = async (params) => {
-    const isLatest = beginRequest();
-    setLoading(true);
-    const cacheKey = `product-audience-list:${JSON.stringify(params)}`;
-    const cached = getCached(cacheKey);
-    if (cached) {
-      set_list(cached?.records || []);
-      setTotalPage(cached?.pagination?.totalCount);
-      set_sum_data(cached?.sum_of_column_data || {});
-      setLoading(false);
-      return;
-    }
-    const response = await MakeApiCall(reportUrl(PATH, params), `get`, null, true);
-    if (!isLatest()) return;
-    if (response?.status) {
-      setCached(cacheKey, response?.data);
-      set_list((response?.data as any)?.records || []);
-      setTotalPage((response?.data as any)?.pagination?.totalCount);
-      set_sum_data((response?.data as any)?.sum_of_column_data || {});
-      setLoading(false);
-    } else {
-      setLoading(false);
-      DisplayNotification("error", "Error", response?.message);
-    }
-  };
-
-  // Store the next filters and load them.
-  const reload = (next, sort?: string, sortCol?: string) => {
-    set_all_filters(next);
-    GetTargetingList(toApiParams(next, sort, sortCol));
-  };
-
   const {
-    allowApi,
+    loading,
+    list,
+    totalPage,
+    filters: all_filters,
+    setFilters: set_all_filters,
+    sortFilters,
+    setSortFilters,
+    setSortOrderColumns,
     marketplaceList: marketplace_list,
     selectedMarketplace: selected_marketplace,
     currencySign: selected_currency_sign,
-    selectMarketplace,
-  } = useReportPageInit({
-    onReady: (marketplaceId) => reload({ ...all_filters, marketplace_id: marketplaceId }),
-    onIdle: () => setLoading(false),
+    applyFilters,
+    changeMarketplace,
+    onSortChange,
+    onPageNo,
+    onPerPage,
+  } = useReportList<any>({
+    path: "targeting/product-audience-list",
+    cachePrefix: "product-audience-list:",
+    initialFilters: {
+      page: 1,
+      "per-page": DefaultPerPage,
+      search: "",
+      marketplace_id: null,
+      campaign_type: null,
+      target_type: null,
+      state: null,
+      start_date: dayjs().subtract(30, "d"),
+      end_date: dayjs().subtract(1, "d"),
+    },
+    scrollOnPage: true,
+    onData: (data) => set_sum_data(data?.sum_of_column_data || {}),
   });
-
-  // Attribution window changed (AttributionToggle): refetch on the current filters,
-  // page, sort and metric filters. The request interceptor adds the window itself.
-  useAttributionRefetch(() => {
-    if (!allowApi || !selected_marketplace) return;
-    GetTargetingList(toApiParams({ ...all_filters, marketplace_id: selected_marketplace }));
-  });
-
-  // Apply a filter change: back to page 1, then reload.
-  const applyFilters = (patch) => reload({ ...all_filters, page: 1, "per-page": all_filters?.["per-page"], ...patch });
-
-  const { onPageNo, onPerPage } = usePagination({ filters: all_filters, reload, scrollToTop: true });
 
   const money = (val) => (
     <span>
@@ -330,8 +268,6 @@ const ProductAudienceTargeting = () => {
     NumberWithCommas(sum_data?.total_RoAS || 0),
   ];
 
-  const reloadWithSort = (sort, order_column) => reload({ ...all_filters, page: 1 }, sort, order_column);
-
   return (
     <>
       <div className="container-fluid" id="kt_content_container">
@@ -434,8 +370,7 @@ const ProductAudienceTargeting = () => {
                         options={GetMarketplaceList(marketplace_list)}
                         value={selected_marketplace}
                         onChange={(e) => {
-                          selectMarketplace(e);
-                          applyFilters({ marketplace_id: e });
+                          changeMarketplace(e);
                         }}
                       />
                     </div>
@@ -468,7 +403,7 @@ const ProductAudienceTargeting = () => {
                       sortFilters={sortFilters}
                       setSortOrderColumns={setSortOrderColumns}
                       onSortChange={(sort, _page, _size, order_column) =>
-                        reloadWithSort(sort, order_column)
+                        onSortChange(sort, order_column)
                       }
                       summary={() => (
                         <Table.Summary fixed>
