@@ -1,5 +1,5 @@
 import { Input, Popover, Select, Table, Tag } from "antd";
-import React, { useContext, useEffect, useRef, useState } from "react";
+import React, { useContext, useState } from "react";
 import dayjs from "dayjs";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { GlobalContext } from "../../../../commonContext";
@@ -8,19 +8,18 @@ import Pagination from "../../../../component/esf-table/lib/pagination";
 import NoDataTable from "../../../../component/no-data-table";
 import RangePickerESF from "../../../../component/range-picker";
 import AttributionToggle from "../../../../component/attribution-toggle";
-import { useAttributionWindow } from "../../../../core/attribution/attributionWindow";
 import {
-  ConvertParams,
   DateFormat,
   DefaultPerPage,
   DisplayNotification,
-  GetMarketplaceDropdown,
-  getPreferredMarketplaceId,
   GetMarketplaceList,
   NumberWithCommas,
-  safeJsonParse,
 } from "../../../../config";
-import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
+import { useReportPageInit } from "../../../../core/report/useReportPageInit";
+import { useAttributionRefetch } from "../../../../core/report/useAttributionRefetch";
+import { useLatestRequest } from "../../../../core/report/useLatestRequest";
+import { usePagination } from "../../../../core/report/usePagination";
+import { buildReportQuery, reportUrl } from "../../../../utils/report-query";
 import { getCached, setCached } from "../../../../utils/api-cache";
 import { formatTargetingText } from "../../../../utils/targeting-text";
 import AmazonSetBid, { isAmazonSetBid } from "../../../../component/amazon-set-bid/amazon-set-bid";
@@ -49,23 +48,17 @@ const MATCH_TYPE_LABEL = {
   TARGETING_EXPRESSION: "Manual targeting",
 };
 
+const PATH = "targeting/product-audience-list";
+
 const ProductAudienceTargeting = () => {
   const contextValue = useContext(GlobalContext);
-  const getProfileId = () => {
-    const acc = safeJsonParse(contextValue?.data?.selected_account);
-    return acc?.credential_type === "Advertising-API" ? acc?.profile_id : undefined;
-  };
   const [loading, setLoading] = useState(true);
   const [list, set_list] = useState([]);
   const [totalPage, setTotalPage] = useState(1);
   const [sum_data, set_sum_data] = useState<any>({});
-  const [selected_marketplace, set_selected_marketplace] = useState(null);
-  const [marketplace_list, set_marketplace_list] = useState([]);
-  const [currency_list, set_currency_list] = useState({});
-  const [selected_currency_sign, set_selected_currency_sign] = useState("");
-  const [allowApi, setAllowApi] = useState(false);
   const [sortFilters, setSortFilters] = useState("");
   const [sortOrderColumns, setSortOrderColumns] = useState("");
+  const beginRequest = useLatestRequest();
 
   const [all_filters, set_all_filters] = useState<any>({
     page: 1,
@@ -80,71 +73,14 @@ const ProductAudienceTargeting = () => {
   });
 
   // Filter state → query params (dates formatted, current sort and account applied).
-  const toApiParams = (filters, sort = sortFilters, sortCol = sortOrderColumns) => ({
-    ...filters,
-    profile_id: getProfileId(),
-    start_date: dayjs(filters?.start_date).format("YYYY-MM-DD"),
-    end_date: dayjs(filters?.end_date).format("YYYY-MM-DD"),
-    order_column: sort ? sortCol : "",
-    order_value: sort?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-  });
-
-  useEffect(() => {
-    localStorage.setItem("token_type", "");
-    const userDataRaw = localStorage.getItem("user_data");
-    const userData = safeJsonParse(userDataRaw);
-    const stripeStatus = userData?.stripe_status;
-    const isAllowed = canLoadPageData(stripeStatus);
-
-    setAllowApi(isAllowed);
-    if (!isAllowed) {
-      setLoading(false);
-      return; // Do not call any API on this page
-    }
-    if (isAllowed) {
-      if (contextValue?.data?.user_type == 2) {
-        if (localStorage.getItem("sub_user_list")) {
-          GetMarketplace();
-        } else {
-          setLoading(false);
-          DisplayNotification("error", "Error", "User not found");
-        }
-      } else {
-        GetMarketplace();
-      }
-    }
-  }, [contextValue?.data?.selected_sub_user, contextValue?.data?.selected_account]);
-
-  // Attribution window changed (AttributionToggle): refetch on the current filters,
-  // page, sort and metric filters. The request interceptor adds the window itself.
-  const [attributionWindow] = useAttributionWindow();
-  const attributionFirstRun = useRef(true);
-  useEffect(() => {
-    if (attributionFirstRun.current) {
-      attributionFirstRun.current = false;
-      return;
-    }
-    if (!allowApi || !selected_marketplace) return;
-    GetTargetingList(toApiParams({ ...all_filters, marketplace_id: selected_marketplace }));
-  }, [attributionWindow]);
-
-  const GetMarketplace = async () => {
-    const marketplace = await GetMarketplaceDropdown();
-    if (marketplace?.marketplace_list?.length > 0) {
-      const preferredId = getPreferredMarketplaceId(marketplace?.marketplace_list);
-      set_marketplace_list(marketplace?.marketplace_list);
-      set_selected_marketplace(preferredId);
-      set_currency_list(marketplace?.currency_list);
-      set_selected_currency_sign(marketplace?.currency_list[preferredId]);
-      const next = { ...all_filters, marketplace_id: preferredId };
-      set_all_filters(next);
-      GetTargetingList(toApiParams(next));
-    } else {
-      setLoading(false);
-    }
-  };
+  const toApiParams = (filters, sort = sortFilters, sortCol = sortOrderColumns) =>
+    buildReportQuery(filters, {
+      selectedAccount: contextValue?.data?.selected_account,
+      sort: { value: sort, column: sort ? sortCol : "" },
+    });
 
   const GetTargetingList = async (params) => {
+    const isLatest = beginRequest();
     setLoading(true);
     const cacheKey = `product-audience-list:${JSON.stringify(params)}`;
     const cached = getCached(cacheKey);
@@ -155,12 +91,8 @@ const ProductAudienceTargeting = () => {
       setLoading(false);
       return;
     }
-    const response = await MakeApiCall(
-      `targeting/product-audience-list${ConvertParams(params)}`,
-      `get`,
-      null,
-      true
-    );
+    const response = await MakeApiCall(reportUrl(PATH, params), `get`, null, true);
+    if (!isLatest()) return;
     if (response?.status) {
       setCached(cacheKey, response?.data);
       set_list((response?.data as any)?.records || []);
@@ -173,26 +105,34 @@ const ProductAudienceTargeting = () => {
     }
   };
 
+  // Store the next filters and load them.
+  const reload = (next, sort?: string, sortCol?: string) => {
+    set_all_filters(next);
+    GetTargetingList(toApiParams(next, sort, sortCol));
+  };
+
+  const {
+    allowApi,
+    marketplaceList: marketplace_list,
+    selectedMarketplace: selected_marketplace,
+    currencySign: selected_currency_sign,
+    selectMarketplace,
+  } = useReportPageInit({
+    onReady: (marketplaceId) => reload({ ...all_filters, marketplace_id: marketplaceId }),
+    onIdle: () => setLoading(false),
+  });
+
+  // Attribution window changed (AttributionToggle): refetch on the current filters,
+  // page, sort and metric filters. The request interceptor adds the window itself.
+  useAttributionRefetch(() => {
+    if (!allowApi || !selected_marketplace) return;
+    GetTargetingList(toApiParams({ ...all_filters, marketplace_id: selected_marketplace }));
+  });
+
   // Apply a filter change: back to page 1, then reload.
-  const applyFilters = (patch) => {
-    const next = { ...all_filters, page: 1, "per-page": all_filters?.["per-page"], ...patch };
-    set_all_filters(next);
-    GetTargetingList(toApiParams(next));
-  };
+  const applyFilters = (patch) => reload({ ...all_filters, page: 1, "per-page": all_filters?.["per-page"], ...patch });
 
-  const onPageNo = (e) => {
-    window.scrollTo({ top: 0, behavior: "smooth" });
-    const next = { ...all_filters, page: e };
-    set_all_filters(next);
-    GetTargetingList(toApiParams(next));
-  };
-
-  const onPerPage = (e) => {
-    window.scrollTo({ top: 0, behavior: "smooth" });
-    const next = { ...all_filters, page: 1, "per-page": e };
-    set_all_filters(next);
-    GetTargetingList(toApiParams(next));
-  };
+  const { onPageNo, onPerPage } = usePagination({ filters: all_filters, reload, scrollToTop: true });
 
   const money = (val) => (
     <span>
@@ -390,11 +330,7 @@ const ProductAudienceTargeting = () => {
     NumberWithCommas(sum_data?.total_RoAS || 0),
   ];
 
-  const reloadWithSort = (sort, order_column) => {
-    const next = { ...all_filters, page: 1 };
-    set_all_filters(next);
-    GetTargetingList(toApiParams(next, sort, order_column));
-  };
+  const reloadWithSort = (sort, order_column) => reload({ ...all_filters, page: 1 }, sort, order_column);
 
   return (
     <>
@@ -498,8 +434,7 @@ const ProductAudienceTargeting = () => {
                         options={GetMarketplaceList(marketplace_list)}
                         value={selected_marketplace}
                         onChange={(e) => {
-                          set_selected_marketplace(e);
-                          set_selected_currency_sign(currency_list[e]);
+                          selectMarketplace(e);
                           applyFilters({ marketplace_id: e });
                         }}
                       />
