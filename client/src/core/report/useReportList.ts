@@ -5,6 +5,7 @@ import { DefaultPerPage, DisplayNotification } from "../../config";
 import { clearCacheByPrefix, getCached, setCached } from "../../utils/api-cache";
 import { buildReportQuery, reportUrl, type ReportSort } from "../../utils/report-query";
 import { useAttributionRefetch } from "./useAttributionRefetch";
+import { useDebouncedSearch } from "./useDebouncedSearch";
 import { useLatestRequest } from "./useLatestRequest";
 import { usePagination } from "./usePagination";
 import { useReportPageInit } from "./useReportPageInit";
@@ -32,6 +33,11 @@ export interface ReportListOptions<F> {
   checkSubscription?: boolean;
   /** Fields set on the filters at first load besides the marketplace (e.g. campaign_id). */
   initExtra?: Partial<F>;
+  /**
+   * Text filters searched as the seller types (one shared debounce, page 1), besides on
+   * Enter. Omit for a page whose boxes search on Enter only.
+   */
+  debounceSearch?: (keyof F)[];
   /** The answer's page-specific parts (totals, limits...), also called for a cached answer. */
   onData?: (data: any) => void;
 }
@@ -57,6 +63,7 @@ export function useReportList<F extends Record<string, any>>(opts: ReportListOpt
     notifyErrors = true,
     checkSubscription = true,
     initExtra,
+    debounceSearch,
     onData,
   } = opts;
   const contextValue = useContext(GlobalContext);
@@ -109,9 +116,14 @@ export function useReportList<F extends Record<string, any>>(opts: ReportListOpt
     setInitialLoading(false);
   };
 
+  const searchKeyOf = (f: F) => JSON.stringify((debounceSearch ?? []).map((k) => f?.[k] ?? ""));
+  // A search box changed and the seller stopped typing: page 1 with the current filters.
+  const markSearched = useDebouncedSearch(searchKeyOf(filters), () => applyFilters({}));
+
   /** Store the next filters and load them (sort and metric filter as given or current). */
   const reload = (next: F, options: ReloadOptions = {}, rows = metricRows) => {
     setFilters(next);
+    markSearched(searchKeyOf(next));
     return fetchList(toQuery(next, options, rows));
   };
 

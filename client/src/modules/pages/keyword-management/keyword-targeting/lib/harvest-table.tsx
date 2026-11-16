@@ -17,6 +17,7 @@ import {
 import KeywordSearchtermFilter from "./keyword-searchterm-filter";
 import NegativeKeywordSearchtermFilter from "./negative-keyword-filter";
 import { advertisingProfileId } from "../../../../../utils/profile-id";
+import { useLatestRequest } from "../../../../../core/report/useLatestRequest";
 
 // Shared table UI for the manual Keyword Harvesting page. Server-driven: the backend applies
 // performance-threshold filters (metric_filter → SQL HAVING), pagination, and sorting, so the
@@ -237,6 +238,7 @@ const HarvestTable = (props) => {
     };
   };
 
+  const beginRequest = useLatestRequest();
   const buildBody = (overrides: any = {}) => ({
     marketplace_id: selected_marketplace,
     is_negative: isNegative ? 1 : 0,
@@ -259,6 +261,7 @@ const HarvestTable = (props) => {
   });
 
   const fetchList = async (overrides: any = {}) => {
+    const isLatest = beginRequest();
     setLoading(true);
     const response = await MakeApiCall(
       `advertising/keyword-targeting/search-term`,
@@ -266,6 +269,8 @@ const HarvestTable = (props) => {
       buildBody(overrides),
       true
     );
+    // Paging quickly: only the newest request may fill the table.
+    if (!isLatest()) return;
     if (response?.status) {
       const body = response?.data as any;
       const records = Array.isArray(body?.records) ? body.records : [];

@@ -5,6 +5,9 @@ import { MakeApiCall } from "../../../../apis/make-api-call";
 import { ConvertParams, DefaultPerPage, DisplayNotification, getTableLoading } from "../../../../config";
 import NoData from "../../../../component/no-data";
 import Pagination from "../../../../component/esf-table/lib/pagination";
+import { useLatestRequest } from "../../../../core/report/useLatestRequest";
+import { usePagination } from "../../../../core/report/usePagination";
+import { useDebouncedSearch } from "../../../../core/report/useDebouncedSearch";
 import { Wrapper } from "../manage-user/style";
 import InviteModal from "./lib/invite-modal";
 import AssignAccountsModal from "./lib/assign-accounts-modal";
@@ -40,11 +43,14 @@ const AccountManagers = () => {
   useEffect(() => {
     filtersRef.current = filters;
   });
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Only the newest list request may fill the table (paging and search can overlap).
+  const beginRequest = useLatestRequest();
   const load = useCallback(async (f: Filters) => {
+    const isLatest = beginRequest();
     setLoading(true);
     const res: any = await MakeApiCall(`admin/account-managers${ConvertParams(f)}`, "get", null, true);
+    if (!isLatest()) return;
     setLoading(false);
     if (res?.status) {
       setRows(res?.data?.data?.records ?? []);
@@ -52,21 +58,25 @@ const AccountManagers = () => {
     } else {
       DisplayNotification("error", "Error", res?.message);
     }
-  }, []);
+  }, [beginRequest]);
 
   const reload = () => load(filtersRef.current);
+  /** Store the next filters and load them. */
+  const loadFilters = (next: Filters) => {
+    setFilters(next);
+    load(next);
+  };
 
   useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => {
-      const next = { ...filtersRef.current, page: 1, search: searchInput.trim() };
-      setFilters(next);
-      load(next);
-    }, 400);
-    return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-    };
-  }, [searchInput]); // eslint-disable-line react-hooks/exhaustive-deps
+    load(filters);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Debounced server-side search (page 1).
+  useDebouncedSearch(
+    searchInput.trim(),
+    () => loadFilters({ ...filtersRef.current, page: 1, search: searchInput.trim() }),
+    400
+  );
 
   const act = async (id: number, url: string, method: string, body: unknown, success: string) => {
     setBusyId(id);
@@ -80,16 +90,7 @@ const AccountManagers = () => {
     }
   };
 
-  const onPageNo = (page: number) => {
-    const next = { ...filtersRef.current, page };
-    setFilters(next);
-    load(next);
-  };
-  const onPerPage = (per_page: number) => {
-    const next = { ...filtersRef.current, page: 1, per_page };
-    setFilters(next);
-    load(next);
-  };
+  const { onPageNo, onPerPage } = usePagination({ filters, reload: loadFilters, perPageKey: "per_page" });
 
   return (
     <>

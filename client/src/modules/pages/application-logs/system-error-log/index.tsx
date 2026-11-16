@@ -8,6 +8,8 @@ import Pagination from "../../../../component/esf-table/lib/pagination";
 import EsfTable from "../../../../component/esf-table";
 import NoDataTable from "../../../../component/no-data-table";
 import { GlobalContext } from "../../../../commonContext";
+import { useLatestRequest } from "../../../../core/report/useLatestRequest";
+import { usePagination } from "../../../../core/report/usePagination";
 
 const SystemErrorLog = () => {
   const contextValue = useContext(GlobalContext);
@@ -34,7 +36,10 @@ const SystemErrorLog = () => {
     }
   }, [contextValue?.data?.selected_sub_user]);
 
+  // Only the newest list request may fill the table (paging quickly).
+  const beginRequest = useLatestRequest();
   const GetSystemErrorLogList = async (filters) => {
+    const isLatest = beginRequest();
     setLoading(true);
     const response = await MakeApiCall(
       `user/system-error-log${ConvertParams(filters)}`,
@@ -42,6 +47,7 @@ const SystemErrorLog = () => {
       null,
       true
     );
+    if (!isLatest()) return;
     if (response?.status) {
       setLoading(false);
       set_list(response?.data?.records);
@@ -52,27 +58,12 @@ const SystemErrorLog = () => {
     }
   };
 
-  const onPageNo = (e) => {
-    set_all_filters({ ...all_filters, page: e });
-    setLoading(true);
-    const apiObj = {
-      ...all_filters,
-      page: e,
-      "per-page": all_filters?.["per-page"],
-    };
-    GetSystemErrorLogList(apiObj);
+  /** Store the next filters and load them. */
+  const reload = (next) => {
+    set_all_filters(next);
+    GetSystemErrorLogList(next);
   };
-
-  const onPerPage = (e) => {
-    set_all_filters({ ...all_filters, page: 1, "per-page": e });
-    setLoading(true);
-    const apiObj = {
-      ...all_filters,
-      page: 1,
-      "per-page": e,
-    };
-    GetSystemErrorLogList(apiObj);
-  };
+  const { onPageNo, onPerPage } = usePagination({ filters: all_filters, reload });
 
   const columns = [
     {

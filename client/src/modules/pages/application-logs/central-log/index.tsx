@@ -14,6 +14,8 @@ import {
 } from "../../../../config";
 import { adminCentralLogEventStatus } from "../../../../config/select-dropdown-list";
 import { GlobalContext } from "../../../../commonContext";
+import { useLatestRequest } from "../../../../core/report/useLatestRequest";
+import { usePagination } from "../../../../core/report/usePagination";
 import dayjs from "dayjs";
 
 const CentralLog = () => {
@@ -34,34 +36,36 @@ const CentralLog = () => {
     localStorage.setItem("token_type", "");
     if (contextValue?.data?.user_type == 2) {
       if (localStorage.getItem("sub_user_list")) {
-        GetCentralLogList({
-          ...all_filters,
-          start_date: all_filters?.start_date?.format("YYYY-MM-DD"),
-          end_date: all_filters?.end_date?.format("YYYY-MM-DD"),
-        });
+        GetCentralLogList(all_filters);
         GetEventNameList();
       } else {
         setLoading(false);
         DisplayNotification("error", "Error", "User not found");
       }
     } else {
-      GetCentralLogList({
-        ...all_filters,
-        start_date: all_filters?.start_date?.format("YYYY-MM-DD"),
-        end_date: all_filters?.end_date?.format("YYYY-MM-DD"),
-      });
+      GetCentralLogList(all_filters);
       GetEventNameList();
     }
   }, [contextValue?.data?.selected_sub_user]);
 
+  // Only the newest list request may fill the table (paging and filters can overlap).
+  const beginRequest = useLatestRequest();
+  /** Load these filters (dates sent as YYYY-MM-DD; a cleared range sends none). */
   const GetCentralLogList = async (filters) => {
+    const isLatest = beginRequest();
     setLoading(true);
+    const query = {
+      ...filters,
+      start_date: filters?.start_date?.format("YYYY-MM-DD"),
+      end_date: filters?.end_date?.format("YYYY-MM-DD"),
+    };
     const response = await MakeApiCall(
-      `user/central-log-system${ConvertParams(filters)}`,
+      `user/central-log-system${ConvertParams(query)}`,
       `get`,
       null,
       true
     );
+    if (!isLatest()) return;
     if (response?.status) {
       setLoading(false);
       set_list(response?.data?.records);
@@ -84,32 +88,14 @@ const CentralLog = () => {
       DisplayNotification("error", "Error", response?.message);
     }
   };
-  const onPageNo = (e) => {
-    set_all_filters({ ...all_filters, page: e });
-    setLoading(true);
-    const apiObj = {
-      ...all_filters,
-      page: e,
-      "per-page": all_filters?.["per-page"],
-      start_date: all_filters?.start_date?.format("YYYY-MM-DD"),
-      end_date: all_filters?.end_date?.format("YYYY-MM-DD"),
-    };
-
-    GetCentralLogList(apiObj);
+  /** Store the next filters and load them. */
+  const reload = (next) => {
+    set_all_filters(next);
+    GetCentralLogList(next);
   };
-
-  const onPerPage = (e) => {
-    set_all_filters({ ...all_filters, page: 1, "per-page": e });
-    setLoading(true);
-    const apiObj = {
-      ...all_filters,
-      page: 1,
-      "per-page": e,
-      start_date: all_filters?.start_date?.format("YYYY-MM-DD"),
-      end_date: all_filters?.end_date?.format("YYYY-MM-DD"),
-    };
-    GetCentralLogList(apiObj);
-  };
+  const { onPageNo, onPerPage } = usePagination({ filters: all_filters, reload });
+  /** A filter changed: page 1. */
+  const applyFilters = (patch) => reload({ ...all_filters, page: 1, ...patch });
 
   const columns = [
     {
@@ -321,22 +307,7 @@ const CentralLog = () => {
                         getPopupContainer={(triggerNode) =>
                           triggerNode.parentNode
                         }
-                        onChange={(e) => {
-                          const filters_ = all_filters;
-                          filters_.start_date = e?.[0];
-                          filters_.end_date = e?.[1];
-                          filters_.page = 1;
-                          set_all_filters({ ...filters_ });
-
-                          setLoading(true);
-                          GetCentralLogList({
-                            ...filters_,
-                            page: 1,
-                            start_date:
-                              filters_?.start_date?.format("YYYY-MM-DD"),
-                            end_date: filters_?.end_date?.format("YYYY-MM-DD"),
-                          });
-                        }}
+                        onChange={(e) => applyFilters({ start_date: e?.[0], end_date: e?.[1] })}
                       />
                     </div>
                     <div className="position-relative">
@@ -347,22 +318,7 @@ const CentralLog = () => {
                         placeholder="Event Type"
                         allowClear
                         value={all_filters?.event_type || null}
-                        onChange={(e) => {
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            event_type: e,
-                          };
-                          set_all_filters(apiObj);
-                          setLoading(true);
-                          GetCentralLogList({
-                            ...apiObj,
-                            start_date:
-                              all_filters?.start_date?.format("YYYY-MM-DD"),
-                            end_date:
-                              all_filters?.end_date?.format("YYYY-MM-DD"),
-                          });
-                        }}
+                        onChange={(e) => applyFilters({ event_type: e })}
                         getPopupContainer={(triggerNode) =>
                           triggerNode.parentNode
                         }
@@ -390,22 +346,7 @@ const CentralLog = () => {
                         placeholder="Event Name"
                         allowClear
                         value={all_filters?.event_name || null}
-                        onChange={(e) => {
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            event_name: e,
-                          };
-                          set_all_filters(apiObj);
-                          setLoading(true);
-                          GetCentralLogList({
-                            ...apiObj,
-                            start_date:
-                              all_filters?.start_date?.format("YYYY-MM-DD"),
-                            end_date:
-                              all_filters?.end_date?.format("YYYY-MM-DD"),
-                          });
-                        }}
+                        onChange={(e) => applyFilters({ event_name: e })}
                         getPopupContainer={(triggerNode) =>
                           triggerNode.parentNode
                         }
@@ -425,22 +366,7 @@ const CentralLog = () => {
                         placeholder="Event Status"
                         allowClear
                         value={all_filters?.event_status || null}
-                        onChange={(e) => {
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            event_status: e,
-                          };
-                          set_all_filters(apiObj);
-                          setLoading(true);
-                          GetCentralLogList({
-                            ...apiObj,
-                            start_date:
-                              all_filters?.start_date?.format("YYYY-MM-DD"),
-                            end_date:
-                              all_filters?.end_date?.format("YYYY-MM-DD"),
-                          });
-                        }}
+                        onChange={(e) => applyFilters({ event_status: e })}
                         getPopupContainer={(triggerNode) =>
                           triggerNode.parentNode
                         }
@@ -460,22 +386,7 @@ const CentralLog = () => {
                         placeholder="Priority"
                         allowClear
                         value={all_filters?.priority || null}
-                        onChange={(e) => {
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            priority: e,
-                          };
-                          set_all_filters(apiObj);
-                          setLoading(true);
-                          GetCentralLogList({
-                            ...apiObj,
-                            start_date:
-                              all_filters?.start_date?.format("YYYY-MM-DD"),
-                            end_date:
-                              all_filters?.end_date?.format("YYYY-MM-DD"),
-                          });
-                        }}
+                        onChange={(e) => applyFilters({ priority: e })}
                         getPopupContainer={(triggerNode) =>
                           triggerNode.parentNode
                         }

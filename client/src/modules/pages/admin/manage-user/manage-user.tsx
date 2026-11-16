@@ -28,6 +28,8 @@ import AmsModal from "./lib/ams-modal";
 import CancelSubscriptionModal from "./lib/cancel-subscription-modal";
 import NoData from "../../../../component/no-data";
 import Pagination from "../../../../component/esf-table/lib/pagination";
+import { useLatestRequest } from "../../../../core/report/useLatestRequest";
+import { useDebouncedSearch } from "../../../../core/report/useDebouncedSearch";
 import { Wrapper } from "./style";
 
 // ── Phone code lookup (ISO → dial prefix) ─────────────────────────────────
@@ -243,7 +245,6 @@ const ManageUser = () => {
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const planFilterRef = useRef<HTMLDivElement | null>(null);
   const userTypeFilterRef = useRef<HTMLDivElement | null>(null);
-  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fetchThrottleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastFetchAtRef = useRef(0);
   /**
@@ -321,7 +322,10 @@ const ManageUser = () => {
     }
   }, [expandedAgencies, agencyClients, GetConnectionStatus]);
 
+  // Only the newest list request may fill the table (paging, search and filters overlap).
+  const beginRequest = useLatestRequest();
   const GetUserList = useCallback(async (filters: Filters) => {
+    const isLatest = beginRequest();
     setLoading(true);
     const response = await MakeApiCall(
       `user${ConvertParams(filters)}`,
@@ -329,6 +333,7 @@ const ManageUser = () => {
       null,
       true
     );
+    if (!isLatest()) return;
     if (response?.status) {
       setLoading(false);
       setTotalPage((response?.data as any)?.pagination?.totalCount ?? 0);
@@ -341,7 +346,7 @@ const ManageUser = () => {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
     }
-  }, [GetConnectionStatus]);
+  }, [GetConnectionStatus, beginRequest]);
 
   /** Calls GetUserList at most once per 300ms to avoid request floods. */
   const throttledGetUserList = useCallback(
@@ -630,9 +635,9 @@ const ManageUser = () => {
 
   // ── Debounced search (server-side) ---------------------------------------
 
-  useEffect(() => {
-    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
-    searchDebounceRef.current = setTimeout(() => {
+  const markSearched = useDebouncedSearch(
+    searchInput.trim(),
+    () => {
       const nextFilters: Filters = {
         ...filtersRef.current,
         page: 1,
@@ -640,11 +645,9 @@ const ManageUser = () => {
       };
       set_all_filters(nextFilters);
       throttledGetUserList(nextFilters);
-    }, 400);
-    return () => {
-      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
-    };
-  }, [searchInput]); // eslint-disable-line react-hooks/exhaustive-deps
+    },
+    400
+  );
 
   // Close plan filter on outside click
   useEffect(() => {
@@ -707,7 +710,6 @@ const ManageUser = () => {
   // Cleanup on unmount
   useEffect(() => {
     return () => {
-      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
       if (fetchThrottleRef.current) clearTimeout(fetchThrottleRef.current);
     };
   }, []);
@@ -1032,7 +1034,8 @@ const ManageUser = () => {
                       onChange={(e) => setSearchInput((e.target.value || "").replace(/\s+/g, " "))}
                       onPressEnter={(e) => {
                         const entered = ((e.target as HTMLInputElement).value || "").trim();
-                        if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+                        // Searched now: the pending debounce must not repeat it.
+                        markSearched(entered);
                         setSearchInput(entered);
                         const nextFilters: Filters = { ...filtersRef.current, page: 1, search: entered };
                         set_all_filters(nextFilters);

@@ -1,21 +1,14 @@
-import React, { useContext, useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import KeywordSearchTerm from "./lib/keyword-searchterm-targeting";
 import NegativeKeywordTargeting from "./lib/negative-keyword-targeting";
 import ManageNegatives from "./lib/manage-negatives";
 import HarvestingAutomation from "./lib/harvesting-automation";
 import BetaBadge from "../../../../component/beta-badge";
-import { GlobalContext } from "../../../../commonContext";
-import {
-  DisplayNotification,
-  GetMarketplaceDropdown,
-  getPreferredMarketplaceId,
-  GetMarketplaceList,
-  safeJsonParse,
-} from "../../../../config";
+import { GetMarketplaceList } from "../../../../config";
 import { Select } from "antd";
 import { httpClient } from "../../../../core/api/httpClient";
-import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
+import { useReportPageInit } from "../../../../core/report/useReportPageInit";
 
 const ACCENT = "#E5484D";
 
@@ -67,63 +60,20 @@ const KeywordTargeting = (props) => {
   // under a stack of history entries.
   const setMode = (key: string) =>
     navigate(`/keyword-management/keyword-harvesting/${key}`, { replace: true });
-  const contextValue = useContext(GlobalContext);
   const [loading, setLoading] = useState(true);
-  const [selected_marketplace, set_selected_marketplace] = useState(null);
   // What Autopilot is doing on this page's behalf, if anything. Without it a seller who
   // switched automatic harvesting on during setup lands here, sees the same manual tables
   // as before, and has no way to tell whether it is running — or whether it is configured
   // but still waiting for the first weekly plan, which is the normal state for a new
   // account and looks identical.
   const [autoHarvest, setAutoHarvest] = useState<any>(null);
-  const [marketplace_list, set_marketplace_list] = useState([]);
-  const [currency_list, set_currency_list] = useState({});
-  const [selected_currency_sign, set_selected_currency_sign] = useState("");
-  const [allowApi, setAllowApi] = useState(false);
-
-  useEffect(() => {
-    localStorage.setItem("token_type", "");
-    const userDataRaw = localStorage.getItem("user_data");
-    const userData = safeJsonParse(userDataRaw);
-    const stripeStatus = userData?.stripe_status;
-    const isAllowed = canLoadPageData(stripeStatus);
-
-    setAllowApi(isAllowed);
-    if (!isAllowed) {
-      setLoading(false);
-      return; // Do not call any API on this page
-    }
-    if (isAllowed) {
-      if (contextValue?.data?.user_type == 2) {
-        if (localStorage.getItem("sub_user_list")) {
-          GetMarketplace();
-        } else {
-          setLoading(false);
-          DisplayNotification("error", "Error", "User not found");
-        }
-      } else {
-        GetMarketplace();
-      }
-    }
-  }, [contextValue?.data?.selected_sub_user, (contextValue as any)?.data?.selected_account]);
-
-  const GetMarketplace = async () => {
-    const marketplace = await GetMarketplaceDropdown();
-    if (marketplace?.marketplace_list?.length > 0) {
-      set_marketplace_list(marketplace?.marketplace_list);
-      set_selected_marketplace(
-        getPreferredMarketplaceId(marketplace?.marketplace_list)
-      );
-      set_currency_list(marketplace?.currency_list);
-      set_selected_currency_sign(
-        marketplace?.currency_list[
-          getPreferredMarketplaceId(marketplace?.marketplace_list)
-        ]
-      );
-    } else {
-      setLoading(false);
-    }
-  };
+  // Start-up: subscription, agency client, marketplaces. The tabs load their own lists.
+  const {
+    marketplaceList: marketplace_list,
+    selectedMarketplace: selected_marketplace,
+    setSelectedMarketplace: set_selected_marketplace,
+    currencySign: selected_currency_sign,
+  } = useReportPageInit({ onReady: () => {}, onIdle: () => setLoading(false) });
   useEffect(() => {
     if (!selected_marketplace) return;
     let cancelled = false;

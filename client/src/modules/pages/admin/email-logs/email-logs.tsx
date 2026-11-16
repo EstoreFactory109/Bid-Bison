@@ -10,6 +10,9 @@ import {
 } from "../../../../config";
 import NoData from "../../../../component/no-data";
 import Pagination from "../../../../component/esf-table/lib/pagination";
+import { useLatestRequest } from "../../../../core/report/useLatestRequest";
+import { usePagination } from "../../../../core/report/usePagination";
+import { useDebouncedSearch } from "../../../../core/report/useDebouncedSearch";
 import { Wrapper } from "../manage-user/style";
 import EmailPreviewModal from "./email-preview-modal";
 
@@ -78,9 +81,11 @@ const EmailLogs = () => {
   useEffect(() => {
     filtersRef.current = all_filters;
   });
-  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Only the newest list request may fill the table (paging and search can overlap).
+  const beginRequest = useLatestRequest();
   const GetLogs = useCallback(async (filters: Filters) => {
+    const isLatest = beginRequest();
     setLoading(true);
     const response = await MakeApiCall(
       `admin/email-logs${ConvertParams(filters)}`,
@@ -88,6 +93,7 @@ const EmailLogs = () => {
       null,
       true
     );
+    if (!isLatest()) return;
     setLoading(false);
     if (response?.status) {
       setTotalPage((response?.data as any)?.pagination?.totalCount ?? 0);
@@ -95,25 +101,21 @@ const EmailLogs = () => {
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
-  }, []);
+  }, [beginRequest]);
 
-  const applyFilters = (patch: Partial<Filters>) => {
-    const next = { ...filtersRef.current, page: 1, ...patch };
+  /** Store the next filters and load them. */
+  const reload = (next: Filters) => {
     set_all_filters(next);
     GetLogs(next);
   };
+  const applyFilters = (patch: Partial<Filters>) => reload({ ...filtersRef.current, page: 1, ...patch });
 
-  // Debounced server-side search (also runs the first load).
   useEffect(() => {
-    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
-    searchDebounceRef.current = setTimeout(
-      () => applyFilters({ search: searchInput.trim() }),
-      400
-    );
-    return () => {
-      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
-    };
-  }, [searchInput]); // eslint-disable-line react-hooks/exhaustive-deps
+    GetLogs(all_filters);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Debounced server-side search (page 1).
+  useDebouncedSearch(searchInput.trim(), () => applyFilters({ search: searchInput.trim() }), 400);
 
   const onRangeChange = (value: [Dayjs | null, Dayjs | null] | null) => {
     setRange(value);
@@ -123,16 +125,7 @@ const EmailLogs = () => {
     });
   };
 
-  const onPageNo = (e: number) => {
-    const next = { ...filtersRef.current, page: e };
-    set_all_filters(next);
-    GetLogs(next);
-  };
-  const onPerPage = (e: number) => {
-    const next = { ...filtersRef.current, page: 1, "per-page": e };
-    set_all_filters(next);
-    GetLogs(next);
-  };
+  const { onPageNo, onPerPage } = usePagination({ filters: all_filters, reload });
 
   return (
     <Wrapper>

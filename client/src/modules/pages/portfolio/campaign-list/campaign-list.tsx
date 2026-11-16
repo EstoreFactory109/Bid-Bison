@@ -1,24 +1,24 @@
-import React, { useContext, useEffect, useRef, useState } from "react";
+import React, { useContext, useState } from "react";
 import Pagination from "../../../../component/esf-table/lib/pagination";
 import NoDataTable from "../../../../component/no-data-table";
 import EsfTable from "../../../../component/esf-table";
 import { Input, Popover, Select, Tag } from "antd";
 import RangePickerESF from "../../../../component/range-picker";
 import AttributionToggle from "../../../../component/attribution-toggle";
-import { useAttributionWindow } from "../../../../core/attribution/attributionWindow";
 import { GlobalContext } from "../../../../commonContext";
 import {
-  ConvertParams,
   DateFormat,
   DisplayNotification,
-  GetMarketplaceDropdown,
-  getPreferredMarketplaceId,
   GetMarketplaceList,
   NumberWithCommas,
 } from "../../../../config";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import dayjs from "dayjs";
 import { metrics_filter } from "../../../../config";
+import { buildReportQuery, reportUrl } from "../../../../utils/report-query";
+import { useLatestRequest } from "../../../../core/report/useLatestRequest";
+import { useReportPageInit } from "../../../../core/report/useReportPageInit";
+import { useAttributionRefetch } from "../../../../core/report/useAttributionRefetch";
 const CampaignList = (props) => {
   const {
     selectedPortfolioData,
@@ -32,10 +32,6 @@ const CampaignList = (props) => {
   const contextValue = useContext(GlobalContext);
   const [loading, setLoading] = useState(true);
   const [list, set_list] = useState([]);
-  const [selected_marketplace, set_selected_marketplace] = useState(null);
-  const [marketplace_list, set_marketplace_list] = useState([]);
-  const [currency_list, set_currency_list] = useState({});
-  const [selected_currency_sign, set_selected_currency_sign] = useState("");
 
   const [all_filters, set_all_filters] = useState({
     marketplace_id: null,
@@ -75,78 +71,16 @@ const CampaignList = (props) => {
   // });
   // Metrics Filter Start
 
-  useEffect(() => {
-    localStorage.setItem("token_type", "");
-    if (contextValue?.data?.user_type == 2) {
-      if (localStorage.getItem("sub_user_list")) {
-        GetMarketplace();
-      } else {
-        setLoading(false);
-        DisplayNotification("error", "Error", "User not found");
-      }
-    } else {
-      GetMarketplace();
-    }
-  }, [contextValue?.data?.selected_sub_user]);
-
-  // Attribution window changed (AttributionToggle): refetch on the current filters,
-  // page, sort and metric filters. The request interceptor adds the window itself.
-  const [attributionWindow] = useAttributionWindow();
-  const attributionFirstRun = useRef(true);
-  useEffect(() => {
-    if (attributionFirstRun.current) {
-      attributionFirstRun.current = false;
-      return;
-    }
-    if (!selected_marketplace) return;
+  const beginRequest = useLatestRequest();
+  const GetCampaignList = async (filters, rows = metrics_filter_obj) => {
+    const isLatest = beginRequest();
     setLoading(true);
-    GetCampaignList({
-      ...all_filters,
-      marketplace_id: selected_marketplace,
-      start_date: dayjs(all_filters?.start_date).format("YYYY-MM-DD"),
-      end_date: dayjs(all_filters?.end_date).format("YYYY-MM-DD"),
-      metric_filter: metrics_filter_obj || [],
+    const query = buildReportQuery(filters, {
+      selectedAccount: contextValue?.data?.selected_account,
+      metrics: rows,
     });
-  }, [attributionWindow]);
-
-  const GetMarketplace = async () => {
-    const marketplace = await GetMarketplaceDropdown();
-    if (marketplace?.marketplace_list?.length > 0) {
-      set_marketplace_list(marketplace?.marketplace_list);
-      set_selected_marketplace(
-        getPreferredMarketplaceId(marketplace?.marketplace_list)
-      );
-      set_currency_list(marketplace?.currency_list);
-      set_selected_currency_sign(
-        marketplace?.currency_list[
-          getPreferredMarketplaceId(marketplace?.marketplace_list)
-        ]
-      );
-      set_all_filters({
-        ...all_filters,
-        marketplace_id: getPreferredMarketplaceId(marketplace?.marketplace_list),
-        portfolio_id: selectedPortfolioData?.portfolioId,
-      });
-      GetCampaignList({
-        start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-        end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-        marketplace_id: getPreferredMarketplaceId(marketplace?.marketplace_list),
-        portfolio_id: selectedPortfolioData?.portfolioId,
-        metric_filter: [],
-      });
-    } else {
-      setLoading(false);
-    }
-  };
-
-  const GetCampaignList = async (filters) => {
-    setLoading(true);
-    const response = await MakeApiCall(
-      `advertising/portfolio-campaigns${ConvertParams(filters)}`,
-      `get`,
-      null,
-      true
-    );
+    const response = await MakeApiCall(reportUrl("advertising/portfolio-campaigns", query), `get`, null, true);
+    if (!isLatest()) return;
     if (response?.status) {
       setLoading(false);
       set_list(response?.data?.data);
@@ -155,6 +89,40 @@ const CampaignList = (props) => {
       DisplayNotification("error", "Error", response?.message);
     }
   };
+
+  // Start-up: agency client, marketplaces (this page never checked the subscription).
+  const {
+    marketplaceList: marketplace_list,
+    selectedMarketplace: selected_marketplace,
+    currencySign: selected_currency_sign,
+    selectMarketplace,
+  } = useReportPageInit({
+    checkSubscription: false,
+    onReady: (marketplaceId) => {
+      set_all_filters({
+        ...all_filters,
+        marketplace_id: marketplaceId,
+        portfolio_id: selectedPortfolioData?.portfolioId,
+      });
+      GetCampaignList(
+        {
+          start_date: all_filters?.start_date,
+          end_date: all_filters?.end_date,
+          marketplace_id: marketplaceId,
+          portfolio_id: selectedPortfolioData?.portfolioId,
+        },
+        []
+      );
+    },
+    onIdle: () => setLoading(false),
+  });
+
+  // Attribution window changed (AttributionToggle): refetch on the current filters and
+  // metric filters. The request interceptor adds the window itself.
+  useAttributionRefetch(() => {
+    if (!selected_marketplace) return;
+    GetCampaignList({ ...all_filters, marketplace_id: selected_marketplace });
+  });
 
   const columns = [
     // {
@@ -503,18 +471,9 @@ const CampaignList = (props) => {
                           triggerNode.parentNode
                         }
                         onChange={(e) => {
-                          const filters_ = all_filters;
-                          filters_.start_date = e?.[0];
-                          filters_.end_date = e?.[1];
-
-                          const apiObj = {
-                            ...all_filters,
-                            start_date: dayjs(e?.[0]?.$d).format("YYYY-MM-DD"),
-                            end_date: dayjs(e?.[1]?.$d).format("YYYY-MM-DD"),
-                            metric_filter: metrics_filter_obj || [],
-                          };
-                          setLoading(true);
-                          GetCampaignList(apiObj);
+                          const next = { ...all_filters, start_date: e?.[0], end_date: e?.[1] };
+                          set_all_filters(next);
+                          GetCampaignList(next);
                         }}
                       />
                     </div>
@@ -526,25 +485,10 @@ const CampaignList = (props) => {
                         options={GetMarketplaceList(marketplace_list)}
                         value={selected_marketplace}
                         onChange={(e) => {
-                          set_selected_marketplace(e);
-                          set_selected_currency_sign(currency_list[e]);
-                          set_all_filters({
-                            ...all_filters,
-                            marketplace_id: e,
-                          });
-                          const apiObj = {
-                            ...all_filters,
-                            marketplace_id: e,
-                            start_date: dayjs(
-                              all_filters?.start_date?.$d
-                            ).format("YYYY-MM-DD"),
-                            end_date: dayjs(all_filters?.end_date?.$d).format(
-                              "YYYY-MM-DD"
-                            ),
-                            metric_filter: metrics_filter_obj || [],
-                          };
-                          setLoading(true);
-                          GetCampaignList(apiObj);
+                          selectMarketplace(e);
+                          const next = { ...all_filters, marketplace_id: e };
+                          set_all_filters(next);
+                          GetCampaignList(next);
                         }}
                       />
                     </div>
@@ -691,24 +635,7 @@ const CampaignList = (props) => {
                                 }
                                 className="btn btn-primary btn-sm"
                                 onClick={() => {
-                                  const apiObj = {
-                                    ...all_filters,
-                                    metric_filter: metrics_filter_obj || [],
-                                  };
-                                  set_all_filters({
-                                    ...all_filters,
-                                  });
-                                  setLoading(true);
-                                  GetCampaignList({
-                                    ...apiObj,
-                                    start_date: dayjs(
-                                      all_filters?.start_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    end_date: dayjs(
-                                      all_filters?.end_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    metric_filter: metrics_filter_obj || [],
-                                  });
+                                  GetCampaignList(all_filters);
                                   setIsOpenMetricsPopover(false);
                                 }}
                               >

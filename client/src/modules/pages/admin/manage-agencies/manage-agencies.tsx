@@ -13,6 +13,9 @@ import {
 } from "../../../../config";
 import NoData from "../../../../component/no-data";
 import Pagination from "../../../../component/esf-table/lib/pagination";
+import { useLatestRequest } from "../../../../core/report/useLatestRequest";
+import { usePagination } from "../../../../core/report/usePagination";
+import { useDebouncedSearch } from "../../../../core/report/useDebouncedSearch";
 import { Wrapper } from "../manage-user/style";
 import AddAgency from "./lib/add-agency";
 
@@ -44,9 +47,11 @@ const ManageAgencies = () => {
   useEffect(() => {
     filtersRef.current = all_filters;
   });
-  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Only the newest list request may fill the table (paging and search can overlap).
+  const beginRequest = useLatestRequest();
   const GetAgencyList = useCallback(async (filters: Filters) => {
+    const isLatest = beginRequest();
     setLoading(true);
     const response = await MakeApiCall(
       `user/agencies${ConvertParams(filters)}`,
@@ -54,6 +59,7 @@ const ManageAgencies = () => {
       null,
       true
     );
+    if (!isLatest()) return;
     if (response?.status) {
       setLoading(false);
       setTotalPage((response?.data as any)?.pagination?.totalCount ?? 0);
@@ -62,24 +68,24 @@ const ManageAgencies = () => {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
     }
-  }, []);
+  }, [beginRequest]);
+
+  /** Store the next filters and load them. */
+  const reload = (next: Filters) => {
+    set_all_filters(next);
+    GetAgencyList(next);
+  };
 
   useEffect(() => {
     GetAgencyList(all_filters);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Debounced server-side search
-  useEffect(() => {
-    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
-    searchDebounceRef.current = setTimeout(() => {
-      const next = { ...filtersRef.current, page: 1, search: searchInput.trim() };
-      set_all_filters(next);
-      GetAgencyList(next);
-    }, 400);
-    return () => {
-      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
-    };
-  }, [searchInput]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Debounced server-side search (page 1).
+  useDebouncedSearch(
+    searchInput.trim(),
+    () => reload({ ...filtersRef.current, page: 1, search: searchInput.trim() }),
+    400
+  );
 
   const SetUserInformation = storeStaffSwitch;
 
@@ -151,16 +157,7 @@ const ManageAgencies = () => {
     }
   };
 
-  const onPageNo = (e: number) => {
-    const next = { ...filtersRef.current, page: e };
-    set_all_filters(next);
-    GetAgencyList(next);
-  };
-  const onPerPage = (e: number) => {
-    const next = { ...filtersRef.current, page: 1, "per-page": e };
-    set_all_filters(next);
-    GetAgencyList(next);
-  };
+  const { onPageNo, onPerPage } = usePagination({ filters: all_filters, reload });
 
   return (
     <>

@@ -71,13 +71,49 @@ describe("Campaign list requests", { timeout: 30_000 }, () => {
       start_date: DEFAULT_START,
       end_date: DEFAULT_END,
     };
-    expect(first[0]).toEqual({ ...loaded, metric_filter: "", profile_id: PROFILE });
+    // Every request now carries the metric filter and sort (the first load used to leave
+    // the sort out; the server's default is the same SORT_DESC).
+    const full = { ...loaded, metric_filter: "", order_value: "SORT_DESC", profile_id: PROFILE };
+    expect(first[0]).toEqual(full);
 
     const box = screen.getByPlaceholderText("Search by Campaign Name");
     await act(async () => fireEvent.change(box, { target: { value: "brand" } }));
     await act(async () => fireEvent.keyDown(box, { key: "Enter", code: "Enter", keyCode: 13 }));
     await flush();
-    // The name search leaves out the metric filter; the account's profile_id is always sent.
-    expectLastRequest(api.call, PATH, { ...loaded, campaign_name: "brand", order_value: "SORT_DESC", profile_id: PROFILE });
+    // The name search used to leave out the metric filter; it now sends it like the rest.
+    expectLastRequest(api.call, PATH, { ...full, campaign_name: "brand" });
+  });
+
+  it("attribution window change reloads with the current filters", async () => {
+    await renderWithContext(<WithParentState />);
+    await act(async () => fireEvent.click(screen.getByText("14-day")));
+    await flush();
+    const all = requestsTo(api.call, PATH);
+    expect(all).toHaveLength(2);
+    expect(all[1]).toEqual({
+      page: "1",
+      "per-page": "10",
+      no_pagination: "true",
+      marketplace_id: MARKETPLACE,
+      start_date: DEFAULT_START,
+      end_date: DEFAULT_END,
+      metric_filter: "",
+      order_value: "SORT_DESC",
+      profile_id: PROFILE,
+    });
+  });
+
+  it("name search runs once the seller stops typing", async () => {
+    await renderWithContext(<WithParentState />);
+    const box = screen.getByPlaceholderText("Search by Campaign Name");
+    await act(async () => fireEvent.change(box, { target: { value: "auto" } }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 600));
+    });
+    await flush();
+    const all = requestsTo(api.call, PATH);
+    expect(all).toHaveLength(2);
+    expect(all[1].campaign_name).toBe("auto");
+    expect(all[1].profile_id).toBe(PROFILE);
   });
 });

@@ -8,12 +8,17 @@ import {
 } from "../../config";
 import { canLoadPageData } from "../auth/subscriptionAccess";
 
+/** GetMarketplaceDropdown's answer. */
+export type MarketplaceAnswer = { marketplace_list: any[]; currency_list: Record<string, string> };
+
 export interface ReportPageInitOptions {
   /**
    * The page's first load, with the marketplace picked for it (the header account's, else
    * the first). Called once per mount and again when the agency client or account changes.
+   * `marketplace` is the whole lookup answer, for a page whose marketplace state is held by
+   * its parent page.
    */
-  onReady: (marketplaceId: string) => void;
+  onReady: (marketplaceId: string, marketplace: MarketplaceAnswer) => void;
   /** Nothing will be loaded (no subscription, no client picked, no marketplace). */
   onIdle: () => void;
   /** false skips the subscription check (pages that never had one). Default true. */
@@ -41,7 +46,7 @@ export function useReportPageInit({ onReady, onIdle, checkSubscription = true }:
       setSelectedMarketplace(preferredId);
       setCurrencyList(marketplace.currency_list);
       setCurrencySign(marketplace.currency_list?.[preferredId]);
-      onReady(preferredId);
+      onReady(preferredId, marketplace);
     } else {
       onIdle();
     }

@@ -1,4 +1,6 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useState } from "react";
+import { useDebouncedSearch } from "../../../../../core/report/useDebouncedSearch";
+import { usePagination } from "../../../../../core/report/usePagination";
 import { Modal } from "react-bootstrap";
 import {
   ConvertParams,
@@ -55,24 +57,27 @@ export default function ({
   // Debounced search over the (potentially 1000+ row) list for this alert type —
   // matched server-side against the stored product/ASIN/SKU/campaign data.
   const [searchInput, setSearchInput] = useState(all_filters?.search || "");
-  const searchDebounceRef = useRef(null);
-  useEffect(() => {
-    return () => {
-      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
-    };
-  }, []);
+  const onSearchChange = (e) => setSearchInput(e.target.value);
 
-  const onSearchChange = (e) => {
-    const value = e.target.value;
-    setSearchInput(value);
-    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
-    searchDebounceRef.current = setTimeout(() => {
-      const apiObj = { ...all_filters, page: 1, search: value.trim() };
+  /** Store the next filters and load them, with the modal's loading message. */
+  const reload = (next) => {
+    set_all_filters(next);
+    message.destroy();
+    message.loading("Loading...", 0);
+    setLoading(true);
+    GetProductList(next);
+  };
+  useDebouncedSearch(
+    searchInput.trim(),
+    () => {
+      const apiObj = { ...all_filters, page: 1, search: searchInput.trim() };
       set_all_filters(apiObj);
       setLoading(true);
       GetProductList(apiObj);
-    }, 400);
-  };
+    },
+    400
+  );
+  const { onPageNo, onPerPage } = usePagination({ filters: all_filters, reload });
 
   // Exports every row matching the current type + search (not just the current
   // page) — the backend streams it in batches so this is safe even for large lists.
@@ -186,31 +191,6 @@ export default function ({
       key: "quantity",
     },
   ];
-  const onPageNo = (e) => {
-    set_all_filters({ ...all_filters, page: e });
-    message.destroy();
-    message.loading("Loading...", 0);
-    const apiObj = {
-      ...all_filters,
-      page: e,
-      "per-page": all_filters?.["per-page"],
-    };
-    setLoading(true);
-    GetProductList(apiObj);
-  };
-
-  const onPerPage = (e) => {
-    set_all_filters({ ...all_filters, page: 1, "per-page": e });
-    message.destroy();
-    message.loading("Loading...", 0);
-    const apiObj = {
-      ...all_filters,
-      page: 1,
-      "per-page": e,
-    };
-    setLoading(true);
-    GetProductList(apiObj);
-  };
   return (
     <>
       <Modal show={show} onHide={onHide} size="xl" centered backdrop="static">

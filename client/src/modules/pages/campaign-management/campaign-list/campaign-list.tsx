@@ -16,7 +16,7 @@ import {
 } from "antd";
 import dayjs from "dayjs";
 import moment from "moment";
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { GlobalContext } from "../../../../commonContext";
@@ -31,23 +31,21 @@ import {
   DisplayNotification,
   DownloadCsvUsingApi,
   ENDPOINT,
-  GetMarketplaceDropdown,
-  getPreferredMarketplaceId,
   getArrayPayload,
   isNot2000SeriesYear,
   NumberWithCommas,
-  safeJsonParse,
 } from "../../../../config";
 import { CampaignWrapper } from "../style";
 import CampaignEdit from "./lib/campaign-edit";
 import CampaignFilters from "./lib/campaign-filters";
 import UpdateBulkCampaign from "./lib/update_bulk_campaign";
 import { OffAmazonReachModal, ReachCell, reachCampaignIds } from "./lib/off-amazon-reach";
-import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
-import { useAttributionWindow } from "../../../../core/attribution/attributionWindow";
 import AttributionToggle from "../../../../component/attribution-toggle";
-import { advertisingProfileId } from "../../../../utils/profile-id";
-import { withAccountProfile } from "../../../../utils/report-query";
+import { buildReportQuery, reportUrl } from "../../../../utils/report-query";
+import { useLatestRequest } from "../../../../core/report/useLatestRequest";
+import { useReportPageInit } from "../../../../core/report/useReportPageInit";
+import { useDebouncedSearch } from "../../../../core/report/useDebouncedSearch";
+import { useAttributionRefetch } from "../../../../core/report/useAttributionRefetch";
 import { useStrategyOwner, withOwnerChoice } from "../../ai-strategies/lib/strategy-conflict-modal";
 const { useToken } = theme;
 
@@ -117,7 +115,6 @@ const CampaignList = (props) => {
 
   // Derive profile_id from the global account switcher.
   // Only Advertising-API accounts carry a profile_id — SP-API accounts don't have one.
-  const selected_profile_id: string | undefined = advertisingProfileId((contextValue as any)?.data?.selected_account);
 
   const SYNC_COOLDOWN_KEY = "campaign_sync_until";
   const SYNC_COOLDOWN_MS = 60_000; // 60 seconds
@@ -183,7 +180,6 @@ const CampaignList = (props) => {
 
   const [isOpenFilterDrawer, setIsOpenFilterDrawer] = useState(false);
   const [newFilter, setNewFilter] = useState({});
-  const [allowApi, setAllowApi] = useState(false);
 
   const [sortFilters, setSortFilters] = useState("");
   const [sortOrderColumns, setSortOrderColumns] = useState("");
@@ -281,34 +277,6 @@ const CampaignList = (props) => {
   const [applyModalOpen, setApplyModalOpen] = useState(false);
   const [applyForm, setApplyForm] = useState({ targetAcos: "", breakEven: "" });
 
-  useEffect(() => {
-    localStorage.setItem("token_type", "");
-    // Determine if API calls are allowed based on user_data.stripe_status
-
-    const userDataRaw = localStorage.getItem("user_data");
-    const userData = safeJsonParse(userDataRaw);
-    const stripeStatus = userData?.stripe_status;
-    const isAllowed = canLoadPageData(stripeStatus);
-
-    setAllowApi(isAllowed);
-    if (!isAllowed) {
-      setLoading(false);
-      return; // Do not call any API on this page
-    }
-    if (isAllowed) {
-      if ((contextValue as any)?.data?.user_type == 2) {
-        if (localStorage.getItem("sub_user_list")) {
-          GetMarketplace();
-        } else {
-          setLoading(false);
-          DisplayNotification("error", "Error", "User not found");
-        }
-      } else {
-        GetMarketplace();
-      }
-    }
-  }, [(contextValue as any)?.data?.selected_sub_user, (contextValue as any)?.data?.selected_account]);
-
   const handleTableChange = (_pag: any, _filters: any, sorter: any) => {
     setSortState({
       field: sorter?.field ?? null,
@@ -317,46 +285,25 @@ const CampaignList = (props) => {
     // Reset to first page whenever sort changes
     setPagination(prev => ({ ...prev, current: 1 }));
   };
-  const GetMarketplace = async () => {
-    const marketplace = await GetMarketplaceDropdown();
-    if (marketplace?.marketplace_list?.length > 0) {
-      set_marketplace_list(marketplace?.marketplace_list);
-      set_selected_marketplace(
-        getPreferredMarketplaceId(marketplace?.marketplace_list)
-      );
-      set_currency_list(marketplace?.currency_list);
-      set_selected_currency_sign(
-        marketplace?.currency_list[
-          getPreferredMarketplaceId(marketplace?.marketplace_list)
-        ]
-      );
-      set_all_filters({
-        ...all_filters,
-        marketplace_id: getPreferredMarketplaceId(marketplace?.marketplace_list),
-      });
-      const restoredMetrics = metrics_filter_obj.filter(
-        (item) =>
-          item.attribute !== null &&
-          item.operator !== null &&
-          item.value !== ""
-      );
-      GetCampaignList({
-        ...all_filters,
-        marketplace_id: getPreferredMarketplaceId(marketplace?.marketplace_list),
-        profile_id: selected_profile_id,
-        start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
-        end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
-        metric_filter: restoredMetrics.length ? JSON.stringify(restoredMetrics) : [],
-      });
-      GetPortfolioList(getPreferredMarketplaceId(marketplace?.marketplace_list));
-    } else {
-      setLoading(false);
-    }
-  };
-  const GetCampaignList = async (pageFilters) => {
-    // Every request carries the header account's profile_id (filters and reloads used to drop it).
-    const filters = withAccountProfile(pageFilters, (contextValue as any)?.data?.selected_account);
-    const cacheKey = `campaign-list:${JSON.stringify(filters)}`;
+  // Only the newest list request may fill the table (answers can land out of order).
+  const beginRequest = useLatestRequest();
+  /** Metric filter rows the seller has filled in completely. */
+  const completeMetrics = (rows = metrics_filter_obj) =>
+    rows.filter((item) => item.attribute !== null && item.operator !== null && item.value !== "");
+  /** The list query for these filters, with the metric filter, sort and the header account's profile_id. */
+  const campaignQuery = (
+    f = all_filters,
+    { rows = metrics_filter_obj, sort = sortFilters, column = sortOrderColumns } = {}
+  ) =>
+    buildReportQuery(f, {
+      selectedAccount: (contextValue as any)?.data?.selected_account,
+      metrics: completeMetrics(rows),
+      sort: { value: sort, column },
+    });
+
+  const GetCampaignList = async (query: Record<string, any>) => {
+    const isLatest = beginRequest();
+    const cacheKey = `campaign-list:${JSON.stringify(query)}`;
     const cached = getCached(cacheKey);
     if (cached) {
       const payload = (cached as any)?.data ?? cached;
@@ -371,12 +318,8 @@ const CampaignList = (props) => {
     }
     setList([]);
     setSelectedCampaign([]);
-    const response = await MakeApiCall(
-      `advertising/get-all-campaigns-list${ConvertParams(filters)}`,
-      `get`,
-      null,
-      true
-    );
+    const response = await MakeApiCall(reportUrl("advertising/get-all-campaigns-list", query), `get`, null, true);
+    if (!isLatest()) return;
     if (response?.status) {
       setCached(cacheKey, response?.data);
       setLoading(false);
@@ -398,75 +341,39 @@ const CampaignList = (props) => {
       DisplayNotification("error", "Error", response?.message);
     }
   };
-  // Search as the user types, not on Enter alone.
-  //
-  // The box used to run the search only from onPressEnter, so typing a campaign name
-  // and waiting did nothing at all — no request, no spinner, no empty state. With no
-  // search button next to it there was nothing to suggest a key had to be pressed, so
-  // the feature read as broken. Enter still works and is still instant; this is the
-  // path for everyone who does not think to press it.
-  //
-  // The ref holds the term the list currently reflects. It starts null so the first
-  // run only records the initial value — GetMarketplace has already issued that load,
-  // and firing here too would double every page open.
-  const lastSearchedName = useRef<string | null>(null);
-  useEffect(() => {
-    const name = all_filters?.campaign_name ?? "";
-    if (lastSearchedName.current === null) {
-      lastSearchedName.current = name;
-      return;
-    }
-    if (lastSearchedName.current === name) return;
+  /** Load the list for these filters (default: the current ones) with the current sort and metric filter. */
+  const loadCampaigns = (f = all_filters, options?: Parameters<typeof campaignQuery>[1]) =>
+    GetCampaignList(campaignQuery(f, options));
 
-    // Long enough that typing a name is one request rather than twenty, short enough
-    // that it still feels like a response to what was typed.
-    const timer = setTimeout(() => {
-      // Re-checked here, not just above: pressing Enter runs the search immediately and
-      // stamps the ref, and this timer is already in flight by then. Without the check
-      // every Enter would cost a second, identical request.
-      if (lastSearchedName.current === name) return;
-      lastSearchedName.current = name;
-      setLoading(true);
-      GetCampaignList({
-        ...all_filters,
-        campaign_name: name,
-        start_date: all_filters?.start_date?.format("YYYY-MM-DD") ?? "",
-        end_date: all_filters?.end_date?.format("YYYY-MM-DD") ?? "",
-        order_column: sortOrderColumns,
-        order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-      });
-    }, 450);
-    return () => clearTimeout(timer);
-  }, [all_filters?.campaign_name]);
+  // Start-up (subscription, agency client, marketplaces). The marketplace state lives in
+  // the campaign page, which the filter drawer also reads and changes.
+  const init = useReportPageInit({
+    onReady: (marketplaceId, marketplace) => {
+      set_marketplace_list(marketplace?.marketplace_list);
+      set_selected_marketplace(marketplaceId);
+      set_currency_list(marketplace?.currency_list);
+      set_selected_currency_sign(marketplace?.currency_list?.[marketplaceId]);
+      set_all_filters({ ...all_filters, marketplace_id: marketplaceId });
+      loadCampaigns({ ...all_filters, marketplace_id: marketplaceId });
+      GetPortfolioList(marketplaceId);
+    },
+    onIdle: () => setLoading(false),
+  });
+
+  // Search as the user types, not on Enter alone: with no search button next to the box,
+  // typing a name and waiting has to do something. Enter still searches at once.
+  const markSearched = useDebouncedSearch(all_filters?.campaign_name ?? "", () => {
+    setLoading(true);
+    loadCampaigns();
+  });
 
   // Attribution window changed: refetch on the current filters, sort and metric filters
   // (pagination is client-side, so the current page is kept).
-  const [attributionWindow] = useAttributionWindow();
-  const attributionFirstRun = useRef(true);
-  useEffect(() => {
-    if (attributionFirstRun.current) {
-      attributionFirstRun.current = false;
-      return;
-    }
-    if (!allowApi || !selected_marketplace) return;
-    const activeMetrics = metrics_filter_obj.filter(
-      (item) =>
-        item.attribute !== null &&
-        item.operator !== null &&
-        item.value !== ""
-    );
+  useAttributionRefetch(() => {
+    if (!init.allowApi || !selected_marketplace) return;
     setLoading(true);
-    GetCampaignList({
-      ...all_filters,
-      marketplace_id: selected_marketplace,
-      profile_id: selected_profile_id,
-      order_column: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-      start_date: all_filters?.start_date?.format("YYYY-MM-DD") ?? "",
-      end_date: all_filters?.end_date?.format("YYYY-MM-DD") ?? "",
-      metric_filter: activeMetrics.length ? JSON.stringify(activeMetrics) : [],
-    });
-  }, [attributionWindow]);
+    loadCampaigns({ ...all_filters, marketplace_id: selected_marketplace });
+  });
 
   const GetPortfolioList = async (marketplace_id) => {
     const response = await MakeApiCall(
@@ -668,14 +575,6 @@ const CampaignList = (props) => {
       },
       true
     );
-    const refreshFilters = {
-      ...all_filters,
-      profile_id: selected_profile_id,
-      order_column: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-      start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
-      end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
-    };
     if (response?.status) {
       // The summary is in the body's `data`; reading one level up found no status, so a
       // refused pause still said "paused successfully".
@@ -691,10 +590,10 @@ const CampaignList = (props) => {
       } else {
         DisplayNotification("success", "Updated", `Campaign ${state === "ENABLED" ? "enabled" : "paused"} successfully.`);
       }
-      GetCampaignList(refreshFilters);
+      loadCampaigns();
     } else {
       DisplayNotification("error", "Error", response?.message || "Failed to update campaign.");
-      GetCampaignList(refreshFilters);
+      loadCampaigns();
     }
     setUpdatingCampaignStatus(false);
   };
@@ -1507,13 +1406,7 @@ const CampaignList = (props) => {
     if (response?.status) {
       setLoading(true);
       setColumnConfigLoading(false);
-      GetCampaignList({
-        ...all_filters,
-        order_column: sortOrderColumns,
-        order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-        start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
-        end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
-      });
+      loadCampaigns();
       setIsOpenColumnConfig(false);
       message.destroy();
       DisplayNotification("success", "Success", response?.message);
@@ -1595,21 +1488,11 @@ const CampaignList = (props) => {
                       set_all_filters(apiObj);
                     }}
                     onPressEnter={(e) => {
-                      // Tell the debounce this term is already being searched, so its
-                      // pending timer does not repeat the request.
-                      lastSearchedName.current = (e.target as HTMLInputElement).value;
-                      const apiObj = {
-                        ...all_filters,
-                        start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
-                        end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
-                        campaign_name: (e.target as HTMLInputElement).value,
-                        order_column: sortOrderColumns,
-                        order_value: sortFilters?.startsWith("-")
-                          ? "SORT_ASC"
-                          : "SORT_DESC",
-                      };
+                      const campaign_name = (e.target as HTMLInputElement).value;
+                      // This term is searched now; the pending debounce must not repeat it.
+                      markSearched(campaign_name);
                       setLoading(true);
-                      GetCampaignList(apiObj);
+                      loadCampaigns({ ...all_filters, campaign_name });
                     }}
                   />
                 </div>
@@ -2177,13 +2060,7 @@ const CampaignList = (props) => {
           automationOptions={ruleOptions}
           automationOptionsLoading={ruleOptionsLoading}
           onSuccess={() => {
-            GetCampaignList({
-              ...all_filters,
-              order_column: sortOrderColumns,
-              order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-              start_date: all_filters?.start_date?.format("YYYY-MM-DD") ?? "",
-              end_date: all_filters?.end_date?.format("YYYY-MM-DD") ?? "",
-            });
+            loadCampaigns();
           }}
           onHide={() => {
             setIsOpenEditCampaign(false);
@@ -2206,15 +2083,7 @@ const CampaignList = (props) => {
           }}
           onSuccess={() => {
             setLoading(true);
-            GetCampaignList({
-              ...all_filters,
-              order_column: sortOrderColumns,
-              order_value: sortFilters?.startsWith("-")
-                ? "SORT_ASC"
-                : "SORT_DESC",
-              start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
-              end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
-            });
+            loadCampaigns();
             setbulkOperationType("");
             setSelectedCampaign([]);
             setIsOpenBulkOperationModal(false);
@@ -2233,13 +2102,7 @@ const CampaignList = (props) => {
             setSelectedCampaign([]);
             clearCacheByPrefix("campaign-list:");
             setLoading(true);
-            GetCampaignList({
-              ...all_filters,
-              order_column: sortOrderColumns,
-              order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-              start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
-              end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
-            });
+            loadCampaigns();
           }}
         />
       )}
@@ -2258,30 +2121,14 @@ const CampaignList = (props) => {
               className="btn btn-primary"
               onClick={() => {
                 setIsOpenFilterDrawer(false);
-                const filteredMetrics = metrics_filter_obj.filter(
-                  (item) =>
-                    item.attribute !== null &&
-                    item.operator !== null &&
-                    item.value !== ""
-                );
-                // set_metrics_filter_obj(filteredMetrics);
-
                 set_metrics_filter_obj([...metrics_filter_obj]);
-                const apiObj = {
+                setLoading(true);
+                loadCampaigns({
                   ...all_filters,
                   page: 1,
                   "per-page": DefaultPerPage,
-                  start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
-                  end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
-                  order_column: sortOrderColumns,
-                  order_value: sortFilters?.startsWith("-")
-                    ? "SORT_ASC"
-                    : "SORT_DESC",
-                  metric_filter: JSON.stringify(filteredMetrics) || [],
                   marketplace_id: selected_marketplace,
-                };
-                setLoading(true);
-                GetCampaignList(apiObj);
+                });
               }}
             >
               Save
@@ -2302,7 +2149,7 @@ const CampaignList = (props) => {
                 };
                 // This clears the search box too, which the debounce would otherwise
                 // pick up and re-run as a second identical request.
-                lastSearchedName.current = "";
+                markSearched("");
                 set_all_filters(apiObj);
                 set_metrics_filter_obj([
                   {
@@ -2313,11 +2160,7 @@ const CampaignList = (props) => {
                 ]);
                 setIsOpenFilterDrawer(false);
                 setLoading(true);
-                GetCampaignList({
-                  ...apiObj,
-                  start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
-                  end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
-                });
+                loadCampaigns(apiObj, { rows: [] });
               }}
             >
               Clear All Filters
@@ -2345,16 +2188,16 @@ const CampaignList = (props) => {
                 value: "",
               },
             ]);
-            GetCampaignList({
-              ...data,
-              order_column: sortOrderColumns,
-              order_value: sortFilters?.startsWith("-")
-                ? "SORT_ASC"
-                : "SORT_DESC",
-              start_date: (all_filters?.start_date?.format("YYYY-MM-DD") ?? ""),
-              end_date: (all_filters?.end_date?.format("YYYY-MM-DD") ?? ""),
-              marketplace_id: selected_marketplace,
-            });
+            // The sort and metric filter were just reset, so the request carries neither.
+            loadCampaigns(
+              {
+                ...data,
+                start_date: all_filters?.start_date,
+                end_date: all_filters?.end_date,
+                marketplace_id: selected_marketplace,
+              },
+              { rows: [], sort: "", column: "" }
+            );
           }}
           setIsOpenFilterDrawer={setIsOpenFilterDrawer}
           metrics_filter_obj={metrics_filter_obj}

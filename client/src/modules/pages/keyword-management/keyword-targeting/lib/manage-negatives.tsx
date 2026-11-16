@@ -7,6 +7,7 @@ import EsfTable from "../../../../../component/esf-table";
 import Pagination from "../../../../../component/esf-table/lib/pagination";
 import NoDataTable from "../../../../../component/no-data-table";
 import { DefaultPerPage, DisplayNotification } from "../../../../../config";
+import { useLatestRequest } from "../../../../../core/report/useLatestRequest";
 
 // "Manage negatives" tab — the negatives that actually exist on Amazon right now, and the
 // only place they can be removed.
@@ -98,8 +99,10 @@ const ManageNegatives = (props) => {
   });
 
   // ── Data ──────────────────────────────────────────────────────────────────
+  const beginRequest = useLatestRequest();
   const fetchList = async (overrides: any = {}) => {
     if (!selected_marketplace) return;
+    const isLatest = beginRequest();
     setLoading(true);
     const f = { ...filters, ...overrides.filters };
     const nextPage = overrides.page ?? page;
@@ -119,6 +122,8 @@ const ManageNegatives = (props) => {
       },
       true,
     );
+    // Paging or filtering quickly: only the newest request may fill the table.
+    if (!isLatest()) return;
 
     if (res.status) {
       const body = (res.data as any)?.data ?? {};

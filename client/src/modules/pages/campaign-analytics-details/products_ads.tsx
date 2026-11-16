@@ -1,21 +1,15 @@
-import React, { useContext, useEffect, useRef, useState } from "react";
-import { GlobalContext } from "../../../commonContext";
+import React, { useState } from "react";
 import dayjs from "dayjs";
 import {
-  ConvertParams,
   DateFormat,
   DefaultPerPage,
   DisplayNotification,
-  GetMarketplaceDropdown,
   GetMarketplaceList,
-  getPreferredMarketplaceId,
-  safeJsonParse,
   NumberWithCommas,
 } from "../../../config";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import RangePickerESF from "../../../component/range-picker";
 import AttributionToggle from "../../../component/attribution-toggle";
-import { useAttributionWindow } from "../../../core/attribution/attributionWindow";
 import {
   Alert,
   Button,
@@ -32,73 +26,62 @@ import EsfTable from "../../../component/esf-table";
 import Pagination from "../../../component/esf-table/lib/pagination";
 import { metrics_filter } from "../../../config";
 import TableSkeleton from "../../../component/table-skeleton";
-import {
-  clearCacheByPrefix,
-  getCached,
-  setCached,
-} from "../../../utils/api-cache";
-import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
+import { clearCacheByPrefix } from "../../../utils/api-cache";
 import { advertisingProfileId } from "../../../utils/profile-id";
-import { withAccountProfile } from "../../../utils/report-query";
+import { useReportList } from "../../../core/report/useReportList";
+
+const PRODUCT_ADS_PATH = "advertising/product-analytics/ads";
+
 const ProductAdsList = (props) => {
   const { selctedCampaignData, isVisible, setIsVisible } = props;
-  const contextValue = useContext(GlobalContext);
-  const [loading, setLoading] = useState(true);
-  const [initialLoading, setInitialLoading] = useState(true);
-  const [list, set_list] = useState([]);
-  const [selected_marketplace, set_selected_marketplace] = useState(null);
-  const [marketplace_list, set_marketplace_list] = useState([]);
-  const [currency_list, set_currency_list] = useState({});
-  const [selected_currency_sign, set_selected_currency_sign] = useState("");
-  const [totalPage, setTotalPage] = useState(1);
   const [sum_of_products_ads, set_sum_of_products_ads] = useState({});
-  const [allowApi, setAllowApi] = useState(false);
-
-  const [all_filters, set_all_filters] = useState({
-    page: 1,
-    "per-page": DefaultPerPage,
-    marketplace_id: null,
-    search: "",
-    // start_date: dayjs().add(-16, "d"),
-    // end_date: dayjs().add(-10, "d"),
-
-    start_date: dayjs().subtract(30, "d"),
-    end_date: dayjs().subtract(1, "d"),
-  });
-
-  // Metrics Filter Start
+  // Metrics Filter popover
   const [isOpenMetricsPopover, setIsOpenMetricsPopover] = useState(false);
-  const [metrics_filter_obj, set_metrics_filter_obj] = useState([]);
-
-  // const [metrics_filter, set_metrics_filter] = useState({
-  //   attributes_dd_data: {
-  //     acos: "ACOS",
-  //     roas: "ROAS",
-  //     spends: "Spends",
-  //     sales: "Total Sales",
-  //     cpc: "CPC",
-  //     cvr: "Conversion Rate",
-  //     unit_ordered: "Orders",
-  //     clicks: "Clicks",
-  //     impressions: "Impressions",
-  //     ctr: "CTR",
-  //     ad_sales_percentage: "Ad Sales Percentage",
-  //     total_sales: "Total Sales",
-  //     total_orders: "Total Orders",
-  //     total_acos: "Total ACOS",
-  //   },
-  //   operators_dd_data: {
-  //     ">=": ">=",
-  //     "<=": "<=",
-  //     ">": ">",
-  //     "<": "<",
-  //     "==": "=",
-  //   },
-  // });
-  // Metrics Filter Start
-
-  const [sortFilters, setSortFilters] = useState("");
-  const [sortOrderColumns, setSortOrderColumns] = useState("");
+  const {
+    contextValue,
+    loading,
+    initialLoading,
+    list,
+    setList: set_list,
+    totalPage,
+    filters: all_filters,
+    setFilters: set_all_filters,
+    sortFilters,
+    setSortFilters,
+    setSortOrderColumns,
+    metricRows: metrics_filter_obj,
+    setMetricRows: set_metrics_filter_obj,
+    marketplaceList: marketplace_list,
+    selectedMarketplace: selected_marketplace,
+    currencySign: selected_currency_sign,
+    applyFilters,
+    changeMarketplace,
+    onSortChange,
+    applyMetrics,
+    clearMetrics,
+    onPageNo,
+    onPerPage,
+  } = useReportList<any>({
+    path: PRODUCT_ADS_PATH,
+    cachePrefix: PRODUCT_ADS_PATH,
+    initialFilters: {
+      page: 1,
+      "per-page": DefaultPerPage,
+      marketplace_id: null,
+      search: "",
+      start_date: dayjs().subtract(30, "d"),
+      end_date: dayjs().subtract(1, "d"),
+    },
+    initExtra: { campaign_id: selctedCampaignData?.campaign_id },
+    sortKey: "order_key",
+    metrics: true,
+    resetPerPageOnFilter: true,
+    notifyErrors: false,
+    // The three free-text boxes search as the seller types (one shared debounce), not
+    // on Enter alone: with no search button beside them, waiting must do something.
+    debounceSearch: ["search", "ad_group_name", "campaign_name"],
+    onData: (data) => set_sum_of_products_ads(data?.product_ads_sum_data),
+  });
   // Ad id currently being toggled on Amazon — keeps that one row's switch busy and
   // disabled without locking the rest of the table.
   const [updatingAdId, setUpdatingAdId] = useState(null);
@@ -113,171 +96,7 @@ const ProductAdsList = (props) => {
   // the campaign the user is looking at, which is exactly the confusion to avoid.
   const showStateControl = !selctedCampaignData?.campaign_id;
 
-  useEffect(() => {
-    localStorage.setItem("token_type", "");
-    const userDataRaw = localStorage.getItem("user_data");
-    const userData = safeJsonParse(userDataRaw);
-    const stripeStatus = userData?.stripe_status;
-    const isAllowed = canLoadPageData(stripeStatus);
-
-    setAllowApi(isAllowed);
-    if (!isAllowed) {
-      setLoading(false);
-      return; // Do not call any API on this page
-    }
-    if (isAllowed) {
-      if (contextValue?.data?.user_type == 2) {
-        if (localStorage.getItem("sub_user_list")) {
-          GetMarketplace();
-        } else {
-          setLoading(false);
-          DisplayNotification("error", "Error", "User not found");
-        }
-      } else {
-        GetMarketplace();
-      }
-    }
-  }, [contextValue?.data?.selected_sub_user, contextValue?.data?.selected_account]);
-
   const getProfileId = () => advertisingProfileId(contextValue?.data?.selected_account);
-
-  // Attribution window changed (AttributionToggle): refetch on the current filters,
-  // page, sort and metric filters. The request interceptor adds the window itself.
-  const [attributionWindow] = useAttributionWindow();
-  const attributionFirstRun = useRef(true);
-  useEffect(() => {
-    if (attributionFirstRun.current) {
-      attributionFirstRun.current = false;
-      return;
-    }
-    if (!allowApi || !selected_marketplace) return;
-    setLoading(true);
-    GetProductsAds({
-      ...all_filters,
-      start_date: dayjs(all_filters?.start_date).format("YYYY-MM-DD"),
-      end_date: dayjs(all_filters?.end_date).format("YYYY-MM-DD"),
-      marketplace_id: selected_marketplace,
-      profile_id: getProfileId(),
-      metric_filter:
-        metrics_filter_obj?.length > 0
-          ? JSON.stringify(metrics_filter_obj)
-          : [],
-      campaign_id: selctedCampaignData?.campaign_id,
-      order_key: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-    });
-  }, [attributionWindow]);
-
-  const GetMarketplace = async () => {
-    const marketplace = await GetMarketplaceDropdown();
-    if (marketplace?.marketplace_list?.length > 0) {
-      const preferredId = getPreferredMarketplaceId(marketplace?.marketplace_list);
-      set_marketplace_list(marketplace?.marketplace_list);
-      set_selected_marketplace(preferredId);
-      set_currency_list(marketplace?.currency_list);
-      set_selected_currency_sign(marketplace?.currency_list[preferredId]);
-      set_all_filters({
-        ...all_filters,
-        marketplace_id: preferredId,
-        campaign_id: selctedCampaignData?.campaign_id,
-      });
-      GetProductsAds({
-        ...all_filters,
-        start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-        end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-        marketplace_id: preferredId,
-        profile_id: getProfileId(),
-        metric_filter:
-          metrics_filter_obj?.length > 0
-            ? JSON.stringify(metrics_filter_obj)
-            : [],
-        campaign_id: selctedCampaignData?.campaign_id,
-        order_key: sortOrderColumns,
-        order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-      });
-    } else {
-      setLoading(false);
-    }
-  };
-
-  const GetProductsAds = async (filters) => {
-    // Every request carries the header account's profile_id (paging and filters used to drop it).
-    const data = withAccountProfile(filters, contextValue?.data?.selected_account);
-    setLoading(true);
-    const cacheKey = `advertising/product-analytics/ads${ConvertParams(data)}`;
-    const cached = getCached(cacheKey);
-    if (cached) {
-      set_list(cached?.records);
-      set_sum_of_products_ads(cached?.product_ads_sum_data);
-      setTotalPage(cached?.pagination?.totalCount);
-      setLoading(false);
-      setInitialLoading(false);
-      return;
-    }
-    const response = await MakeApiCall(
-      cacheKey,
-      `get`,
-      null,
-      true
-    );
-    if (response?.status) {
-      setCached(cacheKey, response?.data);
-      set_list((response?.data as any)?.records);
-      set_sum_of_products_ads((response?.data as any)?.product_ads_sum_data);
-      setTotalPage((response?.data as any)?.pagination?.totalCount);
-      setLoading(false);
-      setInitialLoading(false);
-    } else {
-      setLoading(false);
-      setInitialLoading(false);
-      // DisplayNotification("error", "Error", response?.message);
-    }
-  };
-
-  // The three free-text filters, as one comparable value. Grouped because they share a
-  // single debounce: typing in one and then another should still be one request.
-  const searchKeyOf = (f) =>
-    JSON.stringify([f?.search ?? "", f?.ad_group_name ?? "", f?.campaign_name ?? ""]);
-
-  // Search as the user types, not on Enter alone.
-  //
-  // All three boxes ran their search only from onPressEnter, so typing a name and
-  // waiting did nothing — no request, no spinner. With no search button beside them
-  // there was nothing to suggest a key had to be pressed, so they read as broken.
-  //
-  // The ref holds the terms the list currently reflects. It starts null so the first
-  // run only records the initial value; GetMarketplace has already issued that load.
-  const lastSearchedText = useRef(null);
-  const searchKey = searchKeyOf(all_filters);
-  useEffect(() => {
-    const key = searchKey;
-    if (lastSearchedText.current === null) {
-      lastSearchedText.current = key;
-      return;
-    }
-    if (lastSearchedText.current === key) return;
-
-    const timer = setTimeout(() => {
-      // Re-checked inside the timer: pressing Enter searches immediately and stamps the
-      // ref, and this timer is already in flight by then.
-      if (lastSearchedText.current === key) return;
-      lastSearchedText.current = key;
-      setLoading(true);
-      GetProductsAds({
-        ...all_filters,
-        page: 1,
-        "per-page": DefaultPerPage,
-        start_date: all_filters?.start_date?.format("YYYY-MM-DD"),
-        end_date: all_filters?.end_date?.format("YYYY-MM-DD"),
-        metric_filter:
-          metrics_filter_obj?.length > 0 ? JSON.stringify(metrics_filter_obj) : [],
-        campaign_id: selctedCampaignData?.campaign_id,
-        order_key: sortOrderColumns,
-        order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-      });
-    }, 450);
-    return () => clearTimeout(timer);
-  }, [searchKey]);
 
   // Pause or enable ONE advertised product. Amazon's narrowest lever: it silences this
   // SKU in this ad group only — the same SKU advertised in another ad group keeps
@@ -316,7 +135,7 @@ const ProductAdsList = (props) => {
       );
       // The list is cached for five minutes; without this, paging away and back would
       // replay the pre-toggle state and make the change look like it was lost.
-      clearCacheByPrefix("advertising/product-analytics/ads");
+      clearCacheByPrefix(PRODUCT_ADS_PATH);
       DisplayNotification(
         "success",
         "Updated Successfully",
@@ -382,7 +201,7 @@ const ProductAdsList = (props) => {
           )
         );
       }
-      clearCacheByPrefix("advertising/product-analytics/ads");
+      clearCacheByPrefix(PRODUCT_ADS_PATH);
       // The backend's message carries the counts ("88 ads paused, 2 left unchanged"),
       // which is the part the user needs in order to trust what just happened.
       DisplayNotification(
@@ -395,43 +214,6 @@ const ProductAdsList = (props) => {
     } else {
       DisplayNotification("error", "Error", response?.message);
     }
-  };
-
-  const onPageNo = (e) => {
-    set_all_filters({ ...all_filters, page: e });
-    setLoading(true);
-    const apiObj = {
-      ...all_filters,
-      page: e,
-      "per-page": all_filters?.["per-page"],
-      start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-      end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-      metric_filter:
-        metrics_filter_obj?.length > 0
-          ? JSON.stringify(metrics_filter_obj)
-          : [],
-      order_key: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-    };
-    GetProductsAds(apiObj);
-  };
-  const onPerPage = (e) => {
-    set_all_filters({ ...all_filters, page: 1, "per-page": e });
-    setLoading(true);
-    const apiObj = {
-      ...all_filters,
-      page: 1,
-      "per-page": e,
-      start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-      end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-      metric_filter:
-        metrics_filter_obj?.length > 0
-          ? JSON.stringify(metrics_filter_obj)
-          : [],
-      order_key: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-    };
-    GetProductsAds(apiObj);
   };
 
   const columns = [
@@ -740,7 +522,7 @@ const ProductAdsList = (props) => {
       render: (text) => {
         return (
           <span>
-            {selected_currency_sign} {NumberWithCommas(text)}
+            {NumberWithCommas(text)}%
           </span>
         );
       },
@@ -889,25 +671,7 @@ const ProductAdsList = (props) => {
                           search: e.target.value,
                         });
                       }}
-                      onPressEnter={(e) => {
-                        const apiObj = {
-                          ...all_filters,
-                          page: 1,
-                          "per-page": DefaultPerPage,
-                          search: e.target.value,
-                          start_date: dayjs(all_filters?.start_date?.$d).format(
-                            "YYYY-MM-DD"
-                          ),
-                          end_date: dayjs(all_filters?.end_date?.$d).format(
-                            "YYYY-MM-DD"
-                          ),
-                        };
-                        // This request already carries the current search terms, so the pending
-                        // debounce timer must not fire a second, identical one.
-                        lastSearchedText.current = searchKeyOf(apiObj);
-                        setLoading(true);
-                        GetProductsAds(apiObj);
-                      }}
+                      onPressEnter={(e) => applyFilters({ search: (e.target as HTMLInputElement).value })}
                     />
                   </div>
                 </div>
@@ -929,25 +693,7 @@ const ProductAdsList = (props) => {
                             ad_group_name: e.target.value,
                           });
                         }}
-                        onPressEnter={(e) => {
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            ad_group_name: e.target.value,
-                            start_date: dayjs(
-                              all_filters?.start_date?.$d
-                            ).format("YYYY-MM-DD"),
-                            end_date: dayjs(all_filters?.end_date?.$d).format(
-                              "YYYY-MM-DD"
-                            ),
-                          };
-                          // This request already carries the current search terms, so the pending
-                        // debounce timer must not fire a second, identical one.
-                          lastSearchedText.current = searchKeyOf(apiObj);
-                          setLoading(true);
-                          GetProductsAds(apiObj);
-                        }}
+                        onPressEnter={(e) => applyFilters({ ad_group_name: (e.target as HTMLInputElement).value })}
                       />
                     </div>
                     <div className="position-relative">
@@ -966,25 +712,7 @@ const ProductAdsList = (props) => {
                             campaign_name: e.target.value,
                           });
                         }}
-                        onPressEnter={(e) => {
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            campaign_name: e.target.value,
-                            start_date: dayjs(
-                              all_filters?.start_date?.$d
-                            ).format("YYYY-MM-DD"),
-                            end_date: dayjs(all_filters?.end_date?.$d).format(
-                              "YYYY-MM-DD"
-                            ),
-                          };
-                          // This request already carries the current search terms, so the pending
-                        // debounce timer must not fire a second, identical one.
-                          lastSearchedText.current = searchKeyOf(apiObj);
-                          setLoading(true);
-                          GetProductsAds(apiObj);
-                        }}
+                        onPressEnter={(e) => applyFilters({ campaign_name: (e.target as HTMLInputElement).value })}
                       />
                     </div>
                     <AttributionToggle />
@@ -1000,36 +728,7 @@ const ProductAdsList = (props) => {
                         getPopupContainer={(triggerNode) =>
                           triggerNode.parentNode
                         }
-                        onChange={(e) => {
-                          const filters_ = all_filters;
-                          filters_.start_date = e?.[0];
-                          filters_.end_date = e?.[1];
-                          set_all_filters({
-                            ...filters_,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                          });
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            start_date: dayjs(e?.[0]?.$d).format("YYYY-MM-DD"),
-                            end_date: dayjs(e?.[1]?.$d).format("YYYY-MM-DD"),
-                            metric_filter:
-                              metrics_filter_obj?.length > 0
-                                ? JSON.stringify(metrics_filter_obj)
-                                : [],
-                            order_key: sortOrderColumns,
-                            order_value: sortFilters?.startsWith("-")
-                              ? "SORT_ASC"
-                              : "SORT_DESC",
-                          };
-                          // This request already carries the current search terms, so the pending
-                        // debounce timer must not fire a second, identical one.
-                          lastSearchedText.current = searchKeyOf(apiObj);
-                          setLoading(true);
-                          GetProductsAds(apiObj);
-                        }}
+                        onChange={(e) => applyFilters({ start_date: e?.[0], end_date: e?.[1] })}
                       />
                     </div>
                     <div className="position-relative me-2">
@@ -1043,29 +742,7 @@ const ProductAdsList = (props) => {
                         ]}
                         allowClear
                         value={all_filters?.campaign_status}
-                        onChange={(e) => {
-                          set_all_filters({
-                            ...all_filters,
-                            campaign_status: e,
-                          });
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            campaign_status: e,
-                            start_date: dayjs(
-                              all_filters?.start_date?.$d
-                            ).format("YYYY-MM-DD"),
-                            end_date: dayjs(all_filters?.end_date?.$d).format(
-                              "YYYY-MM-DD"
-                            ),
-                          };
-                          // This request already carries the current search terms, so the pending
-                        // debounce timer must not fire a second, identical one.
-                          lastSearchedText.current = searchKeyOf(apiObj);
-                          setLoading(true);
-                          GetProductsAds(apiObj);
-                        }}
+                        onChange={(e) => applyFilters({ campaign_status: e })}
                       />
                     </div>
                     <div className="position-relative me-2">
@@ -1082,29 +759,7 @@ const ProductAdsList = (props) => {
                         ]}
                         allowClear
                         value={all_filters?.is_advertised}
-                        onChange={(e) => {
-                          set_all_filters({
-                            ...all_filters,
-                            is_advertised: e,
-                          });
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            is_advertised: e,
-                            start_date: dayjs(
-                              all_filters?.start_date?.$d
-                            ).format("YYYY-MM-DD"),
-                            end_date: dayjs(all_filters?.end_date?.$d).format(
-                              "YYYY-MM-DD"
-                            ),
-                          };
-                          // This request already carries the current search terms, so the pending
-                        // debounce timer must not fire a second, identical one.
-                          lastSearchedText.current = searchKeyOf(apiObj);
-                          setLoading(true);
-                          GetProductsAds(apiObj);
-                        }}
+                        onChange={(e) => applyFilters({ is_advertised: e })}
                       />
                     </div>
                     <div className="position-relative me-1">
@@ -1129,29 +784,7 @@ const ProductAdsList = (props) => {
                         ]}
                         allowClear
                         value={all_filters?.campaign_type}
-                        onChange={(e) => {
-                          set_all_filters({
-                            ...all_filters,
-                            campaign_type: e,
-                          });
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            campaign_type: e,
-                            start_date: dayjs(
-                              all_filters?.start_date?.$d
-                            ).format("YYYY-MM-DD"),
-                            end_date: dayjs(all_filters?.end_date?.$d).format(
-                              "YYYY-MM-DD"
-                            ),
-                          };
-                          // This request already carries the current search terms, so the pending
-                        // debounce timer must not fire a second, identical one.
-                          lastSearchedText.current = searchKeyOf(apiObj);
-                          setLoading(true);
-                          GetProductsAds(apiObj);
-                        }}
+                        onChange={(e) => applyFilters({ campaign_type: e })}
                       />
                     </div>
                     <div className="position-relative me-2">
@@ -1161,40 +794,7 @@ const ProductAdsList = (props) => {
                         placeholder="Select Marketplace"
                         options={GetMarketplaceList(marketplace_list)}
                         value={selected_marketplace}
-                        onChange={(e) => {
-                          set_selected_marketplace(e);
-                          set_selected_currency_sign(currency_list[e]);
-                          set_all_filters({
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            marketplace_id: e,
-                          });
-                          const apiObj = {
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            marketplace_id: e,
-                            start_date: dayjs(
-                              all_filters?.start_date?.$d
-                            ).format("YYYY-MM-DD"),
-                            end_date: dayjs(all_filters?.end_date?.$d).format(
-                              "YYYY-MM-DD"
-                            ),
-                            metric_filter:
-                              metrics_filter_obj?.length > 0
-                                ? JSON.stringify(metrics_filter_obj)
-                                : [],
-                            order_key: sortOrderColumns,
-                            order_value: sortFilters?.startsWith("-")
-                              ? "SORT_ASC"
-                              : "SORT_DESC",
-                          };
-                          // This request already carries the current search terms, so the pending
-                        // debounce timer must not fire a second, identical one.
-                          lastSearchedText.current = searchKeyOf(apiObj);
-                          setLoading(true);
-                          GetProductsAds(apiObj);
-                        }}
+                        onChange={(e) => changeMarketplace(e)}
                       />
                     </div>
                     <div className="position-relative me-2">
@@ -1323,21 +923,7 @@ const ProductAdsList = (props) => {
                               <button
                                 className="btn btn-light-danger btn-sm"
                                 onClick={() => {
-                                  set_metrics_filter_obj([]);
-                                  setLoading(true);
-                                  GetProductsAds({
-                                    ...all_filters,
-                                    order_value: sortFilters?.startsWith("-")
-                                      ? "SORT_ASC"
-                                      : "SORT_DESC",
-                                    start_date: dayjs(
-                                      all_filters?.start_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    end_date: dayjs(
-                                      all_filters?.end_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    metric_filter: [],
-                                  });
+                                  clearMetrics();
                                   setIsOpenMetricsPopover(false);
                                 }}
                               >
@@ -1355,35 +941,7 @@ const ProductAdsList = (props) => {
                                 }
                                 className="btn btn-primary btn-sm"
                                 onClick={() => {
-                                  const apiObj = {
-                                    ...all_filters,
-                                    metric_filter: metrics_filter_obj || [],
-                                  };
-                                  set_all_filters({
-                                    page: 1,
-                                    "per-page": DefaultPerPage,
-                                    ...all_filters,
-                                  });
-                                  setLoading(true);
-                                  GetProductsAds({
-                                    ...apiObj,
-                                    page: 1,
-                                    "per-page": DefaultPerPage,
-                                    start_date: dayjs(
-                                      all_filters?.start_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    end_date: dayjs(
-                                      all_filters?.end_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    metric_filter:
-                                      metrics_filter_obj?.length > 0
-                                        ? JSON.stringify(metrics_filter_obj)
-                                        : [],
-                                    order_key: sortOrderColumns,
-                                    order_value: sortFilters?.startsWith("-")
-                                      ? "SORT_ASC"
-                                      : "SORT_DESC",
-                                  });
+                                  applyMetrics();
                                   setIsOpenMetricsPopover(false);
                                 }}
                               >
@@ -1457,29 +1015,7 @@ const ProductAdsList = (props) => {
                     setSortFilters={setSortFilters}
                     sortFilters={sortFilters}
                     setSortOrderColumns={setSortOrderColumns}
-                    onSortChange={(sort, currentPage, pageSize, order_key) => {
-                      set_all_filters({
-                        ...all_filters,
-                        page: 1,
-                        "per-page": DefaultPerPage,
-                      });
-                      setLoading(true);
-                      GetProductsAds({
-                        ...all_filters,
-                        page: 1,
-                        "per-page": DefaultPerPage,
-                        start_date: dayjs(all_filters?.start_date?.$d).format(
-                          "YYYY-MM-DD"
-                        ),
-                        end_date: dayjs(all_filters?.end_date?.$d).format(
-                          "YYYY-MM-DD"
-                        ),
-                        order_key: order_key,
-                        order_value: sort?.startsWith("-")
-                          ? "SORT_ASC"
-                          : "SORT_DESC",
-                      });
-                    }}
+                    onSortChange={(sort, _page, _size, order_key) => onSortChange(sort, order_key)}
                     summary={() => (
                       <Table.Summary fixed>
                         <Table.Summary.Row>

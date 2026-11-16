@@ -1,13 +1,9 @@
-import React, { useContext, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import {
-  ConvertParams,
   DefaultPerPage,
   DisplayNotification,
-  GetMarketplaceDropdown,
-  getPreferredMarketplaceId,
   GetMarketplaceList,
-  safeJsonParse,
 } from "../../../../config";
 import { RecommendationStyle } from "./style";
 import {
@@ -22,13 +18,13 @@ import {
   Tooltip,
 } from "antd";
 import ProductListModal from "./lib/product-list-modal";
-import { GlobalContext } from "../../../../commonContext";
 import { Icon } from "@iconify/react/dist/iconify.js";
 import dayjs from "dayjs";
-import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
+import { useReportPageInit } from "../../../../core/report/useReportPageInit";
+import { useLatestRequest } from "../../../../core/report/useLatestRequest";
+import { reportUrl } from "../../../../utils/report-query";
 
 const RecommendationAndAlerts = () => {
-  const contextValue = useContext(GlobalContext);
   const [alert_list, set_alert_list] = useState([]);
   const [loading, setLoading] = useState(true);
   const [allProductList, setAllProductList] = useState([]);
@@ -37,14 +33,9 @@ const RecommendationAndAlerts = () => {
   const [isProductListLoading, setIsProductListLoading] = useState(false);
   const [selectedType, setselectedType] = useState("");
   const [activeSubTabs, setActiveSubTabs] = useState(null);
-  const [selected_marketplace, set_selected_marketplace] = useState(null);
-  const [marketplace_list, set_marketplace_list] = useState([]);
-  const [currency_list, set_currency_list] = useState({});
-  const [selected_currency_sign, set_selected_currency_sign] = useState("");
   const [notification_list, set_notification_list] = useState("");
   const [notificationLoading, setNotificationLoading] = useState(true);
   const [unreadLoading, setUnreadLoading] = useState(false);
-  const [allowApi, setAllowApi] = useState(false);
 
   const [product_list_filter, set_product_list_filter] = useState({
     // marketplace_id: "ATVPDKIKX0DER",
@@ -55,55 +46,18 @@ const RecommendationAndAlerts = () => {
     marketplace_id: null,
   });
 
-  useEffect(() => {
-    localStorage.setItem("token_type", "");
-    const userDataRaw = localStorage.getItem("user_data");
-    const userData = safeJsonParse(userDataRaw);
-    const stripeStatus = userData?.stripe_status;
-    const isAllowed = canLoadPageData(stripeStatus);
-
-    setAllowApi(isAllowed);
-    if (!isAllowed) {
-      setLoading(false);
-      return; // Do not call any API on this page
-    }
-    if (isAllowed) {
-      if (contextValue?.data?.user_type == 2) {
-        if (localStorage.getItem("sub_user_list")) {
-          GetMarketplace();
-        } else {
-          setLoading(false);
-          DisplayNotification("error", "Error", "User not found");
-        }
-      } else {
-        GetMarketplace();
-      }
-    }
-  }, [contextValue?.data?.selected_sub_user]);
-
-  const GetMarketplace = async () => {
-    const marketplace = await GetMarketplaceDropdown();
-    if (marketplace?.marketplace_list?.length > 0) {
-      set_marketplace_list(marketplace?.marketplace_list);
-      set_selected_marketplace(
-        getPreferredMarketplaceId(marketplace?.marketplace_list)
-      );
-      set_currency_list(marketplace?.currency_list);
-      set_selected_currency_sign(
-        marketplace?.currency_list[
-          getPreferredMarketplaceId(marketplace?.marketplace_list)
-        ]
-      );
-      set_product_list_filter({
-        ...product_list_filter,
-        marketplace_id: getPreferredMarketplaceId(marketplace?.marketplace_list),
-      });
-      GetNotificationList(getPreferredMarketplaceId(marketplace?.marketplace_list));
-      GetAlertsList(getPreferredMarketplaceId(marketplace?.marketplace_list));
-    } else {
-      setLoading(false);
-    }
-  };
+  // Start-up: subscription, agency client, marketplaces (the header account's first).
+  const { marketplaceList: marketplace_list, selectedMarketplace: selected_marketplace, selectMarketplace } =
+    useReportPageInit({
+      onReady: (marketplaceId) => {
+        set_product_list_filter({ ...product_list_filter, marketplace_id: marketplaceId });
+        GetNotificationList(marketplaceId);
+        GetAlertsList(marketplaceId);
+      },
+      onIdle: () => setLoading(false),
+    });
+  // Only the newest product-list request may fill the modal (paging and search can overlap).
+  const beginProductRequest = useLatestRequest();
 
   const GetAlertsList = async (marketplace_id) => {
     setLoading(true);
@@ -141,12 +95,14 @@ const RecommendationAndAlerts = () => {
   };
 
   const GetProductList = async (product_list_filter) => {
+    const isLatest = beginProductRequest();
     const response = await MakeApiCall(
-      `recommendation-alerts/product-list${ConvertParams(product_list_filter)}`,
+      reportUrl("recommendation-alerts/product-list", product_list_filter),
       `get`,
       null,
       true
     );
+    if (!isLatest()) return;
     if (response?.status) {
       message.destroy();
       setAllProductList(response?.data?.data?.records);
@@ -483,8 +439,7 @@ const RecommendationAndAlerts = () => {
                         options={GetMarketplaceList(marketplace_list)}
                         value={selected_marketplace}
                         onChange={(e) => {
-                          set_selected_marketplace(e);
-                          set_selected_currency_sign(currency_list[e]);
+                          selectMarketplace(e);
                           set_product_list_filter({
                             ...product_list_filter,
                             marketplace_id: e,
