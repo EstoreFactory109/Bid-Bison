@@ -1008,9 +1008,12 @@ Super admin → Account Managers page → invite (name, email). `accountManagerS
   - `utils/number.util.ts` (`round2`, `round1`, `chunk`, `finiteOrNull`)
   - `utils/json.util.ts`, `utils/html.util.ts` (`escapeHtml`), `utils/timeout.util.ts`
   - `utils/sql-time.util.ts` (`unixSecondsSql`: seconds from a column holding seconds, ms or YYYYMMDDHHMMSS)
+  - `utils/kpi-sql.util.ts` (`ratioSql`, `kpiSql`: every ACoS / ROAS / CPC / CTR / CVR / CPM SQL column; golden SQL in `__tests__/repositories/kpi-sql.golden.test.ts`)
+  - Scheduler: `jobSpecsFor(user, marketplaces, 'boot' | 'onboard')` in `scheduler.service.ts` is the ONE definition of every per-tenant job; `start()` and `registerForUser()` both enqueue it (golden: `scheduler.golden.test.ts`)
+  - Rule engine: the SP/SB/SD bid executors share `bidRuleSetup` / `decideBid` / `bidPending` / `sendBids` and `BID_SPECS` (golden: `rule-evaluation.bid-executors.golden.test.ts`); change the shared path, not one executor
   - `utils/targeting-report.util.ts` (per-ad-type report columns), `utils/report-day-sql.util.ts`
   - `constants/subscription-status.ts`
   - `repositories/tenant-lookup.repository.ts` (`requireTenantDbName`)
   - `userSettingRepository.hasBothApisConnected` / `listAdvertisingProfileIds`
-  - Client: `utils/format.ts`, `utils/profile-id.ts`, `safeJsonParse` / `getUserData()` for any stored JSON.
+  - Client: `utils/format.ts`, `utils/profile-id.ts`, `safeJsonParse` / `getUserData()` for any stored JSON. Report pages: `core/report/` (`useReportList`, `useReportPageInit`, `usePagination`, `useLatestRequest`) and `utils/report-query.ts` (`buildReportQuery`, the one place `profile_id` is added).
 - **ts_pipeline:** credential reads use `ACTIVE_CREDENTIAL_SQL` (`status = 1 AND deleted_at IS NULL`, newest first). Only the SB keyword and search-term reports replace legacy NULL-profile rows on save (`replaceNullScope`). Cron runs never overlap: a run over `CRON_MAX_RUN_MINUTES` (60) is logged as possibly hung each tick, and one over `CRON_HUNG_EXIT_MINUTES` (360) exits the process so Docker restarts it.

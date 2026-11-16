@@ -61,5 +61,6 @@ describe('scheduleAiWeeklyProgress', () => {
       { type: 'ai-weekly-progress', userId: '0', email: '', name: '' },
       { jobId: 'ai-weekly-progress', repeat: { pattern: '0 10 * * 1', tz: 'Asia/Kolkata' } },
     );
-  });
+  // resetModules re-imports the whole scheduler graph: ~2 s alone, over 10 s in the full parallel run.
+  }, 30_000);
 });
