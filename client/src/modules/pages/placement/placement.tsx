@@ -1,272 +1,80 @@
 import { Alert, Input, Popover, Select, Table, Tag, message } from "antd";
 import dayjs from "dayjs";
-import React, { useContext, useEffect, useRef, useState } from "react";
+import React, { useState } from "react";
 import { MakeApiCall } from "../../../apis/make-api-call";
-import { GlobalContext } from "../../../commonContext";
 import EsfTable from "../../../component/esf-table";
 import Pagination from "../../../component/esf-table/lib/pagination";
 import RangePickerESF from "../../../component/range-picker";
 import AttributionToggle from "../../../component/attribution-toggle";
-import { useAttributionWindow } from "../../../core/attribution/attributionWindow";
 import TableSkeleton from "../../../component/table-skeleton";
-import { clearCacheByPrefix, getCached, setCached } from "../../../utils/api-cache";
 import {
-  ConvertParams,
   DateFormat,
   DefaultPerPage,
   DisplayNotification,
-  GetMarketplaceDropdown,
-  getPreferredMarketplaceId,
   GetMarketplaceList,
   NumberWithCommas,
   metrics_filter,
-  safeJsonParse,
 } from "../../../config";
-import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 import { AdjustmentCell, BulkAdjustment, MaxCpcCell, PlacementSpendSummary, type ByPlacement, type PlacementRow } from "./lib/placement-adjustment";
-import { advertisingProfileId } from "../../../utils/profile-id";
+import { useReportList } from "../../../core/report/useReportList";
 
 const PlacementReport = () => {
-  const contextValue = useContext(GlobalContext);
-
-  const getProfileId = () => advertisingProfileId(contextValue?.data?.selected_account);
-  const [loading, setLoading] = useState(true);
-  const [initialLoading, setInitialLoading] = useState(true);
-  const [list, set_list] = useState([]);
-  const [totalPage, setTotalPage] = useState(1);
-  const [selected_marketplace, set_selected_marketplace] = useState(null);
-  const [marketplace_list, set_marketplace_list] = useState([]);
-  const [currency_list, set_currency_list] = useState({});
-  const [selected_currency_sign, set_selected_currency_sign] = useState("");
   const [selectedCamp, setSelectedCamp] = useState([]);
   const [campaignView, setCampaignView] = useState(false);
-  // Metrics Filter Start
   const [isOpenMetricsPopover, setIsOpenMetricsPopover] = useState(false);
-  const [metrics_filter_obj, set_metrics_filter_obj] = useState([]);
   const [sum_of_all_data, set_sum_of_all_data] = useState<Record<string, any>>({});
-  // Placement adjustments: the account limits, and the rows picked for a bulk change.
   const [placementLimits, setPlacementLimits] = useState<{ account_max_bid: number | null; max_placement_pct: number | null }>({ account_max_bid: null, max_placement_pct: null });
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
   const [byPlacement, setByPlacement] = useState<ByPlacement | null>(null);
   const [budgetAmount, setBudgetAmount] = useState("");
-  const [allowApi, setAllowApi] = useState(false);
-
-  // const [metrics_filter, set_metrics_filter] = useState({
-  //   attributes_dd_data: {
-  //     ACoS: "ACOS",
-  //     RoAS: "ROAS",
-  //     spends: "Spends",
-  //     sales: "Total Sales",
-  //     cpc: "CPC",
-  //     cvr: "Conversion Rate",
-  //     unit_ordered: "Orders",
-  //     clicks: "Clicks",
-  //     impressions: "Impressions",
-  //     ctr: "CTR",
-  //     ad_sales_percentage: "Ad Sales Percentage",
-  //     total_sales: "Total Sales",
-  //     total_orders: "Total Orders",
-  //     total_acos: "Total ACOS",
-  //     SPC: "Selection price and convenience (SPC)",
-  //     SPM: "Sales Performance Management (SPM)",
-  //   },
-  //   operators_dd_data: {
-  //     ">=": ">=",
-  //     "<=": "<=",
-  //     ">": ">",
-  //     "<": "<",
-  //     "==": "=",
-  //   },
-  // });
-
-  // Metrics Filter Start
-  const [sortFilters, setSortFilters] = useState("");
-  const [sortOrderColumns, setSortOrderColumns] = useState("");
-
-  const [all_filters, set_all_filters] = useState({
-    page: 1,
-    "per-page": DefaultPerPage,
-    marketplace_id: null,
-    // ad_keyword_status: null,
-    campaign_state: null,
-    advertising_type: null,
-    start_date: dayjs().subtract(30, "d"),
-    end_date: dayjs().subtract(1, "d"),
+  const {
+    loading,
+    initialLoading,
+    list,
+    setList: set_list,
+    totalPage,
+    filters: all_filters,
+    setFilters: set_all_filters,
+    sortFilters,
+    setSortFilters,
+    setSortOrderColumns,
+    metricRows: metrics_filter_obj,
+    setMetricRows: set_metrics_filter_obj,
+    marketplaceList: marketplace_list,
+    selectedMarketplace: selected_marketplace,
+    currencySign: selected_currency_sign,
+    applyFilters,
+    onSortChange,
+    applyMetrics,
+    clearMetrics,
+    refresh: reloadCurrentPage,
+    onPageNo,
+    onPerPage,
+  } = useReportList<any>({
+    path: "advertising/campaign-placements",
+    cachePrefix: "placement:",
+    initialFilters: {
+      page: 1,
+      "per-page": DefaultPerPage,
+      marketplace_id: null,
+      // ad_keyword_status: null,
+      campaign_state: null,
+      advertising_type: null,
+      start_date: dayjs().subtract(30, "d"),
+      end_date: dayjs().subtract(1, "d"),
+    },
+    sortKey: "order_key",
+    metrics: true,
+    resetPerPageOnFilter: true,
+    onData: (data) => {
+      setPlacementLimits(data?.placement_limits ?? { account_max_bid: null, max_placement_pct: null });
+      setByPlacement(data?.by_placement ?? null);
+      setSelectedKeys([]);
+      set_sum_of_all_data(data?.sum_of_column_data);
+    },
+    profileOnLoadOnly: true,
   });
 
-  useEffect(() => {
-    localStorage.setItem("token_type", "");
-    const userDataRaw = localStorage.getItem("user_data");
-    const userData = safeJsonParse(userDataRaw);
-    const stripeStatus = userData?.stripe_status;
-    const isAllowed = canLoadPageData(stripeStatus);
-
-    setAllowApi(isAllowed);
-    if (!isAllowed) {
-      setLoading(false);
-      return; // Do not call any API on this page
-    }
-    if (isAllowed) {
-      if (contextValue?.data?.user_type == 2) {
-        if (localStorage.getItem("sub_user_list")) {
-          GetMarketplace();
-        } else {
-          setLoading(false);
-          DisplayNotification("error", "Error", "User not found");
-        }
-      } else {
-        GetMarketplace();
-      }
-    }
-  }, [contextValue?.data?.selected_sub_user, contextValue?.data?.selected_account]);
-
-  // Attribution window changed (AttributionToggle): refetch on the current filters,
-  // page, sort and metric filters. The request interceptor adds the window itself.
-  const [attributionWindow] = useAttributionWindow();
-  const attributionFirstRun = useRef(true);
-  useEffect(() => {
-    if (attributionFirstRun.current) {
-      attributionFirstRun.current = false;
-      return;
-    }
-    if (!allowApi || !selected_marketplace) return;
-    setLoading(true);
-    GetPlacementReportList({
-      ...all_filters,
-      marketplace_id: selected_marketplace,
-      profile_id: getProfileId(),
-      start_date: dayjs(all_filters?.start_date).format("YYYY-MM-DD"),
-      end_date: dayjs(all_filters?.end_date).format("YYYY-MM-DD"),
-      metric_filter:
-        metrics_filter_obj?.length > 0
-          ? JSON.stringify(metrics_filter_obj)
-          : [],
-      order_key: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-    });
-  }, [attributionWindow]);
-
-  const GetMarketplace = async () => {
-    const marketplace = await GetMarketplaceDropdown();
-    if (marketplace?.marketplace_list?.length > 0) {
-      set_marketplace_list(marketplace?.marketplace_list);
-      set_selected_marketplace(
-        getPreferredMarketplaceId(marketplace?.marketplace_list)
-      );
-      set_currency_list(marketplace?.currency_list);
-      set_selected_currency_sign(
-        marketplace?.currency_list[
-          getPreferredMarketplaceId(marketplace?.marketplace_list)
-        ]
-      );
-      set_all_filters({
-        ...all_filters,
-        marketplace_id: getPreferredMarketplaceId(marketplace?.marketplace_list),
-      });
-      GetPlacementReportList({
-        ...all_filters,
-        marketplace_id: getPreferredMarketplaceId(marketplace?.marketplace_list),
-        profile_id: getProfileId(),
-        start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-        end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-        metric_filter:
-          metrics_filter_obj?.length > 0
-            ? JSON.stringify(metrics_filter_obj)
-            : [],
-        order_key: sortOrderColumns,
-        order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-      });
-    } else {
-      setLoading(false);
-    }
-  };
-
-  const GetPlacementReportList = async (filters) => {
-    setLoading(true);
-    const cacheKey = `placement:${JSON.stringify(filters)}`;
-    const cached = getCached(cacheKey);
-    if (cached) {
-      set_list(cached.records);
-      setPlacementLimits(cached.placement_limits ?? { account_max_bid: null, max_placement_pct: null });
-      setByPlacement(cached.by_placement ?? null);
-      setSelectedKeys([]);
-      setTotalPage(cached.pagination?.totalCount);
-      set_sum_of_all_data(cached.sum_of_column_data);
-      setLoading(false);
-      setInitialLoading(false);
-      return;
-    }
-    const response = await MakeApiCall(
-      `advertising/campaign-placements${ConvertParams(filters)}`,
-      `get`,
-      null,
-      true
-    );
-    if (response?.status) {
-      setCached(cacheKey, response.data);
-      setLoading(false);
-      setInitialLoading(false);
-      set_list(response?.data?.records);
-      setPlacementLimits((response?.data as any)?.placement_limits ?? { account_max_bid: null, max_placement_pct: null });
-      setByPlacement((response?.data as any)?.by_placement ?? null);
-      setSelectedKeys([]);
-      setTotalPage(response?.data?.pagination?.totalCount);
-      set_sum_of_all_data(response?.data?.sum_of_column_data);
-    } else {
-      setLoading(false);
-      setInitialLoading(false);
-      DisplayNotification("error", "Error", response?.message);
-    }
-  };
-  const onPageNo = (e) => {
-    set_all_filters({ ...all_filters, page: e });
-    setLoading(true);
-    const apiObj = {
-      ...all_filters,
-      page: e,
-      "per-page": all_filters?.["per-page"],
-      start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-      end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-      metric_filter:
-        metrics_filter_obj?.length > 0
-          ? JSON.stringify(metrics_filter_obj)
-          : [],
-      order_key: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-    };
-    GetPlacementReportList(apiObj);
-  };
-
-  const onPerPage = (e) => {
-    set_all_filters({ ...all_filters, page: 1, "per-page": e });
-    setLoading(true);
-    const apiObj = {
-      ...all_filters,
-      page: 1,
-      "per-page": e,
-      start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-      end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-      metric_filter:
-        metrics_filter_obj?.length > 0
-          ? JSON.stringify(metrics_filter_obj)
-          : [],
-      order_key: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-    };
-    GetPlacementReportList(apiObj);
-  };
-  const reloadCurrentPage = () => {
-    clearCacheByPrefix("placement:");
-    setLoading(true);
-    GetPlacementReportList({
-      ...all_filters,
-      start_date: dayjs((all_filters?.start_date as any)?.$d).format("YYYY-MM-DD"),
-      end_date: dayjs((all_filters?.end_date as any)?.$d).format("YYYY-MM-DD"),
-      metric_filter: metrics_filter_obj?.length > 0 ? JSON.stringify(metrics_filter_obj) : [],
-      order_key: sortOrderColumns,
-      order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-    });
-  };
   const money = (n: number) => `${selected_currency_sign}${Number(n).toFixed(2)}`;
   const selectedRows = (list ?? []).filter((r: any) => selectedKeys.includes(r?.key)) as PlacementRow[];
   const overMax = (list ?? []).filter((r: any) => r?.cpc_warning);
@@ -286,20 +94,7 @@ const PlacementReport = () => {
       message.destroy();
       // Stay on the page the seller is on, and reload it from the server: the cached copy
       // still has the old value.
-      clearCacheByPrefix("placement:");
-      const apiObj = {
-        ...all_filters,
-        start_date: dayjs(all_filters?.start_date?.$d).format("YYYY-MM-DD"),
-        end_date: dayjs(all_filters?.end_date?.$d).format("YYYY-MM-DD"),
-        metric_filter:
-          metrics_filter_obj?.length > 0
-            ? JSON.stringify(metrics_filter_obj)
-            : [],
-        order_key: sortOrderColumns,
-        order_value: sortFilters?.startsWith("-") ? "SORT_ASC" : "SORT_DESC",
-      };
-      setLoading(true);
-      GetPlacementReportList(apiObj);
+      reloadCurrentPage();
       if (Number((response?.data as any)?.data?.failed_count ?? 0) > 0) {
         DisplayNotification("warning", "Not everything was updated", response?.message);
       } else {
@@ -626,30 +421,7 @@ const PlacementReport = () => {
                             search: e.target.value,
                           });
                         }}
-                        onPressEnter={(e) => {
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            search: e.target.value,
-                            start_date: dayjs(
-                              all_filters?.start_date?.$d
-                            ).format("YYYY-MM-DD"),
-                            end_date: dayjs(all_filters?.end_date?.$d).format(
-                              "YYYY-MM-DD"
-                            ),
-                            metric_filter:
-                              metrics_filter_obj?.length > 0
-                                ? JSON.stringify(metrics_filter_obj)
-                                : [],
-                            order_key: sortOrderColumns,
-                            order_value: sortFilters?.startsWith("-")
-                              ? "SORT_ASC"
-                              : "SORT_DESC",
-                          };
-                          setLoading(true);
-                          GetPlacementReportList(apiObj);
-                        }}
+                        onPressEnter={(e) => applyFilters({ search: (e.target as HTMLInputElement).value })}
                       />
                     </div>
                     <AttributionToggle />
@@ -665,32 +437,7 @@ const PlacementReport = () => {
                         getPopupContainer={(triggerNode) =>
                           triggerNode.parentNode
                         }
-                        onChange={(e) => {
-                          const filters_ = all_filters;
-                          filters_.start_date = e?.[0];
-                          filters_.end_date = e?.[1];
-                          set_all_filters({
-                            ...filters_,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                          });
-                          const apiObj = {
-                            ...filters_,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            start_date: dayjs(e?.[0]?.$d).format("YYYY-MM-DD"),
-                            end_date: dayjs(e?.[1]?.$d).format("YYYY-MM-DD"),
-                            metric_filter:
-                              metrics_filter_obj?.length > 0
-                                ? JSON.stringify(metrics_filter_obj)
-                                : [],
-                            order_key: sortOrderColumns,
-                            order_value: sortFilters?.startsWith("-")
-                              ? "SORT_ASC"
-                              : "SORT_DESC",
-                          };
-                          GetPlacementReportList(apiObj);
-                        }}
+                        onChange={(e) => applyFilters({ start_date: e?.[0], end_date: e?.[1] })}
                       />
                     </div>
                     <div className="position-relative me-1">
@@ -715,33 +462,7 @@ const PlacementReport = () => {
                         ]}
                         allowClear
                         value={all_filters?.advertising_type}
-                        onChange={(e) => {
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            advertising_type: e,
-                          };
-                          set_all_filters(apiObj);
-                          setLoading(true);
-                          GetPlacementReportList({
-                            ...apiObj,
-                            start_date: dayjs(
-                              all_filters?.start_date?.$d
-                            ).format("YYYY-MM-DD"),
-                            end_date: dayjs(all_filters?.end_date?.$d).format(
-                              "YYYY-MM-DD"
-                            ),
-                            metric_filter:
-                              metrics_filter_obj?.length > 0
-                                ? JSON.stringify(metrics_filter_obj)
-                                : [],
-                            order_key: sortOrderColumns,
-                            order_value: sortFilters?.startsWith("-")
-                              ? "SORT_ASC"
-                              : "SORT_DESC",
-                          });
-                        }}
+                        onChange={(e) => applyFilters({ advertising_type: e })}
                       />
                     </div>
                     <div className="position-relative me-1">
@@ -755,33 +476,7 @@ const PlacementReport = () => {
                         ]}
                         allowClear
                         value={all_filters?.campaign_state}
-                        onChange={(e) => {
-                          const apiObj = {
-                            ...all_filters,
-                            page: 1,
-                            "per-page": DefaultPerPage,
-                            campaign_state: e,
-                          };
-                          set_all_filters(apiObj);
-                          setLoading(true);
-                          GetPlacementReportList({
-                            ...apiObj,
-                            start_date: dayjs(
-                              all_filters?.start_date?.$d
-                            ).format("YYYY-MM-DD"),
-                            end_date: dayjs(all_filters?.end_date?.$d).format(
-                              "YYYY-MM-DD"
-                            ),
-                            metric_filter:
-                              metrics_filter_obj?.length > 0
-                                ? JSON.stringify(metrics_filter_obj)
-                                : [],
-                            order_key: sortOrderColumns,
-                            order_value: sortFilters?.startsWith("-")
-                              ? "SORT_ASC"
-                              : "SORT_DESC",
-                          });
-                        }}
+                        onChange={(e) => applyFilters({ campaign_state: e })}
                       />
                     </div>
 
@@ -922,21 +617,7 @@ const PlacementReport = () => {
                               <button
                                 className="btn btn-light-danger btn-sm"
                                 onClick={() => {
-                                  set_metrics_filter_obj([]);
-                                  setLoading(true);
-                                  GetPlacementReportList({
-                                    ...all_filters,
-                                    order_value: sortFilters?.startsWith("-")
-                                      ? "SORT_ASC"
-                                      : "SORT_DESC",
-                                    start_date: dayjs(
-                                      all_filters?.start_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    end_date: dayjs(
-                                      all_filters?.end_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    metric_filter: [],
-                                  });
+                                  clearMetrics();
                                   setIsOpenMetricsPopover(false);
                                 }}
                               >
@@ -954,38 +635,7 @@ const PlacementReport = () => {
                                 }
                                 className="btn btn-primary btn-sm"
                                 onClick={() => {
-                                  const apiObj = {
-                                    ...all_filters,
-                                    page: 1,
-                                    "per-page": DefaultPerPage,
-                                    metric_filter:
-                                      metrics_filter_obj?.length > 0
-                                        ? JSON.stringify(metrics_filter_obj)
-                                        : [],
-                                  };
-                                  set_all_filters({
-                                    ...all_filters,
-                                    page: 1,
-                                    "per-page": DefaultPerPage,
-                                  });
-                                  setLoading(true);
-                                  GetPlacementReportList({
-                                    ...apiObj,
-                                    start_date: dayjs(
-                                      all_filters?.start_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    end_date: dayjs(
-                                      all_filters?.end_date?.$d
-                                    ).format("YYYY-MM-DD"),
-                                    metric_filter:
-                                      metrics_filter_obj?.length > 0
-                                        ? JSON.stringify(metrics_filter_obj)
-                                        : [],
-                                    order_key: sortOrderColumns,
-                                    order_value: sortFilters?.startsWith("-")
-                                      ? "SORT_ASC"
-                                      : "SORT_DESC",
-                                  });
+                                  applyMetrics();
                                   setIsOpenMetricsPopover(false);
                                 }}
                               >
@@ -1064,34 +714,9 @@ const PlacementReport = () => {
                       setSortFilters={setSortFilters}
                       sortFilters={sortFilters}
                       setSortOrderColumns={setSortOrderColumns}
-                      onSortChange={(
-                        sort,
-                        currentPage,
-                        pageSize,
-                        order_column
-                      ) => {
-                        set_all_filters({
-                          ...all_filters,
-                          page: 1,
-                          "per-page": DefaultPerPage,
-                        });
+                      onSortChange={(sort, _page, _size, order_column) => {
                         set_list([]);
-                        setLoading(true);
-                        GetPlacementReportList({
-                          ...all_filters,
-                          page: 1,
-                          "per-page": DefaultPerPage,
-                          start_date: dayjs(all_filters?.start_date?.$d).format(
-                            "YYYY-MM-DD"
-                          ),
-                          end_date: dayjs(all_filters?.end_date?.$d).format(
-                            "YYYY-MM-DD"
-                          ),
-                          order_key: order_column,
-                          order_value: sort?.startsWith("-")
-                            ? "SORT_ASC"
-                            : "SORT_DESC",
-                        });
+                        onSortChange(sort, order_column);
                       }}
                       summary={() => (
                         <Table.Summary fixed>
