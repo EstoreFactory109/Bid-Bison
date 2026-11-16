@@ -1,0 +1,2290 @@
+{
+  "boot": {
+    "ruleEvaluationQueue": [
+      [
+        "getJobSchedulers"
+      ],
+      [
+        "removeJobScheduler",
+        "stale-ruleEvaluationQueue"
+      ],
+      [
+        "add",
+        "evaluate-rules",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "ATVPDKIKX0DER",
+          "mode": "live"
+        },
+        {
+          "jobId": "rule-evaluation_42_ATVPDKIKX0DER_daily",
+          "repeat": {
+            "pattern": "7 12 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "evaluate-rules",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "A1F83G8C2ARO7P",
+          "mode": "live"
+        },
+        {
+          "jobId": "rule-evaluation_42_A1F83G8C2ARO7P_daily",
+          "repeat": {
+            "pattern": "26 12 * * *"
+          }
+        }
+      ],
+      [
+        "getJobSchedulersCount"
+      ]
+    ],
+    "tokenRefreshQueue": [
+      [
+        "getJobSchedulers"
+      ],
+      [
+        "removeJobScheduler",
+        "stale-tokenRefreshQueue"
+      ],
+      [
+        "add",
+        "refresh-sp-api",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "ATVPDKIKX0DER",
+          "credentialType": "SP-API"
+        },
+        {
+          "jobId": "token-refresh_42_ATVPDKIKX0DER_sp-api",
+          "repeat": {
+            "pattern": "7 * * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "refresh-ad-api",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "ATVPDKIKX0DER",
+          "credentialType": "Advertising-API"
+        },
+        {
+          "jobId": "token-refresh_42_ATVPDKIKX0DER_ad-api",
+          "repeat": {
+            "pattern": "37 * * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "refresh-sp-api",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "A1F83G8C2ARO7P",
+          "credentialType": "SP-API"
+        },
+        {
+          "jobId": "token-refresh_42_A1F83G8C2ARO7P_sp-api",
+          "repeat": {
+            "pattern": "26 * * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "refresh-ad-api",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "A1F83G8C2ARO7P",
+          "credentialType": "Advertising-API"
+        },
+        {
+          "jobId": "token-refresh_42_A1F83G8C2ARO7P_ad-api",
+          "repeat": {
+            "pattern": "56 * * * *"
+          }
+        }
+      ],
+      [
+        "getJobSchedulersCount"
+      ]
+    ],
+    "recommendationQueue": [
+      [
+        "getJobSchedulers"
+      ],
+      [
+        "removeJobScheduler",
+        "stale-recommendationQueue"
+      ],
+      [
+        "add",
+        "generate-recommendations",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "ATVPDKIKX0DER",
+          "userEmail": "ann@example.com",
+          "userName": "Ann"
+        },
+        {
+          "jobId": "recommendation-generation_42_ATVPDKIKX0DER_daily",
+          "repeat": {
+            "pattern": "7 4 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "generate-recommendations",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "ATVPDKIKX0DER",
+          "userEmail": "ann@example.com",
+          "userName": "Ann"
+        },
+        {
+          "jobId": "recommendation-generation_init_v9_42_ATVPDKIKX0DER_2026-11-16"
+        }
+      ],
+      [
+        "add",
+        "generate-recommendations",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "A1F83G8C2ARO7P",
+          "userEmail": "ann@example.com",
+          "userName": "Ann"
+        },
+        {
+          "jobId": "recommendation-generation_42_A1F83G8C2ARO7P_daily",
+          "repeat": {
+            "pattern": "26 4 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "generate-recommendations",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "A1F83G8C2ARO7P",
+          "userEmail": "ann@example.com",
+          "userName": "Ann"
+        },
+        {
+          "jobId": "recommendation-generation_init_v9_42_A1F83G8C2ARO7P_2026-11-16"
+        }
+      ],
+      [
+        "getJobSchedulersCount"
+      ]
+    ],
+    "campaignSyncQueue": [
+      [
+        "getJobSchedulers"
+      ],
+      [
+        "removeJobScheduler",
+        "stale-campaignSyncQueue"
+      ],
+      [
+        "add",
+        "sync-campaigns",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "ATVPDKIKX0DER"
+        },
+        {
+          "jobId": "campaign-sync_42_ATVPDKIKX0DER_daily",
+          "repeat": {
+            "pattern": "7 9 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "sync-campaigns",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "ATVPDKIKX0DER"
+        },
+        {
+          "jobId": "campaign-sync_init_42_ATVPDKIKX0DER_2026-11-16"
+        }
+      ],
+      [
+        "add",
+        "sync-campaigns",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "A1F83G8C2ARO7P"
+        },
+        {
+          "jobId": "campaign-sync_42_A1F83G8C2ARO7P_daily",
+          "repeat": {
+            "pattern": "26 9 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "sync-campaigns",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "A1F83G8C2ARO7P"
+        },
+        {
+          "jobId": "campaign-sync_init_42_A1F83G8C2ARO7P_2026-11-16"
+        }
+      ],
+      [
+        "getJobSchedulersCount"
+      ]
+    ],
+    "reportSyncQueue": [
+      [
+        "getJobSchedulers"
+      ],
+      [
+        "removeJobScheduler",
+        "stale-reportSyncQueue"
+      ],
+      [
+        "add",
+        "sync-report",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "ATVPDKIKX0DER",
+          "adType": "SP",
+          "reportDate": ""
+        },
+        {
+          "jobId": "report-sync_42_ATVPDKIKX0DER_SP",
+          "repeat": {
+            "pattern": "7 11 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "sync-report",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "ATVPDKIKX0DER",
+          "adType": "SB",
+          "reportDate": ""
+        },
+        {
+          "jobId": "report-sync_42_ATVPDKIKX0DER_SB",
+          "repeat": {
+            "pattern": "7 11 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "sync-report",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "ATVPDKIKX0DER",
+          "adType": "SD",
+          "reportDate": ""
+        },
+        {
+          "jobId": "report-sync_42_ATVPDKIKX0DER_SD",
+          "repeat": {
+            "pattern": "7 11 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "sync-report",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "ATVPDKIKX0DER",
+          "adType": "ST",
+          "reportDate": ""
+        },
+        {
+          "jobId": "report-sync_42_ATVPDKIKX0DER_ST",
+          "repeat": {
+            "pattern": "7 11 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "sync-report",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "A1F83G8C2ARO7P",
+          "adType": "SP",
+          "reportDate": ""
+        },
+        {
+          "jobId": "report-sync_42_A1F83G8C2ARO7P_SP",
+          "repeat": {
+            "pattern": "26 11 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "sync-report",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "A1F83G8C2ARO7P",
+          "adType": "SB",
+          "reportDate": ""
+        },
+        {
+          "jobId": "report-sync_42_A1F83G8C2ARO7P_SB",
+          "repeat": {
+            "pattern": "26 11 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "sync-report",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "A1F83G8C2ARO7P",
+          "adType": "SD",
+          "reportDate": ""
+        },
+        {
+          "jobId": "report-sync_42_A1F83G8C2ARO7P_SD",
+          "repeat": {
+            "pattern": "26 11 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "sync-report",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "A1F83G8C2ARO7P",
+          "adType": "ST",
+          "reportDate": ""
+        },
+        {
+          "jobId": "report-sync_42_A1F83G8C2ARO7P_ST",
+          "repeat": {
+            "pattern": "26 11 * * *"
+          }
+        }
+      ],
+      [
+        "getJobSchedulersCount"
+      ]
+    ],
+    "targetingSyncQueue": [
+      [
+        "getJobSchedulers"
+      ],
+      [
+        "removeJobScheduler",
+        "stale-targetingSyncQueue"
+      ],
+      [
+        "add",
+        "sync-targeting",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann"
+        },
+        {
+          "jobId": "targeting-sync_42_repeat",
+          "repeat": {
+            "pattern": "42 */4 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "sync-targeting",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann"
+        },
+        {
+          "jobId": "targeting-sync_init_42_2026-11-16"
+        }
+      ],
+      [
+        "add",
+        "sync-targeting",
+        {
+          "userId": "7",
+          "dbName": "esf_db_0123abcdef_bob"
+        },
+        {
+          "jobId": "targeting-sync_7_repeat",
+          "repeat": {
+            "pattern": "55 */4 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "sync-targeting",
+        {
+          "userId": "7",
+          "dbName": "esf_db_0123abcdef_bob"
+        },
+        {
+          "jobId": "targeting-sync_init_7_2026-11-16"
+        }
+      ],
+      [
+        "getJobSchedulersCount"
+      ]
+    ],
+    "bidSyncQueue": [
+      [
+        "getJobSchedulers"
+      ],
+      [
+        "removeJobScheduler",
+        "stale-bidSyncQueue"
+      ],
+      [
+        "add",
+        "sync-bids",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "ATVPDKIKX0DER"
+        },
+        {
+          "jobId": "bid-sync_42_ATVPDKIKX0DER_daily",
+          "repeat": {
+            "pattern": "42 5 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "sync-bids",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "A1F83G8C2ARO7P"
+        },
+        {
+          "jobId": "bid-sync_42_A1F83G8C2ARO7P_daily",
+          "repeat": {
+            "pattern": "42 5 * * *"
+          }
+        }
+      ],
+      [
+        "getJobSchedulersCount"
+      ]
+    ],
+    "negativeSyncQueue": [
+      [
+        "getJobSchedulers"
+      ],
+      [
+        "removeJobScheduler",
+        "stale-negativeSyncQueue"
+      ],
+      [
+        "add",
+        "sync-negatives",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "ATVPDKIKX0DER"
+        },
+        {
+          "jobId": "negative-sync_42_ATVPDKIKX0DER_daily",
+          "repeat": {
+            "pattern": "7 8 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "sync-negatives",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "A1F83G8C2ARO7P"
+        },
+        {
+          "jobId": "negative-sync_42_A1F83G8C2ARO7P_daily",
+          "repeat": {
+            "pattern": "26 8 * * *"
+          }
+        }
+      ],
+      [
+        "getJobSchedulersCount"
+      ]
+    ],
+    "daypartingExecutionQueue": [
+      [
+        "getJobSchedulers"
+      ],
+      [
+        "removeJobScheduler",
+        "stale-daypartingExecutionQueue"
+      ],
+      [
+        "add",
+        "execute-dayparting",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "ATVPDKIKX0DER"
+        },
+        {
+          "jobId": "dayparting-execution:42:ATVPDKIKX0DER",
+          "repeat": {
+            "pattern": "7 * * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "execute-dayparting",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "A1F83G8C2ARO7P"
+        },
+        {
+          "jobId": "dayparting-execution:42:A1F83G8C2ARO7P",
+          "repeat": {
+            "pattern": "26 * * * *"
+          }
+        }
+      ]
+    ],
+    "keywordHarvestingQueue": [
+      [
+        "getJobSchedulers"
+      ],
+      [
+        "removeJobScheduler",
+        "stale-keywordHarvestingQueue"
+      ],
+      [
+        "add",
+        "harvest-keywords",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "ATVPDKIKX0DER",
+          "mode": "dry_run"
+        },
+        {
+          "jobId": "keyword-harvesting:42:ATVPDKIKX0DER",
+          "repeat": {
+            "pattern": "7 6 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "harvest-keywords",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "A1F83G8C2ARO7P",
+          "mode": "dry_run"
+        },
+        {
+          "jobId": "keyword-harvesting:42:A1F83G8C2ARO7P",
+          "repeat": {
+            "pattern": "26 6 * * *"
+          }
+        }
+      ]
+    ],
+    "autopilotQueue": [
+      [
+        "getJobSchedulers"
+      ],
+      [
+        "removeJobScheduler",
+        "stale-autopilotQueue"
+      ],
+      [
+        "add",
+        "weekly-plan",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "ATVPDKIKX0DER",
+          "trigger": "weekly"
+        },
+        {
+          "jobId": "autopilot_42_ATVPDKIKX0DER_weekly",
+          "repeat": {
+            "pattern": "7 7 * * 1"
+          }
+        }
+      ],
+      [
+        "add",
+        "budget-pace",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "ATVPDKIKX0DER",
+          "trigger": "weekly",
+          "task": "pace"
+        },
+        {
+          "jobId": "autopilot_42_ATVPDKIKX0DER_pace",
+          "repeat": {
+            "pattern": "7 8 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "weekly-plan",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "A1F83G8C2ARO7P",
+          "trigger": "weekly"
+        },
+        {
+          "jobId": "autopilot_42_A1F83G8C2ARO7P_weekly",
+          "repeat": {
+            "pattern": "26 7 * * 0"
+          }
+        }
+      ],
+      [
+        "add",
+        "budget-pace",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "A1F83G8C2ARO7P",
+          "trigger": "weekly",
+          "task": "pace"
+        },
+        {
+          "jobId": "autopilot_42_A1F83G8C2ARO7P_pace",
+          "repeat": {
+            "pattern": "26 8 * * *"
+          }
+        }
+      ],
+      [
+        "getJobSchedulersCount"
+      ]
+    ],
+    "seederQueue": [
+      [
+        "getJobSchedulers"
+      ],
+      [
+        "removeJobScheduler",
+        "stale-seederQueue"
+      ],
+      [
+        "add",
+        "seed-events",
+        {},
+        {
+          "jobId": "daily-event-seeder",
+          "repeat": {
+            "pattern": "5 * * * *"
+          }
+        }
+      ]
+    ],
+    "firstAnalysisEmailQueue": [
+      [
+        "getJobSchedulers"
+      ],
+      [
+        "removeJobScheduler",
+        "stale-firstAnalysisEmailQueue"
+      ],
+      [
+        "add",
+        "first-analysis-check",
+        {},
+        {
+          "jobId": "first-analysis-email-check",
+          "repeat": {
+            "pattern": "*/15 * * * *"
+          }
+        }
+      ]
+    ],
+    "lifecycleEmailQueue": [
+      [
+        "getJobSchedulers"
+      ],
+      [
+        "removeJobScheduler",
+        "stale-lifecycleEmailQueue"
+      ]
+    ],
+    "logRetentionQueue": [
+      [
+        "getJobSchedulers"
+      ],
+      [
+        "removeJobScheduler",
+        "stale-logRetentionQueue"
+      ],
+      [
+        "add",
+        "purge-old-rule-logs",
+        {},
+        {
+          "jobId": "daily-log-retention",
+          "repeat": {
+            "pattern": "30 3 * * *"
+          }
+        }
+      ]
+    ],
+    "salesSnapshotQueue": [
+      [
+        "getJobSchedulers"
+      ],
+      [
+        "removeJobScheduler",
+        "stale-salesSnapshotQueue"
+      ],
+      [
+        "add",
+        "refresh",
+        {},
+        {
+          "jobId": "sales-snapshot",
+          "repeat": {
+            "pattern": "20 */6 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "initial-refresh",
+        {},
+        {
+          "jobId": "sales-snapshot-initial-1794823200000"
+        }
+      ]
+    ],
+    "emailSequenceQueue": [
+      [
+        "getJobSchedulers"
+      ],
+      [
+        "removeJobScheduler",
+        "stale-emailSequenceQueue"
+      ],
+      [
+        "add",
+        "weekly-performance",
+        {
+          "type": "weekly-performance",
+          "userId": "42",
+          "email": "",
+          "name": "",
+          "dbName": "esf_db_abcdef0123_ann"
+        },
+        {
+          "jobId": "email-weekly-42",
+          "repeat": {
+            "pattern": "42 8 * * 1"
+          }
+        }
+      ],
+      [
+        "add",
+        "weekly-performance",
+        {
+          "type": "weekly-performance",
+          "userId": "7",
+          "email": "",
+          "name": "",
+          "dbName": "esf_db_0123abcdef_bob"
+        },
+        {
+          "jobId": "email-weekly-7",
+          "repeat": {
+            "pattern": "55 8 * * 1"
+          }
+        }
+      ],
+      [
+        "add",
+        "ops-daily-digest",
+        {
+          "type": "ops-daily-digest",
+          "userId": "0",
+          "email": "",
+          "name": ""
+        },
+        {
+          "jobId": "ops-daily-digest",
+          "repeat": {
+            "pattern": "59 23 * * *",
+            "tz": "Asia/Kolkata"
+          }
+        }
+      ],
+      [
+        "add",
+        "ai-health-alert",
+        {
+          "type": "ai-health-alert",
+          "userId": "0",
+          "email": "",
+          "name": ""
+        },
+        {
+          "jobId": "ai-health-alert",
+          "repeat": {
+            "pattern": "30 9 * * *",
+            "tz": "Asia/Kolkata"
+          }
+        }
+      ],
+      [
+        "add",
+        "ai-weekly-progress",
+        {
+          "type": "ai-weekly-progress",
+          "userId": "0",
+          "email": "",
+          "name": ""
+        },
+        {
+          "jobId": "ai-weekly-progress",
+          "repeat": {
+            "pattern": "0 10 * * 1",
+            "tz": "Asia/Kolkata"
+          }
+        }
+      ]
+    ]
+  },
+  "selfHeal": {
+    "ruleEvaluationQueue": [
+      [
+        "add",
+        "evaluate-rules",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "ATVPDKIKX0DER",
+          "mode": "live"
+        },
+        {
+          "jobId": "rule-evaluation_42_ATVPDKIKX0DER_daily",
+          "repeat": {
+            "pattern": "7 12 * * *"
+          }
+        }
+      ],
+      [
+        "add",
+        "evaluate-rules",
+        {
+          "userId": "42",
+          "dbName": "esf_db_abcdef0123_ann",
+          "marketplaceId": "A1F83G8C2ARO7P",
+          "mode": "live"
+        },
+        {
+          "jobId": "rule-evaluation_42_A1F83G8C2ARO7P_daily",
+          "repeat": {
+            "pattern": "26 12 * * *"
+          }
+        }
+      ]
+    ]
+  },
+  "registerAnn": [
+    [
+      "targetingSyncQueue",
+      "sync-targeting",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann"
+      },
+      {
+        "jobId": "targeting-sync_42_repeat",
+        "repeat": {
+          "pattern": "42 */4 * * *"
+        }
+      }
+    ],
+    [
+      "tokenRefreshQueue",
+      "refresh-sp-api",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "credentialType": "SP-API"
+      },
+      {
+        "jobId": "token-refresh_42_ATVPDKIKX0DER_sp-api",
+        "repeat": {
+          "pattern": "7 * * * *"
+        }
+      }
+    ],
+    [
+      "tokenRefreshQueue",
+      "refresh-ad-api",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "credentialType": "Advertising-API"
+      },
+      {
+        "jobId": "token-refresh_42_ATVPDKIKX0DER_ad-api",
+        "repeat": {
+          "pattern": "37 * * * *"
+        }
+      }
+    ],
+    [
+      "recommendationQueue",
+      "generate-recommendations",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "userEmail": "ann@example.com",
+        "userName": "Ann"
+      },
+      {
+        "jobId": "recommendation-generation_42_ATVPDKIKX0DER_daily",
+        "repeat": {
+          "pattern": "7 4 * * *"
+        }
+      }
+    ],
+    [
+      "ruleEvaluationQueue",
+      "evaluate-rules",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "mode": "live"
+      },
+      {
+        "jobId": "rule-evaluation_42_ATVPDKIKX0DER_daily",
+        "repeat": {
+          "pattern": "7 12 * * *"
+        }
+      }
+    ],
+    [
+      "campaignSyncQueue",
+      "sync-campaigns",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER"
+      },
+      {
+        "jobId": "campaign-sync_42_ATVPDKIKX0DER_daily",
+        "repeat": {
+          "pattern": "7 9 * * *"
+        }
+      }
+    ],
+    [
+      "campaignSyncQueue",
+      "sync-campaigns",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER"
+      },
+      {
+        "jobId": "campaign-sync_onboard_42_ATVPDKIKX0DER"
+      }
+    ],
+    [
+      "recommendationQueue",
+      "generate-recommendations",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER"
+      },
+      {
+        "jobId": "recommendation-generation_onboard_42_ATVPDKIKX0DER"
+      }
+    ],
+    [
+      "targetingSyncQueue",
+      "sync-targeting",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann"
+      },
+      {
+        "jobId": "targeting-sync_onboard_42"
+      }
+    ],
+    [
+      "targetingSyncQueue",
+      "sync-targeting",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann"
+      },
+      {
+        "jobId": "targeting-sync_onboard_followup_42",
+        "delay": 7200000
+      }
+    ],
+    [
+      "reportSyncQueue",
+      "sync-report",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "adType": "SP",
+        "reportDate": ""
+      },
+      {
+        "jobId": "report-sync_42_ATVPDKIKX0DER_SP",
+        "repeat": {
+          "pattern": "7 11 * * *"
+        }
+      }
+    ],
+    [
+      "reportSyncQueue",
+      "sync-report",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "adType": "SB",
+        "reportDate": ""
+      },
+      {
+        "jobId": "report-sync_42_ATVPDKIKX0DER_SB",
+        "repeat": {
+          "pattern": "7 11 * * *"
+        }
+      }
+    ],
+    [
+      "reportSyncQueue",
+      "sync-report",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "adType": "SD",
+        "reportDate": ""
+      },
+      {
+        "jobId": "report-sync_42_ATVPDKIKX0DER_SD",
+        "repeat": {
+          "pattern": "7 11 * * *"
+        }
+      }
+    ],
+    [
+      "reportSyncQueue",
+      "sync-report",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "adType": "ST",
+        "reportDate": ""
+      },
+      {
+        "jobId": "report-sync_42_ATVPDKIKX0DER_ST",
+        "repeat": {
+          "pattern": "7 11 * * *"
+        }
+      }
+    ],
+    [
+      "bidSyncQueue",
+      "sync-bids",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER"
+      },
+      {
+        "jobId": "bid-sync_42_ATVPDKIKX0DER_daily",
+        "repeat": {
+          "pattern": "42 5 * * *"
+        }
+      }
+    ],
+    [
+      "bidSyncQueue",
+      "sync-bids",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER"
+      },
+      {
+        "jobId": "bid-sync_onboard_42_ATVPDKIKX0DER"
+      }
+    ],
+    [
+      "negativeSyncQueue",
+      "sync-negatives",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER"
+      },
+      {
+        "jobId": "negative-sync_42_ATVPDKIKX0DER_daily",
+        "repeat": {
+          "pattern": "7 8 * * *"
+        }
+      }
+    ],
+    [
+      "negativeSyncQueue",
+      "sync-negatives",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER"
+      },
+      {
+        "jobId": "negative-sync_onboard_42_ATVPDKIKX0DER"
+      }
+    ],
+    [
+      "keywordHarvestingQueue",
+      "harvest-keywords",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "mode": "dry_run"
+      },
+      {
+        "jobId": "keyword-harvesting:42:ATVPDKIKX0DER",
+        "repeat": {
+          "pattern": "7 6 * * *"
+        }
+      }
+    ],
+    [
+      "daypartingExecutionQueue",
+      "execute-dayparting",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER"
+      },
+      {
+        "jobId": "dayparting-execution:42:ATVPDKIKX0DER",
+        "repeat": {
+          "pattern": "7 * * * *"
+        }
+      }
+    ],
+    [
+      "autopilotQueue",
+      "weekly-plan",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "trigger": "weekly"
+      },
+      {
+        "jobId": "autopilot_42_ATVPDKIKX0DER_weekly",
+        "repeat": {
+          "pattern": "7 7 * * 1"
+        }
+      }
+    ],
+    [
+      "autopilotQueue",
+      "budget-pace",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "trigger": "weekly",
+        "task": "pace"
+      },
+      {
+        "jobId": "autopilot_42_ATVPDKIKX0DER_pace",
+        "repeat": {
+          "pattern": "7 8 * * *"
+        }
+      }
+    ],
+    [
+      "tokenRefreshQueue",
+      "refresh-sp-api",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "credentialType": "SP-API"
+      },
+      {
+        "jobId": "token-refresh_42_A1F83G8C2ARO7P_sp-api",
+        "repeat": {
+          "pattern": "26 * * * *"
+        }
+      }
+    ],
+    [
+      "tokenRefreshQueue",
+      "refresh-ad-api",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "credentialType": "Advertising-API"
+      },
+      {
+        "jobId": "token-refresh_42_A1F83G8C2ARO7P_ad-api",
+        "repeat": {
+          "pattern": "56 * * * *"
+        }
+      }
+    ],
+    [
+      "recommendationQueue",
+      "generate-recommendations",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "userEmail": "ann@example.com",
+        "userName": "Ann"
+      },
+      {
+        "jobId": "recommendation-generation_42_A1F83G8C2ARO7P_daily",
+        "repeat": {
+          "pattern": "26 4 * * *"
+        }
+      }
+    ],
+    [
+      "ruleEvaluationQueue",
+      "evaluate-rules",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "mode": "live"
+      },
+      {
+        "jobId": "rule-evaluation_42_A1F83G8C2ARO7P_daily",
+        "repeat": {
+          "pattern": "26 12 * * *"
+        }
+      }
+    ],
+    [
+      "campaignSyncQueue",
+      "sync-campaigns",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P"
+      },
+      {
+        "jobId": "campaign-sync_42_A1F83G8C2ARO7P_daily",
+        "repeat": {
+          "pattern": "26 9 * * *"
+        }
+      }
+    ],
+    [
+      "campaignSyncQueue",
+      "sync-campaigns",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P"
+      },
+      {
+        "jobId": "campaign-sync_onboard_42_A1F83G8C2ARO7P"
+      }
+    ],
+    [
+      "recommendationQueue",
+      "generate-recommendations",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P"
+      },
+      {
+        "jobId": "recommendation-generation_onboard_42_A1F83G8C2ARO7P"
+      }
+    ],
+    [
+      "targetingSyncQueue",
+      "sync-targeting",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann"
+      },
+      {
+        "jobId": "targeting-sync_onboard_42"
+      }
+    ],
+    [
+      "targetingSyncQueue",
+      "sync-targeting",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann"
+      },
+      {
+        "jobId": "targeting-sync_onboard_followup_42",
+        "delay": 7200000
+      }
+    ],
+    [
+      "reportSyncQueue",
+      "sync-report",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "adType": "SP",
+        "reportDate": ""
+      },
+      {
+        "jobId": "report-sync_42_A1F83G8C2ARO7P_SP",
+        "repeat": {
+          "pattern": "26 11 * * *"
+        }
+      }
+    ],
+    [
+      "reportSyncQueue",
+      "sync-report",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "adType": "SB",
+        "reportDate": ""
+      },
+      {
+        "jobId": "report-sync_42_A1F83G8C2ARO7P_SB",
+        "repeat": {
+          "pattern": "26 11 * * *"
+        }
+      }
+    ],
+    [
+      "reportSyncQueue",
+      "sync-report",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "adType": "SD",
+        "reportDate": ""
+      },
+      {
+        "jobId": "report-sync_42_A1F83G8C2ARO7P_SD",
+        "repeat": {
+          "pattern": "26 11 * * *"
+        }
+      }
+    ],
+    [
+      "reportSyncQueue",
+      "sync-report",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "adType": "ST",
+        "reportDate": ""
+      },
+      {
+        "jobId": "report-sync_42_A1F83G8C2ARO7P_ST",
+        "repeat": {
+          "pattern": "26 11 * * *"
+        }
+      }
+    ],
+    [
+      "bidSyncQueue",
+      "sync-bids",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P"
+      },
+      {
+        "jobId": "bid-sync_42_A1F83G8C2ARO7P_daily",
+        "repeat": {
+          "pattern": "42 5 * * *"
+        }
+      }
+    ],
+    [
+      "bidSyncQueue",
+      "sync-bids",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P"
+      },
+      {
+        "jobId": "bid-sync_onboard_42_A1F83G8C2ARO7P"
+      }
+    ],
+    [
+      "negativeSyncQueue",
+      "sync-negatives",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P"
+      },
+      {
+        "jobId": "negative-sync_42_A1F83G8C2ARO7P_daily",
+        "repeat": {
+          "pattern": "26 8 * * *"
+        }
+      }
+    ],
+    [
+      "negativeSyncQueue",
+      "sync-negatives",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P"
+      },
+      {
+        "jobId": "negative-sync_onboard_42_A1F83G8C2ARO7P"
+      }
+    ],
+    [
+      "keywordHarvestingQueue",
+      "harvest-keywords",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "mode": "dry_run"
+      },
+      {
+        "jobId": "keyword-harvesting:42:A1F83G8C2ARO7P",
+        "repeat": {
+          "pattern": "26 6 * * *"
+        }
+      }
+    ],
+    [
+      "daypartingExecutionQueue",
+      "execute-dayparting",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P"
+      },
+      {
+        "jobId": "dayparting-execution:42:A1F83G8C2ARO7P",
+        "repeat": {
+          "pattern": "26 * * * *"
+        }
+      }
+    ],
+    [
+      "autopilotQueue",
+      "weekly-plan",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "trigger": "weekly"
+      },
+      {
+        "jobId": "autopilot_42_A1F83G8C2ARO7P_weekly",
+        "repeat": {
+          "pattern": "26 7 * * 0"
+        }
+      }
+    ],
+    [
+      "autopilotQueue",
+      "budget-pace",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "trigger": "weekly",
+        "task": "pace"
+      },
+      {
+        "jobId": "autopilot_42_A1F83G8C2ARO7P_pace",
+        "repeat": {
+          "pattern": "26 8 * * *"
+        }
+      }
+    ],
+    [
+      "emailSequenceQueue",
+      "weekly-performance",
+      {
+        "type": "weekly-performance",
+        "userId": "42",
+        "email": "",
+        "name": "",
+        "dbName": "esf_db_abcdef0123_ann"
+      },
+      {
+        "jobId": "email-weekly-42",
+        "repeat": {
+          "pattern": "42 8 * * 1"
+        }
+      }
+    ]
+  ],
+  "registerAnnNoContact": [
+    [
+      "targetingSyncQueue",
+      "sync-targeting",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann"
+      },
+      {
+        "jobId": "targeting-sync_42_repeat",
+        "repeat": {
+          "pattern": "42 */4 * * *"
+        }
+      }
+    ],
+    [
+      "tokenRefreshQueue",
+      "refresh-sp-api",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "credentialType": "SP-API"
+      },
+      {
+        "jobId": "token-refresh_42_ATVPDKIKX0DER_sp-api",
+        "repeat": {
+          "pattern": "7 * * * *"
+        }
+      }
+    ],
+    [
+      "tokenRefreshQueue",
+      "refresh-ad-api",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "credentialType": "Advertising-API"
+      },
+      {
+        "jobId": "token-refresh_42_ATVPDKIKX0DER_ad-api",
+        "repeat": {
+          "pattern": "37 * * * *"
+        }
+      }
+    ],
+    [
+      "recommendationQueue",
+      "generate-recommendations",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER"
+      },
+      {
+        "jobId": "recommendation-generation_42_ATVPDKIKX0DER_daily",
+        "repeat": {
+          "pattern": "7 4 * * *"
+        }
+      }
+    ],
+    [
+      "ruleEvaluationQueue",
+      "evaluate-rules",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "mode": "live"
+      },
+      {
+        "jobId": "rule-evaluation_42_ATVPDKIKX0DER_daily",
+        "repeat": {
+          "pattern": "7 12 * * *"
+        }
+      }
+    ],
+    [
+      "campaignSyncQueue",
+      "sync-campaigns",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER"
+      },
+      {
+        "jobId": "campaign-sync_42_ATVPDKIKX0DER_daily",
+        "repeat": {
+          "pattern": "7 9 * * *"
+        }
+      }
+    ],
+    [
+      "campaignSyncQueue",
+      "sync-campaigns",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER"
+      },
+      {
+        "jobId": "campaign-sync_onboard_42_ATVPDKIKX0DER"
+      }
+    ],
+    [
+      "recommendationQueue",
+      "generate-recommendations",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER"
+      },
+      {
+        "jobId": "recommendation-generation_onboard_42_ATVPDKIKX0DER"
+      }
+    ],
+    [
+      "targetingSyncQueue",
+      "sync-targeting",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann"
+      },
+      {
+        "jobId": "targeting-sync_onboard_42"
+      }
+    ],
+    [
+      "targetingSyncQueue",
+      "sync-targeting",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann"
+      },
+      {
+        "jobId": "targeting-sync_onboard_followup_42",
+        "delay": 7200000
+      }
+    ],
+    [
+      "reportSyncQueue",
+      "sync-report",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "adType": "SP",
+        "reportDate": ""
+      },
+      {
+        "jobId": "report-sync_42_ATVPDKIKX0DER_SP",
+        "repeat": {
+          "pattern": "7 11 * * *"
+        }
+      }
+    ],
+    [
+      "reportSyncQueue",
+      "sync-report",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "adType": "SB",
+        "reportDate": ""
+      },
+      {
+        "jobId": "report-sync_42_ATVPDKIKX0DER_SB",
+        "repeat": {
+          "pattern": "7 11 * * *"
+        }
+      }
+    ],
+    [
+      "reportSyncQueue",
+      "sync-report",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "adType": "SD",
+        "reportDate": ""
+      },
+      {
+        "jobId": "report-sync_42_ATVPDKIKX0DER_SD",
+        "repeat": {
+          "pattern": "7 11 * * *"
+        }
+      }
+    ],
+    [
+      "reportSyncQueue",
+      "sync-report",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "adType": "ST",
+        "reportDate": ""
+      },
+      {
+        "jobId": "report-sync_42_ATVPDKIKX0DER_ST",
+        "repeat": {
+          "pattern": "7 11 * * *"
+        }
+      }
+    ],
+    [
+      "bidSyncQueue",
+      "sync-bids",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER"
+      },
+      {
+        "jobId": "bid-sync_42_ATVPDKIKX0DER_daily",
+        "repeat": {
+          "pattern": "42 5 * * *"
+        }
+      }
+    ],
+    [
+      "bidSyncQueue",
+      "sync-bids",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER"
+      },
+      {
+        "jobId": "bid-sync_onboard_42_ATVPDKIKX0DER"
+      }
+    ],
+    [
+      "negativeSyncQueue",
+      "sync-negatives",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER"
+      },
+      {
+        "jobId": "negative-sync_42_ATVPDKIKX0DER_daily",
+        "repeat": {
+          "pattern": "7 8 * * *"
+        }
+      }
+    ],
+    [
+      "negativeSyncQueue",
+      "sync-negatives",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER"
+      },
+      {
+        "jobId": "negative-sync_onboard_42_ATVPDKIKX0DER"
+      }
+    ],
+    [
+      "keywordHarvestingQueue",
+      "harvest-keywords",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "mode": "dry_run"
+      },
+      {
+        "jobId": "keyword-harvesting:42:ATVPDKIKX0DER",
+        "repeat": {
+          "pattern": "7 6 * * *"
+        }
+      }
+    ],
+    [
+      "daypartingExecutionQueue",
+      "execute-dayparting",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER"
+      },
+      {
+        "jobId": "dayparting-execution:42:ATVPDKIKX0DER",
+        "repeat": {
+          "pattern": "7 * * * *"
+        }
+      }
+    ],
+    [
+      "autopilotQueue",
+      "weekly-plan",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "trigger": "weekly"
+      },
+      {
+        "jobId": "autopilot_42_ATVPDKIKX0DER_weekly",
+        "repeat": {
+          "pattern": "7 7 * * 1"
+        }
+      }
+    ],
+    [
+      "autopilotQueue",
+      "budget-pace",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "ATVPDKIKX0DER",
+        "trigger": "weekly",
+        "task": "pace"
+      },
+      {
+        "jobId": "autopilot_42_ATVPDKIKX0DER_pace",
+        "repeat": {
+          "pattern": "7 8 * * *"
+        }
+      }
+    ],
+    [
+      "tokenRefreshQueue",
+      "refresh-sp-api",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "credentialType": "SP-API"
+      },
+      {
+        "jobId": "token-refresh_42_A1F83G8C2ARO7P_sp-api",
+        "repeat": {
+          "pattern": "26 * * * *"
+        }
+      }
+    ],
+    [
+      "tokenRefreshQueue",
+      "refresh-ad-api",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "credentialType": "Advertising-API"
+      },
+      {
+        "jobId": "token-refresh_42_A1F83G8C2ARO7P_ad-api",
+        "repeat": {
+          "pattern": "56 * * * *"
+        }
+      }
+    ],
+    [
+      "recommendationQueue",
+      "generate-recommendations",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P"
+      },
+      {
+        "jobId": "recommendation-generation_42_A1F83G8C2ARO7P_daily",
+        "repeat": {
+          "pattern": "26 4 * * *"
+        }
+      }
+    ],
+    [
+      "ruleEvaluationQueue",
+      "evaluate-rules",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "mode": "live"
+      },
+      {
+        "jobId": "rule-evaluation_42_A1F83G8C2ARO7P_daily",
+        "repeat": {
+          "pattern": "26 12 * * *"
+        }
+      }
+    ],
+    [
+      "campaignSyncQueue",
+      "sync-campaigns",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P"
+      },
+      {
+        "jobId": "campaign-sync_42_A1F83G8C2ARO7P_daily",
+        "repeat": {
+          "pattern": "26 9 * * *"
+        }
+      }
+    ],
+    [
+      "campaignSyncQueue",
+      "sync-campaigns",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P"
+      },
+      {
+        "jobId": "campaign-sync_onboard_42_A1F83G8C2ARO7P"
+      }
+    ],
+    [
+      "recommendationQueue",
+      "generate-recommendations",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P"
+      },
+      {
+        "jobId": "recommendation-generation_onboard_42_A1F83G8C2ARO7P"
+      }
+    ],
+    [
+      "targetingSyncQueue",
+      "sync-targeting",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann"
+      },
+      {
+        "jobId": "targeting-sync_onboard_42"
+      }
+    ],
+    [
+      "targetingSyncQueue",
+      "sync-targeting",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann"
+      },
+      {
+        "jobId": "targeting-sync_onboard_followup_42",
+        "delay": 7200000
+      }
+    ],
+    [
+      "reportSyncQueue",
+      "sync-report",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "adType": "SP",
+        "reportDate": ""
+      },
+      {
+        "jobId": "report-sync_42_A1F83G8C2ARO7P_SP",
+        "repeat": {
+          "pattern": "26 11 * * *"
+        }
+      }
+    ],
+    [
+      "reportSyncQueue",
+      "sync-report",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "adType": "SB",
+        "reportDate": ""
+      },
+      {
+        "jobId": "report-sync_42_A1F83G8C2ARO7P_SB",
+        "repeat": {
+          "pattern": "26 11 * * *"
+        }
+      }
+    ],
+    [
+      "reportSyncQueue",
+      "sync-report",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "adType": "SD",
+        "reportDate": ""
+      },
+      {
+        "jobId": "report-sync_42_A1F83G8C2ARO7P_SD",
+        "repeat": {
+          "pattern": "26 11 * * *"
+        }
+      }
+    ],
+    [
+      "reportSyncQueue",
+      "sync-report",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "adType": "ST",
+        "reportDate": ""
+      },
+      {
+        "jobId": "report-sync_42_A1F83G8C2ARO7P_ST",
+        "repeat": {
+          "pattern": "26 11 * * *"
+        }
+      }
+    ],
+    [
+      "bidSyncQueue",
+      "sync-bids",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P"
+      },
+      {
+        "jobId": "bid-sync_42_A1F83G8C2ARO7P_daily",
+        "repeat": {
+          "pattern": "42 5 * * *"
+        }
+      }
+    ],
+    [
+      "bidSyncQueue",
+      "sync-bids",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P"
+      },
+      {
+        "jobId": "bid-sync_onboard_42_A1F83G8C2ARO7P"
+      }
+    ],
+    [
+      "negativeSyncQueue",
+      "sync-negatives",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P"
+      },
+      {
+        "jobId": "negative-sync_42_A1F83G8C2ARO7P_daily",
+        "repeat": {
+          "pattern": "26 8 * * *"
+        }
+      }
+    ],
+    [
+      "negativeSyncQueue",
+      "sync-negatives",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P"
+      },
+      {
+        "jobId": "negative-sync_onboard_42_A1F83G8C2ARO7P"
+      }
+    ],
+    [
+      "keywordHarvestingQueue",
+      "harvest-keywords",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "mode": "dry_run"
+      },
+      {
+        "jobId": "keyword-harvesting:42:A1F83G8C2ARO7P",
+        "repeat": {
+          "pattern": "26 6 * * *"
+        }
+      }
+    ],
+    [
+      "daypartingExecutionQueue",
+      "execute-dayparting",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P"
+      },
+      {
+        "jobId": "dayparting-execution:42:A1F83G8C2ARO7P",
+        "repeat": {
+          "pattern": "26 * * * *"
+        }
+      }
+    ],
+    [
+      "autopilotQueue",
+      "weekly-plan",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "trigger": "weekly"
+      },
+      {
+        "jobId": "autopilot_42_A1F83G8C2ARO7P_weekly",
+        "repeat": {
+          "pattern": "26 7 * * 0"
+        }
+      }
+    ],
+    [
+      "autopilotQueue",
+      "budget-pace",
+      {
+        "userId": "42",
+        "dbName": "esf_db_abcdef0123_ann",
+        "marketplaceId": "A1F83G8C2ARO7P",
+        "trigger": "weekly",
+        "task": "pace"
+      },
+      {
+        "jobId": "autopilot_42_A1F83G8C2ARO7P_pace",
+        "repeat": {
+          "pattern": "26 8 * * *"
+        }
+      }
+    ],
+    [
+      "emailSequenceQueue",
+      "weekly-performance",
+      {
+        "type": "weekly-performance",
+        "userId": "42",
+        "email": "",
+        "name": "",
+        "dbName": "esf_db_abcdef0123_ann"
+      },
+      {
+        "jobId": "email-weekly-42",
+        "repeat": {
+          "pattern": "42 8 * * 1"
+        }
+      }
+    ]
+  ],
+  "registerBob": [
+    [
+      "targetingSyncQueue",
+      "sync-targeting",
+      {
+        "userId": "7",
+        "dbName": "esf_db_0123abcdef_bob"
+      },
+      {
+        "jobId": "targeting-sync_7_repeat",
+        "repeat": {
+          "pattern": "55 */4 * * *"
+        }
+      }
+    ],
+    [
+      "emailSequenceQueue",
+      "weekly-performance",
+      {
+        "type": "weekly-performance",
+        "userId": "7",
+        "email": "",
+        "name": "",
+        "dbName": "esf_db_0123abcdef_bob"
+      },
+      {
+        "jobId": "email-weekly-7",
+        "repeat": {
+          "pattern": "55 8 * * 1"
+        }
+      }
+    ]
+  ]
+}
