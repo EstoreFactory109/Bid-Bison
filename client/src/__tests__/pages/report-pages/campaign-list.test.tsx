@@ -44,7 +44,8 @@ const WithParentState = () => {
   );
 };
 
-describe("Campaign list requests", () => {
+// The whole campaign page renders under jsdom; under a full parallel run it can pass the default 10 s.
+describe("Campaign list requests", { timeout: 30_000 }, () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(TODAY);

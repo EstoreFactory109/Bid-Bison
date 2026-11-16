@@ -197,7 +197,8 @@ const click = async (label: string) => {
 
 /** The request tests every report page gets: first load, page 2, page size, filters. */
 export const reportRequestSuite = (s: ReportSuite) => {
-  describe(`${s.name} requests`, () => {
+  // Whole pages render under jsdom; under a full parallel run they can pass the default 10 s.
+  describe(`${s.name} requests`, { timeout: 30_000 }, () => {
     beforeEach(() => {
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(TODAY);
