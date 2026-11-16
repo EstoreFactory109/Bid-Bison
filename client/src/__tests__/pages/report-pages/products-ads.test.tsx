@@ -29,8 +29,8 @@ reportRequestSuite({
   ui: () => <Page selctedCampaignData={{ campaign_id: "C1" }} isVisible setIsVisible={() => {}} />,
   path: "advertising/product-analytics/ads",
   first: withProfile,
-  page2: { ...base, page: "2" },
-  perPage25: { ...base, "per-page": "25" },
-  dates: { ...base, start_date: PICKED_START, end_date: PICKED_END },
+  page2: { ...withProfile, page: "2" },
+  perPage25: { ...withProfile, "per-page": "25" },
+  dates: { ...withProfile, start_date: PICKED_START, end_date: PICKED_END },
   attribution: { ...withProfile, page: "2" },
 });

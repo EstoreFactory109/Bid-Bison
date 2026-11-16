@@ -76,7 +76,6 @@ const AdGroupList = (props) => {
     resetPerPageOnFilter: true,
     notifyErrors: false,
     onData: (data) => set_column_data_sum(data?.sum_of_column_data),
-    legacyProfile: "load-only",
   });
 
   const UpdateAdGroupState = async (body) => {

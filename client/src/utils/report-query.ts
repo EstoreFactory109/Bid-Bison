@@ -30,11 +30,6 @@ export interface ReportQueryOptions {
   /** Send the metric rows as they are (a POST body) instead of as JSON text. */
   rawMetrics?: boolean;
   sort?: ReportSort;
-  /**
-   * false leaves the profile_id out. Only for the request paths that did not send it
-   * before this helper existed; removed by the profile_id fix.
-   */
-  withProfile?: boolean;
 }
 
 /** A date filter value (dayjs, Date or string) as the API's YYYY-MM-DD. */
@@ -52,7 +47,7 @@ export const metricFilterParam = (rows: unknown[] | null | undefined): string | 
  */
 export const buildReportQuery = <F extends Record<string, any>>(
   filters: F,
-  { selectedAccount, metrics, rawMetrics = false, sort, withProfile = true }: ReportQueryOptions = {}
+  { selectedAccount, metrics, rawMetrics = false, sort }: ReportQueryOptions = {}
 ): Record<string, any> => {
   const query: Record<string, any> = { ...filters };
   if ("start_date" in filters) query.start_date = reportDate(filters.start_date);
@@ -64,9 +59,18 @@ export const buildReportQuery = <F extends Record<string, any>>(
     query[sort.key ?? "order_column"] = sort.column;
     query.order_value = sort.value?.startsWith("-") ? "SORT_ASC" : "SORT_DESC";
   }
-  if (withProfile) query.profile_id = advertisingProfileId(selectedAccount);
-  return query;
+  return withAccountProfile(query, selectedAccount);
 };
+
+/**
+ * The params with the profile_id of the account picked in the header (an Advertising-API
+ * account; undefined otherwise, which ConvertParams and JSON leave out). With several
+ * advertising profiles in one marketplace, a request without it reads every profile's data.
+ */
+export const withAccountProfile = <Q extends Record<string, any>>(query: Q, selectedAccount: unknown) => ({
+  ...query,
+  profile_id: advertisingProfileId(selectedAccount),
+});
 
 /** `path?a=1&b=2`, the URL MakeApiCall is given. */
 export const reportUrl = (path: string, query: Record<string, any>): string =>

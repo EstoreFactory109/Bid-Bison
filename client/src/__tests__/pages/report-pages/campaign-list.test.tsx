@@ -76,7 +76,7 @@ describe("Campaign list requests", () => {
     await act(async () => fireEvent.change(box, { target: { value: "brand" } }));
     await act(async () => fireEvent.keyDown(box, { key: "Enter", code: "Enter", keyCode: 13 }));
     await flush();
-    // Today the name search leaves out the metric filter and the account's profile_id.
-    expectLastRequest(api.call, PATH, { ...loaded, campaign_name: "brand", order_value: "SORT_DESC" });
+    // The name search leaves out the metric filter; the account's profile_id is always sent.
+    expectLastRequest(api.call, PATH, { ...loaded, campaign_name: "brand", order_value: "SORT_DESC", profile_id: PROFILE });
   });
 });

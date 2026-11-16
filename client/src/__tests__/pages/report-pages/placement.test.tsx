@@ -32,9 +32,9 @@ reportRequestSuite({
   ui: () => <Page />,
   path: "advertising/campaign-placements",
   first: withProfile,
-  page2: { ...base, page: "2" },
-  perPage25: { ...base, "per-page": "25" },
-  dates: { ...base, start_date: PICKED_START, end_date: PICKED_END },
-  search: { placeholder: "Search by Placement", value: "top", expect: { ...base, search: "top" } },
+  page2: { ...withProfile, page: "2" },
+  perPage25: { ...withProfile, "per-page": "25" },
+  dates: { ...withProfile, start_date: PICKED_START, end_date: PICKED_END },
+  search: { placeholder: "Search by Placement", value: "top", expect: { ...withProfile, search: "top" } },
   attribution: { ...withProfile, page: "2" },
 });

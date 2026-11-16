@@ -80,7 +80,6 @@ const ProductTargetSearchterm = () => {
     resetPerPageOnFilter: true,
     scrollOnPage: true,
     onData: (data) => set_sum_of_all_data(data?.search_term_sum_data),
-    legacyProfile: "load-only",
   });
 
   const UpdateKeyword = async (body, url = "advertising/keyword-targeting/update-bid") => {

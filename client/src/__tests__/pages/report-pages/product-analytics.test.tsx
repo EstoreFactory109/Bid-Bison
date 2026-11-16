@@ -1,6 +1,6 @@
 /** Product List (product analytics): the exact requests for first load, paging, page size and the date filter. */
 import { vi } from "vitest";
-import { DEFAULT_END, DEFAULT_START, MARKETPLACE, PICKED_END, PICKED_START, reportRequestSuite } from "./harness";
+import { DEFAULT_END, DEFAULT_START, MARKETPLACE, PICKED_END, PICKED_START, PROFILE, reportRequestSuite } from "./harness";
 
 const api = vi.hoisted(() => ({ call: vi.fn() }));
 vi.mock("../../../apis/make-api-call", () => ({ MakeApiCall: (...a: unknown[]) => api.call(...a) }));
@@ -10,7 +10,6 @@ vi.mock("../../../component/range-picker", async (orig) => ({ ...(await orig<any
 
 import Page from "../../../modules/pages/product-analytics";
 
-// This page has never sent the account's profile_id (fixed in its own commit).
 const base = {
   page: "1",
   "per-page": "10",
@@ -19,6 +18,7 @@ const base = {
   end_date: DEFAULT_END,
   metric_filter: "",
   order_value: "SORT_DESC",
+  profile_id: PROFILE,
 };
 
 reportRequestSuite({

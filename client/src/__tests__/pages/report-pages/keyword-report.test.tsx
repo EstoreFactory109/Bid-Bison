@@ -33,9 +33,9 @@ reportRequestSuite({
   ui: () => <Page />,
   path: "targeting/keyword-list",
   first: withProfile,
-  page2: { ...base, page: "2" },
-  perPage25: { ...base, "per-page": "25" },
-  dates: { ...base, start_date: PICKED_START, end_date: PICKED_END },
-  search: { placeholder: "Search by Search Term", value: "shoes", expect: { ...base, keyword: "shoes" } },
+  page2: { ...withProfile, page: "2" },
+  perPage25: { ...withProfile, "per-page": "25" },
+  dates: { ...withProfile, start_date: PICKED_START, end_date: PICKED_END },
+  search: { placeholder: "Search by Search Term", value: "shoes", expect: { ...withProfile, keyword: "shoes" } },
   attribution: { ...withProfile, page: "2" },
 });

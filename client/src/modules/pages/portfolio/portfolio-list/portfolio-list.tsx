@@ -68,7 +68,6 @@ const PortfolioList = (props) => {
     metrics: true,
     resetPerPageOnFilter: true,
     onData: (data) => set_sum_of_all_data(data?.sum_of_column_data),
-    legacyProfile: "load-only",
   });
 
   const UpdatePortfolioBudget = async (body) => {

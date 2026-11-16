@@ -63,7 +63,6 @@ const ProductAnalytics = (props) => {
     resetPerPageOnFilter: true,
     notifyErrors: false,
     onData: (data) => set_column_data_sum(data?.product_ads_sum_data),
-    legacyProfile: "never",
   });
 
   const SyncProductImages = async () => {

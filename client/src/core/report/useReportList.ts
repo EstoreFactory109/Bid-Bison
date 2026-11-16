@@ -34,14 +34,9 @@ export interface ReportListOptions<F> {
   initExtra?: Partial<F>;
   /** The answer's page-specific parts (totals, limits...), also called for a cached answer. */
   onData?: (data: any) => void;
-  /**
-   * Temporary: where these pages sent profile_id before ("load-only": the first load and
-   * the attribution refetch; "never"). Removed by the profile_id fix.
-   */
-  legacyProfile?: "load-only" | "never";
 }
 
-type ReloadOptions = { sort?: string; column?: string; withProfile?: boolean };
+type ReloadOptions = { sort?: string; column?: string };
 
 /**
  * Everything a report/list page did by hand around its table: start-up (subscription,
@@ -63,7 +58,6 @@ export function useReportList<F extends Record<string, any>>(opts: ReportListOpt
     checkSubscription = true,
     initExtra,
     onData,
-    legacyProfile,
   } = opts;
   const contextValue = useContext(GlobalContext);
   const [loading, setLoading] = useState(true);
@@ -76,13 +70,12 @@ export function useReportList<F extends Record<string, any>>(opts: ReportListOpt
   const [metricRows, setMetricRows] = useState<any[]>([]);
   const beginRequest = useLatestRequest();
 
-  const toQuery = (f: F, { sort = sortFilters, column = sortOrderColumns, withProfile }: ReloadOptions = {}, rows = metricRows) =>
+  const toQuery = (f: F, { sort = sortFilters, column = sortOrderColumns }: ReloadOptions = {}, rows = metricRows) =>
     buildReportQuery(f, {
       selectedAccount: contextValue?.data?.selected_account,
       metrics: hasMetrics ? rows : undefined,
       rawMetrics: post,
       sort: { value: sort, column, key: sortKey },
-      withProfile: legacyProfile === "never" ? false : (withProfile ?? !legacyProfile),
     });
 
   const applyData = (data: any) => {
@@ -125,14 +118,14 @@ export function useReportList<F extends Record<string, any>>(opts: ReportListOpt
   const init = useReportPageInit({
     checkSubscription,
     onReady: (marketplaceId) =>
-      reload({ ...filters, ...initExtra, marketplace_id: marketplaceId }, { withProfile: true }),
+      reload({ ...filters, ...initExtra, marketplace_id: marketplaceId }),
     onIdle: () => setLoading(false),
   });
 
   useAttributionRefetch(() => {
     if (checkSubscription && !init.allowApi) return;
     if (!init.selectedMarketplace) return;
-    fetchList(toQuery({ ...filters, marketplace_id: init.selectedMarketplace }, { withProfile: true }));
+    fetchList(toQuery({ ...filters, marketplace_id: init.selectedMarketplace }));
   });
 
   const { onPageNo, onPerPage } = usePagination({ filters, reload, scrollToTop: scrollOnPage });

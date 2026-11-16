@@ -28,9 +28,9 @@ reportRequestSuite({
   ui: () => <Page selctedCampaignData={{ campaign_id: "C1" }} isVisible setIsVisible={() => {}} />,
   path: "advertising/ad-group-list",
   first: withProfile,
-  page2: { ...base, page: "2" },
-  perPage25: { ...base, "per-page": "25" },
-  dates: { ...base, start_date: PICKED_START, end_date: PICKED_END },
-  search: { placeholder: "Search by Ad Group", value: "group", expect: { ...base, search: "group" } },
+  page2: { ...withProfile, page: "2" },
+  perPage25: { ...withProfile, "per-page": "25" },
+  dates: { ...withProfile, start_date: PICKED_START, end_date: PICKED_END },
+  search: { placeholder: "Search by Ad Group", value: "group", expect: { ...withProfile, search: "group" } },
   attribution: { ...withProfile, page: "2" },
 });

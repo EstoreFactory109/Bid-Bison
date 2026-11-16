@@ -39,6 +39,7 @@ import {
 } from "../../../utils/api-cache";
 import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 import { advertisingProfileId } from "../../../utils/profile-id";
+import { withAccountProfile } from "../../../utils/report-query";
 const ProductAdsList = (props) => {
   const { selctedCampaignData, isVisible, setIsVisible } = props;
   const contextValue = useContext(GlobalContext);
@@ -199,7 +200,9 @@ const ProductAdsList = (props) => {
     }
   };
 
-  const GetProductsAds = async (data) => {
+  const GetProductsAds = async (filters) => {
+    // Every request carries the header account's profile_id (paging and filters used to drop it).
+    const data = withAccountProfile(filters, contextValue?.data?.selected_account);
     setLoading(true);
     const cacheKey = `advertising/product-analytics/ads${ConvertParams(data)}`;
     const cached = getCached(cacheKey);

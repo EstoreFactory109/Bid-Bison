@@ -47,6 +47,7 @@ import { canLoadPageData } from "../../../../core/auth/subscriptionAccess";
 import { useAttributionWindow } from "../../../../core/attribution/attributionWindow";
 import AttributionToggle from "../../../../component/attribution-toggle";
 import { advertisingProfileId } from "../../../../utils/profile-id";
+import { withAccountProfile } from "../../../../utils/report-query";
 import { useStrategyOwner, withOwnerChoice } from "../../ai-strategies/lib/strategy-conflict-modal";
 const { useToken } = theme;
 
@@ -352,7 +353,9 @@ const CampaignList = (props) => {
       setLoading(false);
     }
   };
-  const GetCampaignList = async (filters) => {
+  const GetCampaignList = async (pageFilters) => {
+    // Every request carries the header account's profile_id (filters and reloads used to drop it).
+    const filters = withAccountProfile(pageFilters, (contextValue as any)?.data?.selected_account);
     const cacheKey = `campaign-list:${JSON.stringify(filters)}`;
     const cached = getCached(cacheKey);
     if (cached) {
