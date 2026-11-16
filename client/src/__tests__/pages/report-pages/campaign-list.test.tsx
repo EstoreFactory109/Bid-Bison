@@ -1,0 +1,82 @@
+/** Campaign list (client-side paging): the exact requests for first load and the name search. */
+import { useState } from "react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  DEFAULT_END,
+  DEFAULT_START,
+  MARKETPLACE,
+  PROFILE,
+  TODAY,
+  expectLastRequest,
+  fakeApiAnswer,
+  flush,
+  renderWithContext,
+  requestsTo,
+  signInSeller,
+  stubMatchMedia,
+} from "./harness";
+
+const api = vi.hoisted(() => ({ call: vi.fn(), http: vi.fn() }));
+vi.mock("../../../apis/make-api-call", () => ({ MakeApiCall: (...a: unknown[]) => api.call(...a) }));
+vi.mock("../../../core/api/httpClient", () => ({
+  httpClient: { get: api.http, post: api.http, put: api.http, delete: api.http, request: api.http },
+}));
+vi.mock("../../../utils/api-cache", () => ({ getCached: () => null, setCached: () => {}, clearCacheByPrefix: () => {} }));
+
+import CampaignList from "../../../modules/pages/campaign-management/campaign-list/campaign-list";
+
+const PATH = "advertising/get-all-campaigns-list";
+
+/** The campaign page holds the marketplace state the list reads and writes. */
+const WithParentState = () => {
+  const [selected_marketplace, set_selected_marketplace] = useState(null);
+  const [marketplace_list, set_marketplace_list] = useState([]);
+  const [currency_list, set_currency_list] = useState({});
+  const [selected_currency_sign, set_selected_currency_sign] = useState("");
+  return (
+    <CampaignList
+      {...{ selected_marketplace, set_selected_marketplace, marketplace_list, set_marketplace_list }}
+      {...{ currency_list, set_currency_list, selected_currency_sign, set_selected_currency_sign }}
+      setIsVisible={() => {}}
+      setSelctedCampaignData={() => {}}
+    />
+  );
+};
+
+describe("Campaign list requests", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(TODAY);
+    stubMatchMedia();
+    api.call.mockImplementation(fakeApiAnswer);
+    api.http.mockResolvedValue({ status: false, data: null });
+    signInSeller();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("first load and name search", async () => {
+    await renderWithContext(<WithParentState />);
+    const first = requestsTo(api.call, PATH);
+    expect(first).toHaveLength(1);
+    const loaded = {
+      page: "1",
+      "per-page": "10",
+      no_pagination: "true",
+      marketplace_id: MARKETPLACE,
+      start_date: DEFAULT_START,
+      end_date: DEFAULT_END,
+    };
+    expect(first[0]).toEqual({ ...loaded, metric_filter: "", profile_id: PROFILE });
+
+    const box = screen.getByPlaceholderText("Search by Campaign Name");
+    await act(async () => fireEvent.change(box, { target: { value: "brand" } }));
+    await act(async () => fireEvent.keyDown(box, { key: "Enter", code: "Enter", keyCode: 13 }));
+    await flush();
+    // Today the name search leaves out the metric filter and the account's profile_id.
+    expectLastRequest(api.call, PATH, { ...loaded, campaign_name: "brand", order_value: "SORT_DESC" });
+  });
+});
