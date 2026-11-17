@@ -1,7 +1,9 @@
 import { bidSyncQueue, campaignSyncQueue, keywordHarvestingQueue, negativeSyncQueue, orderSyncQueue, ruleEvaluationQueue, targetingSyncQueue } from '../lib/queue.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { targetingReportRepository } from '../repositories/targeting-report.repository.js';
-import type { ProductAdStateEntry } from '../repositories/advertising.repository.js';
+import type { ProductAdStateEntry, DailyAdRows } from '../repositories/advertising.repository.js';
+import { TtlCache } from '../utils/memory-cache.util.js';
+import { currentAttributionWindow } from '../utils/attribution-window.util.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import {
   autoDefaultBid, autoGroupChoices, autoGroupUpdates, groupKeywordRecommendations, parseAsinList, sdAudienceItems, sdCostType, sdDefaultBid, sdStrategy, toSdAdGroup, toSdCampaign, toSdProductAd, toSdTargets, toStAdGroup, toStCampaign, toStTargets,
@@ -418,6 +420,35 @@ function extractSbCreative(src: Record<string, unknown>): SbCreativeInput | unde
 const NEGATIVE_DELETE_MAX = 1000;
 
 const ALL_AD_TYPES = new Set(['SP', 'SB', 'SD', 'ST', 'SBV']);
+
+// ── Dashboard cache ──────────────────────────────────────────────────────────
+//
+// The Dashboard asks for its panels all at once, and most of them sum the same report rows.
+// Report-derived answers are kept 10 minutes per process: the report tables change when the
+// daily reports land, never from a seller's action, so a 10-minute-old answer is right
+// except just after a report lands. Concurrent requests for one key share one load.
+// Not cached: the filters (credentials change on connect), active campaigns (campaign state
+// changes on every pause, by rules and hourly by day-parting) and active keywords (opened on
+// demand, and the largest answer). A read that fell back to empty rows is never kept.
+const DASHBOARD_CACHE_MS = 10 * 60_000;
+const dashboardCache = new TtlCache<unknown>({ ttlMs: DASHBOARD_CACHE_MS, maxEntries: 300 });
+
+/** `load()`'s answer, cached under the tenant, the attribution window and every input that shapes it. */
+function dashboardCached<T>(name: string, dbName: string, inputs: unknown[], load: () => Promise<T>): Promise<T> {
+  const key = `${dbName}|${name}|${currentAttributionWindow()}|${JSON.stringify(inputs)}`;
+  return dashboardCache.getOrLoad(key, load) as Promise<T>;
+}
+
+/**
+ * The daily SP / SB / SD rows of one period, read once for the cards graph, the performance
+ * metrics and the daily trend (the three asked for the same rows at the same moment).
+ */
+function dashboardDailyRows(
+  dbName: string, marketplaceId: string, start: string, end: string, profileId?: string,
+): Promise<DailyAdRows> {
+  return dashboardCached('daily-rows', dbName, [marketplaceId, start, end, profileId ?? null], () =>
+    advertisingRepository.getRawMetrics(dbName, marketplaceId, start, end, profileId));
+}
 
 function parseAdTypes(advertising_type?: string): Set<string> {
   if (!advertising_type) return ALL_AD_TYPES;
@@ -1112,42 +1143,44 @@ export const advertisingService = {
     const adTypes = parseAdTypes(q.advertising_type);
     const profileId = q.profile_id || undefined;
 
-    const [cur, prev] = await Promise.all([
-      advertisingRepository.getMatchTypeMetrics(dbName, mid, start_date, end_date, matchTypes, profileId),
-      advertisingRepository.getMatchTypeMetrics(dbName, mid, prevStart, prevEnd, matchTypes, profileId),
-    ]);
+    return dashboardCached('cards', dbName, [mid, start_date, end_date, prevStart, prevEnd, matchTypes ?? null, [...adTypes].sort(), profileId ?? null], async () => {
+      const period = async (from: string, to: string) => advertisingRepository.getMatchTypeMetrics(
+        dbName, mid, from, to, matchTypes, profileId, await dashboardDailyRows(dbName, mid, from, to, profileId),
+      );
+      const [cur, prev] = await Promise.all([period(start_date, end_date), period(prevStart, prevEnd)]);
 
-    const curMatchRows = [
-      ...(adTypes.has('SP') ? cur.spByMatchType as Record<string, unknown>[] : []),
-      ...(adTypes.has('SB') ? cur.sbByMatchType as Record<string, unknown>[] : []),
-      ...(adTypes.has('SD') ? cur.sdByMatchType as Record<string, unknown>[] : []),
-      ...(adTypes.has('ST') ? cur.stByMatchType as Record<string, unknown>[] : []),
-    ];
-    const prevMatchRows = [
-      ...(adTypes.has('SP') ? prev.spByMatchType as Record<string, unknown>[] : []),
-      ...(adTypes.has('SB') ? prev.sbByMatchType as Record<string, unknown>[] : []),
-      ...(adTypes.has('SD') ? prev.sdByMatchType as Record<string, unknown>[] : []),
-      ...(adTypes.has('ST') ? prev.stByMatchType as Record<string, unknown>[] : []),
-    ];
-    const curGraphRows = [
-      ...(adTypes.has('SP') ? cur.spGraph as Record<string, unknown>[] : []),
-      ...(adTypes.has('SB') ? cur.sbGraph as Record<string, unknown>[] : []),
-      ...(adTypes.has('SD') ? cur.sdGraph as Record<string, unknown>[] : []),
-      ...(adTypes.has('ST') ? cur.stGraph as Record<string, unknown>[] : []),
-    ];
-    const prevGraphRows = [
-      ...(adTypes.has('SP') ? prev.spGraph as Record<string, unknown>[] : []),
-      ...(adTypes.has('SB') ? prev.sbGraph as Record<string, unknown>[] : []),
-      ...(adTypes.has('SD') ? prev.sdGraph as Record<string, unknown>[] : []),
-      ...(adTypes.has('ST') ? prev.stGraph as Record<string, unknown>[] : []),
-    ];
+      const curMatchRows = [
+        ...(adTypes.has('SP') ? cur.spByMatchType as Record<string, unknown>[] : []),
+        ...(adTypes.has('SB') ? cur.sbByMatchType as Record<string, unknown>[] : []),
+        ...(adTypes.has('SD') ? cur.sdByMatchType as Record<string, unknown>[] : []),
+        ...(adTypes.has('ST') ? cur.stByMatchType as Record<string, unknown>[] : []),
+      ];
+      const prevMatchRows = [
+        ...(adTypes.has('SP') ? prev.spByMatchType as Record<string, unknown>[] : []),
+        ...(adTypes.has('SB') ? prev.sbByMatchType as Record<string, unknown>[] : []),
+        ...(adTypes.has('SD') ? prev.sdByMatchType as Record<string, unknown>[] : []),
+        ...(adTypes.has('ST') ? prev.stByMatchType as Record<string, unknown>[] : []),
+      ];
+      const curGraphRows = [
+        ...(adTypes.has('SP') ? cur.spGraph as Record<string, unknown>[] : []),
+        ...(adTypes.has('SB') ? cur.sbGraph as Record<string, unknown>[] : []),
+        ...(adTypes.has('SD') ? cur.sdGraph as Record<string, unknown>[] : []),
+        ...(adTypes.has('ST') ? cur.stGraph as Record<string, unknown>[] : []),
+      ];
+      const prevGraphRows = [
+        ...(adTypes.has('SP') ? prev.spGraph as Record<string, unknown>[] : []),
+        ...(adTypes.has('SB') ? prev.sbGraph as Record<string, unknown>[] : []),
+        ...(adTypes.has('SD') ? prev.sdGraph as Record<string, unknown>[] : []),
+        ...(adTypes.has('ST') ? prev.stGraph as Record<string, unknown>[] : []),
+      ];
 
-    return {
-      all_ads_performance_data:           buildMatchTypeBlock(curMatchRows),
-      all_ads_performance_graph_data:     mergeGraphDataByDate(curGraphRows) as never,
-      all_prev_ads_performance_data:      buildMatchTypeBlock(prevMatchRows),
-      all_prev_ads_performance_graph_data: mergeGraphDataByDate(prevGraphRows) as never,
-    };
+      return {
+        all_ads_performance_data:           buildMatchTypeBlock(curMatchRows),
+        all_ads_performance_graph_data:     mergeGraphDataByDate(curGraphRows) as never,
+        all_prev_ads_performance_data:      buildMatchTypeBlock(prevMatchRows),
+        all_prev_ads_performance_graph_data: mergeGraphDataByDate(prevGraphRows) as never,
+      };
+    });
   },
 
   async getPerformanceMetrics(userId: string, q: DashboardQuery): Promise<PerformanceMetricsData> {
@@ -1158,28 +1191,30 @@ export const advertisingService = {
     const adTypes = parseAdTypes(q.advertising_type);
     const profileId = q.profile_id || undefined;
 
-    const [curMetrics, prevMetrics, curOrders, prevOrders] = await Promise.all([
-      advertisingRepository.getRawMetrics(dbName, mid, start_date, end_date, profileId),
-      advertisingRepository.getRawMetrics(dbName, mid, prevStart, prevEnd, profileId),
-      advertisingRepository.getOrderSales(dbName, mid, start_date, end_date, false),
-      advertisingRepository.getOrderSales(dbName, mid, prevStart, prevEnd, false),
-    ]);
+    return dashboardCached('performance-metrics', dbName, [mid, start_date, end_date, prevStart, prevEnd, [...adTypes].sort(), profileId ?? null], async () => {
+      const [curMetrics, prevMetrics, curOrders, prevOrders] = await Promise.all([
+        dashboardDailyRows(dbName, mid, start_date, end_date, profileId),
+        dashboardDailyRows(dbName, mid, prevStart, prevEnd, profileId),
+        advertisingRepository.getOrderSales(dbName, mid, start_date, end_date, false),
+        advertisingRepository.getOrderSales(dbName, mid, prevStart, prevEnd, false),
+      ]);
 
-    const curOrderSales  = (curOrders as Record<string,unknown>[]).reduce((a, r) => a + Number(r['sales'] ?? 0), 0);
-    const prevOrderSales = (prevOrders as Record<string,unknown>[]).reduce((a, r) => a + Number(r['sales'] ?? 0), 0);
+      const curOrderSales  = (curOrders as Record<string,unknown>[]).reduce((a, r) => a + Number(r['sales'] ?? 0), 0);
+      const prevOrderSales = (prevOrders as Record<string,unknown>[]).reduce((a, r) => a + Number(r['sales'] ?? 0), 0);
 
-    const allCurRows = [
-      ...(adTypes.has('SP') ? curMetrics.sp  : []),
-      ...(adTypes.has('SB') ? curMetrics.sb  : []),
-      ...(adTypes.has('SD') ? curMetrics.sd  : []),
-    ] as Record<string, unknown>[];
-    const allPrevRows = [
-      ...(adTypes.has('SP') ? prevMetrics.sp : []),
-      ...(adTypes.has('SB') ? prevMetrics.sb : []),
-      ...(adTypes.has('SD') ? prevMetrics.sd : []),
-    ] as Record<string, unknown>[];
+      const allCurRows = [
+        ...(adTypes.has('SP') ? curMetrics.sp  : []),
+        ...(adTypes.has('SB') ? curMetrics.sb  : []),
+        ...(adTypes.has('SD') ? curMetrics.sd  : []),
+      ] as Record<string, unknown>[];
+      const allPrevRows = [
+        ...(adTypes.has('SP') ? prevMetrics.sp : []),
+        ...(adTypes.has('SB') ? prevMetrics.sb : []),
+        ...(adTypes.has('SD') ? prevMetrics.sd : []),
+      ] as Record<string, unknown>[];
 
-    return buildPerformanceMetrics(allCurRows, allPrevRows, curOrderSales, prevOrderSales);
+      return buildPerformanceMetrics(allCurRows, allPrevRows, curOrderSales, prevOrderSales);
+    });
   },
 
   async getDailyTrend(userId: string, q: DashboardQuery): Promise<{
@@ -1193,75 +1228,77 @@ export const advertisingService = {
     const adTypes = parseAdTypes(q.advertising_type);
     const profileId = q.profile_id || undefined;
 
-    const [metrics, orderRows, prevMetrics, prevOrderRows] = await Promise.all([
-      advertisingRepository.getRawMetrics(dbName, mid, start_date, end_date, profileId),
-      advertisingRepository.getOrderSales(dbName, mid, start_date, end_date, true),
-      advertisingRepository.getRawMetrics(dbName, mid, prevStart, prevEnd, profileId),
-      advertisingRepository.getOrderSales(dbName, mid, prevStart, prevEnd, true),
-    ]);
+    return dashboardCached('daily-trend', dbName, [mid, start_date, end_date, prevStart, prevEnd, [...adTypes].sort(), profileId ?? null], async () => {
+      const [metrics, orderRows, prevMetrics, prevOrderRows] = await Promise.all([
+        dashboardDailyRows(dbName, mid, start_date, end_date, profileId),
+        advertisingRepository.getOrderSales(dbName, mid, start_date, end_date, true),
+        dashboardDailyRows(dbName, mid, prevStart, prevEnd, profileId),
+        advertisingRepository.getOrderSales(dbName, mid, prevStart, prevEnd, true),
+      ]);
 
-    const buildTrend = (m: typeof metrics, orders: typeof orderRows): DailyTrendPoint[] => {
-      const orderByDate = new Map<string, number>();
-      for (const r of orders as Record<string,unknown>[]) {
-        orderByDate.set(String(r['report_date'] ?? ''), Number(r['sales'] ?? 0));
-      }
-
-      const allRows = [
-        ...(adTypes.has('SP') ? m.sp as Record<string,unknown>[] : []),
-        ...(adTypes.has('SB') ? m.sb as Record<string,unknown>[] : []),
-        ...(adTypes.has('SD') ? m.sd as Record<string,unknown>[] : []),
-      ];
-
-      // Only sum raw metrics; ratios are recalculated after merging to avoid
-      // incorrect results when summing ROAS/ACoS across ad types for the same date.
-      const sumKeys = ['impressions','clicks','unit_ordered','sales','spend','ad_sales_percentage'];
-      const byDate = new Map<string, Record<string,unknown>>();
-      for (const row of allRows) {
-        const d = String(row['report_date'] ?? '');
-        if (!byDate.has(d)) byDate.set(d, { report_date: d, ...Object.fromEntries(sumKeys.map(k => [k, 0])) });
-        const entry = byDate.get(d)!;
-        for (const k of sumKeys) {
-          (entry[k] as number) = Math.round(((entry[k] as number) + Number(row[k] ?? 0)) * 100) / 100;
+      const buildTrend = (m: typeof metrics, orders: typeof orderRows): DailyTrendPoint[] => {
+        const orderByDate = new Map<string, number>();
+        for (const r of orders as Record<string,unknown>[]) {
+          orderByDate.set(String(r['report_date'] ?? ''), Number(r['sales'] ?? 0));
         }
-      }
 
-      return Array.from(byDate.values())
-        .sort((a, b) => String(a['report_date']).localeCompare(String(b['report_date'])))
-        .map(row => {
-          const d          = String(row['report_date']);
-          const spend      = Number(row['spend'] ?? 0);
-          const adSales    = Number(row['sales'] ?? 0);
-          const clicks     = Number(row['clicks'] ?? 0);
-          const impressions = Number(row['impressions'] ?? 0);
-          const unitOrdered = Number(row['unit_ordered'] ?? 0);
-          // Order sales already include the ad-driven ones (order sales = ad +
-          // organic), so they are the total on their own. Adding adSales here
-          // double-counted them and pushed TACoS down.
-          const totalSales = orderByDate.get(d) ?? 0;
-          return {
-            report_date:        d,
-            impressions,
-            clicks,
-            unit_ordered:       unitOrdered,
-            sales:              adSales,
-            spend,
-            CPC:                clicks > 0       ? r2(spend / clicks)           : 0,
-            SPC:                clicks > 0       ? r2(adSales / clicks)          : 0,
-            CTR:                impressions > 0  ? r2((clicks / impressions) * 100) : 0,
-            CVR:                clicks > 0       ? r2((unitOrdered / clicks) * 100) : 0,
-            roas:               spend > 0        ? r2(adSales / spend)           : 0,
-            acos:               adSales > 0      ? r2((spend / adSales) * 100)   : 0,
-            ACoS_percentage:    adSales > 0      ? r2((spend / adSales) * 100)   : 0,
-            TACoS:              totalSales > 0   ? r2((spend / totalSales) * 100) : 0,
-            ad_sales_percentage: Number(row['ad_sales_percentage'] ?? 0),
-          } satisfies DailyTrendPoint;
-        });
-    };
+        const allRows = [
+          ...(adTypes.has('SP') ? m.sp as Record<string,unknown>[] : []),
+          ...(adTypes.has('SB') ? m.sb as Record<string,unknown>[] : []),
+          ...(adTypes.has('SD') ? m.sd as Record<string,unknown>[] : []),
+        ];
 
-    return {
-      advertising_all_data:      buildTrend(metrics, orderRows),
-      advertising_all_prev_data: buildTrend(prevMetrics, prevOrderRows),
-    };
+        // Only sum raw metrics; ratios are recalculated after merging to avoid
+        // incorrect results when summing ROAS/ACoS across ad types for the same date.
+        const sumKeys = ['impressions','clicks','unit_ordered','sales','spend','ad_sales_percentage'];
+        const byDate = new Map<string, Record<string,unknown>>();
+        for (const row of allRows) {
+          const d = String(row['report_date'] ?? '');
+          if (!byDate.has(d)) byDate.set(d, { report_date: d, ...Object.fromEntries(sumKeys.map(k => [k, 0])) });
+          const entry = byDate.get(d)!;
+          for (const k of sumKeys) {
+            (entry[k] as number) = Math.round(((entry[k] as number) + Number(row[k] ?? 0)) * 100) / 100;
+          }
+        }
+
+        return Array.from(byDate.values())
+          .sort((a, b) => String(a['report_date']).localeCompare(String(b['report_date'])))
+          .map(row => {
+            const d          = String(row['report_date']);
+            const spend      = Number(row['spend'] ?? 0);
+            const adSales    = Number(row['sales'] ?? 0);
+            const clicks     = Number(row['clicks'] ?? 0);
+            const impressions = Number(row['impressions'] ?? 0);
+            const unitOrdered = Number(row['unit_ordered'] ?? 0);
+            // Order sales already include the ad-driven ones (order sales = ad +
+            // organic), so they are the total on their own. Adding adSales here
+            // double-counted them and pushed TACoS down.
+            const totalSales = orderByDate.get(d) ?? 0;
+            return {
+              report_date:        d,
+              impressions,
+              clicks,
+              unit_ordered:       unitOrdered,
+              sales:              adSales,
+              spend,
+              CPC:                clicks > 0       ? r2(spend / clicks)           : 0,
+              SPC:                clicks > 0       ? r2(adSales / clicks)          : 0,
+              CTR:                impressions > 0  ? r2((clicks / impressions) * 100) : 0,
+              CVR:                clicks > 0       ? r2((unitOrdered / clicks) * 100) : 0,
+              roas:               spend > 0        ? r2(adSales / spend)           : 0,
+              acos:               adSales > 0      ? r2((spend / adSales) * 100)   : 0,
+              ACoS_percentage:    adSales > 0      ? r2((spend / adSales) * 100)   : 0,
+              TACoS:              totalSales > 0   ? r2((spend / totalSales) * 100) : 0,
+              ad_sales_percentage: Number(row['ad_sales_percentage'] ?? 0),
+            } satisfies DailyTrendPoint;
+          });
+      };
+
+      return {
+        advertising_all_data:      buildTrend(metrics, orderRows),
+        advertising_all_prev_data: buildTrend(prevMetrics, prevOrderRows),
+      };
+    });
   },
 
   async getActiveCampaigns(userId: string, q: DashboardQuery): Promise<Record<string, ActiveCampaignType>> {
@@ -1301,76 +1338,80 @@ export const advertisingService = {
     const { start_date: prevStart, end_date: prevEnd } = normalizeDateRange(q.prev_start_date, q.prev_end_date);
     const mid = q.marketplace_id ?? '';
     const adTypes = parseAdTypes(q.advertising_type);
+    const profileId = q.profile_id || undefined;
 
-    if (!adTypes.has('SP')) {
-      const zeroKpi = { current: 0, prev: 0, change_percentage: 0 };
+    return dashboardCached('targeting', dbName, [mid, start_date, end_date, prevStart, prevEnd, adTypes.has('SP'), profileId ?? null], async () => {
+      if (!adTypes.has('SP')) {
+        const zeroKpi = { current: 0, prev: 0, change_percentage: 0 };
+        return {
+          targeting_data: {
+            Keyword: { Active: zeroKpi, InActive: zeroKpi },
+            PAT:     { Active: zeroKpi, InActive: zeroKpi },
+            Auto:    { Active: zeroKpi, InActive: zeroKpi },
+          },
+        };
+      }
+
+      const [curRows, prevRows] = await Promise.all([
+        advertisingRepository.getTargetingBreakdown(dbName, mid, start_date, end_date, undefined, profileId),
+        advertisingRepository.getTargetingBreakdown(dbName, mid, prevStart, prevEnd, undefined, profileId),
+      ]);
+
+      type CountMap = Map<string, Map<string, number>>;
+      const toMap = (rows: Record<string,unknown>[]): CountMap => {
+        const m: CountMap = new Map();
+        for (const r of rows) {
+          const mt  = String(r['match_type'] ?? '').toUpperCase();
+          const st  = String(r['ad_keyword_status'] ?? '').toUpperCase();
+          const cnt = Number(r['targeting_count'] ?? 0);
+          if (!m.has(mt)) m.set(mt, new Map());
+          m.get(mt)!.set(st, (m.get(mt)!.get(st) ?? 0) + cnt);
+        }
+        return m;
+      };
+
+      const curMap  = toMap(curRows  as Record<string,unknown>[]);
+      const prevMap = toMap(prevRows as Record<string,unknown>[]);
+
+      const sumByStatus = (map: CountMap, matchTypes: string[], activeOnly: boolean): number => {
+        let total = 0;
+        for (const mt of matchTypes) {
+          const inner = map.get(mt);
+          if (!inner) continue;
+          for (const [st, cnt] of inner.entries()) {
+            if (activeOnly ? st === 'ENABLED' : st !== 'ENABLED') total += cnt;
+          }
+        }
+        return total;
+      };
+
+      const buildKpi = (matchTypes: string[], activeOnly: boolean) => {
+        const cur  = sumByStatus(curMap,  matchTypes, activeOnly);
+        const prev = sumByStatus(prevMap, matchTypes, activeOnly);
+        return { current: cur, prev, change_percentage: computeChangePercentage(cur, prev) };
+      };
+
+      const KEYWORD = ['EXACT', 'PHRASE', 'BROAD'];
+      const PAT     = ['TARGETING_EXPRESSION'];
+      const AUTO    = ['TARGETING_EXPRESSION_PREDEFINED'];
+
       return {
         targeting_data: {
-          Keyword: { Active: zeroKpi, InActive: zeroKpi },
-          PAT:     { Active: zeroKpi, InActive: zeroKpi },
-          Auto:    { Active: zeroKpi, InActive: zeroKpi },
+          Keyword: { Active: buildKpi(KEYWORD, true), InActive: buildKpi(KEYWORD, false) },
+          PAT:     { Active: buildKpi(PAT,     true), InActive: buildKpi(PAT,     false) },
+          Auto:    { Active: buildKpi(AUTO,    true), InActive: buildKpi(AUTO,    false) },
         },
       };
-    }
-
-    const profileId = q.profile_id || undefined;
-    const [curRows, prevRows] = await Promise.all([
-      advertisingRepository.getTargetingBreakdown(dbName, mid, start_date, end_date, undefined, profileId),
-      advertisingRepository.getTargetingBreakdown(dbName, mid, prevStart, prevEnd, undefined, profileId),
-    ]);
-
-    type CountMap = Map<string, Map<string, number>>;
-    const toMap = (rows: Record<string,unknown>[]): CountMap => {
-      const m: CountMap = new Map();
-      for (const r of rows) {
-        const mt  = String(r['match_type'] ?? '').toUpperCase();
-        const st  = String(r['ad_keyword_status'] ?? '').toUpperCase();
-        const cnt = Number(r['targeting_count'] ?? 0);
-        if (!m.has(mt)) m.set(mt, new Map());
-        m.get(mt)!.set(st, (m.get(mt)!.get(st) ?? 0) + cnt);
-      }
-      return m;
-    };
-
-    const curMap  = toMap(curRows  as Record<string,unknown>[]);
-    const prevMap = toMap(prevRows as Record<string,unknown>[]);
-
-    const sumByStatus = (map: CountMap, matchTypes: string[], activeOnly: boolean): number => {
-      let total = 0;
-      for (const mt of matchTypes) {
-        const inner = map.get(mt);
-        if (!inner) continue;
-        for (const [st, cnt] of inner.entries()) {
-          if (activeOnly ? st === 'ENABLED' : st !== 'ENABLED') total += cnt;
-        }
-      }
-      return total;
-    };
-
-    const buildKpi = (matchTypes: string[], activeOnly: boolean) => {
-      const cur  = sumByStatus(curMap,  matchTypes, activeOnly);
-      const prev = sumByStatus(prevMap, matchTypes, activeOnly);
-      return { current: cur, prev, change_percentage: computeChangePercentage(cur, prev) };
-    };
-
-    const KEYWORD = ['EXACT', 'PHRASE', 'BROAD'];
-    const PAT     = ['TARGETING_EXPRESSION'];
-    const AUTO    = ['TARGETING_EXPRESSION_PREDEFINED'];
-
-    return {
-      targeting_data: {
-        Keyword: { Active: buildKpi(KEYWORD, true), InActive: buildKpi(KEYWORD, false) },
-        PAT:     { Active: buildKpi(PAT,     true), InActive: buildKpi(PAT,     false) },
-        Auto:    { Active: buildKpi(AUTO,    true), InActive: buildKpi(AUTO,    false) },
-      },
-    };
+    });
   },
 
   async getTopSearchTerms(userId: string, q: DashboardQuery, limit = 10) {
     const { dbName } = await requireDb(userId);
     const { start_date, end_date } = normalizeDateRange(q.start_date, q.end_date);
     const mid = q.marketplace_id ?? '';
-    return advertisingRepository.getTopSearchTerms(dbName, mid, start_date, end_date, limit, q.profile_id || undefined);
+    const profileId = q.profile_id || undefined;
+    return dashboardCached('top-search-term', dbName, [mid, start_date, end_date, limit, profileId ?? null], () =>
+      advertisingRepository.getTopSearchTerms(dbName, mid, start_date, end_date, limit, profileId));
   },
 
   async getActiveKeywords(userId: string, q: DashboardQuery) {

@@ -18,6 +18,7 @@ import { normalizedSql } from './keyword-entity.repository.js';
 import { asinFromTargetingSql } from './product-target-entity.repository.js';
 import { sdBidControlRepository } from './sd-bid-control.repository.js';
 import { logger } from '../utils/logger.js';
+import { noteIncomplete } from '../utils/memory-cache.util.js';
 import { negateLogSql } from '../utils/harvest-log.util.js';
 import { daypartingRestoreService } from '../services/dayparting-restore.service.js';
 
@@ -26,6 +27,18 @@ import { daypartingRestoreService } from '../services/dayparting-restore.service
  * the campaign snapshot (B Mate, AI context) and the KPI history read these.
  */
 const SP_7D_KPI = kpiSql({ sales: 'sales7d', orders: 'purchases7d' });
+
+/**
+ * The fallback of a dashboard read that failed: no rows, so the page still renders, and the
+ * answer is marked incomplete so the dashboard cache does not keep it (memory-cache.util).
+ */
+function noRowsIncomplete(): [RowDataPacket[], null] {
+  noteIncomplete();
+  return [[], null];
+}
+
+/** One row per report day and ad type, as getRawMetrics returns them. */
+export interface DailyAdRows { sp: RowDataPacket[]; sb: RowDataPacket[]; sd: RowDataPacket[] }
 
 /**
  * Ratio columns of one all_targeting_list / all_search_term_list row. Those rows already hold
@@ -812,7 +825,7 @@ export const advertisingRepository = {
     startDate: string,
     endDate: string,
     profileId?: string,
-  ): Promise<{ sp: RowDataPacket[]; sb: RowDataPacket[]; sd: RowDataPacket[] }> {
+  ): Promise<DailyAdRows> {
     const spc = spCols();
     const pool = getTenantPool(dbName);
     const profCond = profileId ? ' AND profile_id = ?' : '';
@@ -839,7 +852,7 @@ export const advertisingRepository = {
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}
        GROUP BY report_date ORDER BY report_date ASC`,
       p,
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch(noRowsIncomplete);
 
     const [sb] = await pool.query<RowDataPacket[]>(
       `SELECT report_date,
@@ -855,7 +868,7 @@ export const advertisingRepository = {
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}
        GROUP BY report_date ORDER BY report_date ASC`,
       p,
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch(noRowsIncomplete);
 
     const [sd] = await pool.query<RowDataPacket[]>(
       `SELECT report_date,
@@ -869,7 +882,7 @@ export const advertisingRepository = {
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}
        GROUP BY report_date ORDER BY report_date ASC`,
       p,
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch(noRowsIncomplete);
 
     return {
       sp: sp as RowDataPacket[],
@@ -945,7 +958,7 @@ export const advertisingRepository = {
         `getOrderSales failed for marketplace=${marketplaceId} ${startDate}..${endDate}, ` +
         `Total Sales and TACoS will read as zero: ${err.message}`,
       );
-      return [[] as RowDataPacket[], null];
+      return noRowsIncomplete();
     });
     return rows as RowDataPacket[];
   },
@@ -966,34 +979,22 @@ export const advertisingRepository = {
     const pBase = profileId ? [marketplaceId, profileId] : [marketplaceId];
     const pReport = profileId ? [marketplaceId, startDate, endDate, profileId] : [marketplaceId, startDate, endDate];
 
-    const spCount = async () => {
+    // SP, SB and SD in one read, one count per ad type (an ad type with no enabled campaign
+    // has no row and counts 0).
+    const listCounts = async (): Promise<Map<string, number>> => {
       const [r] = await pool.query<RowDataPacket[]>(
-        `SELECT COUNT(DISTINCT campaign_id) AS cnt FROM all_campaign_list
-         WHERE state='ENABLED' AND ad_type='SPONSORED_PRODUCTS' AND marketplace_id=?${profCond}`, pBase,
+        `SELECT ad_type, COUNT(DISTINCT campaign_id) AS cnt FROM all_campaign_list
+         WHERE state='ENABLED' AND ad_type IN ('SPONSORED_PRODUCTS','SPONSORED_BRANDS','SPONSORED_DISPLAY')
+           AND marketplace_id=?${profCond}
+         GROUP BY ad_type`, pBase,
       ).catch(() => [[] as RowDataPacket[], null]);
-      return Number((r as RowDataPacket[])[0]?.['cnt'] ?? 0);
-    };
-
-    const sbCount = async () => {
-      const [r] = await pool.query<RowDataPacket[]>(
-        `SELECT COUNT(DISTINCT campaign_id) AS cnt FROM all_campaign_list
-         WHERE state='ENABLED' AND ad_type='SPONSORED_BRANDS' AND marketplace_id=?${profCond}`, pBase,
-      ).catch(() => [[] as RowDataPacket[], null]);
-      return Number((r as RowDataPacket[])[0]?.['cnt'] ?? 0);
+      return new Map((r as RowDataPacket[]).map((row) => [String(row['ad_type']), Number(row['cnt'] ?? 0)]));
     };
 
     const sbvCount = async () => {
       const [r] = await pool.query<RowDataPacket[]>(
         `SELECT COUNT(DISTINCT campaign_name) AS cnt FROM sbv_campaigns_report
          WHERE campaign_status='enabled' AND marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}`, pReport,
-      ).catch(() => [[] as RowDataPacket[], null]);
-      return Number((r as RowDataPacket[])[0]?.['cnt'] ?? 0);
-    };
-
-    const sdCount = async () => {
-      const [r] = await pool.query<RowDataPacket[]>(
-        `SELECT COUNT(DISTINCT campaign_id) AS cnt FROM all_campaign_list
-         WHERE state='ENABLED' AND ad_type='SPONSORED_DISPLAY' AND marketplace_id=?${profCond}`, pBase,
       ).catch(() => [[] as RowDataPacket[], null]);
       return Number((r as RowDataPacket[])[0]?.['cnt'] ?? 0);
     };
@@ -1006,10 +1007,14 @@ export const advertisingRepository = {
       return Number((r as RowDataPacket[])[0]?.['cnt'] ?? 0);
     };
 
-    const [sp, sb, sbv, sd, st] = await Promise.all([
-      spCount(), sbCount(), sbvCount(), sdCount(), stCount(),
-    ]);
-    return { sp, sb, sbv, sd, st };
+    const [list, sbv, st] = await Promise.all([listCounts(), sbvCount(), stCount()]);
+    return {
+      sp: list.get('SPONSORED_PRODUCTS') ?? 0,
+      sb: list.get('SPONSORED_BRANDS') ?? 0,
+      sbv,
+      sd: list.get('SPONSORED_DISPLAY') ?? 0,
+      st,
+    };
   },
 
   // SP/SB/ST metrics grouped by match_type (for dashboard card breakdown)
@@ -1021,6 +1026,7 @@ export const advertisingRepository = {
     endDate: string,
     matchTypes?: string[],
     profileId?: string,
+    daily?: DailyAdRows,
   ): Promise<{
     spByMatchType: RowDataPacket[];
     sbByMatchType: RowDataPacket[];
@@ -1081,7 +1087,7 @@ export const advertisingRepository = {
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ? ${mtCond}${profCond}
        GROUP BY match_type`,
       [...dateP, ...mtParam, ...profParam],
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch(noRowsIncomplete);
 
     // sb_targeting_report is empty until ts_pipeline populates it; use sb_campaigns_report totals
     const [sbByMatchType] = await pool.query<RowDataPacket[]>(
@@ -1091,7 +1097,7 @@ export const advertisingRepository = {
        FROM sb_campaigns_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}`,
       [...dateP, ...profParam],
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch(noRowsIncomplete);
 
     const [sdByMatchType] = await pool.query<RowDataPacket[]>(
       `SELECT 'SD' AS match_type,
@@ -1100,43 +1106,46 @@ export const advertisingRepository = {
        FROM sd_campaigns_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}`,
       [...dateP, ...profParam],
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch(noRowsIncomplete);
 
     const [stByMatchType] = await pool.query<RowDataPacket[]>(
       `${matchTypeSELECT_SBST} FROM st_targeting_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ? ${mtCond}${profCond}
        GROUP BY match_type`,
       [...dateP, ...mtParam, ...profParam],
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch(noRowsIncomplete);
 
-    const [spGraph] = await pool.query<RowDataPacket[]>(
+    // The graph only reads the summed columns (mergeGraphDataByDate recomputes the ratios), and
+    // getRawMetrics' daily rows carry the same sums over the same rows: reuse them when given.
+    // A match-type filter narrows the SP graph, so it is still read for itself then.
+    const [spGraph] = daily && !matchTypes?.length ? [daily.sp] : await pool.query<RowDataPacket[]>(
       `${graphSELECT_SP} FROM sp_targeting_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ? ${mtCond}${profCond}
        GROUP BY report_date ORDER BY report_date DESC`,
       [...dateP, ...mtParam, ...profParam],
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch(noRowsIncomplete);
 
-    const [sbGraph] = await pool.query<RowDataPacket[]>(
+    const [sbGraph] = daily ? [daily.sb] : await pool.query<RowDataPacket[]>(
       `${graphSELECT_SBSDST} FROM sb_campaigns_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}
        GROUP BY report_date ORDER BY report_date DESC`,
       [...dateP, ...profParam],
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch(noRowsIncomplete);
 
     // SD has no match_type column — graph data only, no match_type filter
-    const [sdGraph] = await pool.query<RowDataPacket[]>(
+    const [sdGraph] = daily ? [daily.sd] : await pool.query<RowDataPacket[]>(
       `${graphSELECT_SBSDST} FROM sd_campaigns_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ?${profCond}
        GROUP BY report_date ORDER BY report_date DESC`,
       [...dateP, ...profParam],
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch(noRowsIncomplete);
 
     const [stGraph] = await pool.query<RowDataPacket[]>(
       `${graphSELECT_SBSDST} FROM st_targeting_report
        WHERE marketplace_id=? AND report_date BETWEEN ? AND ? ${mtCond}${profCond}
        GROUP BY report_date ORDER BY report_date DESC`,
       [...dateP, ...mtParam, ...profParam],
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch(noRowsIncomplete);
 
     return {
       spByMatchType: spByMatchType as RowDataPacket[],
@@ -1165,14 +1174,23 @@ export const advertisingRepository = {
     const profCond  = profileId ? ' AND profile_id = ?' : '';
     const profParam = profileId ? [profileId] : [];
 
+    // COUNT(DISTINCT targeting) per group, written as distinct (group, targeting) rows counted
+    // in an outer query: MySQL sorted every report row for the DISTINCT (0.9-2 s on 41k rows),
+    // the derived table deduplicates them in a hash table first (0.13 s). NULL targeting is
+    // left out as COUNT(DISTINCT) leaves it out; a group whose rows all have none then has no
+    // row instead of a 0, which the caller sums the same.
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT match_type, ad_keyword_status,
-              COUNT(DISTINCT targeting) AS targeting_count
-       FROM sp_targeting_report
-       WHERE marketplace_id=? AND report_date BETWEEN ? AND ? ${mtCond}${profCond}
+      `SELECT match_type, ad_keyword_status, COUNT(*) AS targeting_count
+       FROM (
+         SELECT match_type, ad_keyword_status, targeting
+         FROM sp_targeting_report
+         WHERE marketplace_id=? AND report_date BETWEEN ? AND ? ${mtCond}${profCond}
+           AND targeting IS NOT NULL
+         GROUP BY match_type, ad_keyword_status, targeting
+       ) _targets
        GROUP BY match_type, ad_keyword_status`,
       [marketplaceId, startDate, endDate, ...mtParam, ...profParam],
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch(noRowsIncomplete);
     return rows as RowDataPacket[];
   },
 
@@ -1209,7 +1227,7 @@ export const advertisingRepository = {
        ORDER BY SUM(IFNULL(${spc.sales},0)) DESC
        LIMIT ?`,
       profileId ? [marketplaceId, startDate, endDate, profileId, limit] : [marketplaceId, startDate, endDate, limit],
-    ).catch(() => [[] as RowDataPacket[], null]);
+    ).catch(noRowsIncomplete);
     return rows as RowDataPacket[];
   },
 
