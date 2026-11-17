@@ -12,6 +12,9 @@ import styled from "styled-components";
  * `window.innerWidth`: the SVG's own units do the work, so it stays centred and
  * proportional at every width, including a resize or an orientation change, which
  * a value read once at render could not follow.
+ *
+ * client/index.html carries a static copy (#boot-loader) shown before the app's code has
+ * loaded; keep its keyframes in step with these.
  */
 export const PageJsWrapper = styled.div<{ $fullScreen?: boolean }>`
   display: flex;
