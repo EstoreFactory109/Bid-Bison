@@ -49,6 +49,8 @@ const UnadvertisedProductsModal = () => {
   const location = useLocation();
   const [open, setOpen] = useState(false);
   const [data, setData] = useState<{ count: number; products: Product[] } | null>(null);
+  /** "and N more" clicked: every product the API sent, in a scrolling list. */
+  const [expanded, setExpanded] = useState(false);
 
   const userType = String(ctx?.data?.user_type ?? localStorage.getItem("user_type") ?? "");
   const isSeller = userType === "3" || userType === "4";
@@ -66,7 +68,7 @@ const UnadvertisedProductsModal = () => {
       if (cancelled || !res?.status) return;
       const body = (res.data as any)?.data;
       if (body?.pending && attempt < 2) { retry = setTimeout(() => load(attempt + 1), 60_000); return; }
-      if (body?.count > 0) { setData({ count: body.count, products: body.products ?? [] }); setOpen(true); }
+      if (body?.count > 0) { setData({ count: body.count, products: body.products ?? [] }); setExpanded(false); setOpen(true); }
     };
     void load(0);
     return () => { cancelled = true; if (retry) clearTimeout(retry); };
@@ -91,7 +93,10 @@ const UnadvertisedProductsModal = () => {
     }
   };
 
-  const more = data.count - Math.min(SHOWN, data.products.length);
+  const visible = expanded ? data.products : data.products.slice(0, SHOWN);
+  const more = data.count - visible.length;
+  // The API sends the first 200; past those the count can only be named.
+  const canExpand = !expanded && data.products.length > SHOWN;
 
   return (
     <Modal
@@ -109,8 +114,8 @@ const UnadvertisedProductsModal = () => {
         These products are in stock but have no ad in any campaign, so they get no sales from
         ads. Add a campaign for them, or dismiss this until tomorrow.
       </p>
-      <div className="d-flex flex-column gap-3">
-        {data.products.slice(0, SHOWN).map((p) => (
+      <div className="d-flex flex-column gap-3" style={expanded ? { maxHeight: 420, overflowY: "auto", paddingRight: 4 } : undefined}>
+        {visible.map((p) => (
           <div key={p.asin} className="d-flex align-items-center gap-3">
             {p.image
               ? <img src={p.image} alt="" style={{ width: 40, height: 40, objectFit: "contain", borderRadius: 4, border: "1px solid #eee" }} />
@@ -122,7 +127,13 @@ const UnadvertisedProductsModal = () => {
             <span className="badge badge-light-success">{p.stock} in stock</span>
           </div>
         ))}
-        {more > 0 && <div className="fs-8 text-muted">and {more} more</div>}
+        {more > 0 && (canExpand
+          ? (
+            <button type="button" className="btn btn-link p-0 fs-8 text-start" onClick={() => setExpanded(true)}>
+              and {more} more
+            </button>
+          )
+          : <div className="fs-8 text-muted">and {more} more</div>)}
       </div>
     </Modal>
   );
