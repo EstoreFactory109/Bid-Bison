@@ -1,0 +1,237 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`History list SQL (golden) > filters and params: all, all time 1`] = `
+{
+  "params": [
+    "M1",
+    51,
+    0,
+  ],
+  "where": "marketplace_id = ?",
+}
+`;
+
+exports[`History list SQL (golden) > filters and params: auto 1`] = `
+{
+  "params": [
+    "M1",
+    51,
+    0,
+  ],
+  "where": "marketplace_id = ? AND source NOT IN('you','outside')",
+}
+`;
+
+exports[`History list SQL (golden) > filters and params: autopilot with owned rules 1`] = `
+{
+  "params": [
+    "M1",
+    11,
+    12,
+    51,
+    0,
+  ],
+  "where": "marketplace_id = ? AND(source = 'autopilot' OR(source IN('rule','harvest')AND source_id IN(?,?)))",
+}
+`;
+
+exports[`History list SQL (golden) > filters and params: autopilot without owned rules 1`] = `
+{
+  "params": [
+    "M1",
+    51,
+    0,
+  ],
+  "where": "marketplace_id = ? AND source = 'autopilot'",
+}
+`;
+
+exports[`History list SQL (golden) > filters and params: everything 1`] = `
+{
+  "params": [
+    "M1",
+    7,
+    100,
+    200,
+    7,
+    "%shoe%",
+    "%shoe%",
+    "%shoe%",
+    11,
+    10,
+  ],
+  "where": "marketplace_id = ? AND(source = 'autopilot' OR(source IN('rule','harvest')AND source_id IN(?)))AND created_at >= ? AND created_at < ? AND source_id = ? AND(entity_label LIKE ? OR campaign_name LIKE ? OR ad_group_name LIKE ?)",
+}
+`;
+
+exports[`History list SQL (golden) > filters and params: oldest first 1`] = `
+{
+  "params": [
+    "M1",
+    51,
+    0,
+  ],
+  "where": "marketplace_id = ?",
+}
+`;
+
+exports[`History list SQL (golden) > filters and params: one day 1`] = `
+{
+  "params": [
+    "M1",
+    1757548800,
+    1757635200,
+    51,
+    0,
+  ],
+  "where": "marketplace_id = ? AND created_at >= ? AND created_at < ?",
+}
+`;
+
+exports[`History list SQL (golden) > filters and params: one rule 1`] = `
+{
+  "params": [
+    "M1",
+    9,
+    51,
+    0,
+  ],
+  "where": "marketplace_id = ? AND source_id = ?",
+}
+`;
+
+exports[`History list SQL (golden) > filters and params: outside 1`] = `
+{
+  "params": [
+    "M1",
+    51,
+    0,
+  ],
+  "where": "marketplace_id = ? AND source = 'outside'",
+}
+`;
+
+exports[`History list SQL (golden) > filters and params: page 3 1`] = `
+{
+  "params": [
+    "M1",
+    51,
+    100,
+  ],
+  "where": "marketplace_id = ?",
+}
+`;
+
+exports[`History list SQL (golden) > filters and params: search with wildcards 1`] = `
+{
+  "params": [
+    "M1",
+    "%red 50\\%\\_off\\\\x%",
+    "%red 50\\%\\_off\\\\x%",
+    "%red 50\\%\\_off\\\\x%",
+    51,
+    0,
+  ],
+  "where": "marketplace_id = ? AND(entity_label LIKE ? OR campaign_name LIKE ? OR ad_group_name LIKE ?)",
+}
+`;
+
+exports[`History list SQL (golden) > filters and params: since only 1`] = `
+{
+  "params": [
+    "M1",
+    1757548800,
+    51,
+    0,
+  ],
+  "where": "marketplace_id = ? AND created_at >= ?",
+}
+`;
+
+exports[`History list SQL (golden) > filters and params: you 1`] = `
+{
+  "params": [
+    "M1",
+    51,
+    0,
+  ],
+  "where": "marketplace_id = ? AND source = 'you'",
+}
+`;
+
+exports[`History list SQL (golden) > full SQL: all, all time 1`] = `"SELECT e.*FROM(SELECT MAX(created_at*2147483648 + id)AS k FROM change_events WHERE marketplace_id = ? GROUP BY entity_type,COALESCE(entity_id,CONCAT('#',id)),CASE WHEN field IN('created','state')THEN 'state' ELSE field END ORDER BY k DESC LIMIT ? OFFSET ?)g JOIN change_events e ON e.id = g.k % 2147483648 ORDER BY g.k DESC"`;
+
+exports[`History list SQL (golden) > full SQL: auto 1`] = `"SELECT e.*FROM(SELECT MAX(created_at*2147483648 + id)AS k FROM change_events WHERE marketplace_id = ? AND source NOT IN('you','outside')GROUP BY entity_type,COALESCE(entity_id,CONCAT('#',id)),CASE WHEN field IN('created','state')THEN 'state' ELSE field END ORDER BY k DESC LIMIT ? OFFSET ?)g JOIN change_events e ON e.id = g.k % 2147483648 ORDER BY g.k DESC"`;
+
+exports[`History list SQL (golden) > full SQL: autopilot with owned rules 1`] = `"SELECT e.*FROM(SELECT MAX(created_at*2147483648 + id)AS k FROM change_events WHERE marketplace_id = ? AND(source = 'autopilot' OR(source IN('rule','harvest')AND source_id IN(?,?)))GROUP BY entity_type,COALESCE(entity_id,CONCAT('#',id)),CASE WHEN field IN('created','state')THEN 'state' ELSE field END ORDER BY k DESC LIMIT ? OFFSET ?)g JOIN change_events e ON e.id = g.k % 2147483648 ORDER BY g.k DESC"`;
+
+exports[`History list SQL (golden) > full SQL: autopilot without owned rules 1`] = `"SELECT e.*FROM(SELECT MAX(created_at*2147483648 + id)AS k FROM change_events WHERE marketplace_id = ? AND source = 'autopilot' GROUP BY entity_type,COALESCE(entity_id,CONCAT('#',id)),CASE WHEN field IN('created','state')THEN 'state' ELSE field END ORDER BY k DESC LIMIT ? OFFSET ?)g JOIN change_events e ON e.id = g.k % 2147483648 ORDER BY g.k DESC"`;
+
+exports[`History list SQL (golden) > full SQL: everything 1`] = `"SELECT e.*FROM(SELECT MAX(created_at*2147483648 + id)AS k FROM change_events WHERE marketplace_id = ? AND(source = 'autopilot' OR(source IN('rule','harvest')AND source_id IN(?)))AND created_at >= ? AND created_at < ? AND source_id = ? AND(entity_label LIKE ? OR campaign_name LIKE ? OR ad_group_name LIKE ?)GROUP BY entity_type,COALESCE(entity_id,CONCAT('#',id)),CASE WHEN field IN('created','state')THEN 'state' ELSE field END ORDER BY k ASC LIMIT ? OFFSET ?)g JOIN change_events e ON e.id = g.k % 2147483648 ORDER BY g.k ASC"`;
+
+exports[`History list SQL (golden) > full SQL: oldest first 1`] = `"SELECT e.*FROM(SELECT MAX(created_at*2147483648 + id)AS k FROM change_events WHERE marketplace_id = ? GROUP BY entity_type,COALESCE(entity_id,CONCAT('#',id)),CASE WHEN field IN('created','state')THEN 'state' ELSE field END ORDER BY k ASC LIMIT ? OFFSET ?)g JOIN change_events e ON e.id = g.k % 2147483648 ORDER BY g.k ASC"`;
+
+exports[`History list SQL (golden) > full SQL: one day 1`] = `"SELECT e.*FROM(SELECT MAX(created_at*2147483648 + id)AS k FROM change_events WHERE marketplace_id = ? AND created_at >= ? AND created_at < ? GROUP BY entity_type,COALESCE(entity_id,CONCAT('#',id)),CASE WHEN field IN('created','state')THEN 'state' ELSE field END ORDER BY k DESC LIMIT ? OFFSET ?)g JOIN change_events e ON e.id = g.k % 2147483648 ORDER BY g.k DESC"`;
+
+exports[`History list SQL (golden) > full SQL: one rule 1`] = `"SELECT e.*FROM(SELECT MAX(created_at*2147483648 + id)AS k FROM change_events WHERE marketplace_id = ? AND source_id = ? GROUP BY entity_type,COALESCE(entity_id,CONCAT('#',id)),CASE WHEN field IN('created','state')THEN 'state' ELSE field END ORDER BY k DESC LIMIT ? OFFSET ?)g JOIN change_events e ON e.id = g.k % 2147483648 ORDER BY g.k DESC"`;
+
+exports[`History list SQL (golden) > full SQL: outside 1`] = `"SELECT e.*FROM(SELECT MAX(created_at*2147483648 + id)AS k FROM change_events WHERE marketplace_id = ? AND source = 'outside' GROUP BY entity_type,COALESCE(entity_id,CONCAT('#',id)),CASE WHEN field IN('created','state')THEN 'state' ELSE field END ORDER BY k DESC LIMIT ? OFFSET ?)g JOIN change_events e ON e.id = g.k % 2147483648 ORDER BY g.k DESC"`;
+
+exports[`History list SQL (golden) > full SQL: page 3 1`] = `"SELECT e.*FROM(SELECT MAX(created_at*2147483648 + id)AS k FROM change_events WHERE marketplace_id = ? GROUP BY entity_type,COALESCE(entity_id,CONCAT('#',id)),CASE WHEN field IN('created','state')THEN 'state' ELSE field END ORDER BY k DESC LIMIT ? OFFSET ?)g JOIN change_events e ON e.id = g.k % 2147483648 ORDER BY g.k DESC"`;
+
+exports[`History list SQL (golden) > full SQL: search with wildcards 1`] = `"SELECT e.*FROM(SELECT MAX(created_at*2147483648 + id)AS k FROM change_events WHERE marketplace_id = ? AND(entity_label LIKE ? OR campaign_name LIKE ? OR ad_group_name LIKE ?)GROUP BY entity_type,COALESCE(entity_id,CONCAT('#',id)),CASE WHEN field IN('created','state')THEN 'state' ELSE field END ORDER BY k DESC LIMIT ? OFFSET ?)g JOIN change_events e ON e.id = g.k % 2147483648 ORDER BY g.k DESC"`;
+
+exports[`History list SQL (golden) > full SQL: since only 1`] = `"SELECT e.*FROM(SELECT MAX(created_at*2147483648 + id)AS k FROM change_events WHERE marketplace_id = ? AND created_at >= ? GROUP BY entity_type,COALESCE(entity_id,CONCAT('#',id)),CASE WHEN field IN('created','state')THEN 'state' ELSE field END ORDER BY k DESC LIMIT ? OFFSET ?)g JOIN change_events e ON e.id = g.k % 2147483648 ORDER BY g.k DESC"`;
+
+exports[`History list SQL (golden) > full SQL: you 1`] = `"SELECT e.*FROM(SELECT MAX(created_at*2147483648 + id)AS k FROM change_events WHERE marketplace_id = ? AND source = 'you' GROUP BY entity_type,COALESCE(entity_id,CONCAT('#',id)),CASE WHEN field IN('created','state')THEN 'state' ELSE field END ORDER BY k DESC LIMIT ? OFFSET ?)g JOIN change_events e ON e.id = g.k % 2147483648 ORDER BY g.k DESC"`;
+
+exports[`History list SQL (golden) > group counts and newest ids for a page 1`] = `
+[
+  {
+    "params": [
+      "M1",
+      "keyword",
+      "campaign",
+      "k1",
+      "c1",
+    ],
+    "sql": "SELECT entity_type,entity_id,CASE WHEN field IN('created','state')THEN 'state' ELSE field END AS f,COUNT(*)AS n FROM change_events WHERE marketplace_id = ? AND entity_type IN(?,?)AND entity_id IN(?,?)GROUP BY entity_type,entity_id,f",
+  },
+  {
+    "params": [
+      "M1",
+      "keyword",
+      "campaign",
+      "k1",
+      "c1",
+    ],
+    "sql": "SELECT entity_type,entity_id,CASE WHEN field IN('created','state')THEN 'state' ELSE field END AS f,MAX(id)AS latest FROM change_events WHERE marketplace_id = ? AND entity_type IN(?,?)AND entity_id IN(?,?)GROUP BY entity_type,entity_id,f",
+  },
+]
+`;
+
+exports[`History list SQL (golden) > older changes of one group 1`] = `
+[
+  {
+    "params": [
+      "M1",
+      "keyword",
+      "k1",
+      "created",
+      "state",
+      200,
+    ],
+    "sql": "SELECT*FROM change_events WHERE marketplace_id = ? AND entity_type = ? AND entity_id = ? AND field IN(?,?)ORDER BY created_at DESC,id DESC LIMIT ?",
+  },
+  {
+    "params": [
+      "M1",
+      "keyword",
+      "k1",
+      "bid",
+      20,
+    ],
+    "sql": "SELECT*FROM change_events WHERE marketplace_id = ? AND entity_type = ? AND entity_id = ? AND field IN(?)ORDER BY created_at DESC,id DESC LIMIT ?",
+  },
+]
+`;

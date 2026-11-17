@@ -29,20 +29,15 @@ async function tenantDb(req: Request): Promise<string> {
  *
  * The boot-time sweep does the same for every account, but it runs last in a long chain of
  * all-account backfills and can take a long time to reach a given account after a restart —
- * meanwhile the seller would see stale, look-only History. Once per account per process;
- * concurrent requests share one run. Never fails the page: on error the next request retries.
+ * meanwhile the seller would see stale, look-only History. Once per account per process,
+ * shared with that sweep (`ensureOnceForTenant`), so once the sweep has reached an account
+ * its History requests skip this entirely. Never fails the page: on error the next request
+ * retries.
  */
-const historyReadyRuns = new Map<string, Promise<void>>();
 async function historyReady(dbName: string): Promise<void> {
-  let run = historyReadyRuns.get(dbName);
-  if (!run) {
-    run = autopilotSchemaBackfillService.ensureForTenant(dbName).catch((err: unknown) => {
-      historyReadyRuns.delete(dbName);
-      logger.warn(`history: could not bring History up to date for ${dbName} - ${(err as Error).message}`);
-    });
-    historyReadyRuns.set(dbName, run);
-  }
-  await run;
+  await autopilotSchemaBackfillService.ensureOnceForTenant(dbName).catch((err: unknown) => {
+    logger.warn(`history: could not bring History up to date for ${dbName} - ${(err as Error).message}`);
+  });
 }
 
 function fail(res: Response, err: unknown, where: string): void {

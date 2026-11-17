@@ -895,6 +895,25 @@ export const autopilotSchemaBackfillService = {
     }
   },
 
+  /**
+   * `ensureForTenant` at most once per tenant per process (concurrent callers share one
+   * run; a failure is forgotten so the next call retries). The boot sweep and the History
+   * page both go through here, so a History request after the sweep has reached that
+   * account runs none of the ~40 schema / import queries again, and the sweep skips an
+   * account a History request already brought up to date.
+   */
+  ensureOnceForTenant(dbName: string): Promise<void> {
+    let run = autopilotBackfillRuns.get(dbName);
+    if (!run) {
+      run = this.ensureForTenant(dbName).catch((err: unknown) => {
+        autopilotBackfillRuns.delete(dbName);
+        throw err;
+      });
+      autopilotBackfillRuns.set(dbName, run);
+    }
+    return run;
+  },
+
   async ensureForAllTenants(): Promise<void> {
     const tenants = await userRepository.findActiveWithDb().catch(() => []);
     if (!tenants.length) return;
@@ -903,7 +922,7 @@ export const autopilotSchemaBackfillService = {
     for (const tenant of tenants) {
       if (!tenant.db_name) continue;
       try {
-        await this.ensureForTenant(tenant.db_name);
+        await this.ensureOnceForTenant(tenant.db_name);
         applied += 1;
       } catch (err) {
         logger.warn(`autopilotSchemaBackfill: failed for tenant ${tenant.db_name} - ${(err as Error).message}`);
@@ -912,6 +931,9 @@ export const autopilotSchemaBackfillService = {
     logger.info(`autopilotSchemaBackfill: ensured for ${applied}/${tenants.length} tenants`);
   },
 };
+
+/** Runs of autopilotSchemaBackfillService.ensureOnceForTenant, by tenant DB name. */
+const autopilotBackfillRuns = new Map<string, Promise<void>>();
 
 /**
  * Creates the Marketing Stream tables (ams_*) on a tenant. Called when a tenant is subscribed —

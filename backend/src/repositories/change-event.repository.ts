@@ -132,6 +132,37 @@ function mapRow(r: RowDataPacket): ChangeEventRow {
 const GROUP_KEY_SQL =
   `entity_type, COALESCE(entity_id, CONCAT('#', id)), CASE WHEN field IN ('created','state') THEN 'state' ELSE field END`;
 
+/**
+ * `id` is a signed INT, so it is always below 2^31. `created_at * 2^31 + id` therefore orders
+ * exactly like (created_at, id), and MAX of it is the row a `ORDER BY created_at DESC, id DESC`
+ * would put first; `% 2^31` gives the id back. Fits a signed BIGINT until created_at reaches
+ * 2^32 (year 2106). `created_at` is not monotonic in `id` (imported rows and outside changes
+ * carry an earlier time than their insert), which is why MAX(id) alone would not do.
+ */
+const ID_SPAN = 2147483648;
+const NEWEST_KEY_SQL = `created_at * ${ID_SPAN} + id`;
+
+/**
+ * The changes of the things on a page: `entity_type IN (...) AND entity_id IN (...)`, or null
+ * when no row has an id. Naming the types lets MySQL range-scan `idx-change_events-entity`
+ * (~860 rows for a page of 50) instead of reading the whole marketplace through
+ * `idx-change_events-mkt_created` (94k rows on account 192). The cross product can match a
+ * type/id pair that is not on the page; callers group by entity_type and look rows up by
+ * timelineKey, so such extra groups are never read.
+ */
+function thingsFilter(
+  rows: Array<Pick<ChangeEventRow, 'entity_type' | 'entity_id'>>,
+): { sql: string; params: string[] } | null {
+  const withId = rows.filter((r): r is typeof r & { entity_id: string } => !!r.entity_id);
+  if (!withId.length) return null;
+  const types = [...new Set(withId.map((r) => r.entity_type))];
+  const ids = [...new Set(withId.map((r) => r.entity_id))];
+  return {
+    sql: `entity_type IN (${marks(types.length)}) AND entity_id IN (${marks(ids.length)})`,
+    params: [...types, ...ids],
+  };
+}
+
 /** The WHERE clause every History list shares. */
 function filtersFor(q: HistoryListQuery): { where: string[]; params: unknown[] } {
   const where: string[] = ['marketplace_id = ?'];
@@ -174,17 +205,22 @@ export const changeEventRepository = {
     const pool = getTenantPool(dbName);
     const { where, params } = filtersFor(q);
     const offset = Math.max(0, (q.page - 1) * q.pageSize);
+    // Each card's newest row is picked by MAX of (created_at, id) packed into one number
+    // (NEWEST_KEY_SQL), and only the page's ids are read back in full. The window function
+    // this replaced sorted every matching row of the marketplace with all its columns
+    // (94k rows, ~7-14 s on account 192, Nov 2026); the GROUP BY reads only the key columns.
+    const dir = orderSql(q.order);
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT * FROM (
-         SELECT e.*, ROW_NUMBER() OVER (
-                  PARTITION BY ${GROUP_KEY_SQL}
-                  ORDER BY created_at DESC, id DESC) AS rn
-           FROM change_events e
+      `SELECT e.* FROM (
+         SELECT MAX(${NEWEST_KEY_SQL}) AS k
+           FROM change_events
           WHERE ${where.join(' AND ')}
+          GROUP BY ${GROUP_KEY_SQL}
+          ORDER BY k ${dir}
+          LIMIT ? OFFSET ?
        ) g
-       WHERE g.rn = 1
-       ORDER BY g.created_at ${orderSql(q.order)}, g.id ${orderSql(q.order)}
-       LIMIT ? OFFSET ?`,
+       JOIN change_events e ON e.id = g.k % ${ID_SPAN}
+       ORDER BY g.k ${dir}`,
       [...params, q.pageSize + 1, offset],
     );
     const mapped = (rows as RowDataPacket[]).map(mapRow);
@@ -193,20 +229,20 @@ export const changeEventRepository = {
 
   /** How many changes each group on a page has, all time. Keyed by timelineKey. */
   async groupCounts(
-    dbName: string, marketplaceId: string, rows: Array<Pick<ChangeEventRow, 'entity_id'>>,
+    dbName: string, marketplaceId: string, rows: Array<Pick<ChangeEventRow, 'entity_type' | 'entity_id'>>,
   ): Promise<Map<string, number>> {
     const out = new Map<string, number>();
-    const ids = [...new Set(rows.map((r) => r.entity_id).filter((v): v is string => !!v))];
-    if (!ids.length) return out;
+    const things = thingsFilter(rows);
+    if (!things) return out;
     const pool = getTenantPool(dbName);
     const [res] = await pool.query<RowDataPacket[]>(
       `SELECT entity_type, entity_id,
               CASE WHEN field IN ('created','state') THEN 'state' ELSE field END AS f,
               COUNT(*) AS n
          FROM change_events
-        WHERE marketplace_id = ? AND entity_id IN (${marks(ids.length)})
+        WHERE marketplace_id = ? AND ${things.sql}
         GROUP BY entity_type, entity_id, f`,
-      [marketplaceId, ...ids],
+      [marketplaceId, ...things.params],
     );
     for (const r of res as RowDataPacket[]) {
       out.set(timelineKey(String(r['entity_type']), String(r['entity_id']), String(r['f'])), Number(r['n']));
@@ -232,26 +268,7 @@ export const changeEventRepository = {
 
   async list(dbName: string, q: HistoryListQuery): Promise<{ rows: ChangeEventRow[]; hasMore: boolean }> {
     const pool = getTenantPool(dbName);
-    const where: string[] = ['marketplace_id = ?'];
-    const params: unknown[] = [q.marketplaceId];
-    if (q.who === 'you') where.push(`source = 'you'`);
-    else if (q.who === 'auto') where.push(`source NOT IN ('you', 'outside')`);
-    else if (q.who === 'outside') where.push(`source = 'outside'`);
-    else if (q.who === 'autopilot') {
-      const ids = q.autopilotRuleIds ?? [];
-      where.push(ids.length
-        ? `(source = 'autopilot' OR (source IN ('rule','harvest') AND source_id IN (${ids.map(() => '?').join(',')})))`
-        : `source = 'autopilot'`);
-      params.push(...ids);
-    }
-    if (q.since != null) { where.push('created_at >= ?'); params.push(q.since); }
-    if (q.until != null) { where.push('created_at < ?'); params.push(q.until); }
-    if (q.ruleId != null) { where.push('source_id = ?'); params.push(q.ruleId); }
-    if (q.search) {
-      where.push('(entity_label LIKE ? OR campaign_name LIKE ? OR ad_group_name LIKE ?)');
-      const like = `%${q.search.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
-      params.push(like, like, like);
-    }
+    const { where, params } = filtersFor(q);
     const offset = Math.max(0, (q.page - 1) * q.pageSize);
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT * FROM change_events
@@ -285,17 +302,17 @@ export const changeEventRepository = {
     rows: Array<Pick<ChangeEventRow, 'entity_type' | 'entity_id' | 'field'>>,
   ): Promise<Map<string, number>> {
     const out = new Map<string, number>();
-    const ids = [...new Set(rows.map((r) => r.entity_id).filter((v): v is string => !!v))];
-    if (!ids.length) return out;
+    const things = thingsFilter(rows);
+    if (!things) return out;
     const pool = getTenantPool(dbName);
     const [res] = await pool.query<RowDataPacket[]>(
       `SELECT entity_type, entity_id,
               CASE WHEN field IN ('created','state') THEN 'state' ELSE field END AS f,
               MAX(id) AS latest
          FROM change_events
-        WHERE marketplace_id = ? AND entity_id IN (${marks(ids.length)})
+        WHERE marketplace_id = ? AND ${things.sql}
         GROUP BY entity_type, entity_id, f`,
-      [marketplaceId, ...ids],
+      [marketplaceId, ...things.params],
     );
     for (const r of res as RowDataPacket[]) {
       out.set(timelineKey(String(r['entity_type']), String(r['entity_id']), String(r['f'])), Number(r['latest']));
