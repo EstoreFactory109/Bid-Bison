@@ -97,13 +97,13 @@ describe('issue 1: products not advertised, live product ads, paging', () => {
       { asin: 'B0H3F9C3TT', sku: 'S3', title: 'C', image: null, stock: 4 },
     ] });
     const out = await tools.bmateReadTools['products_without_ads']!(ctx, { min_units: 10 }) as Row;
-    expect(unadvList).toHaveBeenCalledWith('192', ctx.marketplaceId, expect.objectContaining({ scope: 'running', all: true }));
+    expect(unadvList).toHaveBeenCalledWith('192', ctx.marketplaceId, expect.objectContaining({ scope: 'any', all: true }));
     expect((out['products'] as Row[]).map((p) => [p['asin'], p['units_in_stock']])).toEqual([['B0H34BCS49', 122], ['B0H3F7MC5W', 60]]);
     expect(out['data_conflict']).toBeUndefined();
 
     unadvList.mockResolvedValueOnce({ count: 0, products: [], pending: true });
-    expect(await tools.bmateReadTools['products_without_ads']!(ctx, { scope: 'no_ad_at_all' })).toMatchObject({ status: 'still_reading_amazon' });
-    expect(unadvList).toHaveBeenLastCalledWith('192', ctx.marketplaceId, expect.objectContaining({ scope: 'any' }));
+    expect(await tools.bmateReadTools['products_without_ads']!(ctx, { scope: 'no_running_campaign' })).toMatchObject({ status: 'still_reading_amazon' });
+    expect(unadvList).toHaveBeenLastCalledWith('192', ctx.marketplaceId, expect.objectContaining({ scope: 'running' }));
   });
 
   it('a listed product that spent on ads is taken out and reported as a data conflict', async () => {

@@ -9,12 +9,15 @@
  * campaign and ad group that are not paused or archived (from the daily sync; an unknown
  * campaign or ad group counts as running, so a brand-new campaign never triggers the popup).
  *
+ * The popup asks the stricter question, scope `any`: no product ad at all, not even a paused or
+ * archived one, in SP, SD or SB (Nov 2026: a product the seller or a stock rule paused is not a
+ * forgotten product). Scope `running` (above) stays for B Mate's "no running campaign".
+ *
  * One Amazon listing per account, cached for 6 hours and dropped when a campaign is created.
  *
- * B Mate asks the same question through this service (never a copy of it), so the chat and the
- * popup always give the same list. It can also ask the stricter "no product ad at all, not even
- * a paused or archived one" (scope `any`), and read every live product ad (`liveAds`) to answer
- * "which campaigns advertise this ASIN".
+ * B Mate asks through this service (never a copy of it), so the chat and the popup always give
+ * the same list, and reads every live product ad (`liveAds`) to answer "which campaigns
+ * advertise this ASIN".
  */
 
 import { productLaunchRepository, type LaunchInfo } from '../repositories/product-launch.repository.js';

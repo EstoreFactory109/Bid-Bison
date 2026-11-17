@@ -366,7 +366,7 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'read', name: 'products_without_ads',
-    description: 'Products with stock that are not advertised, worked out exactly like the Dashboard popup "products with stock and no campaign" (same list): active listings with fulfillable stock and no running product ad on Amazon (read live). scope no_running_campaign (default, the popup) or no_ad_at_all (not even a paused or archived product ad, in SP, SD or SB). min_units / max_units filter on units in stock. ALWAYS use this for "not advertised", "not in any campaign", "no product ad" questions.',
+    description: 'Products with stock that are not advertised, worked out exactly like the Dashboard popup "products with stock and no campaign" (same list): active listings with fulfillable stock and no product ad at all on Amazon (read live; not even a paused or archived one, in SP, SD or SB). scope no_ad_at_all (default, the popup) or no_running_campaign (also products whose ads are all paused or archived). min_units / max_units filter on units in stock. ALWAYS use this for "not advertised", "not in any campaign", "no product ad" questions.',
     parameters: {
       type: 'object',
       properties: {
@@ -1533,11 +1533,11 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
    * service, so B Mate and the popup can never disagree. Never answered from other lookups.
    */
   async products_without_ads(ctx, a) {
-    const scope = a['scope'] === 'no_ad_at_all' ? 'any' : 'running';
+    const scope = a['scope'] === 'no_running_campaign' ? 'running' : 'any';
     const res = await unadvertisedProductsService.list(ctx.userId, ctx.marketplaceId, { scope, waitMs: ADS_WAIT_MS, all: true });
     const what = scope === 'running'
-      ? 'Active listings with stock and no running product ad (no enabled ad in a campaign and ad group that are on), read live from Amazon: the same list as the Dashboard popup.'
-      : 'Active listings with stock and no product ad at all on Amazon (not even a paused or archived one, in Sponsored Products, Display or Brands).';
+      ? 'Active listings with stock and no running product ad (no enabled ad in a campaign and ad group that are on), read live from Amazon. Products a stock rule paused are left out.'
+      : 'Active listings with stock and no product ad at all on Amazon (not even a paused or archived one, in Sponsored Products, Display or Brands): the same list as the Dashboard popup.';
     if (res.pending) {
       return { status: 'still_reading_amazon', note: "Amazon's ad list for this account is large and is still being read, so it is not known yet which products are advertised. Say exactly that and ask the admin to ask again in a minute. Do not answer from other lookups." };
     }

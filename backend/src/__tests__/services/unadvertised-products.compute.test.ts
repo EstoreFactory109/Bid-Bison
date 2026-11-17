@@ -52,10 +52,12 @@ describe('stock but no campaign: stock rule pauses, Sponsored Brands, pictures',
     expect(listing).not.toMatch(/WHERE[^G]*status/);
   });
 
-  it('the `any` question ignores stock-rule pauses (it asks about ads of any state)', async () => {
+  it('the popup question (`any`): any ad of any state counts, so only products with no ad at all are listed', async () => {
     sqls.length = 0;
     unadvertisedProductsService.forget('esf_db_test', 'A1F83G8C2ARO7P');
-    await unadvertisedProductsService.compute('esf_db_test', 'A1F83G8C2ARO7P', 'any');
+    const res = await unadvertisedProductsService.compute('esf_db_test', 'A1F83G8C2ARO7P', 'any');
     expect(sqls.some((s) => s.includes('adv_inventory_guard_state'))).toBe(false);
+    // Any ad counts, Sponsored Brands included: only products with no ad at all are left.
+    expect(res.products.map((p) => p.asin)).toEqual(['B0NOAD', 'B0STOCK']);
   });
 });

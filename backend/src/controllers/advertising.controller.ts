@@ -359,12 +359,13 @@ export const advertisingController = {
     }
   },
 
-  // GET /api/v1/advertising/unadvertised-products?marketplace_id= — products with stock and no running campaign.
+  // GET /api/v1/advertising/unadvertised-products?marketplace_id= — products with stock and no product ad at all
+  // (a paused or archived ad, the seller's own or a stock rule's, counts as an ad).
   async getUnadvertisedProducts(req: Request, res: Response): Promise<void> {
     try {
       const marketplaceId = String(req.query['marketplace_id'] ?? '');
       if (!marketplaceId) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
-      const data = await unadvertisedProductsService.list(req.user!.id, marketplaceId);
+      const data = await unadvertisedProductsService.list(req.user!.id, marketplaceId, { scope: 'any' });
       res.status(200).json({ success: true, message: 'OK', data });
     } catch (err) {
       logger.warn(`getUnadvertisedProducts failed: ${err instanceof Error ? err.message : String(err)}`);
