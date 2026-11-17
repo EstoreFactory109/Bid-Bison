@@ -15,10 +15,18 @@ export const productLaunchRepository = {
     const list = asins ? [...new Set(asins.map((a) => String(a).toUpperCase()).filter(Boolean))] : null;
     if (list && !list.length) return new Map();
     const pool = getTenantPool(dbName);
-    const asinFilter = (col: string) => (list ? ` AND UPPER(${col}) IN (${marks(list.length)})` : '');
+    // A plain column match, not UPPER(col): the tenant tables are utf8mb4_unicode_ci, so it
+    // matches the same rows whatever their case, and product_report_data can read just those
+    // ASINs through an asin1 index. MySQL picks the marketplace_id index by itself for a
+    // 20-ASIN page and reads the whole marketplace (94k rows, 0.17 s on account 192, against
+    // 0.01 s), hence the hint; a missing index only makes MySQL ignore it.
+    const asinFilter = (col: string) => (list ? ` AND ${col} IN (${marks(list.length)})` : '');
+    const asinIndexHint = list
+      ? '/*+ INDEX(product_report_data `idx-product_report_data-marketplace_asin1`, `idx-product_report_data-asin1`) */ '
+      : '';
     const [[opens], [orders]] = await Promise.all([
       pool.query<RowDataPacket[]>(
-        `SELECT UPPER(asin1) AS asin, open_date FROM product_report_data
+        `SELECT ${asinIndexHint}UPPER(asin1) AS asin, open_date FROM product_report_data
           WHERE marketplace_id = ? AND open_date IS NOT NULL AND open_date <> ''${asinFilter('asin1')}
           GROUP BY UPPER(asin1), open_date`,
         [marketplaceId, ...(list ?? [])],

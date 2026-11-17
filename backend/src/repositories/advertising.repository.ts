@@ -438,6 +438,45 @@ function campaignMetaFilters(q: CampaignMetaFilter): { where: string; params: un
   return { where: conds.length ? `WHERE ${conds.join(' AND ')}` : '', params };
 }
 
+/**
+ * Optimizer hint for a scan of sp_advertised_product_report over a report window: read it
+ * through (marketplace_id, report_date), or campaign_id when a campaign is filtered.
+ *
+ * Left alone, MySQL reads every row of the marketplace through (marketplace_id, ad_id) to
+ * save a sort, then drops the rows outside the window: 331k rows for 55k on account 192
+ * (Nov 2026), 0.75 s, against 0.16 s for the window range. Its row estimate for that range
+ * is about twice the real count, so it never picks it, and excluding the ad_id index alone
+ * makes it scan the whole table. An index missing on some tenant only makes MySQL ignore
+ * the hint with a warning; the query still runs. Both indexes are in the table definition
+ * (migration/user_migrations/advertising/sp_advertised_product_report.ts).
+ */
+function reportWindowHint(tableOrAlias: string): string {
+  return `/*+ INDEX(${tableOrAlias} \`idx-sp_advertised_product_report-marketplace_report_date\`, \`idx-sp_advertised_product_report-campaign_id\`) */`;
+}
+
+/** A list query that failed: logged, then read as no rows (what these lists always returned). */
+function listQueryFailed(what: string, dbName: string) {
+  return (err: unknown): [RowDataPacket[], null] => {
+    logger.warn(`${what} failed for ${dbName} - ${(err as Error).message}`);
+    return [[] as RowDataPacket[], null];
+  };
+}
+
+/**
+ * A page whose rows carry the total as a `total_rows` window column. The column is taken
+ * off each row; a page past the end has no row to read it from, so countAll answers then.
+ */
+async function withWindowTotal(
+  rows: RowDataPacket[],
+  offset: number,
+  countAll: () => Promise<number>,
+): Promise<{ rows: RowDataPacket[]; total: number }> {
+  if (!rows.length) return { rows, total: offset > 0 ? await countAll() : 0 };
+  const total = Number(rows[0]?.['total_rows'] ?? 0);
+  for (const row of rows) delete row['total_rows'];
+  return { rows, total };
+}
+
 export const advertisingRepository = {
 
   async listCampaigns(
@@ -3248,71 +3287,97 @@ export const advertisingRepository = {
     }
     const ordWhere = ordWhereParts.join(' AND ');
 
-    const [countRows] = await pool.query<RowDataPacket[]>(
-      `SELECT COUNT(DISTINCT sp.advertised_asin) AS total
-       FROM sp_advertised_product_report sp ${where}`, params,
-    ).catch(() => [[] as RowDataPacket[], null]);
-    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+    // Only asked for a page past the end, where no row carries the window total.
+    const countAll = async (): Promise<number> => {
+      const [countRows] = await pool.query<RowDataPacket[]>(
+        `SELECT COUNT(DISTINCT sp.advertised_asin) AS total
+         FROM sp_advertised_product_report sp ${where}`, params,
+      ).catch(listQueryFailed('listProductList count', dbName));
+      return Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+    };
 
+    // Three steps, so the costly work touches only what it must:
+    //  1. `a`: the window's report rows per ASIN, the order totals joined per ASIN, and the
+    //     number of ASINs as a window column (what COUNT(DISTINCT advertised_asin) counts).
+    //  2. `pg`: one page of it, ties broken by ASIN, with the ASIN's first report row in the
+    //     window (lowest id) for the SKU, status and marketplace shown beside it.
+    //  3. Product details and campaign names for that page only: index lookups per ASIN,
+    //     instead of aggregating the whole catalogue on every request, and instead of a
+    //     GROUP_CONCAT(DISTINCT) in step 1, which makes MySQL sort every report row of the
+    //     window to group them (0.45 s of 0.7 s on account 192). The names read the same
+    //     rows step 1 grouped: the same filters, and `<=>` so a NULL ASIN keeps its names.
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT sp.advertised_asin AS asin1,
-              sp.advertised_sku AS seller_sku,
-              sp.campaign_status AS status,
+      `SELECT pg.asin1, pg.seller_sku, pg.status,
               p.item_name, p.image_url, p.brand_name, p.price, p.parent_asin, p.fulfillment_channel,
-              COALESCE(NULLIF(p.stock_quantity, 0), p.quantity, 0) AS stock_quantity, p.sales_rank, sp.marketplace_id,
-              IFNULL(SUM(sp.impressions),0) AS impressions,
-              IFNULL(SUM(sp.clicks),0) AS clicks,
-              ROUND(IFNULL(SUM(sp.cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(sp.${spc.sales}),0),2) AS ads_sales,
-              IFNULL(SUM(sp.${spc.orders}),0) AS ads_unit_sold,
-              ${k.cpc()} AS CPC,
-              ${k.ctr()} AS CTR,
-              ${k.acos()} AS ACoS,
-              IFNULL(ord.total_units_sold, 0) AS units_sold,
-              ROUND(GREATEST(IFNULL(ord.total_ordered_sales, 0) - IFNULL(SUM(sp.${spc.sales}), 0), 0), 2) AS organic_sales,
-              ${ratioSql('SUM(sp.cost)', 'ord.total_ordered_sales', { scale: 100 })} AS TACoS,
-              GROUP_CONCAT(DISTINCT sp.campaign_name ORDER BY sp.campaign_name SEPARATOR '|||') AS campaign_names_raw
-       FROM sp_advertised_product_report sp
-       LEFT JOIN (
-         SELECT asin1, MAX(item_name) AS item_name, MAX(image_url) AS image_url,
+              COALESCE(NULLIF(p.stock_quantity, 0), p.quantity, 0) AS stock_quantity, p.sales_rank, pg.marketplace_id,
+              pg.impressions, pg.clicks, pg.spend, pg.ads_sales, pg.ads_unit_sold, pg.CPC, pg.CTR, pg.ACoS,
+              pg.units_sold, pg.organic_sales, pg.TACoS, cn.campaign_names_raw, pg.total_rows
+       FROM (
+         SELECT a.*, f.advertised_sku AS seller_sku, f.campaign_status AS status, f.marketplace_id
+         FROM (
+           SELECT ${reportWindowHint('sp')} sp.advertised_asin AS asin1, MIN(sp.id) AS first_id,
+                  IFNULL(SUM(sp.impressions),0) AS impressions,
+                  IFNULL(SUM(sp.clicks),0) AS clicks,
+                  ROUND(IFNULL(SUM(sp.cost),0),2) AS spend,
+                  ROUND(IFNULL(SUM(sp.${spc.sales}),0),2) AS ads_sales,
+                  IFNULL(SUM(sp.${spc.orders}),0) AS ads_unit_sold,
+                  ${k.cpc()} AS CPC,
+                  ${k.ctr()} AS CTR,
+                  ${k.acos()} AS ACoS,
+                  IFNULL(ord.total_units_sold, 0) AS units_sold,
+                  ROUND(GREATEST(IFNULL(ord.total_ordered_sales, 0) - IFNULL(SUM(sp.${spc.sales}), 0), 0), 2) AS organic_sales,
+                  ${ratioSql('SUM(sp.cost)', 'ord.total_ordered_sales', { scale: 100 })} AS TACoS,
+                  COUNT(sp.advertised_asin) OVER () AS total_rows
+           FROM sp_advertised_product_report sp
+           LEFT JOIN (
+             -- Cancellations dropped and duplicate order lines collapsed before
+             -- anything is summed, for the same reasons getOrderSales does it: Amazon
+             -- reports ordered product sales net of cancellations, and this table has
+             -- no unique key on (amazon_order_id, sku), so a re-fetch can leave two
+             -- rows for one line. Both errors inflate total_ordered_sales, and since
+             -- organic_sales is total minus ad sales, they inflate organic by exactly
+             -- the same amount while ads_sales stays correct, which is precisely the
+             -- shape of "ads match Amazon but organic does not".
+             SELECT asin,
+                    SUM(quantity) AS total_units_sold,
+                    ROUND(SUM(item_price), 2) AS total_ordered_sales
+             FROM (
+               SELECT asin, amazon_order_id, sku,
+                      MAX(quantity) AS quantity, MAX(item_price) AS item_price
+               FROM order_report_data
+               WHERE ${ordWhere}
+                 AND COALESCE(order_status, '') NOT LIKE 'Cancel%'
+                 AND COALESCE(item_status, '')  NOT LIKE 'Cancel%'
+               GROUP BY asin, amazon_order_id, sku
+             ) _ord_lines
+             GROUP BY asin
+           ) ord ON ord.asin = sp.advertised_asin
+           ${where}
+           GROUP BY sp.advertised_asin
+         ) a
+         JOIN sp_advertised_product_report f ON f.id = a.first_id
+         ORDER BY a.${col} ${dir}, a.asin1 LIMIT ? OFFSET ?
+       ) pg
+       LEFT JOIN LATERAL (
+         SELECT MAX(item_name) AS item_name, MAX(image_url) AS image_url,
                 MAX(brand_name) AS brand_name, MAX(price) AS price,
                 MAX(stock_quantity) AS stock_quantity, MAX(quantity) AS quantity,
                 MAX(sales_rank) AS sales_rank, MAX(marketplace) AS marketplace,
                 MAX(NULLIF(parent_asin, '')) AS parent_asin,
                 MAX(NULLIF(fulfillment_channel, '')) AS fulfillment_channel
          FROM product_report_data
-         WHERE marketplace_id = ?
-         GROUP BY asin1
-       ) p ON p.asin1 = sp.advertised_asin
-       LEFT JOIN (
-         -- Cancellations dropped and duplicate order lines collapsed before
-         -- anything is summed, for the same reasons getOrderSales does it: Amazon
-         -- reports ordered product sales net of cancellations, and this table has
-         -- no unique key on (amazon_order_id, sku), so a re-fetch can leave two
-         -- rows for one line. Both errors inflate total_ordered_sales, and since
-         -- organic_sales is total minus ad sales, they inflate organic by exactly
-         -- the same amount while ads_sales stays correct, which is precisely the
-         -- shape of "ads match Amazon but organic does not".
-         SELECT asin,
-                SUM(quantity) AS total_units_sold,
-                ROUND(SUM(item_price), 2) AS total_ordered_sales
-         FROM (
-           SELECT asin, amazon_order_id, sku,
-                  MAX(quantity) AS quantity, MAX(item_price) AS item_price
-           FROM order_report_data
-           WHERE ${ordWhere}
-             AND COALESCE(order_status, '') NOT LIKE 'Cancel%'
-             AND COALESCE(item_status, '')  NOT LIKE 'Cancel%'
-           GROUP BY asin, amazon_order_id, sku
-         ) _ord_lines
-         GROUP BY asin
-       ) ord ON ord.asin = sp.advertised_asin
-       ${where}
-       GROUP BY sp.advertised_asin ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
-      [q.marketplace_id, ...ordParams, ...params, limit, offset],
-    ).catch(() => [[] as RowDataPacket[], null]);
+         WHERE marketplace_id = ? AND asin1 = pg.asin1
+       ) p ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT GROUP_CONCAT(DISTINCT sp.campaign_name ORDER BY sp.campaign_name SEPARATOR '|||') AS campaign_names_raw
+         FROM sp_advertised_product_report sp
+         ${where} AND sp.advertised_asin <=> pg.asin1
+       ) cn ON TRUE
+       ORDER BY pg.${col} ${dir}, pg.asin1`,
+      [...ordParams, ...params, limit, offset, q.marketplace_id, ...params],
+    ).catch(listQueryFailed('listProductList', dbName));
 
-    return { rows: rows as RowDataPacket[], total };
+    return withWindowTotal(rows as RowDataPacket[], offset, countAll);
   },
 
   async listProductAds(
@@ -3386,82 +3451,110 @@ export const advertisingRepository = {
     }
     const having = havingParts.length ? `HAVING ${havingParts.join(' AND ')}` : '';
 
-    // Product metadata per ASIN — shared by the count and data queries so a search on
-    // `p.item_name` resolves consistently against both. The leading `?` binds the join
-    // subquery's marketplace_id filter (see [q.marketplace_id, ...params] below).
-    // Aggregate per ASIN (matching the /product-list query) rather than taking the
-    // newest (MAX(id)) row: each merchant-listings ingestion inserts a fresh, image-less
-    // row, so the newest row's image_url is often blank — MAX(NULLIF(image_url,'')) keeps
-    // the best non-empty image that exists on ANY row for the ASIN.
-    const productJoin = `
-       LEFT JOIN (
-         SELECT asin1,
-                MAX(item_name) AS item_name,
+    // Product metadata per ASIN. Aggregate per ASIN (matching the /product-list query)
+    // rather than taking the newest (MAX(id)) row: each merchant-listings ingestion inserts
+    // a fresh, image-less row, so the newest row's image_url is often blank —
+    // MAX(NULLIF(image_url,'')) keeps the best non-empty image that exists on ANY row for
+    // the ASIN. The leading `?` of productByAsin binds its marketplace_id.
+    const productCols = `MAX(item_name) AS item_name,
                 MAX(NULLIF(image_url, '')) AS image_url,
                 MAX(price) AS price,
-                MAX(NULLIF(parent_asin, '')) AS parent_asin
+                MAX(NULLIF(parent_asin, '')) AS parent_asin`;
+    const productByAsin = `(
+         SELECT asin1,
+                ${productCols}
          FROM product_report_data
          WHERE marketplace_id = ?
          GROUP BY asin1
-       ) p ON p.asin1 = advertised_asin`;
+       )`;
 
-    // The count only needs the product join when the search filter references
-    // `p.item_name`; for every other filter the LEFT JOIN (one row per ASIN) can't
-    // change COUNT(DISTINCT ad_id), so we drop it to avoid materializing the whole
-    // product catalog twice. The join contributes a leading `?` (its subquery's
-    // marketplace_id) — so bind that extra param only when the join is present.
-    const countUsesJoin = Boolean(q.search);
-    const countJoin = countUsesJoin ? productJoin : '';
-    const countParams = countUsesJoin ? [q.marketplace_id, ...params] : [...params];
+    // Only a search reads `p.item_name` per report row; every other filter leaves the
+    // product catalogue out of the scan (one row per ASIN can't change the ads).
+    const searchJoin = q.search ? `LEFT JOIN ${productByAsin} p ON p.asin1 = advertised_asin` : '';
+    const scanParams = q.search ? [q.marketplace_id, ...params] : [...params];
 
+    // Only asked for a page past the end, where no row carries the window total.
     // A HAVING clause filters grouped rows, so the total must count groups that survive it
     // (wrap the grouped query); without it a plain COUNT(DISTINCT ad_id) is enough.
-    const countSql = having
-      ? `SELECT COUNT(*) AS total FROM (
-           SELECT ad_id FROM sp_advertised_product_report ${countJoin} ${where}
-           GROUP BY ad_id ${having}
-         ) t`
-      : `SELECT COUNT(DISTINCT ad_id) AS total FROM sp_advertised_product_report ${countJoin} ${where}`;
-    const [countRows] = await pool.query<RowDataPacket[]>(
-      countSql, countParams,
-    ).catch(() => [[] as RowDataPacket[], null]);
-    const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+    const countAll = async (): Promise<number> => {
+      const countSql = having
+        ? `SELECT COUNT(*) AS total FROM (
+             SELECT ad_id FROM sp_advertised_product_report ${searchJoin} ${where}
+             GROUP BY ad_id ${having}
+           ) t`
+        : `SELECT COUNT(DISTINCT ad_id) AS total FROM sp_advertised_product_report ${searchJoin} ${where}`;
+      const [countRows] = await pool.query<RowDataPacket[]>(
+        countSql, scanParams,
+      ).catch(listQueryFailed('listProductAds count', dbName));
+      return Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
+    };
 
+    // Sorting by price or name needs every ad's product before the page is cut; any
+    // other sort cuts the page first and looks the products up for that page only.
+    const sortsByProduct = col === 'price' || col === 'item_name';
+    const sortExpr = sortsByProduct ? `ps.${col}`
+      : col === 'campaign_name' || col === 'ad_group_name' ? `f.${col}`
+      : `a.${col}`;
+
+    // Three steps, as in listProductList:
+    //  1. `a`: the window's report rows per ad, HAVING applied, and the number of ads as a
+    //     window column: COUNT(*) once HAVING applies, else the non-NULL ad ids, exactly what
+    //     the count query (countAll) returns.
+    //  2. `pg`: one page of it, ties broken by ad id, with the ad's first report row in the
+    //     window (lowest id) for its names, ids and campaign state.
+    //  3. Product details and ad group state for that page only. The ad group state stays a
+    //     scalar subquery, never a JOIN: advertising_campaign_ad_groups may hold two rows for
+    //     one ad group. A product ad whose ad group is paused is not running, however ENABLED
+    //     the ad itself is, so the UI needs all three levels to state that honestly.
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT ad_id, advertised_asin AS asin, advertised_sku AS sku, campaign_status,
-              -- Correlated scalar subquery, never a JOIN: this query SUM()s metrics with
-              -- GROUP BY, so a join matching two ad-group rows would double every metric
-              -- on the row. A scalar subquery can only contribute one value, and takes no
-              -- bind parameter, so the ordering below is untouched. Same pattern as
-              -- adGroupMeta() in the ad-group list. It is here because a product ad whose
-              -- ad group is paused is not running, however ENABLED the ad itself is, the
-              -- UI needs all three levels to state that honestly.
+      `SELECT pg.ad_id, pg.asin, pg.sku, pg.campaign_status,
               (SELECT ag.ad_group_state FROM advertising_campaign_ad_groups ag
-                WHERE ag.ad_group_id = sp_advertised_product_report.ad_group_id LIMIT 1) AS ad_group_state,
+                WHERE ag.ad_group_id = pg.ad_group_id LIMIT 1) AS ad_group_state,
               'SPONSORED_PRODUCTS' AS campaign_type,
-              campaign_id, campaign_name, ad_group_id, ad_group_name, marketplace,
+              pg.campaign_id, pg.campaign_name, pg.ad_group_id, pg.ad_group_name, pg.marketplace,
               p.item_name, p.image_url, p.price, p.parent_asin,
-              IFNULL(SUM(impressions),0) AS impressions,
-              IFNULL(SUM(clicks),0) AS clicks,
-              ROUND(IFNULL(SUM(cost),0),2) AS spend,
-              ROUND(IFNULL(SUM(${spc.sales}),0),2) AS sales14d,
-              IFNULL(SUM(${spc.orders}),0) AS orders,
-              ${k.acos()} AS ACoS,
-              ${k.cpc()} AS CPC,
-              ${k.cpm()} AS CPM,
-              ${k.ctr()} AS CTR,
-              ${k.roas()} AS RoAS,
-              ${k.roasPercent()} AS RoAS_per,
-              ${k.spc()} AS SPC,
-              ${k.spm()} AS SPM
-       FROM sp_advertised_product_report
-       ${productJoin}
-       ${where}
-       GROUP BY ad_id ${having} ORDER BY ${col} ${dir} LIMIT ? OFFSET ?`,
-      [q.marketplace_id, ...params, limit, offset],
-    ).catch(() => [[] as RowDataPacket[], null]);
+              pg.impressions, pg.clicks, pg.spend, pg.sales14d, pg.orders,
+              pg.ACoS, pg.CPC, pg.CPM, pg.CTR, pg.RoAS, pg.RoAS_per, pg.SPC, pg.SPM,
+              pg.total_rows
+       FROM (
+         SELECT a.*, ${sortExpr} AS sort_value,
+                f.advertised_asin AS asin, f.advertised_sku AS sku, f.campaign_status,
+                f.campaign_id, f.campaign_name, f.ad_group_id, f.ad_group_name, f.marketplace
+         FROM (
+           SELECT ${reportWindowHint('sp_advertised_product_report')} ad_id, MIN(id) AS first_id,
+                  IFNULL(SUM(impressions),0) AS impressions,
+                  IFNULL(SUM(clicks),0) AS clicks,
+                  ROUND(IFNULL(SUM(cost),0),2) AS spend,
+                  ROUND(IFNULL(SUM(${spc.sales}),0),2) AS sales14d,
+                  IFNULL(SUM(${spc.orders}),0) AS orders,
+                  ${k.acos()} AS ACoS,
+                  ${k.cpc()} AS CPC,
+                  ${k.cpm()} AS CPM,
+                  ${k.ctr()} AS CTR,
+                  ${k.roas()} AS RoAS,
+                  ${k.roasPercent()} AS RoAS_per,
+                  ${k.spc()} AS SPC,
+                  ${k.spm()} AS SPM,
+                  ${having ? 'COUNT(*)' : 'COUNT(ad_id)'} OVER () AS total_rows
+           FROM sp_advertised_product_report
+           ${searchJoin}
+           ${where}
+           GROUP BY ad_id ${having}
+         ) a
+         JOIN sp_advertised_product_report f ON f.id = a.first_id
+         ${sortsByProduct ? `LEFT JOIN ${productByAsin} ps ON ps.asin1 = f.advertised_asin` : ''}
+         ORDER BY sort_value ${dir}, a.ad_id LIMIT ? OFFSET ?
+       ) pg
+       LEFT JOIN LATERAL (
+         SELECT ${productCols}
+         FROM product_report_data
+         WHERE marketplace_id = ? AND asin1 = pg.asin
+       ) p ON TRUE
+       ORDER BY pg.sort_value ${dir}, pg.ad_id`,
+      [...scanParams, ...(sortsByProduct ? [q.marketplace_id] : []), limit, offset, q.marketplace_id],
+    ).catch(listQueryFailed('listProductAds', dbName));
 
-    return { rows: rows as RowDataPacket[], total };
+    return withWindowTotal(rows as RowDataPacket[], offset, countAll);
   },
 
   // ── Per-product ad state (advertising_product_ads) ─────────────────────────

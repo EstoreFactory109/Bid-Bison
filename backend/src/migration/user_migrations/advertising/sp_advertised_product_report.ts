@@ -84,5 +84,10 @@ export const spAdvertisedProductReport = mysqlTable(
     index('idx-sp_advertised_product_report-marketplace_report_date').on(table.marketplace_id, table.report_date),
     index('idx-sp_advertised_product_report-marketplace_ad_id').on(table.marketplace_id, table.ad_id),
     index('idx-sp_advertised_product_report-advertised_asin').on(table.advertised_asin),
+    // One ASIN's rows in one marketplace and report window: the Product List reads its
+    // page's campaign names this way (listProductList), so the lookup reads only the
+    // window's rows of those ASINs, not every row they ever had. Existing tenants get it
+    // from schemaIndexBackfillService.
+    index('idx-sp_advertised_product_report-asin_marketplace_date').on(table.advertised_asin, table.marketplace_id, table.report_date),
   ],
 );
