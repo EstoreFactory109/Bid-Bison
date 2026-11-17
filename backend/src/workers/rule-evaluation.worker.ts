@@ -1781,6 +1781,164 @@ async function saveGuardState(
   );
 }
 
+/** Which API a recorded ad belongs to; rows written before SD was covered are Sponsored Products. */
+const guardAdTypeOf = (a: PausedAd): GuardAdType => a.adType ?? 'SPONSORED_PRODUCTS';
+
+/**
+ * Switches product ads to `state`, grouped by ad type because the two go through different
+ * endpoints (SP is v3 with a wrapper body, SD is still v2 with a bare array). Amazon's answer
+ * per ad id; an ad Amazon said nothing about counts as failed.
+ */
+async function setGuardAdStates(
+  client: AmazonAdvertisingClient,
+  ads: PausedAd[],
+  state: 'PAUSED' | 'ENABLED',
+): Promise<Map<string, { ok: boolean; reason?: string }>> {
+  const byType = new Map<GuardAdType, { adId: string; state: string }[]>();
+  for (const a of ads) {
+    if (!a.adId) continue;
+    const list = byType.get(guardAdTypeOf(a));
+    if (list) list.push({ adId: a.adId, state });
+    else byType.set(guardAdTypeOf(a), [{ adId: a.adId, state }]);
+  }
+  const results = new Map<string, { ok: boolean; reason?: string }>();
+  for (const [adType, updates] of byType) {
+    try {
+      const resp = adType === 'SPONSORED_DISPLAY'
+        ? await client.bulkUpdateSdProductAdStates(updates)
+        : await client.bulkUpdateProductAdStates(updates);
+      const map = buildResultMap(resp);
+      for (const u of updates) results.set(u.adId, map.get(u.adId) ?? { ok: false, reason: 'No response from Amazon for this ad' });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      for (const u of updates) results.set(u.adId, { ok: false, reason });
+    }
+  }
+  return results;
+}
+
+/** Recorded ads, one per ad id (the first record wins). */
+function uniqueAds(ads: PausedAd[]): PausedAd[] {
+  const seen = new Set<string>();
+  return ads.filter((a) => Boolean(a.adId) && !seen.has(a.adId) && Boolean(seen.add(a.adId)));
+}
+
+/**
+ * Pauses recorded under an EARLIER sub-rule of the same stock rule are moved onto the current one.
+ *
+ * Editing a rule rewrites its sub-rules with new ids, and the guard state is kept per sub-rule,
+ * so the new sub-rule started with nothing paused and never re-enabled what the old one had
+ * paused (Jack, Nov 2026: products restocked to 102 units still off three weeks later). Once
+ * moved, the normal resume brings them back at the rule's resume level. Idempotent: a second
+ * run finds nothing to move. Live runs only (a test run writes no state).
+ */
+export async function adoptEarlierSubRulePauses(
+  pool: Pool,
+  ruleId: number,
+  masterId: number,
+  marketplaceId: string,
+): Promise<number> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT id, asin, sku, paused_ads, paused_dates, paused_at
+       FROM adv_inventory_guard_state
+      WHERE master_rule_id = ? AND marketplace_id = ? AND rule_id <> ? AND is_paused = 1`,
+    [masterId, marketplaceId, ruleId],
+  );
+  if (!(rows as RowDataPacket[]).length) return 0;
+  const current = await loadGuardStates(pool, ruleId, marketplaceId);
+
+  let moved = 0;
+  for (const r of rows as RowDataPacket[]) {
+    const asin = String(r['asin'] ?? '').trim().toUpperCase();
+    if (!asin) continue;
+    const cur = current.get(asin);
+    const ads = uniqueAds([...(cur?.isPaused ? cur.pausedAds : []), ...safeJsonArray<PausedAd>(r['paused_ads'])]);
+    if (ads.length) {
+      const dates = [...new Set([...(cur?.pausedDates ?? []), ...safeJsonArray<string>(r['paused_dates'])])].sort().slice(-PAUSED_DATES_KEEP);
+      await pool.query(
+        `INSERT INTO adv_inventory_guard_state
+           (rule_id, master_rule_id, marketplace_id, asin, sku, consecutive_below_days,
+            is_paused, paused_at, paused_ads, paused_dates, created_at, updated_at)
+         VALUES (?,?,?,?,?,0, 1,?,?,?, UNIX_TIMESTAMP(), UNIX_TIMESTAMP())
+         ON DUPLICATE KEY UPDATE
+           is_paused    = 1,
+           paused_at    = COALESCE(paused_at, VALUES(paused_at)),
+           paused_ads   = VALUES(paused_ads),
+           paused_dates = VALUES(paused_dates),
+           updated_at   = UNIX_TIMESTAMP()`,
+        [ruleId, masterId, marketplaceId, asin, r['sku'] ?? null, r['paused_at'] ?? null, JSON.stringify(ads), JSON.stringify(dates)],
+      );
+      moved++;
+    }
+    await pool.query(
+      `UPDATE adv_inventory_guard_state SET is_paused = 0, paused_ads = '[]', updated_at = UNIX_TIMESTAMP() WHERE id = ?`,
+      [r['id']],
+    );
+  }
+  if (moved) logger.info(`rule-eval: inventory guard rule=${ruleId} master=${masterId} took over ${moved} paused product(s) from an earlier version of the rule`);
+  return moved;
+}
+
+/**
+ * Ads paused by a stock rule that no longer runs (switched off, set to run manually, or
+ * deleted). Only the rule's own run re-enables what it paused, so these stayed off for ever
+ * (Jack, Nov 2026). Once the product is in stock again they are switched back on. Stock that
+ * cannot be read keeps them paused. Scheduled live sweep only, once per account and marketplace.
+ */
+export async function resumeStoppedRulePauses(pool: Pool, data: RuleEvaluationJobData): Promise<number> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT s.id, s.rule_id, s.master_rule_id, s.asin, s.paused_ads
+       FROM adv_inventory_guard_state s
+       LEFT JOIN master_rule_data m
+         ON m.id = s.master_rule_id AND m.deleted_at IS NULL AND m.rule_status = 'ACTIVE'
+        AND COALESCE(m.rule_mode, '') <> 'manual'
+      WHERE s.marketplace_id = ? AND s.is_paused = 1 AND s.master_rule_id IS NOT NULL AND m.id IS NULL`,
+    [data.marketplaceId],
+  );
+  const stopped = rows as RowDataPacket[];
+  if (!stopped.length) return 0;
+
+  const asins = [...new Set(stopped.map((r) => String(r['asin'] ?? '').trim().toUpperCase()).filter(Boolean))];
+  const { stock } = await loadStockByAsin(pool, data.marketplaceId, asins);
+  const inStock = stopped.filter((r) => (stock.get(String(r['asin'] ?? '').toUpperCase())?.qty ?? 0) > 0);
+  if (!inStock.length) return 0;
+
+  const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
+  const results = await setGuardAdStates(client, uniqueAds(inStock.flatMap((r) => safeJsonArray<PausedAd>(r['paused_ads']))), 'ENABLED');
+  const td = today();
+  let resumed = 0;
+  for (const r of inStock) {
+    const asin = String(r['asin']).toUpperCase();
+    const reading = stock.get(asin);
+    const stillPaused: PausedAd[] = [];
+    for (const ad of safeJsonArray<PausedAd>(r['paused_ads'])) {
+      const res = results.get(ad.adId) ?? { ok: false, reason: 'Not attempted' };
+      if (!res.ok) stillPaused.push(ad);
+      await writeLog(pool, {
+        date: td, rule_type: 'bid', rule_id: Number(r['rule_id']), master_rule_id: Number(r['master_rule_id']),
+        advertising_type: guardAdTypeOf(ad),
+        campaign_id: ad.campaignId, campaign_name: ad.campaignName,
+        ad_group_id: ad.adGroupId, ad_group_name: ad.adGroupName,
+        target_id: ad.adId, asin,
+        display_change_text: `Re-enable ad (stock rule no longer runs): ${reading?.qty} in stock`,
+        remark: res.ok
+          ? `this stock rule paused the ad, the rule is now off, and the product is in stock again (${reading?.qty} units, ${reading?.source ?? 'stock report'})`
+          : res.reason,
+        marketplace_id: data.marketplaceId, status: res.ok ? 'success' : 'failed',
+      });
+    }
+    await pool.query(
+      `UPDATE adv_inventory_guard_state
+          SET is_paused = ?, paused_ads = ?, resumed_at = IF(? = 0, UNIX_TIMESTAMP(), resumed_at), updated_at = UNIX_TIMESTAMP()
+        WHERE id = ?`,
+      [stillPaused.length ? 1 : 0, JSON.stringify(stillPaused), stillPaused.length, r['id']],
+    );
+    if (!stillPaused.length) resumed++;
+  }
+  logger.info(`rule-eval: re-enabled ${resumed} in-stock product(s) paused by stock rules that no longer run userId=${data.userId} marketplace=${data.marketplaceId}`);
+  return resumed;
+}
+
 /** One advertised ad, from whichever report described it. */
 type AdvertisedAd = PausedAd & { asin: string; adType: GuardAdType; sku?: string };
 
@@ -2010,6 +2168,12 @@ async function executeInventoryGuardRule(
   // No campaigns and no ASINs is not an error here — it is the default, and means
   // every advertised product in the marketplace. See resolveGuardAsins.
 
+  if (data.mode === 'live') {
+    // Best-effort: without it the rule runs as before (earlier pauses stay where they are).
+    await adoptEarlierSubRulePauses(pool, ruleId, masterId, data.marketplaceId).catch((err) => {
+      logger.error(`rule-eval: inventory guard rule=${ruleId} could not take over earlier pauses: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }
   const states = await loadGuardStates(pool, ruleId, data.marketplaceId);
 
   // Two steps, and the order is the whole behaviour: the scope chooses WHICH
@@ -2376,43 +2540,11 @@ async function executeInventoryGuardRule(
     }
   }
 
-  // Grouped by ad type because the two go through different endpoints: SP is v3
-  // (a wrapper body and a media type), SD is still v2 (a bare array).
-  const adTypeOf = (a: PausedAd): GuardAdType => a.adType ?? 'SPONSORED_PRODUCTS';
-  const byAdType = (ads: PausedAd[], state: string) => {
-    const out = new Map<GuardAdType, { adId: string; state: string }[]>();
-    for (const a of ads) {
-      if (!a.adId) continue;
-      const key = adTypeOf(a);
-      const list = out.get(key);
-      if (list) list.push({ adId: a.adId, state });
-      else out.set(key, [{ adId: a.adId, state }]);
-    }
-    return out;
-  };
-
-  const pauseUpdates = byAdType(toPause.flatMap(p => enabledByAsin.get(p.asin) ?? []), 'PAUSED');
-  const resumeUpdates = byAdType(toResume.flatMap(p => p.state.pausedAds), 'ENABLED');
-
-  const results = new Map<string, { ok: boolean; reason?: string }>();
-  const runUpdate = async (adType: GuardAdType, updates: { adId: string; state: string }[]) => {
-    if (!updates.length) return;
-    try {
-      const resp = adType === 'SPONSORED_DISPLAY'
-        ? await client.bulkUpdateSdProductAdStates(updates)
-        : await client.bulkUpdateProductAdStates(updates);
-      const map = buildResultMap(resp);
-      for (const u of updates) {
-        results.set(u.adId, map.get(u.adId) ?? { ok: false, reason: 'No response from Amazon for this ad' });
-      }
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      for (const u of updates) results.set(u.adId, { ok: false, reason });
-    }
-  };
-
-  for (const [adType, updates] of pauseUpdates) await runUpdate(adType, updates);
-  for (const [adType, updates] of resumeUpdates) await runUpdate(adType, updates);
+  // Pauses first, then resumes, as before.
+  const results = new Map([
+    ...await setGuardAdStates(client, toPause.flatMap(p => enabledByAsin.get(p.asin) ?? []), 'PAUSED'),
+    ...await setGuardAdStates(client, toResume.flatMap(p => p.state.pausedAds), 'ENABLED'),
+  ]);
 
   let paused = 0, resumed = 0, held = 0, failed = 0;
 
@@ -2434,7 +2566,7 @@ async function executeInventoryGuardRule(
         else failed++;
         await writeLog(pool, {
           date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
-          advertising_type: adTypeOf(ad),
+          advertising_type: guardAdTypeOf(ad),
           campaign_id: ad.campaignId, campaign_name: ad.campaignName,
           ad_group_id: ad.adGroupId, ad_group_name: ad.adGroupName,
           target_id: ad.adId, asin: p.asin,
@@ -2475,7 +2607,7 @@ async function executeInventoryGuardRule(
         if (!r.ok) { stillPaused.push(ad); failed++; }
         await writeLog(pool, {
           date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
-          advertising_type: adTypeOf(ad),
+          advertising_type: guardAdTypeOf(ad),
           campaign_id: ad.campaignId, campaign_name: ad.campaignName,
           ad_group_id: ad.adGroupId, ad_group_name: ad.adGroupName,
           target_id: ad.adId, asin: p.asin,
@@ -3068,6 +3200,13 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
     logger.error(`rule-eval: master_rule_data query failed for userId=${data.userId} marketplace=${data.marketplaceId}: ${err instanceof Error ? err.message : String(err)}`);
     return [[] as RowDataPacket[], null];
   });
+
+  // Before the masters check: an account whose only stock rule was switched off has no masters.
+  if (!data.masterRuleId && !data.aiCheckNow && data.mode === 'live') {
+    await resumeStoppedRulePauses(pool, data).catch((err) => {
+      logger.error(`rule-eval: re-enabling ads of stopped stock rules failed userId=${data.userId} marketplace=${data.marketplaceId}: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }
 
   const masters = masterRows as RowDataPacket[];
   if (!masters.length) return;

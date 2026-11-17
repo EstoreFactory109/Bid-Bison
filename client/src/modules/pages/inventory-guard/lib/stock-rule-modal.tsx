@@ -26,7 +26,7 @@ import { DisplayNotification } from "../../../../config";
 /** Days of cover below which ads come down. */
 const DEFAULT_PAUSE_DAYS = "14";
 /** Days of cover at which they go back on. Above the pause level, so a product hovering on the line does not flip. */
-const DEFAULT_RESUME_DAYS = "21";
+const DEFAULT_RESUME_DAYS = "17";
 
 const num = (v: unknown): number | null => {
   const n = Number(v);

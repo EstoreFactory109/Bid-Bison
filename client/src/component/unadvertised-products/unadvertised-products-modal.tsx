@@ -20,7 +20,12 @@ import NewBadge from "../new-badge/new-badge";
  * popup then asks once more a minute later.
  */
 
-interface Product { asin: string; sku: string | null; title: string | null; image: string | null; stock: number; is_new?: boolean; launched_at?: string | null }
+interface Product {
+  asin: string; sku: string | null; title: string | null; image: string | null; stock: number;
+  is_new?: boolean; launched_at?: string | null;
+  /** Its Sponsored Products ad is off, but a Sponsored Brands campaign still shows it. */
+  sb_running?: boolean;
+}
 
 const SHOWN = 8;
 /** Pages where the popup would interrupt the very thing it asks for. */
@@ -110,15 +115,22 @@ const UnadvertisedProductsModal = () => {
       </p>
       <div className="d-flex flex-column gap-3">
         {data.products.slice(0, SHOWN).map((p) => (
-          <div key={p.asin} className="d-flex align-items-center gap-3">
-            {p.image
-              ? <img src={p.image} alt="" style={{ width: 40, height: 40, objectFit: "contain", borderRadius: 4, border: "1px solid #eee" }} />
-              : <div style={{ width: 40, height: 40, borderRadius: 4, background: "#f3f4f6" }} />}
-            <div className="flex-grow-1" style={{ minWidth: 0 }}>
-              <div className="fs-7 fw-semibold text-gray-900 text-truncate">{p.title || p.asin}<NewBadge isNew={p.is_new} launchedAt={p.launched_at} /></div>
-              <div className="fs-8 text-muted">{p.asin}{p.sku ? ` · ${p.sku}` : ""}</div>
+          <div key={p.asin}>
+            {p.sb_running && (
+              <div className="fs-8 text-warning mb-1">
+                Sponsored Products ad paused, but this product runs in a Sponsored Brands campaign
+              </div>
+            )}
+            <div className="d-flex align-items-center gap-3">
+              {p.image
+                ? <img src={p.image} alt="" style={{ width: 40, height: 40, objectFit: "contain", borderRadius: 4, border: "1px solid #eee" }} />
+                : <div style={{ width: 40, height: 40, borderRadius: 4, background: "#f3f4f6" }} />}
+              <div className="flex-grow-1" style={{ minWidth: 0 }}>
+                <div className="fs-7 fw-semibold text-gray-900 text-truncate">{p.title || p.asin}<NewBadge isNew={p.is_new} launchedAt={p.launched_at} /></div>
+                <div className="fs-8 text-muted">{p.asin}{p.sku ? ` · ${p.sku}` : ""}</div>
+              </div>
+              <span className="badge badge-light-success">{p.stock} in stock</span>
             </div>
-            <span className="badge badge-light-success">{p.stock} in stock</span>
           </div>
         ))}
         {more > 0 && <div className="fs-8 text-muted">and {more} more</div>}

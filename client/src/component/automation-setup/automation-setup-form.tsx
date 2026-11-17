@@ -54,5 +54,5 @@ export const emptyAutomationValue = (): AutomationFormValue => ({
   negation_match_type: "NEGATIVE_EXACT",
   stock_rules_enabled: true,
   stock_pause_below_days: 14,
-  stock_resume_at_days: 21,
+  stock_resume_at_days: 17,
 });

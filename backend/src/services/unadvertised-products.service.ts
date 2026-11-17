@@ -18,7 +18,7 @@
  */
 
 import { productLaunchRepository, type LaunchInfo } from '../repositories/product-launch.repository.js';
-import type { RowDataPacket } from 'mysql2/promise';
+import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { userRepository } from '../repositories/user.repository.js';
 import { loadStockByAsin } from '../repositories/inventory.repository.js';
 import { getTenantPool } from '../lib/tenant-db.js';
@@ -40,6 +40,8 @@ export interface UnadvertisedProduct {
   /** Launched in the last 30 days (utils/product-launch.util.ts): listed first. */
   is_new?: boolean;
   launched_at?: string | null;
+  /** No running SP or SD ad, but an enabled Sponsored Brands ad in a running campaign shows it. */
+  sb_running?: boolean;
 }
 
 export interface UnadvertisedResult {
@@ -145,11 +147,15 @@ export function sbAdRows(raw: Array<Record<string, unknown>>): LiveProductAd[] {
   return out;
 }
 
-/** In-stock active listings minus the advertised ones, most stock first. Pure, for the tests. */
+/**
+ * In-stock active listings minus the advertised ones, most stock first. `sbRunning` marks those a
+ * Sponsored Brands campaign still shows. Pure, for the tests.
+ */
 export function unadvertised(
   listings: Array<{ asin: string; sku: string | null; title: string | null; image: string | null }>,
   stock: Map<string, number>,
   advertised: Set<string>,
+  sbRunning: Set<string> = new Set(),
 ): UnadvertisedProduct[] {
   const seen = new Set<string>();
   const out: UnadvertisedProduct[] = [];
@@ -158,7 +164,7 @@ export function unadvertised(
     if (seen.has(asin) || advertised.has(asin)) continue;
     seen.add(asin);
     const qty = stock.get(asin) ?? 0;
-    if (qty > 0) out.push({ ...l, asin, stock: qty });
+    if (qty > 0) out.push({ ...l, asin, stock: qty, ...(sbRunning.has(asin) && { sb_running: true }) });
   }
   return out.sort((a, b) => b.stock - a.stock);
 }
@@ -169,6 +175,23 @@ export function newFirst(products: UnadvertisedProduct[], launch: Map<string, La
   return tagged
     .sort((a, b) => Number(b.p.is_new) - Number(a.p.is_new) || (a.p.is_new && b.p.is_new ? String(b.p.launched_at).localeCompare(String(a.p.launched_at)) : 0) || a.i - b.i)
     .map((x) => x.p);
+}
+
+/**
+ * ASINs whose ads a stock rule has paused right now (adv_inventory_guard_state). Empty when the
+ * table cannot be read (a tenant without stock rules): the popup then lists them as before.
+ */
+async function stockRulePausedAsins(pool: Pool, marketplaceId: string): Promise<Set<string>> {
+  try {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT DISTINCT UPPER(asin) AS asin FROM adv_inventory_guard_state WHERE marketplace_id = ? AND is_paused = 1`,
+      [marketplaceId],
+    );
+    return new Set((rows as RowDataPacket[]).map((r) => String(r['asin'])));
+  } catch (err) {
+    logger.warn(`unadvertised-products: stock rule pauses could not be read mkt=${marketplaceId}: ${(err as Error).message}`);
+    return new Set();
+  }
 }
 
 /** Reads the product ads from Amazon (see liveAds). Reads only, never a change. */
@@ -184,9 +207,8 @@ async function readLiveAds(dbName: string, marketplaceId: string, scope: AdScope
     client.listAllSpProductAds(any ? ['ENABLED', 'PAUSED', 'ARCHIVED'] : ['ENABLED']),
     client.listSdProductAds({ states: any ? ['enabled', 'paused', 'archived'] : ['enabled'] })
       .catch((err: Error) => { failed('SD')(err); return []; }),
-    any
-      ? client.listSbAds().catch((err: Error) => { failed('SB')(err); return [] as Array<Record<string, unknown>>; })
-      : Promise.resolve([] as Array<Record<string, unknown>>),
+    // `running` reads SB too: the popup marks a product a Sponsored Brands campaign still shows.
+    client.listSbAds().catch((err: Error) => { failed('SB')(err); return [] as Array<Record<string, unknown>>; }),
   ]);
   return {
     ads: [
@@ -256,11 +278,18 @@ export const unadvertisedProductsService = {
 
   async compute(dbName: string, marketplaceId: string, scope: AdScope = 'running'): Promise<UnadvertisedResult> {
     const pool = getTenantPool(dbName);
+    // Active listings only, but the picture (and a missing title) from ANY row of the ASIN: each
+    // listings report adds new rows, and the catalog sync only fills the picture on rows that
+    // existed then, so the newest (active) rows usually have none (Jack, Nov 2026: 13 blank).
     const [listingRows] = await pool.query<RowDataPacket[]>(
-      `SELECT UPPER(asin1) AS asin, MAX(seller_sku) AS sku, MAX(item_name) AS title, MAX(NULLIF(image_url, '')) AS image
+      `SELECT UPPER(asin1) AS asin,
+              MAX(CASE WHEN UPPER(COALESCE(status, '')) = 'ACTIVE' THEN seller_sku END) AS sku,
+              COALESCE(MAX(CASE WHEN UPPER(COALESCE(status, '')) = 'ACTIVE' THEN item_name END), MAX(item_name)) AS title,
+              MAX(NULLIF(image_url, '')) AS image
          FROM product_report_data
-        WHERE marketplace_id = ? AND asin1 IS NOT NULL AND asin1 <> '' AND UPPER(COALESCE(status, '')) = 'ACTIVE'
-        GROUP BY UPPER(asin1)`,
+        WHERE marketplace_id = ? AND asin1 IS NOT NULL AND asin1 <> ''
+        GROUP BY UPPER(asin1)
+       HAVING SUM(UPPER(COALESCE(status, '')) = 'ACTIVE') > 0`,
       [marketplaceId],
     );
     const listings = (listingRows as RowDataPacket[]).map((r) => ({
@@ -281,27 +310,33 @@ export const unadvertisedProductsService = {
     }
     const ads = live.ads;
 
-    const [[campaignRows], [adGroupRows], [skuRows], stock] = await Promise.all([
+    const [[campaignRows], [adGroupRows], [skuRows], stock, stockPaused] = await Promise.all([
       pool.query<RowDataPacket[]>(`SELECT campaign_id, MAX(state) AS state FROM all_campaign_list WHERE marketplace_id = ? GROUP BY campaign_id`, [marketplaceId]),
       pool.query<RowDataPacket[]>(`SELECT ad_group_id, MAX(ad_group_state) AS state FROM advertising_campaign_ad_groups WHERE marketplace_id = ? GROUP BY ad_group_id`, [marketplaceId])
         .catch(() => [[] as RowDataPacket[], null] as const),
       pool.query<RowDataPacket[]>(`SELECT seller_sku, MAX(UPPER(asin1)) AS asin FROM product_report_data WHERE marketplace_id = ? AND seller_sku <> '' GROUP BY seller_sku`, [marketplaceId]),
       loadStockByAsin(pool, marketplaceId, listings.map((l) => l.asin)),
+      scope === 'running' ? stockRulePausedAsins(pool, marketplaceId) : Promise.resolve(new Set<string>()),
     ]);
     const toMap = (rows: RowDataPacket[], k: string, v: string) => new Map(rows.map((r) => [String(r[k]), String(r[v] ?? '')]));
     const skuToAsin = toMap(skuRows as RowDataPacket[], 'seller_sku', 'asin');
-    const advertised = scope === 'any'
-      ? anyAdAsins(ads, skuToAsin)
-      : advertisedAsins(
-        // A wider `any` snapshot may answer a `running` ask: SB is not part of the popup's rule.
-        ads.filter((a) => a.adType !== 'SB'),
-        toMap(campaignRows as RowDataPacket[], 'campaign_id', 'state'),
-        toMap(adGroupRows as RowDataPacket[], 'ad_group_id', 'state'),
-        skuToAsin,
-      );
+    const campaignState = toMap(campaignRows as RowDataPacket[], 'campaign_id', 'state');
+    const adGroupState = toMap(adGroupRows as RowDataPacket[], 'ad_group_id', 'state');
+    let sbRunning = new Set<string>();
+    let advertised: Set<string>;
+    if (scope === 'any') {
+      advertised = anyAdAsins(ads, skuToAsin);
+    } else {
+      // SP and SD decide "advertised"; a running SB ad only marks the product in the list.
+      advertised = advertisedAsins(ads.filter((a) => a.adType !== 'SB'), campaignState, adGroupState, skuToAsin);
+      sbRunning = advertisedAsins(ads.filter((a) => a.adType === 'SB'), campaignState, adGroupState, skuToAsin);
+      // Ads a stock rule took down for low stock: the rule switches them back on, so they are
+      // not "forgotten" products and the popup must not ask for a new campaign.
+      for (const asin of stockPaused) advertised.add(asin);
+    }
     const qty = new Map([...stock.stock].map(([asin, r]) => [asin, r.qty]));
     const launch = await productLaunchRepository.launchInfo(dbName, marketplaceId).catch(() => new Map<string, LaunchInfo>());
-    const all = newFirst(unadvertised(listings, qty, advertised), launch);
+    const all = newFirst(unadvertised(listings, qty, advertised, sbRunning), launch);
     // The whole list is kept; `list` hands the popup its first MAX_LISTED.
     return this.remember(dbName, marketplaceId, { count: all.length, products: all, ...(live.skipped.length ? { skipped: live.skipped } : {}) }, scope);
   },

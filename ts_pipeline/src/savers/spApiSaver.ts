@@ -484,6 +484,20 @@ export async function syncProductImagesAfterReport(
   // have no parent, so once Amazon has confirmed that we persist an empty string, not
   // NULL, as a "checked, no parent" sentinel (see the save loop below) — otherwise every
   // standalone ASIN in the catalog would be re-queried on every single cron run forever.
+  // Rows added by later listings reports carry no picture, while an older row of the same ASIN
+  // does: the ASIN counts as complete below and is never fetched again, so every page reading
+  // the newest (active) rows showed a blank (Jack, Nov 2026: 51 of 201 products). Copy it over.
+  await conn.execute(
+    `UPDATE product_report_data p
+       JOIN (SELECT asin1, MAX(image_url) AS image_url
+               FROM product_report_data
+              WHERE marketplace_id = ? AND image_url IS NOT NULL AND image_url <> ''
+              GROUP BY asin1) s ON s.asin1 = p.asin1
+        SET p.image_url = s.image_url
+      WHERE p.marketplace_id = ? AND (p.image_url IS NULL OR p.image_url = '')`,
+    [marketplaceId, marketplaceId],
+  ).catch((err) => logger.warn('Copying product images to newer listing rows failed', { marketplaceId, err: String(err) }));
+
   const IMAGE_SYNC_CAP = 2000;
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(
     `SELECT a.asin
