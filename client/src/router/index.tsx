@@ -1,12 +1,12 @@
 import React, { Suspense } from "react";
-import { Route, Routes, useLocation } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import ErrorBoundary from "../component/error-boundary/ErrorBoundary";
 
 import manageUser from "./manage-user";
 import userRoute from "./user-route";
 import agencyRoute from "./agency-route";
 import accountManagerRoute from "./account-manager-route";
-import { isAccountManagerUserType } from "../core/auth/userTypes";
+import { homePathForUserType, isAccountManagerUserType } from "../core/auth/userTypes";
 import { ACCOUNT_SETTINGS_PATHS, isAccountManagerSession } from "../core/auth/adminSession";
 // export const Routes_ =
 //   localStorage.getItem("user_type") == 1 ||
@@ -32,6 +32,33 @@ const PageCrashFallback = (_error: Error, reset: () => void) => (
     </div>
   </div>
 );
+
+/**
+ * A path no route matches. It used to render nothing: the sidebar and header loaded and the
+ * page stayed empty, with no hint why (tester, Nov 2026: /autopilot instead of
+ * /automation/autopilot). A short path that is the last part of exactly one real route
+ * (/autopilot, /rule-book) goes there, keeping the query; anything else says the page is not
+ * available, with a way home. "/" is left to the shell, which sends it to the home page.
+ */
+export const UnknownPath = ({ paths, userType }: { paths: string[]; userType: string | null }) => {
+  const { pathname, search } = useLocation();
+  const navigate = useNavigate();
+  if (pathname === "/") return null;
+  const last = pathname.replace(/\/+$/, "").split("/").pop() ?? "";
+  const matches = last ? paths.filter((p) => p !== pathname && p.split("/").pop() === last) : [];
+  if (matches.length === 1) return <Navigate to={`${matches[0]}${search}`} replace />;
+  return (
+    <div className="d-flex justify-content-center align-items-center" style={{ minHeight: "60vh", padding: "2rem" }}>
+      <div className="text-center" style={{ maxWidth: 440 }}>
+        <h4 className="mb-2">This page is not available</h4>
+        <p className="text-muted mb-4">The address may be out of date. Use the menu, or go to your home page.</p>
+        <button type="button" className="btn btn-primary" onClick={() => navigate(homePathForUserType(userType), { replace: true })}>
+          Go to home page
+        </button>
+      </div>
+    </div>
+  );
+};
 
 const PageRouter = () => {
   const { pathname } = useLocation();
@@ -83,6 +110,10 @@ const PageRouter = () => {
             />
           );
         })}
+        <Route
+          path="*"
+          element={<UnknownPath paths={(Routes_ ?? []).map((r: any) => String(r?.path ?? "")).filter((p) => p && !p.includes(":") && !p.includes("*"))} userType={userType} />}
+        />
       </Routes>
     </Suspense>
     </ErrorBoundary>
