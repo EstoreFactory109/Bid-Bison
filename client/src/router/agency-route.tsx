@@ -1,10 +1,12 @@
-import UserAccounts from "../modules/pages/user-accounts/user-account";
-import Setting from "../modules/pages/setting";
-import SubscriptionSuccess from "../modules/pages/setting/lib/subscription-success";
-import CancelPayment from "../modules/pages/setting/lib/cancel-payment";
-import RuleBook from "../modules/pages/rule-book/rule-book";
-import Dayparting from "../modules/pages/day-parting/day-parting";
-import Autopilot from "../modules/pages/autopilot/autopilot";
+import React from "react";
+// Every page is its own chunk, loaded when first opened (rendered inside PageRouter's Suspense).
+const UserAccounts = React.lazy(() => import("../modules/pages/user-accounts/user-account"));
+const Setting = React.lazy(() => import("../modules/pages/setting"));
+const SubscriptionSuccess = React.lazy(() => import("../modules/pages/setting/lib/subscription-success"));
+const CancelPayment = React.lazy(() => import("../modules/pages/setting/lib/cancel-payment"));
+const RuleBook = React.lazy(() => import("../modules/pages/rule-book/rule-book"));
+const Dayparting = React.lazy(() => import("../modules/pages/day-parting/day-parting"));
+const Autopilot = React.lazy(() => import("../modules/pages/autopilot/autopilot"));
 
 /**
  * Restricted route table for AGENCY accounts (user_type = 2).

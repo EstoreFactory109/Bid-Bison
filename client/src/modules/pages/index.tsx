@@ -8,7 +8,7 @@ import Sidebar from "../layout/sidebar";
 import DemoBanner from "../../component/demo-banner";
 import Header from "../layout/header";
 import Footer from "../layout/footer";
-import { PageJsWrapper } from "./style";
+import { BrandSplash } from "./style";
 import { useLocation, useNavigate } from "react-router-dom";
 import { safeJsonParse } from "../../config";
 import { hasAuthToken } from "../../core/auth/tokenStorage";
@@ -321,13 +321,7 @@ const PageIndex = () => {
       {isTokenChecking ? (
         // Stands in for the whole app while we work out where to send the user,
         // so it takes the full viewport and centres itself in it.
-        <PageJsWrapper $fullScreen>
-          <svg viewBox="0 0 680 160" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Bid Bison">
-            <text x="50%" y="50%" dy=".35em" textAnchor="middle">
-              Bid Bison
-            </text>
-          </svg>
-        </PageJsWrapper>
+        <BrandSplash />
       ) : agencyBlocked ? (
         <AgencyInactive />
       ) : subscriptionBlocked && !isUnlockedPath(location.pathname) ? (

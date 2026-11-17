@@ -2,7 +2,6 @@ import { FileExcelOutlined } from "@ant-design/icons";
 import { Segmented, Select, Skeleton, Tooltip, message } from "antd";
 import Highcharts from "highcharts";
 import React, { useEffect, useRef } from "react";
-import writeXlsxFile from "write-excel-file";
 import NoData from "../../../../component/no-data";
 import { useTheme } from "../../../../app/theme/ThemeContext";
 
@@ -230,6 +229,8 @@ export default function (props) {
       ];
     });
     const data = [exportHeaderAmazon, ...dataRow];
+    // Loaded on click: the spreadsheet writer (with its zip library) is not needed to show the chart.
+    const { default: writeXlsxFile } = await import("write-excel-file");
     await writeXlsxFile(data, {
       fileName: "Daily Performance Trend.xlsx",
     });

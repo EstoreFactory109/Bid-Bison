@@ -1,6 +1,5 @@
 import { message, Upload } from "antd";
 import React, { useEffect, useState } from "react";
-import * as XLSX from "xlsx";
 import { MakeApiCall } from "../../../../../../apis/make-api-call";
 import { DefaultPerPage, DisplayNotification } from "../../../../../../config";
 import Setp5ManualKeywordTargeting from "./setp-5-manual-keyword-targeting";
@@ -182,8 +181,10 @@ const SPStep5 = (props) => {
       // Create a FileReader to read the file content
       const reader = new FileReader();
 
-      reader.onload = (e) => {
+      reader.onload = async (e) => {
         const data = new Uint8Array(e.target.result);
+        // Loaded when a file is uploaded: the spreadsheet reader is large and only needed here.
+        const XLSX = await import("xlsx");
         const workbook = XLSX.read(data, { type: "array" });
 
         // Get the first sheet
@@ -258,8 +259,10 @@ const SPStep5 = (props) => {
       // Create a FileReader to read the file content
       const reader = new FileReader();
 
-      reader.onload = (e) => {
+      reader.onload = async (e) => {
         const data = new Uint8Array(e.target.result);
+        // Loaded when a file is uploaded: the spreadsheet reader is large and only needed here.
+        const XLSX = await import("xlsx");
         const workbook = XLSX.read(data, { type: "array" });
 
         // Get the first sheet

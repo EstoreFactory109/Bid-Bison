@@ -81,3 +81,15 @@ export const PageJsWrapper = styled.div<{ $fullScreen?: boolean }>`
     }
   }
 `;
+
+/** The full-screen splash: PageIndex while it checks the session, and the public pages
+ *  (sign in, sign up...) while their code loads. */
+export const BrandSplash = () => (
+  <PageJsWrapper $fullScreen>
+    <svg viewBox="0 0 680 160" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Bid Bison">
+      <text x="50%" y="50%" dy=".35em" textAnchor="middle">
+        Bid Bison
+      </text>
+    </svg>
+  </PageJsWrapper>
+);

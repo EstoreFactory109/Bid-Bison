@@ -1,19 +1,22 @@
 import React, { Suspense, useEffect, useRef } from "react";
 import { BrowserRouter, Route, Routes, useLocation } from "react-router-dom";
-// import Page from "./modules/pages";
-import Login from "./modules/pages/auth/index";
 import PageIndex from "./modules/pages";
-import ClientInvitation from "./modules/pages/client-invitation/client-invitation";
-import SignUp from "./modules/pages/auth/sign-up";
-import AccountSetup from "./modules/pages/auth/account-setup";
-import Forgotpassword from "./modules/pages/reset-password/forgot-password";
-import Resetpassword from "./modules/pages/reset-password/reset-password";
-import AcceptInvite from "./modules/pages/auth/accept-invite";
-import Pricing from "./modules/pages/pricing";
+import { BrandSplash } from "./modules/pages/style";
 import AnnouncementBanner from "./modules/layout/announcement-banner";
 import MobileGate from "./modules/layout/mobile-gate";
 import { trackPageView } from "./core/tracking/track";
 // import SignUp from "./modules/pages/auth/lib/sign-up";
+
+// The public pages load on first visit (the Suspense below shows the splash meanwhile), so a
+// signed-in user never downloads them and a signed-out one never downloads the app's pages.
+const Login = React.lazy(() => import("./modules/pages/auth/index"));
+const ClientInvitation = React.lazy(() => import("./modules/pages/client-invitation/client-invitation"));
+const SignUp = React.lazy(() => import("./modules/pages/auth/sign-up"));
+const AccountSetup = React.lazy(() => import("./modules/pages/auth/account-setup"));
+const Forgotpassword = React.lazy(() => import("./modules/pages/reset-password/forgot-password"));
+const Resetpassword = React.lazy(() => import("./modules/pages/reset-password/reset-password"));
+const AcceptInvite = React.lazy(() => import("./modules/pages/auth/accept-invite"));
+const Pricing = React.lazy(() => import("./modules/pages/pricing"));
 
 /**
  * Meta PageView on every in-app navigation. index.html already counted the first
@@ -39,6 +42,7 @@ function AppRouter() {
           have to render on a phone even though nothing else does. */}
       <MobileGate>
         <AnnouncementBanner />
+        <Suspense fallback={<BrandSplash />}>
         <Routes>
           <Route path="/sign-in" element={<Login />} />
           <Route path="/sign-up" element={<SignUp />} />
@@ -54,6 +58,7 @@ function AppRouter() {
           <Route path="/" element={<PageIndex />} />
           <Route path="*" element={<PageIndex />} />
         </Routes>
+        </Suspense>
       </MobileGate>
     </BrowserRouter>
   );
