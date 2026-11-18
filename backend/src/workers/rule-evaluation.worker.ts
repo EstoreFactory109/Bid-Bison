@@ -2140,7 +2140,11 @@ async function executeInventoryGuardRule(
   );
 
   const criteria = safeJson<unknown[]>(sub['criteria'], []);
-  if (!criteria.length) {
+  // A rule with max bid bands and no pause level only lowers bids (That Mouse, Nov 2026: "drop
+  // the max bid to 8p under 2 weeks of stock instead of turning ads off"). It pauses nothing,
+  // and switches back on whatever an earlier version of it paused.
+  const bands = parseStockBidBands(sub);
+  if (!criteria.length && !bands.length) {
     logger.info(`rule-eval: inventory guard rule=${ruleId} has no criteria, skipping`);
     return;
   }
@@ -2374,7 +2378,7 @@ async function executeInventoryGuardRule(
       valid_days: result.validDays,
     };
 
-    const pauseMatched = evaluateRule({ criteria: criteria as never }, metrics).passed;
+    const pauseMatched = criteria.length ? evaluateRule({ criteria: criteria as never }, metrics).passed : false;
     // With no resume level configured, "recovered" is simply "no longer matching
     // the pause condition" — the one-threshold behaviour, preserved for rules that
     // predate the setting.
@@ -2688,7 +2692,6 @@ async function executeInventoryGuardRule(
   // back). Products not judged this run keep their caps. Then bids already above a cap are
   // lowered (History source stock_guard, with the reason). Best-effort: a failure here never
   // undoes the pauses above.
-  const bands = parseStockBidBands(sub);
   let capNote = '';
   try {
     const judged = planned.filter((p) => !p.inconclusive);

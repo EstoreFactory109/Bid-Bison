@@ -245,6 +245,14 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
         // is only a fallback for an older server.
         const d = row?.stock ? (row.stock.pause_below_days ?? "") : daysFrom(subOf(row)?.criteria);
         if (d !== "") return <Tag color="volcano" bordered={false}>{d} days</Tag>;
+        // A rule that only lowers bids (bands, no pause level) pauses nothing on purpose.
+        if ((row?.stock?.max_bid_bands ?? []).length) {
+          return (
+            <Tooltip title="This rule only lowers the max bid by days of stock. The ads stay on.">
+              <Tag color="blue" bordered={false}>Never, bids only</Tag>
+            </Tooltip>
+          );
+        }
         return (
           <Tooltip title="This rule has no pause level Bid Bison can read, so it never pauses anything. Edit it and save a level.">
             <Tag color="red" bordered={false}>Not set</Tag>
@@ -257,6 +265,9 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
       width: 130,
       render: (row: any) => {
         const d = row?.stock ? (row.stock.resume_at_days ?? "") : daysFrom(subOf(row)?.negative_criteria);
+        if (row?.stock && row.stock.pause_below_days == null && (row.stock.max_bid_bands ?? []).length) {
+          return <span className="text-muted fs-8">Not needed</span>;
+        }
         return d ? (
           <Tag color="green" bordered={false}>{d} days</Tag>
         ) : (

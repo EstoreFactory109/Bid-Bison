@@ -89,6 +89,9 @@ const StockRuleModal = ({
   const [scope, setScope] = useState<"all" | "some">("all");
   // Max bid by days of stock (Sponsored Products): e.g. 5 to 10 days at most 0.13, 10+ days 0.18.
   const [bands, setBands] = useState<BandInput[]>([]);
+  // What happens when stock runs low: pause the ads, or only hold their bids under the bands
+  // (That Mouse: "drop the max bid to 8p under 2 weeks of stock instead of turning ads off").
+  const [action, setAction] = useState<"pause" | "cap">("pause");
 
   // Prefill. An existing rule keeps exactly one 'products' sub-rule; its criteria
   // hold the pause level and its negative_criteria the resume level, which is how
@@ -106,6 +109,7 @@ const StockRuleModal = ({
       setAsins([]);
       setScope("all");
       setBands([]);
+      setAction("pause");
       return;
     }
 
@@ -149,6 +153,9 @@ const StockRuleModal = ({
 
     const storedAsins = parse(sub?.asin_included);
     setScope(storedCampaigns.length || storedAsins.length ? "some" : "all");
+    const capOnly = (pause === undefined || pause === null || pause === "") && storedBands.length > 0;
+    setAction(capOnly ? "cap" : "pause");
+    if (capOnly) { setMissingLevel(false); setPauseDays(DEFAULT_PAUSE_DAYS); setResumeDays(DEFAULT_RESUME_DAYS); }
   }, [show, rule?.id]);
 
   const campaignOptions = useMemo(
@@ -184,8 +191,11 @@ const StockRuleModal = ({
 
   const save = async () => {
     if (!name.trim()) return DisplayNotification("error", "Error", "Give the rule a name");
-    if (pauseNum === null || pauseNum <= 0) {
+    if (action === "pause" && (pauseNum === null || pauseNum <= 0)) {
       return DisplayNotification("error", "Error", "Enter the days of stock to pause at");
+    }
+    if (action === "cap" && !bands.length) {
+      return DisplayNotification("error", "Error", "Add at least one max bid band, for example 0 to 14 days at most 0.08");
     }
     const bandError = bandsProblem(bands);
     if (bandError) return DisplayNotification("error", "Error", bandError);
@@ -232,9 +242,11 @@ const StockRuleModal = ({
           bid_change_type: "paused",
           campaign_list: campaignMap,
           asin_included: asinsToSave,
-          criteria: [{ attribute: "days_of_stock", operator: "<", value: pauseNum }],
+          // Bids only: no pause level, so nothing is paused (and what the rule paused before
+          // is switched back on by its next run).
+          criteria: action === "cap" ? [] : [{ attribute: "days_of_stock", operator: "<", value: pauseNum }],
           negative_criteria:
-            resumeNum === null
+            action === "cap" || resumeNum === null
               ? []
               : [{ attribute: "days_of_stock", operator: ">=", value: resumeNum }],
           // The bands ride in filtered_by, which a stock rule does not otherwise use.
@@ -327,6 +339,18 @@ const StockRuleModal = ({
 
         <div className="separator separator-dashed my-5" />
 
+        <div className="mb-5">
+          <label className="fw-bolder mb-1 text-primary">When stock runs low</label>
+          <Radio.Group className="d-block mt-1" value={action} onChange={(e) => setAction(e.target.value)}>
+            <Radio value="pause" className="d-block mb-1">Pause the ads, and switch them back on when stock returns</Radio>
+            <Radio value="cap" className="d-block">
+              Only lower the max bid (the ads stay on)
+              <div className="text-muted fs-8 ms-6">Set the bands below, for example 0 to 14 days at most 0.08.</div>
+            </Radio>
+          </Radio.Group>
+        </div>
+
+        {action === "pause" && (
         <div className="row g-5 mb-2">
           <div className="col-12 col-md-6">
             <label className="fw-bolder mb-1 text-primary">
@@ -367,12 +391,14 @@ const StockRuleModal = ({
             </div>
           </div>
         </div>
+        )}
 
         <div className="separator separator-dashed my-5" />
 
         <div className="mb-2">
           <label className="fw-bolder mb-1 text-primary">
-            Max bid by days of stock <span className="text-muted fw-normal">(optional, Sponsored Products)</span>
+            Max bid by days of stock{" "}
+            <span className="text-muted fw-normal">({action === "cap" ? "required" : "optional"}, Sponsored Products)</span>
           </label>
           <div className="text-muted fs-8 mb-3">
             While a product's days of stock are in a band, every keyword and target in the ad groups
@@ -399,7 +425,7 @@ const StockRuleModal = ({
           {bandsProblem(bands) && <div className="text-warning fs-8 mb-2">{bandsProblem(bands)}</div>}
           {bands.length < 6 && (
             <button type="button" className="btn btn-sm btn-light-primary"
-              onClick={() => setBands([...bands, { min: pauseDays || "", max: "", bid: "" }])}>
+              onClick={() => setBands([...bands, { min: action === "cap" ? (bands.length ? "" : "0") : pauseDays || "", max: "", bid: "" }])}>
               Add a band
             </button>
           )}
