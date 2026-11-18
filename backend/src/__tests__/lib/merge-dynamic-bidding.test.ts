@@ -19,7 +19,16 @@ describe('mergeDynamicBidding (SP v3 placement boosts)', () => {
     expect(mergeDynamicBidding(live, { strategy: 'LEGACY_FOR_SALES' })).toEqual({ strategy: 'LEGACY_FOR_SALES', placementBidding: live.placementBidding });
   });
 
-  it('drops a placement set to 0 percent', () => {
-    expect(mergeDynamicBidding(live, { adjustments: [{ predicate: 'PLACEMENT_PRODUCT_PAGE', percentage: 0 }] }).placementBidding).toEqual([]);
+  // Amazon keeps a placement left out of the list at its old value (verified live, Nov 2026), so
+  // a 0% the change asks for must be sent, or the boost could never be removed.
+  it('sends a placement set to 0 percent as 0, not left out', () => {
+    expect(mergeDynamicBidding(live, { adjustments: [{ predicate: 'PLACEMENT_PRODUCT_PAGE', percentage: 0 }] }).placementBidding)
+      .toEqual([{ placement: 'PLACEMENT_PRODUCT_PAGE', percentage: 0 }]);
+  });
+
+  it('leaves out a 0 percent placement the change does not touch', () => {
+    const zeroLive = { strategy: 'AUTO_FOR_SALES', placementBidding: [{ placement: 'PLACEMENT_TOP', percentage: 0 }] };
+    expect(mergeDynamicBidding(zeroLive, { adjustments: [{ predicate: 'PLACEMENT_REST_OF_SEARCH', percentage: 10 }] }).placementBidding)
+      .toEqual([{ placement: 'PLACEMENT_REST_OF_SEARCH', percentage: 10 }]);
   });
 });

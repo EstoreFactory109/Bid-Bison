@@ -339,7 +339,10 @@ function amazonRefreshError(status: number, body: string): Error {
 
 /**
  * v2-style { strategy, adjustments[{ predicate, percentage }] } merged onto the live v3
- * dynamicBidding. Pure, for the tests. A 0% placement is dropped (that is "no boost").
+ * dynamicBidding. Pure, for the tests. A placement the change sets to 0% is SENT as 0: Amazon
+ * keeps a placement left out of the list at its old value, so dropping it could never bring a
+ * boost back to 0% (verified live on account 192, Nov 2026: 7% stayed 7%). A 0% the change does
+ * not touch is left out, as before.
  */
 export function mergeDynamicBidding(
   live: { strategy?: string | null; placementBidding?: Array<{ placement: string; percentage: number }> } | null,
@@ -347,10 +350,13 @@ export function mergeDynamicBidding(
 ): { strategy: string; placementBidding: Array<{ placement: string; percentage: number }> } {
   const byPlacement = new Map<string, number>();
   for (const pb of live?.placementBidding ?? []) byPlacement.set(pb.placement, Number(pb.percentage));
-  for (const a of change.adjustments ?? []) byPlacement.set(a.predicate, Number(a.percentage));
+  const setByChange = new Set<string>();
+  for (const a of change.adjustments ?? []) { byPlacement.set(a.predicate, Number(a.percentage)); setByChange.add(a.predicate); }
   return {
     strategy: change.strategy ?? live?.strategy ?? 'LEGACY_FOR_SALES',
-    placementBidding: [...byPlacement].filter(([, pct]) => pct > 0).map(([placement, percentage]) => ({ placement, percentage })),
+    placementBidding: [...byPlacement]
+      .filter(([placement, pct]) => pct > 0 || setByChange.has(placement))
+      .map(([placement, percentage]) => ({ placement, percentage })),
   };
 }
 
