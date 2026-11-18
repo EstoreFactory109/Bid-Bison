@@ -3683,7 +3683,8 @@ export const advertisingService = {
         const isAsin = (k: { keyword_text: string }): boolean => asinFromSearchTerm(k.keyword_text) !== null;
         const spIdx: number[] = [], sbIdx: number[] = [], asinIdx: number[] = [], refusedIdx: number[] = [];
         body.negative_keywords.forEach((k, i) => {
-          if (isAsin(k)) (isSb(k) || !k.ad_group_id ? refusedIdx : asinIdx).push(i);
+          // An SP ASIN with no ad group is blocked at the campaign level (every ad group).
+          if (isAsin(k)) (isSb(k) ? refusedIdx : asinIdx).push(i);
           else (isSb(k) ? sbIdx : spIdx).push(i);
         });
         const [spRes, sbRes, asinRes] = await Promise.all([
@@ -3692,7 +3693,7 @@ export const advertisingService = {
           asinIdx.length
             ? client.createSpNegativeAsinTargets(asinIdx.map(i => {
                 const k = body.negative_keywords[i]!;
-                return { campaign_id: String(k.campaign_id), ad_group_id: String(k.ad_group_id), asin: asinFromSearchTerm(k.keyword_text)! };
+                return { campaign_id: String(k.campaign_id), ad_group_id: k.ad_group_id ? String(k.ad_group_id) : null, asin: asinFromSearchTerm(k.keyword_text)! };
               }))
             : Promise.resolve([]),
         ]);
@@ -3703,9 +3704,7 @@ export const advertisingService = {
         refusedIdx.forEach((orig) => {
           results[orig] = {
             code: 'UNSUPPORTED',
-            details: isSb(body.negative_keywords[orig]!)
-              ? 'An ASIN is blocked with a negative product target, which Bid Bison can only create in Sponsored Products.'
-              : 'An ASIN is blocked with a negative product target, which needs an ad group.',
+            details: 'An ASIN is blocked with a negative product target, which Bid Bison can only create in Sponsored Products.',
           };
         });
         for (let i = 0; i < body.negative_keywords.length; i++) {
@@ -3733,7 +3732,7 @@ export const advertisingService = {
           const asin = asinFromSearchTerm(k.keyword_text);
           return {
             marketplace_id: body.marketplace_id,
-            campaign_id: String(k.campaign_id), ad_group_id: String(k.ad_group_id),
+            campaign_id: String(k.campaign_id), ad_group_id: k.ad_group_id ? String(k.ad_group_id) : '',
             keyword_text: asin ?? k.keyword_text,
             match_type: asin ? ASIN_SAME_AS : String(k.match_type ?? 'NEGATIVE_EXACT'),
             is_negative: true,
@@ -3756,16 +3755,16 @@ export const advertisingService = {
         const asinSet = new Set(asinIdx);
         const newRows = body.negative_keywords
           // A negative product target's id comes back as targetId (see normalizeCreateResponse).
-          .map((k, i) => ({ k, i, id: asinSet.has(i) ? results[i]?.targetId : results[i]?.keywordId }))
+          .map((k, i) => ({ k, i, id: asinSet.has(i) ? (results[i]?.targetId ?? results[i]?.keywordId) : results[i]?.keywordId }))
           .filter((x): x is { k: typeof body.negative_keywords[number]; i: number; id: string } =>
             Boolean(x.id) && String(results[x.i]?.code ?? 'SUCCESS').toUpperCase() === 'SUCCESS')
           .map(({ k, i, id }) => asinSet.has(i)
             ? {
                 amazon_id: String(id),
-                level: 'AD_GROUP' as const,
+                level: k.ad_group_id ? 'AD_GROUP' as const : 'CAMPAIGN' as const,
                 entity: 'target' as const,
                 campaign_id: String(k.campaign_id),
-                ad_group_id: String(k.ad_group_id),
+                ad_group_id: k.ad_group_id ? String(k.ad_group_id) : null,
                 keyword_text: null,
                 match_type: null,
                 expression_type: ASIN_SAME_AS,

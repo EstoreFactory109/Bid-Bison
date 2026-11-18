@@ -299,7 +299,8 @@ export interface SpAsinTargetItem {
 /** An ad-group-level SP negative product target on one ASIN. */
 export interface SpNegativeAsinTargetItem {
   campaign_id: string;
-  ad_group_id: string;
+  /** Empty = a campaign-level negative (it blocks the ASIN in every ad group of the campaign). */
+  ad_group_id?: string | null;
   asin: string;
 }
 
@@ -1893,20 +1894,38 @@ export class AmazonAdvertisingClient {
    * spNegativeTargetingClause.v3 media type (the one listNegatives already reads this
    * resource with). Same chunking and alignment contract as createSpAsinTargets.
    */
+  /**
+   * SP negative product targets (ASIN). With an ad group they go to /sp/negativeTargets; without
+   * one, to the campaign level (/sp/campaignNegativeTargets), which blocks the ASIN in every ad
+   * group of the campaign. Results come back in the request's order.
+   */
   async createSpNegativeAsinTargets(items: SpNegativeAsinTargetItem[]): Promise<AdApiUpdateResponse[]> {
     if (!items.length) return [];
-    return this.runChunkedUpdate(items, t => String(t.asin), async (batch) => {
-      const negativeTargetingClauses = batch.map(t => ({
-        campaignId: String(t.campaign_id),
-        adGroupId:  String(t.ad_group_id),
-        expression: [{ type: 'ASIN_SAME_AS', value: String(t.asin).trim().toUpperCase() }],
-        state:      'ENABLED',
-      }));
-      const raw = await this.post<unknown>(
-        '/sp/negativeTargets', { negativeTargetingClauses }, SP_NEGATIVE_TARGETING_CLAUSE_V3,
-      );
-      return this.normalizeCreateResponse(raw, 'negativeTargetingClauses', batch.length);
-    });
+    const out: AdApiUpdateResponse[] = new Array(items.length);
+    const levels = [
+      { idx: items.map((t, i) => (t.ad_group_id ? i : -1)).filter((i) => i >= 0), campaign: false },
+      { idx: items.map((t, i) => (t.ad_group_id ? -1 : i)).filter((i) => i >= 0), campaign: true },
+    ];
+    for (const { idx, campaign } of levels) {
+      if (!idx.length) continue;
+      const res = await this.runChunkedUpdate(idx.map((i) => items[i]!), t => String(t.asin), async (batch) => {
+        const clauses = batch.map(t => ({
+          campaignId: String(t.campaign_id),
+          ...(campaign ? {} : { adGroupId: String(t.ad_group_id) }),
+          expression: [{ type: 'ASIN_SAME_AS', value: String(t.asin).trim().toUpperCase() }],
+          state:      'ENABLED',
+        }));
+        const key = campaign ? 'campaignNegativeTargetingClauses' : 'negativeTargetingClauses';
+        const raw = await this.post<unknown>(
+          campaign ? '/sp/campaignNegativeTargets' : '/sp/negativeTargets',
+          { [key]: clauses },
+          campaign ? NEGATIVE_RESOURCE_SPECS.SP_CAMPAIGN_TARGET.contentType : SP_NEGATIVE_TARGETING_CLAUSE_V3,
+        );
+        return this.normalizeCreateResponse(raw, key, batch.length);
+      });
+      idx.forEach((orig, j) => { out[orig] = res[j]!; });
+    }
+    return out;
   }
 
   /**

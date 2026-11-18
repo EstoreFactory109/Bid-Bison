@@ -213,6 +213,13 @@ const startDateParam = { type: 'string', description: 'YYYY-MM-DD. Use with end_
 const endDateParam = { type: 'string', description: 'YYYY-MM-DD, at most yesterday. Defaults to yesterday.' };
 const attributionParam = { type: 'string', enum: ['7d', '14d'], description: 'Sponsored Products sales/orders window. Default 7d (the Ads console for sellers). Sponsored Brands is always 14-day; Sponsored Display has one figure.' };
 const offsetParam = { type: 'integer', minimum: 0, maximum: 5000, description: 'Skip this many rows (paging). The result says total_matching and next_offset.' };
+/** Harvesting an ASIN search term: block the targeted ASINs where the search term came from. */
+const negateInSourceParam = {
+  type: 'object',
+  description: 'The campaign the ASIN search term came from (often the automatic one): the targeted ASINs are blocked there as negative product targets, only once the targets were added. ad_group_id left out = every ad group of that campaign.',
+  properties: { campaign_id: { type: 'string' }, ad_group_id: { type: 'string' } },
+  required: ['campaign_id'], additionalProperties: false,
+};
 
 export const BMATE_TOOLS: ToolDef[] = [
   {
@@ -512,7 +519,7 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'write', name: 'create_sp_campaign',
-    description: 'Propose a new Sponsored Products campaign with one ad group. MANUAL needs keywords; AUTO needs none. Products are ASINs from list_products: several products ("all products") go into ONE campaign via the asins list, unless the admin asked for a campaign per product. daily_budget and default_bid must be what the admin chose (ask first). Creates a confirmation card.',
+    description: 'Propose a new Sponsored Products campaign with one ad group. MANUAL needs keywords OR product_targets (product targeting: ASINs or categories), never both (Amazon allows one kind per ad group); AUTO needs none. Products are ASINs from list_products: several products ("all products") go into ONE campaign via the asins list, unless the admin asked for a campaign per product. daily_budget and default_bid must be what the admin chose (ask first). Harvesting an ASIN search term: product_targets with that ASIN plus negate_in_source (the campaign it came from), in this one card. Creates a confirmation card.',
     parameters: {
       type: 'object',
       properties: {
@@ -535,6 +542,16 @@ export const BMATE_TOOLS: ToolDef[] = [
           },
         },
         negative_keywords: { type: 'array', items: { type: 'string' }, maxItems: 200 },
+        product_targets: {
+          type: 'array', maxItems: 100,
+          description: 'MANUAL product targeting: each item an ASIN (a product page) or a category_id, with an optional bid (default_bid otherwise).',
+          items: {
+            type: 'object',
+            properties: { asin: { type: 'string' }, category_id: { type: 'string' }, bid: { type: 'number' } },
+            additionalProperties: false,
+          },
+        },
+        negate_in_source: negateInSourceParam,
       },
       required: ['campaign_name', 'daily_budget', 'targeting_type', 'default_bid'],
       additionalProperties: false,
@@ -562,7 +579,7 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'write', name: 'add_negative_keywords',
-    description: 'Propose blocking search terms as negative keywords in a Sponsored Products ad group. Creates a confirmation card.',
+    description: 'Propose blocking words as negative keywords in a Sponsored Products ad group. To block a product page (an ASIN), use add_negative_product_targets. Creates a confirmation card.',
     parameters: {
       type: 'object',
       properties: {
@@ -572,6 +589,19 @@ export const BMATE_TOOLS: ToolDef[] = [
         match_type: { type: 'string', enum: ['NEGATIVE_EXACT', 'NEGATIVE_PHRASE'] },
       },
       required: ['campaign_id', 'ad_group_id', 'terms', 'match_type'], additionalProperties: false,
+    },
+  },
+  {
+    kind: 'write', name: 'add_negative_product_targets',
+    description: 'Propose blocking product pages (ASINs) as negative product targets in a Sponsored Products campaign: in one ad group (ad_group_id), or in the whole campaign (leave ad_group_id out). Use it to stop ads showing on a product page, or in the source campaign after harvesting an ASIN. Creates a confirmation card.',
+    parameters: {
+      type: 'object',
+      properties: {
+        campaign_id: { type: 'string' },
+        ad_group_id: { type: 'string', description: 'Leave out to block in every ad group of the campaign.' },
+        asins: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 100 },
+      },
+      required: ['campaign_id', 'asins'], additionalProperties: false,
     },
   },
   // ── more lookups ───────────────────────────────────────────────────────────
@@ -764,7 +794,7 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'write', name: 'add_product_targets',
-    description: 'Propose targeting competitor or own product pages (ASINs) in an existing Sponsored Products manual ad group. Creates a confirmation card.',
+    description: 'Propose targeting competitor or own product pages (ASINs) in an existing Sponsored Products manual ad group (one that targets products, not keywords). Harvesting an ASIN search term: add negate_in_source (the campaign it came from) to block it there in this same card. Creates a confirmation card.',
     parameters: {
       type: 'object',
       properties: {
@@ -772,6 +802,7 @@ export const BMATE_TOOLS: ToolDef[] = [
         ad_group_id: { type: 'string' },
         asins: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 100 },
         bid: { type: 'number' },
+        negate_in_source: negateInSourceParam,
       },
       required: ['campaign_id', 'ad_group_id', 'asins', 'bid'], additionalProperties: false,
     },
@@ -2089,7 +2120,20 @@ export const bmateWriteTools: Record<string, {
       if (asins.length > MAX_PRODUCTS_PER_AD_GROUP) throw new ToolRefused(`Amazon allows at most ${MAX_PRODUCTS_PER_AD_GROUP} products in one ad group.`);
       const keywords = ((a['keywords'] as Array<{ text: string; match_type: string; bid?: number }>) ?? [])
         .filter((k) => String(k.text ?? '').trim());
-      if (targeting === 'MANUAL' && !keywords.length) throw new ToolRefused('A manual campaign needs keywords. Ask the admin which keywords to target, or make it AUTO.');
+      // Product targeting: ASINs (product pages) or categories, one kind of targeting per ad group.
+      const productTargets = ((a['product_targets'] as Array<{ asin?: string; category_id?: string; bid?: number }>) ?? [])
+        .filter((t) => String(t.asin ?? t.category_id ?? '').trim());
+      const targetAsins = asinList(productTargets.filter((t) => String(t.asin ?? '').trim()).map((t) => t.asin));
+      const badCategory = productTargets.find((t) => !String(t.asin ?? '').trim() && !/^\d+$/.test(String(t.category_id ?? '').trim()));
+      if (badCategory) throw new ToolRefused(`${badCategory.category_id} is not a category id (a number).`);
+      for (const t of productTargets) {
+        if (t.bid != null && !(Number(t.bid) >= minBid(ctx))) throw new ToolRefused(`A bid cannot be below ${money(ctx, minBid(ctx))}.`);
+      }
+      if (targeting === 'AUTO' && productTargets.length) throw new ToolRefused('An automatic campaign chooses its own targets. Make it MANUAL to target products.');
+      if (keywords.length && productTargets.length) throw new ToolRefused('Amazon allows keywords OR product targets in one ad group, not both. Make two campaigns, or pick one kind.');
+      if (targeting === 'MANUAL' && !keywords.length && !productTargets.length) throw new ToolRefused('A manual campaign needs keywords or product targets. Ask the admin which to target, or make it AUTO.');
+      const source = await negateSourceOf(ctx, a['negate_in_source']);
+      if (source && !targetAsins.length) throw new ToolRefused('negate_in_source blocks the targeted ASINs in their source campaign, so it needs ASIN product_targets.');
       // SP product ads need the seller's SKU; find it from the account's own reports.
       const skuOf = await skusFor(ctx, asins);
       const negs = ((a['negative_keywords'] as string[]) ?? []).map((t) => String(t).trim()).filter(Boolean);
@@ -2100,6 +2144,8 @@ export const bmateWriteTools: Record<string, {
         ...(await overlapLine(ctx, asins)),
         ...(keywords.length ? [`Keywords (${keywords.length}): ${keywords.slice(0, 15).map((k) => `"${k.text}" ${k.match_type.toLowerCase()} ${money(ctx, k.bid ?? bid)}`).join(', ')}${keywords.length > 15 ? ', ...' : ''}`] : []),
         ...(negs.length ? [`Negative keywords: ${negs.slice(0, 15).join(', ')}${negs.length > 15 ? ', ...' : ''}`] : []),
+        ...(productTargets.length ? [`Product targets (${productTargets.length}): ${productTargets.slice(0, 15).map((t) => `${String(t.asin ?? '').trim() ? `product ${String(t.asin).trim().toUpperCase()}` : `category ${String(t.category_id).trim()}`} ${money(ctx, r2(Number(t.bid ?? bid)))}`).join(', ')}${productTargets.length > 15 ? ', ...' : ''}`] : []),
+        ...(source ? [negateLine(source, targetAsins)] : []),
       ].join('\n');
       return {
         summary,
@@ -2111,12 +2157,18 @@ export const bmateWriteTools: Record<string, {
             product_ads: asins.map((x) => ({ asin: x, sku: skuOf.get(x) })),
             keyword_targeting: keywords.map((k) => ({ keyword: k.text.trim(), match_type: k.match_type, bid: r2(Number(k.bid ?? bid)) })),
             negative_keyword_targeting: negs.map((t) => ({ keyword_text: t, match_type: 'NEGATIVE_EXACT' })),
+            product_targeting: productTargets.map((t) => String(t.asin ?? '').trim()
+              ? { expression_type: 'asinSameAs', expression_value: String(t.asin).trim().toUpperCase(), bid: r2(Number(t.bid ?? bid)) }
+              : { expression_type: 'ASIN_CATEGORY_SAME_AS', expression_value: String(t.category_id).trim(), bid: r2(Number(t.bid ?? bid)) }),
           }],
+          ...(source ? { negate_in_source: source, negate_asins: targetAsins } : {}),
         },
       };
     },
     async execute(ctx, a) {
-      return advertisingService.createCampaign(ctx.userId, { marketplace_id: ctx.marketplaceId, ...(a as object) } as never);
+      const { negate_in_source: source, negate_asins: asins, ...campaign } = a as Record<string, unknown>;
+      const res = await advertisingService.createCampaign(ctx.userId, { marketplace_id: ctx.marketplaceId, ...campaign } as never);
+      return negateAfterTargets(ctx, res, (source as NegateSource | undefined) ?? null, (asins as string[] | undefined) ?? []);
     },
   },
 
@@ -2403,19 +2455,43 @@ export const bmateWriteTools: Record<string, {
     async prepare(ctx, a) {
       const meta = await campaignMeta(ctx, String(a['campaign_id'] ?? ''));
       if (adTypeOfCampaign(meta) !== 'SP') throw new ToolRefused('Product targets can be added here only to Sponsored Products campaigns.');
-      const asins = [...new Set(((a['asins'] as string[]) ?? []).map((x) => String(x).trim().toUpperCase()))];
-      const bad = asins.filter((x) => !/^B0[A-Z0-9]{8}$|^[0-9]{9}[0-9X]$/.test(x));
-      if (bad.length) throw new ToolRefused(`${bad[0]} does not look like an ASIN.`);
+      const asins = asinList(a['asins']);
+      if (!asins.length) throw new ToolRefused('Say which ASINs to target.');
       const bid = r2(Number(a['bid']));
       if (!(bid >= minBid(ctx))) throw new ToolRefused(`A bid cannot be below ${money(ctx, minBid(ctx))}.`);
       const agid = String(a['ad_group_id']);
+      const source = await negateSourceOf(ctx, a['negate_in_source'], String(meta['campaign_id']));
       return {
-        summary: `Target ${asins.length} product page(s) in "${meta['campaign_name']}" (ad group ${agid}) at ${money(ctx, bid)}:\n${asins.join(', ')}`,
-        args: { targets: asins.map((x) => ({ campaign_id: String(meta['campaign_id']), ad_group_id: agid, expression_type: 'asinSameAs', value: x, bid, state: 'ENABLED' })) },
+        summary: [
+          `Target ${asins.length} product page(s) in "${meta['campaign_name']}" (ad group ${agid}) at ${money(ctx, bid)}:\n${asins.join(', ')}`,
+          ...(source ? [negateLine(source, asins)] : []),
+        ].join('\n'),
+        args: {
+          targets: asins.map((x) => ({ campaign_id: String(meta['campaign_id']), ad_group_id: agid, expression_type: 'asinSameAs', value: x, bid, state: 'ENABLED' })),
+          ...(source ? { negate_in_source: source, negate_asins: asins } : {}),
+        },
       };
     },
     async execute(ctx, a) {
-      return advertisingService.createProductTargets(ctx.userId, { marketplace_id: ctx.marketplaceId, targets: a['targets'] as never });
+      const res = await advertisingService.createProductTargets(ctx.userId, { marketplace_id: ctx.marketplaceId, targets: a['targets'] as never });
+      return negateAfterTargets(ctx, res, (a['negate_in_source'] as NegateSource | undefined) ?? null, (a['negate_asins'] as string[] | undefined) ?? []);
+    },
+  },
+
+  add_negative_product_targets: {
+    async prepare(ctx, a) {
+      const meta = await campaignMeta(ctx, String(a['campaign_id'] ?? ''));
+      if (adTypeOfCampaign(meta) !== 'SP') throw new ToolRefused('Product pages can be blocked here only in Sponsored Products campaigns.');
+      const asins = asinList(a['asins']);
+      if (!asins.length) throw new ToolRefused('Say which ASINs to block.');
+      const agid = a['ad_group_id'] ? String(a['ad_group_id']) : null;
+      return {
+        summary: `Block ${asins.length} product page(s) in "${meta['campaign_name']}" (${agid ? `ad group ${agid}` : 'every ad group of the campaign'}) as negative product target(s):\n${asins.join(', ')}`,
+        args: { negative_keywords: asins.map((asin) => ({ campaign_id: String(meta['campaign_id']), ...(agid ? { ad_group_id: agid } : {}), keyword_text: asin, match_type: 'NEGATIVE_EXACT' })) },
+      };
+    },
+    async execute(ctx, a) {
+      return advertisingService.createNegativeKeywords(ctx.userId, { marketplace_id: ctx.marketplaceId, negative_keywords: a['negative_keywords'] as never });
     },
   },
 
@@ -3264,6 +3340,69 @@ async function campaignMeta(ctx: ToolContext, cid: string): Promise<RowDataPacke
     .find((m) => String(m['campaign_id']) === cid);
   if (!meta) throw new ToolRefused(`Campaign ${cid} was not found in this account. Use list_campaigns to get real ids.`);
   return meta;
+}
+
+/** A product page id: an ASIN (B0...) or a 10-character ISBN. */
+const ASIN_RE = /^B0[A-Z0-9]{8}$|^[0-9]{9}[0-9X]$/;
+
+/** ASINs from the model, upper-cased and unique; refuses one that is not an ASIN. */
+function asinList(raw: unknown): string[] {
+  const asins = [...new Set(((raw as string[]) ?? []).map((x) => String(x).trim().toUpperCase()).filter(Boolean))];
+  const bad = asins.find((x) => !ASIN_RE.test(x));
+  if (bad) throw new ToolRefused(`${bad} does not look like an ASIN.`);
+  return asins;
+}
+
+interface NegateSource { campaign_id: string; campaign_name: string; ad_group_id: string | null }
+
+/**
+ * negate_in_source, checked: a Sponsored Products campaign of this account, and not the campaign
+ * the targets go to (blocking there would block the new target itself). Null when not asked.
+ */
+async function negateSourceOf(ctx: ToolContext, raw: unknown, targetCampaignId?: string): Promise<NegateSource | null> {
+  const src = raw as { campaign_id?: unknown; ad_group_id?: unknown } | undefined;
+  if (!src?.campaign_id) return null;
+  const meta = await campaignMeta(ctx, String(src.campaign_id));
+  if (adTypeOfCampaign(meta) !== 'SP') throw new ToolRefused('Product pages can be blocked here only in Sponsored Products campaigns.');
+  if (targetCampaignId && String(meta['campaign_id']) === String(targetCampaignId)) {
+    throw new ToolRefused('The source campaign is the one the targets go to: blocking the ASIN there would stop the new target. Name the campaign the search term came from.');
+  }
+  return { campaign_id: String(meta['campaign_id']), campaign_name: String(meta['campaign_name'] ?? meta['campaign_id']), ad_group_id: src.ad_group_id ? String(src.ad_group_id) : null };
+}
+
+const negateLine = (src: NegateSource, asins: string[]): string =>
+  `Then block ${asins.join(', ')} in "${src.campaign_name}" (${src.ad_group_id ? `ad group ${src.ad_group_id}` : 'every ad group'}) as negative product target(s), once the target is added`;
+
+type MutationLike = { status?: string; affected_count?: number; failed_count?: number; actions?: Array<{ entity_type?: string; status?: string; error?: string | null }> };
+
+/**
+ * Harvesting an ASIN: after the product targets were created, block the same ASINs in the source
+ * campaign. Only when every target was accepted: blocking a term whose target failed would lose
+ * the sales it brings. The two results are returned as one.
+ */
+async function negateAfterTargets(ctx: ToolContext, first: unknown, src: NegateSource | null, asins: string[]): Promise<unknown> {
+  if (!src || !asins.length) return first;
+  const r = (first ?? {}) as MutationLike;
+  const targets = (r.actions ?? []).filter((x) => x.entity_type === 'target');
+  const allAdded = targets.length > 0 && targets.every((x) => x.status !== 'failed' && !x.error);
+  if (!allAdded) {
+    return {
+      ...r,
+      failed_count: Number(r.failed_count ?? 0) + 1,
+      actions: [...(r.actions ?? []), { entity_type: 'target', action: 'NEGATE_IN_SOURCE', status: 'failed', error: `Not blocked in "${src.campaign_name}": the product target was not added, so the search term keeps its ads there.` }],
+    };
+  }
+  const second = (await advertisingService.createNegativeKeywords(ctx.userId, {
+    marketplace_id: ctx.marketplaceId,
+    negative_keywords: asins.map((asin) => ({ campaign_id: src.campaign_id, ...(src.ad_group_id ? { ad_group_id: src.ad_group_id } : {}), keyword_text: asin, match_type: 'NEGATIVE_EXACT' })),
+  } as never)) as MutationLike;
+  return {
+    ...r,
+    status: Number(second.failed_count ?? 0) ? 'partial' : r.status,
+    affected_count: Number(r.affected_count ?? 0) + Number(second.affected_count ?? 0),
+    failed_count: Number(r.failed_count ?? 0) + Number(second.failed_count ?? 0),
+    actions: [...(r.actions ?? []), ...(second.actions ?? [])],
+  };
 }
 
 async function strategyById(ctx: ToolContext, id: number): Promise<Record<string, unknown>> {
