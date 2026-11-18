@@ -4336,12 +4336,16 @@ export const advertisingRepository = {
     const total = Number((countRows as RowDataPacket[])[0]?.['total'] ?? 0);
 
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT MAX(id) AS id,
+      // Stock and quantity are the NEWEST row's (g.id = MAX(id), read by primary key), not the
+      // highest figure any past listings report saved: MAX over every row showed 350 units for
+      // a SKU holding 90 (account 192, Nov 2026).
+      `SELECT g.*, l.quantity, COALESCE(NULLIF(l.stock_quantity, 0), l.quantity, 0) AS stock_quantity
+       FROM (
+       SELECT MAX(id) AS id,
               MAX(item_name) AS item_name, MAX(item_description) AS item_description,
               MAX(status) AS status, MAX(listing_id) AS listing_id,
               seller_sku,
-              MAX(brand_name) AS brand_name, MAX(price) AS price, MAX(quantity) AS quantity,
-              COALESCE(NULLIF(MAX(stock_quantity), 0), MAX(quantity), 0) AS stock_quantity,
+              MAX(brand_name) AS brand_name, MAX(price) AS price,
               asin1,
               -- Resolve the image for this ASIN independent of seller_sku: the catalog
               -- image sync can land an image on a separate row (e.g. a minimal row with
@@ -4363,7 +4367,10 @@ export const advertisingRepository = {
               MAX(created_at) AS created_at, MAX(updated_at) AS updated_at
        FROM product_report_data ${where}
        GROUP BY marketplace_id, seller_sku, asin1
-       ORDER BY id DESC LIMIT ? OFFSET ?`,
+       ORDER BY id DESC LIMIT ? OFFSET ?
+       ) g
+       LEFT JOIN product_report_data l ON l.id = g.id
+       ORDER BY g.id DESC`,
       [...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
 

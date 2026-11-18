@@ -14,7 +14,7 @@ import { productLaunchRepository } from '../repositories/product-launch.reposito
 import { capBid } from '../utils/max-bid.util.js';
 import { sameScopeRules, stockBidBandsProblem, summarizeStockRule } from '../utils/stock-rule.util.js';
 import { stockBidCapRepository } from '../repositories/stock-bid-cap.repository.js';
-import { stockDataWarning } from '../repositories/inventory.repository.js';
+import { loadStockByAsin, stockDataWarning } from '../repositories/inventory.repository.js';
 import { getTenantPool as getTenantPoolFor } from '../lib/tenant-db.js';
 import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { unadvertisedProductsService } from './unadvertised-products.service.js';
@@ -4467,8 +4467,15 @@ export const advertisingService = {
       dbName, { ...q, start_date, end_date, order_column: (q as any).order_key ?? q.order_column }, limit, offset,
     );
     const marketplaceName = getMarketplaceById(q.marketplace_id)?.name ?? q.marketplace_id;
+    // Stock is what the stock rule and B Mate read (Manage Inventory first, then the AFN report,
+    // then the newest listing row), not the highest figure any past listings row held. Best-effort:
+    // without a reading the row keeps its stored figure.
+    const stock = await loadStockByAsin(getTenantPoolFor(dbName), q.marketplace_id, [...new Set(rows.map((r: any) => String(r.asin1 ?? '').toUpperCase()).filter(Boolean))])
+      .then((r) => r.stock)
+      .catch((err: Error) => { logger.warn(`getProductList: stock read failed: ${err.message}`); return new Map<string, { qty: number }>(); });
     const records = rows.map((row: any) => ({
       ...row,
+      ...(stock.has(String(row.asin1 ?? '').toUpperCase()) ? { stock_quantity: stock.get(String(row.asin1).toUpperCase())!.qty } : {}),
       marketplace: marketplaceName,
       campaign_name: row.campaign_names_raw
         ? String(row.campaign_names_raw).split('|||').map((name: string) => ({ campaign_name: name.trim() }))
