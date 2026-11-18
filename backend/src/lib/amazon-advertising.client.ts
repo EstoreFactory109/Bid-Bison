@@ -853,7 +853,11 @@ export class AmazonAdvertisingClient {
     };
     if (payload['endDate'])    v3['endDate']    = toV3Date(payload['endDate']);
     if (payload['portfolioId']) v3['portfolioId'] = payload['portfolioId'];
-    if (payload['bidding'])    v3['bidding']    = payload['bidding'];
+    // v3 takes `dynamicBidding { strategy, placementBidding }`; the v2 `bidding` sent here before
+    // was ignored, so a campaign was created with Amazon's default strategy whatever was chosen
+    // (Sleep Mate, Nov 2026: "down only, all placements 0%" set by hand in the console).
+    const bidding = payload['bidding'] as { strategy?: string; adjustments?: Array<{ predicate: string; percentage: number }> } | undefined;
+    if (bidding && (bidding.strategy || bidding.adjustments?.length)) v3['dynamicBidding'] = mergeDynamicBidding(null, bidding);
     if (payload['offAmazonSettings']) v3['offAmazonSettings'] = payload['offAmazonSettings'];
     return this.post<unknown>('/sp/campaigns', { campaigns: [v3] }, 'application/vnd.spcampaign.v3+json');
   }

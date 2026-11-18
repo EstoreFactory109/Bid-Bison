@@ -2254,7 +2254,21 @@ export const advertisingService = {
     if (adType === 'SPONSORED_PRODUCTS' || adType === 'SP') {
       campPayload['campaignType']  = 'sponsoredProducts';
       campPayload['targetingType'] = targetingType;
-      if (bidStrategy) campPayload['bidding'] = { strategy: bidStrategy };
+      // Placement boosts at create (top / rest / product %), held at the account placement limit.
+      const placements = cd['placement_adjustments'] as Record<string, unknown> | undefined;
+      const adjustments: Array<{ predicate: string; percentage: number }> = [];
+      if (placements && typeof placements === 'object') {
+        const { placementToSend, PLACEMENT_PREDICATE } = await import('../utils/placement-cpc.util.js');
+        const { maxBidRepository } = await import('../repositories/max-bid.repository.js');
+        const limit = (await maxBidRepository.getLimits(dbName, marketplaceId).catch(() => null))?.max_placement_pct ?? null;
+        for (const [key, predicate] of Object.entries(PLACEMENT_PREDICATE)) {
+          if (placements[key] == null || placements[key] === '') continue;
+          adjustments.push({ predicate, percentage: placementToSend(placements[key], limit).value });
+        }
+      }
+      if (bidStrategy || adjustments.length) {
+        campPayload['bidding'] = { ...(bidStrategy ? { strategy: bidStrategy } : {}), ...(adjustments.length ? { adjustments } : {}) };
+      }
       // "Adjust reach on and off Amazon": Amazon's default is "Increase reach". Sent only once
       // the setting's shape is confirmed (utils/off-amazon.util.ts); refused otherwise rather
       // than creating the campaign with a choice the seller did not get.
@@ -2726,7 +2740,8 @@ export const advertisingService = {
           const negItems = negKwList
             .map(k => ({
               campaign_id:  campaignId!,
-              ad_group_id:  adGroupId!,
+              // level 'campaign' blocks the term in every ad group of the campaign.
+              ...(String(k['level'] ?? '').toLowerCase() === 'campaign' ? {} : { ad_group_id: adGroupId! }),
               keyword_text: String(k['keyword_text'] ?? k['keyword'] ?? ''),
               match_type:   String(k['match_type'] ?? 'NEGATIVE_EXACT') as 'NEGATIVE_EXACT' | 'NEGATIVE_PHRASE',
             }))

@@ -46,6 +46,7 @@ import { looksLikeTarget, targetLabel } from '../utils/target-label.util.js';
 import { unadvertisedProductsService } from './unadvertised-products.service.js';
 import { ymd } from '../utils/time.util.js';
 import { round2 as r2, finiteOrNull } from '../utils/number.util.js';
+import { PLACEMENT_PREDICATE } from '../utils/placement-cpc.util.js';
 
 export interface ToolContext {
   userId: string;
@@ -542,6 +543,29 @@ export const BMATE_TOOLS: ToolDef[] = [
           },
         },
         negative_keywords: { type: 'array', items: { type: 'string' }, maxItems: 200 },
+        negative_match_type: { type: 'string', enum: ['EXACT', 'PHRASE'], description: 'For negative_keywords. PHRASE blocks every search containing the words (e.g. "king" blocks "king size topper"); EXACT only that exact search. Default EXACT.' },
+        negatives_level: { type: 'string', enum: ['ad_group', 'campaign'], description: 'Where negative_keywords go. Default ad_group (the campaign has one ad group, so both block the same searches).' },
+        auto_groups: {
+          type: 'array', maxItems: 4,
+          description: 'AUTO only: bid and on/off per automatic targeting group (close match, loose match, substitutes, complements). Groups left out stay on at default_bid.',
+          items: {
+            type: 'object',
+            properties: {
+              group: { type: 'string', enum: ['CLOSE_MATCH', 'LOOSE_MATCH', 'SUBSTITUTES', 'COMPLEMENTS'] },
+              bid: { type: 'number' },
+              state: { type: 'string', enum: ['ENABLED', 'PAUSED'] },
+            },
+            required: ['group'], additionalProperties: false,
+          },
+        },
+        bidding_strategy: { type: 'string', enum: ['LEGACY_FOR_SALES', 'AUTO_FOR_SALES', 'MANUAL'], description: 'LEGACY_FOR_SALES = dynamic bids, down only; AUTO_FOR_SALES = up and down; MANUAL = fixed bids. Left out: Amazon\'s default.' },
+        placements: {
+          type: 'object',
+          description: 'Placement bid adjustments in % (0 to 900): top of search, rest of search, product pages. 0 = no boost.',
+          properties: { top: { type: 'number' }, rest: { type: 'number' }, product: { type: 'number' } },
+          additionalProperties: false,
+        },
+        off_amazon_reach: { type: 'string', enum: ['increase', 'limit'], description: 'limit = "Limit reach to Amazon" (ads on Amazon only); increase = Amazon\'s default, on and off Amazon.' },
         product_targets: {
           type: 'array', maxItems: 100,
           description: 'MANUAL product targeting: each item an ASIN (a product page) or a category_id, with an optional bid (default_bid otherwise).',
@@ -987,6 +1011,31 @@ async function targetMeta(ctx: ToolContext, ids: string[]): Promise<Map<string, 
     [ctx.marketplaceId, ctx.marketplaceId, ...ids],
   );
   for (const r of rows as RowDataPacket[]) out.set(String(r['keyword_id']), r);
+  // Not synced yet (made today, by B Mate or anyone): read from Amazon, so a keyword or a
+  // targeting group just created can be changed now (Sleep Mate, 7 Nov 2026: "cannot find the
+  // new targeting group ids until the next sync").
+  const missing = ids.filter((id) => !out.has(id));
+  if (missing.length) {
+    const live = await liveTargetsByIds(ctx.dbName, ctx.marketplaceId, missing.flatMap((id) => [{ id, adType: 'SP' as const }, { id, adType: 'SB' as const }]))
+      .catch(() => new Map<string, LiveTarget>());
+    const names = live.size
+      ? new Map((await advertisingRepository.listAllCampaignsMeta(ctx.dbName, { marketplace_id: ctx.marketplaceId }).catch(() => [])).map((m) => [String(m['campaign_id']), m['campaign_name']]))
+      : new Map<string, unknown>();
+    for (const t of live.values()) {
+      out.set(t.id, {
+        keyword_id: t.id,
+        keyword: t.kind === 'keyword' ? t.text : null,
+        targeting: t.kind === 'target' ? t.text : null,
+        match_type: t.match_type,
+        targeting_type: t.kind === 'target' ? 'TARGETING_EXPRESSION' : null,
+        ad_keyword_status: t.state,
+        campaign_id: t.campaign_id, campaign_name: names.get(t.campaign_id) ?? null,
+        ad_group_id: t.ad_group_id, ad_group_name: null,
+        campaign_type: t.ad_type === 'SB' ? 'SPONSORED_BRANDS' : 'SPONSORED_PRODUCTS',
+        keyword_bid: t.bid, bid_from_ad_group: t.bid_from_ad_group ? 1 : 0,
+      } as unknown as RowDataPacket);
+    }
+  }
   return out;
 }
 
@@ -2130,6 +2179,25 @@ export const bmateWriteTools: Record<string, {
         if (t.bid != null && !(Number(t.bid) >= minBid(ctx))) throw new ToolRefused(`A bid cannot be below ${money(ctx, minBid(ctx))}.`);
       }
       if (targeting === 'AUTO' && productTargets.length) throw new ToolRefused('An automatic campaign chooses its own targets. Make it MANUAL to target products.');
+      // Settings of the campaign itself (Sleep Mate, 7 Nov 2026: all set by hand in the console).
+      const autoGroups = ((a['auto_groups'] as Array<{ group: string; bid?: number; state?: string }>) ?? []).filter((g) => AUTO_GROUP_WORDS[g.group]);
+      if (autoGroups.length && targeting !== 'AUTO') throw new ToolRefused('Targeting groups (close match, loose match, substitutes, complements) exist only in an automatic campaign.');
+      for (const g of autoGroups) {
+        if (g.bid != null && !(Number(g.bid) >= minBid(ctx))) throw new ToolRefused(`A bid cannot be below ${money(ctx, minBid(ctx))}.`);
+      }
+      if (autoGroups.length && autoGroups.every((g) => g.state === 'PAUSED') && autoGroups.length === 4) throw new ToolRefused('Every targeting group would be paused, so the campaign could not show. Keep at least one on.');
+      const negMatch = a['negative_match_type'] === 'PHRASE' ? 'NEGATIVE_PHRASE' : 'NEGATIVE_EXACT';
+      const negCampaignLevel = a['negatives_level'] === 'campaign';
+      const strategy = BID_STRATEGY_WORDS[String(a['bidding_strategy'] ?? '')] ? String(a['bidding_strategy']) : null;
+      const placementsIn = (a['placements'] ?? null) as Record<string, unknown> | null;
+      const placements: Record<string, number> = {};
+      for (const k of ['top', 'rest', 'product'] as const) {
+        if (placementsIn?.[k] == null) continue;
+        const v = Number(placementsIn[k]);
+        if (!Number.isFinite(v) || v < 0 || v > 900) throw new ToolRefused('A placement adjustment must be between 0% and 900%.');
+        placements[k] = Math.round(v);
+      }
+      const reach = a['off_amazon_reach'] === 'limit' || a['off_amazon_reach'] === 'increase' ? String(a['off_amazon_reach']) : null;
       if (keywords.length && productTargets.length) throw new ToolRefused('Amazon allows keywords OR product targets in one ad group, not both. Make two campaigns, or pick one kind.');
       if (targeting === 'MANUAL' && !keywords.length && !productTargets.length) throw new ToolRefused('A manual campaign needs keywords or product targets. Ask the admin which to target, or make it AUTO.');
       const source = await negateSourceOf(ctx, a['negate_in_source']);
@@ -2143,21 +2211,32 @@ export const bmateWriteTools: Record<string, {
         `Products (${asins.length})${allNote}: ${asins.slice(0, 12).join(', ')}${asins.length > 12 ? ', ...' : ''}`,
         ...(await overlapLine(ctx, asins)),
         ...(keywords.length ? [`Keywords (${keywords.length}): ${keywords.slice(0, 15).map((k) => `"${k.text}" ${k.match_type.toLowerCase()} ${money(ctx, k.bid ?? bid)}`).join(', ')}${keywords.length > 15 ? ', ...' : ''}`] : []),
-        ...(negs.length ? [`Negative keywords: ${negs.slice(0, 15).join(', ')}${negs.length > 15 ? ', ...' : ''}`] : []),
+        ...(negs.length ? [`Negative ${negMatch === 'NEGATIVE_PHRASE' ? 'phrase' : 'exact'} keywords${negCampaignLevel ? ' (whole campaign)' : ''}: ${negs.slice(0, 15).join(', ')}${negs.length > 15 ? ', ...' : ''}`] : []),
+        ...(autoGroups.length ? [`Targeting groups: ${autoGroups.map((g) => `${AUTO_GROUP_WORDS[g.group]} ${g.state === 'PAUSED' ? 'paused' : `on at ${money(ctx, r2(Number(g.bid ?? bid)))}`}`).join(', ')}`] : []),
+        ...(strategy ? [`Bidding: ${BID_STRATEGY_WORDS[strategy]}`] : []),
+        ...(Object.keys(placements).length ? [`Placement adjustments: ${(['top', 'rest', 'product'] as const).filter((k) => placements[k] != null).map((k) => `${PLACEMENT_WORDS[PLACEMENT_PREDICATE[k]]} ${placements[k]}%`).join(', ')}`] : []),
+        ...(reach ? [reach === 'limit' ? 'Limit reach to Amazon (ads on Amazon only)' : 'Reach on and off Amazon (Amazon\'s default)'] : []),
         ...(productTargets.length ? [`Product targets (${productTargets.length}): ${productTargets.slice(0, 15).map((t) => `${String(t.asin ?? '').trim() ? `product ${String(t.asin).trim().toUpperCase()}` : `category ${String(t.category_id).trim()}`} ${money(ctx, r2(Number(t.bid ?? bid)))}`).join(', ')}${productTargets.length > 15 ? ', ...' : ''}`] : []),
         ...(source ? [negateLine(source, targetAsins)] : []),
       ].join('\n');
       return {
         summary,
         args: {
-          campaign_data: { name, daily_budget: budget, campaign_ad_type: 'SP', targeting_type: targeting, state: 'ENABLED' },
+          campaign_data: {
+            name, daily_budget: budget, campaign_ad_type: 'SP', targeting_type: targeting, state: 'ENABLED',
+            ...(strategy ? { bidding_strategy: strategy } : {}),
+            ...(Object.keys(placements).length ? { placement_adjustments: placements } : {}),
+            ...(reach ? { off_amazon_reach: reach } : {}),
+          },
           ad_groups_data: [{
             name: `${name} - Ad Group`,
             default_bid: bid,
             product_ads: asins.map((x) => ({ asin: x, sku: skuOf.get(x) })),
             keyword_targeting: keywords.map((k) => ({ keyword: k.text.trim(), match_type: k.match_type, bid: r2(Number(k.bid ?? bid)) })),
-            negative_keyword_targeting: negs.map((t) => ({ keyword_text: t, match_type: 'NEGATIVE_EXACT' })),
-            product_targeting: productTargets.map((t) => String(t.asin ?? '').trim()
+            negative_keyword_targeting: negs.map((t) => ({ keyword_text: t, match_type: negMatch, ...(negCampaignLevel ? { level: 'campaign' } : {}) })),
+            product_targeting: targeting === 'AUTO'
+              ? autoGroups.map((g) => ({ match_type: g.group, ...(g.bid != null ? { bid: r2(Number(g.bid)) } : {}), state: g.state === 'PAUSED' ? 'PAUSED' : 'ENABLED' }))
+              : productTargets.map((t) => String(t.asin ?? '').trim()
               ? { expression_type: 'asinSameAs', expression_value: String(t.asin).trim().toUpperCase(), bid: r2(Number(t.bid ?? bid)) }
               : { expression_type: 'ASIN_CATEGORY_SAME_AS', expression_value: String(t.category_id).trim(), bid: r2(Number(t.bid ?? bid)) }),
           }],
@@ -3173,6 +3252,9 @@ async function titlesByAsin(ctx: ToolContext, asins: string[]): Promise<Map<stri
 
 const BID_STRATEGY_WORDS: Record<string, string> = {
   LEGACY_FOR_SALES: 'dynamic, down only', AUTO_FOR_SALES: 'dynamic, up and down', MANUAL: 'fixed bids',
+};
+const AUTO_GROUP_WORDS: Record<string, string> = {
+  CLOSE_MATCH: 'close match', LOOSE_MATCH: 'loose match', SUBSTITUTES: 'substitutes', COMPLEMENTS: 'complements',
 };
 const PLACEMENT_WORDS: Record<string, string> = {
   PLACEMENT_TOP: 'top of search', PLACEMENT_REST_OF_SEARCH: 'rest of search', PLACEMENT_PRODUCT_PAGE: 'product pages',
