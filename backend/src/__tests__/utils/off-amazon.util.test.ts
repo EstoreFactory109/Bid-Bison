@@ -1,16 +1,17 @@
 /**
  * "Adjust reach on and off Amazon" (That Mouse, Vitalura, Sleep Mate): what a campaign's stored
- * setting says, and that nothing is sent to Amazon until the setting's shape is confirmed.
+ * setting says, and the shapes sent (Amazon's enum: MAXIMIZE_REACH / MINIMIZE_SPEND).
  */
 import { describe, expect, it } from 'vitest';
 import { offAmazonReachOf, offAmazonSettingsFor, offAmazonWritable, OFF_AMAZON_WRITE } from '../../utils/off-amazon.util.js';
 import { totalsByPlacement } from '../../utils/placement-cpc.util.js';
 
 describe('offAmazonReachOf', () => {
-  it("empty is Amazon's default; any value is the other choice; unread is unknown", () => {
+  it("empty and MAXIMIZE_REACH are increase; MINIMIZE_SPEND is limit; unread is unknown", () => {
     expect(offAmazonReachOf('{}')).toBe('increase');
     expect(offAmazonReachOf({})).toBe('increase');
-    expect(offAmazonReachOf('{"x":"ON_AMAZON_ONLY"}')).toBe('limit');
+    expect(offAmazonReachOf('{"offAmazonBudgetControlStrategy":"MAXIMIZE_REACH"}')).toBe('increase');
+    expect(offAmazonReachOf('{"offAmazonBudgetControlStrategy":"MINIMIZE_SPEND"}')).toBe('limit');
     expect(offAmazonReachOf(null)).toBeNull();
     expect(offAmazonReachOf('')).toBeNull();
     expect(offAmazonReachOf('not json')).toBeNull();
@@ -19,10 +20,13 @@ describe('offAmazonReachOf', () => {
 });
 
 describe('sending the setting', () => {
-  it('is off while the shapes are not confirmed', () => {
-    expect(OFF_AMAZON_WRITE).toEqual({ increase: null, limit: null });
-    expect(offAmazonWritable()).toBe(false);
-    expect(offAmazonSettingsFor('limit')).toBeNull();
+  it('sends the values Amazon named, so the controls are on', () => {
+    expect(OFF_AMAZON_WRITE).toEqual({
+      increase: { offAmazonBudgetControlStrategy: 'MAXIMIZE_REACH' },
+      limit: { offAmazonBudgetControlStrategy: 'MINIMIZE_SPEND' },
+    });
+    expect(offAmazonWritable()).toBe(true);
+    expect(offAmazonSettingsFor('limit')).toEqual({ offAmazonBudgetControlStrategy: 'MINIMIZE_SPEND' });
   });
 
   it('needs both shapes', () => {

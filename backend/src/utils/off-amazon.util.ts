@@ -4,24 +4,19 @@
  * default, on for every new and existing campaign) and "Limit reach to Amazon". Placement bid
  * adjustments do not apply off Amazon.
  *
- * In the SP v3 API the setting is the campaign's `offAmazonSettings` object. Verified live on
- * test account 192 (Oct 2026): every campaign answers `{}` (the default), with or without
- * `includeExtendedDataFields`. Amazon publishes no schema for it, so what "Limit reach to Amazon"
- * looks like is not known yet: campaign-sync logs the first non-empty value it meets
- * (`campaign-sync: off-Amazon setting seen`), and the write shapes below stay null until then.
- * While they are null, nothing sends the setting to Amazon (`offAmazonWritable` is false and
- * the pages hide the controls). Pure, for the tests.
+ * In the SP v3 API the setting is the campaign's `offAmazonSettings` object:
+ * `{ offAmazonBudgetControlStrategy: 'MAXIMIZE_REACH' | 'MINIMIZE_SPEND' }` (the enum Amazon
+ * named when refusing an invalid value, Nov 2026). A campaign never changed answers `{}` (the
+ * default, "Increase reach"); campaigns switched in the console answer MINIMIZE_SPEND (28 on
+ * test account 192). Pure, for the tests.
  */
 
 export type OffAmazonReach = 'increase' | 'limit';
 
-/**
- * The `offAmazonSettings` to SEND for each choice. Null = not confirmed against Amazon yet:
- * fill both from a campaign switched in the console (read back, never guessed).
- */
+/** The `offAmazonSettings` to SEND for each choice (verified live on account 192, Nov 2026). */
 export const OFF_AMAZON_WRITE: Record<OffAmazonReach, Record<string, unknown> | null> = {
-  increase: null,
-  limit: null,
+  increase: { offAmazonBudgetControlStrategy: 'MAXIMIZE_REACH' },
+  limit: { offAmazonBudgetControlStrategy: 'MINIMIZE_SPEND' },
 };
 
 export const offAmazonWritable = (w: Record<OffAmazonReach, Record<string, unknown> | null> = OFF_AMAZON_WRITE): boolean =>
@@ -33,9 +28,11 @@ export function offAmazonReachOf(raw: unknown): OffAmazonReach | null {
   let v: unknown = raw;
   if (typeof v === 'string') { try { v = JSON.parse(v); } catch { return null; } }
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
-  // Empty is Amazon's default ("Increase reach"). The setting has only two choices, so any
-  // value set on it is the other one.
-  return Object.keys(v as Record<string, unknown>).length === 0 ? 'increase' : 'limit';
+  // Empty is Amazon's default ("Increase reach"); MAXIMIZE_REACH is the same choice set
+  // explicitly. MINIMIZE_SPEND (or a value we do not know) is the other one.
+  const strategy = String((v as Record<string, unknown>)['offAmazonBudgetControlStrategy'] ?? '').toUpperCase();
+  if (!Object.keys(v as Record<string, unknown>).length || strategy === 'MAXIMIZE_REACH') return 'increase';
+  return 'limit';
 }
 
 /** The `offAmazonSettings` to send for a choice, or null when sending it is not confirmed yet. */
