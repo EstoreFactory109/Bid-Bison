@@ -76,7 +76,15 @@ interface MailOptions extends nodemailer.SendMailOptions {
    * user; team notifications leave it out and are not logged.
    */
   logAs?: string;
+  /**
+   * What the Email Logs page shows as the recipient, instead of the real addresses. For team
+   * emails logged with `logAs` (the team inbox addresses are never written to the log).
+   */
+  logRecipient?: string;
 }
+
+/** Shown on Email Logs as the recipient of a logged team email. */
+const TEAM_LOG_RECIPIENT = 'Notify address';
 
 /**
  * Thin wrapper around transporter.sendMail that:
@@ -86,7 +94,7 @@ interface MailOptions extends nodemailer.SendMailOptions {
  *     as required by Gmail / Yahoo bulk-sender policy (Feb 2024).
  */
 async function send(opts: MailOptions): Promise<nodemailer.SentMessageInfo> {
-  const { listUnsubUrl, logAs, ...base } = opts;
+  const { listUnsubUrl, logAs, logRecipient, ...base } = opts;
 
   if (base.html && !base.text) {
     base.text = htmlToText(String(base.html));
@@ -103,12 +111,13 @@ async function send(opts: MailOptions): Promise<nodemailer.SentMessageInfo> {
   if (!logAs) return transporter.sendMail(base);
 
   // Admin Email Logs: one row per user email, sent or failed.
+  const logTo = logRecipient ?? base.to;
   try {
     const info = await transporter.sendMail(base);
-    void emailLogService.record({ emailName: logAs, to: base.to, subject: base.subject, ok: true, from: base.from, html: base.html, text: base.text, attachments: base.attachments });
+    void emailLogService.record({ emailName: logAs, to: logTo, subject: base.subject, ok: true, from: base.from, html: base.html, text: base.text, attachments: base.attachments });
     return info;
   } catch (err) {
-    void emailLogService.record({ emailName: logAs, to: base.to, subject: base.subject, ok: false, error: err, from: base.from, html: base.html, text: base.text, attachments: base.attachments });
+    void emailLogService.record({ emailName: logAs, to: logTo, subject: base.subject, ok: false, error: err, from: base.from, html: base.html, text: base.text, attachments: base.attachments });
     throw err;
   }
 }
@@ -2564,6 +2573,8 @@ export async function sendAiHealthAlert(payload: { accounts: number; rows: AiHea
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      NOTIFY_EMAILS,
+      logAs:   'AI health alert',
+      logRecipient: TEAM_LOG_RECIPIENT,
       subject: bad.length
         ? `AI health: ${errors} account${errors === 1 ? '' : 's'} need action, ${bad.length - errors} to watch (${today})`
         : `AI health: all ${payload.accounts} accounts fine (${today})`,

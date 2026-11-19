@@ -208,7 +208,7 @@ const EmailLogs = () => {
                               <td>
                                 <div className="d-flex flex-column">
                                   <span className="text-gray-900 fw-bolder">
-                                    {d.user_name || "-"}
+                                    {d.user_name || (d.recipient.includes("@") ? "-" : "Team")}
                                   </span>
                                   <span style={{ fontSize: "11px" }}>{d.recipient}</span>
                                 </div>

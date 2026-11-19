@@ -113,7 +113,7 @@ Drizzle ORM table definitions for the shared (`esf`) main database:
 **`agencySellerMapping`** — agency↔seller many-to-many:
 - `id`, `agency_id`, `seller_id`, `status`, `created_at`, `updated_at`, `deleted_at`
 
-**`emailLogs`** (`email_logs`) — every email sent to a user, for the admin Email Logs page (team notifications are not logged):
+**`emailLogs`** (`email_logs`) — every email sent to a user, for the admin Email Logs page (team notifications are not logged, except the daily AI health alert, logged with recipient "Notify address" via `logRecipient` so the team addresses are never stored):
 - `user_id` (resolved from the recipient), `recipient`, `email_name`, `subject`, `status` (`sent` = SES accepted it / `failed` = SMTP error), `detail` (the error), `sent_at`
 - `from_address`, `body_html` (the exact HTML sent; a text-only email as escaped `<pre>`), `attachment_names`: shown by the page's View button (`GET /admin/email-logs/:id`, sandboxed iframe, links switched off so the preview never counts as the user's click). Logs from before these columns have no body.
 - Deleted after 30 days (`EMAIL_LOG_RETENTION_DAYS`) by the nightly `log-retention` job
