@@ -14,7 +14,7 @@ import { useLatestRequest } from "../../../../core/report/useLatestRequest";
 import { usePagination } from "../../../../core/report/usePagination";
 import { useDebouncedSearch } from "../../../../core/report/useDebouncedSearch";
 import { Wrapper } from "../manage-user/style";
-import EmailPreviewModal from "./email-preview-modal";
+import EmailPreviewModal, { isTeamRecipient } from "./email-preview-modal";
 
 /**
  * Admin → Email Logs: every email sent to a user (team notifications are not
@@ -208,7 +208,7 @@ const EmailLogs = () => {
                               <td>
                                 <div className="d-flex flex-column">
                                   <span className="text-gray-900 fw-bolder">
-                                    {d.user_name || (d.recipient.includes("@") ? "-" : "Team")}
+                                    {d.user_name || (isTeamRecipient(d.recipient) ? "Team" : "-")}
                                   </span>
                                   <span style={{ fontSize: "11px" }}>{d.recipient}</span>
                                 </div>

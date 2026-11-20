@@ -3,6 +3,10 @@ import { Modal, Skeleton } from "antd";
 import dayjs from "dayjs";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 
+/** A logged team email (e.g. the AI health alert) has a label, not an address, as its recipient. */
+export const isTeamRecipient = (recipient: unknown): boolean =>
+  typeof recipient === "string" && recipient !== "" && !recipient.includes("@");
+
 /**
  * Email Logs → View: the email exactly as the user received it. The stored HTML is rendered
  * in an iframe with scripts blocked (sandbox without allow-scripts), above the envelope
@@ -73,9 +77,9 @@ const EmailPreviewModal = ({ logId, onClose }: { logId: number | null; onClose: 
         <>
           <div className="border-bottom pb-3 mb-3">
             {line("From", data.from_address || "-")}
-            {line("To", data.recipient.includes("@")
-              ? <>{data.user_name ? `${data.user_name} ` : ""}&lt;{data.recipient}&gt;</>
-              : <>{data.recipient}</>)}
+            {line("To", isTeamRecipient(data.recipient)
+              ? <>{data.recipient}</>
+              : <>{data.user_name ? `${data.user_name} ` : ""}&lt;{data.recipient}&gt;</>)}
             {line("Subject", <strong>{data.subject || "-"}</strong>)}
             {line("Sent", dayjs.unix(data.sent_at).format("MMM D, YYYY h:mm A"))}
             {data.attachment_names && line("Attachments", data.attachment_names)}
