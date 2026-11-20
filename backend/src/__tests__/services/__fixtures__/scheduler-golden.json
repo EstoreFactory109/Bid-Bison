@@ -870,23 +870,6 @@
       ],
       [
         "add",
-        "ai-health-alert",
-        {
-          "type": "ai-health-alert",
-          "userId": "0",
-          "email": "",
-          "name": ""
-        },
-        {
-          "jobId": "ai-health-alert",
-          "repeat": {
-            "pattern": "30 9 * * *",
-            "tz": "Asia/Kolkata"
-          }
-        }
-      ],
-      [
-        "add",
         "ai-weekly-progress",
         {
           "type": "ai-weekly-progress",

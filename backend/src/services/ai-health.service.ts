@@ -5,7 +5,7 @@
  * up), with the facts that decide whether it can be trusted today: report data fresh, checks
  * running, Amazon accepting the changes, the connection, strategies that are empty or overlap,
  * the circuit breaker, and the AI's results. Feeds the admin AI Health page
- * (`GET /admin/ai-health`) and the daily team alert (problems only, to NOTIFY_EMAILS).
+ * (`GET /admin/ai-health`). The team gets the AI's results in the weekly progress report.
  *
  * Read-only. Each tenant is read on its own; one that cannot be read is listed as such rather
  * than dropped, so an outage never makes the list look healthier.
@@ -18,7 +18,6 @@ import { logger } from '../utils/logger.js';
 import { isBreakerPause } from '../utils/autopilot-guard.util.js';
 import { problemsOf, sortRows, type AiHealthFacts, type AiHealthProblem } from '../utils/ai-health.util.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
-import { sendAiHealthAlert } from './mail.service.js';
 import { nowSec, todayYmd as todayUtc } from '../utils/time.util.js';
 import { NEWEST_REPORT_DAY_SQL } from '../utils/report-day-sql.util.js';
 
@@ -208,13 +207,5 @@ export const aiHealthService = {
     };
     cache = { at: Date.now(), value };
     return value;
-  },
-
-  /** The daily team alert (email-sequence job `ai-health-alert`). */
-  async sendDailyAlert(): Promise<void> {
-    const r = await this.report({ fresh: true });
-    const base = (process.env['APP_URL'] ?? 'https://members.bidbison.com/dashboard').replace(/\/dashboard\/?$/, '');
-    await sendAiHealthAlert({ accounts: r.accounts, rows: r.rows, pageUrl: `${base}/ai-health` });
-    logger.info(`ai-health: alert sent (${r.accounts} accounts, ${r.with_errors} with errors, ${r.with_warnings} with warnings)`);
   },
 };

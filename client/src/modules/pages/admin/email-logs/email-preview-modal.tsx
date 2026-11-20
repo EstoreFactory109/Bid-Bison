@@ -3,7 +3,7 @@ import { Modal, Skeleton } from "antd";
 import dayjs from "dayjs";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 
-/** A logged team email (e.g. the AI health alert) has a label, not an address, as its recipient. */
+/** A row whose recipient is a label, not an address (a logged team email), is shown as such. */
 export const isTeamRecipient = (recipient: unknown): boolean =>
   typeof recipient === "string" && recipient !== "" && !recipient.includes("@");
 

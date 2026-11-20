@@ -39,7 +39,6 @@ import {
   sendIntegrationCompleteEmail,
 } from '../services/mail.service.js';
 import { opsDigestService } from '../services/ops-digest.service.js';
-import { aiHealthService } from '../services/ai-health.service.js';
 import { aiProgressReportService } from '../services/ai-progress-report.service.js';
 import { isLifecycleFlowEnabled, WEEKLY_REPORT_FLOW } from '../config/lifecycle-flows.js';
 import { lifecycleRepository } from '../repositories/lifecycle.repository.js';
@@ -646,11 +645,6 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
     // this case fires once a day regardless of any individual user.
     case 'ops-daily-digest': {
       await opsDigestService.run();
-      break;
-    }
-
-    case 'ai-health-alert': {
-      await aiHealthService.sendDailyAlert();
       break;
     }
 

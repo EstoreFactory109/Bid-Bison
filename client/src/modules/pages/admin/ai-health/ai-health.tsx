@@ -192,7 +192,7 @@ const AiHealth = () => {
             </button>
             <span className="text-muted fs-7 ms-md-auto">
               {report ? `Checked ${dayjs.unix(report.generated_at).format("MMM D, h:mm A")}. ` : ""}
-              Accounts on a live plan with an AI strategy or Autopilot. Sent to the team every morning.
+              Accounts on a live plan with an AI strategy or Autopilot.
             </span>
           </div>
         </div>
