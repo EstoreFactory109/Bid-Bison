@@ -433,11 +433,11 @@ describe('seedDefaultConfigs, the advertising window', () => {
     return vi.mocked(eventSeederRepository.insertDefaultSchedulerConfigs).mock.calls[0]![1];
   };
 
-  it('covers the full 14-day attribution window, with a day of margin', async () => {
+  it('re-syncs advertising reports for 30 days (attribution and late spend restatements)', async () => {
     const rows = await advRows();
 
     expect(rows.length).toBeGreaterThan(0);
-    for (const row of rows) expect(row.update_daily_days).toBe(15);
+    for (const row of rows) expect(row.update_daily_days).toBe(30);
   });
 
   it('gives every advertising report the same window, none left at 7', async () => {
@@ -560,7 +560,7 @@ describe('seedForUser, profile-local dates and the once-per-day re-fetch', () =>
   const advCfg = (): SchedulerConfig => cfg({
     event_type: 'Advertising Report',
     event_name: 'SP Campaigns',
-    update_daily_days: 15,
+    update_daily_days: 30,
   });
 
   it('seeds the ADV window from the profile-local yesterday, not the UTC one', async () => {
@@ -576,7 +576,7 @@ describe('seedForUser, profile-local dates and the once-per-day re-fetch', () =>
     const dates = call[2] as string[];
     expect(dates).not.toContain('2026-10-07');
     expect(dates).toContain('2026-10-06');
-    expect(dates).toHaveLength(15);
+    expect(dates).toHaveLength(30);
   });
 
   it('passes the seeding-day boundary to BOTH lookups, so an hourly run re-fetches nothing twice', async () => {

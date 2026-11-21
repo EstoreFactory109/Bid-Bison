@@ -29,7 +29,7 @@ const VALID_OPERATORS = new Set(['=', '!=', '<', '>', '<=', '>=']);
  * 14-day with the "Attribution" toggle — see utils/attribution-window.util.)
  *
  * The report-refresh window (ATTRIBUTION_WINDOW_DAYS in event-seeder.service.ts)
- * stays at 15 days: it keeps both columns settling and costs nothing here.
+ * is 30 days: it keeps both columns settling and costs nothing here.
  *
  * Output keys named `sales14d` / `purchases14d` that remain in the
  * repositories are wire names the client renders (`dataIndex: "sales14d"`),

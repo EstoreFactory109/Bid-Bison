@@ -122,21 +122,21 @@ const REFRESH_WINDOW_DAYS = 30;
 /**
  * How far back the advertising reports keep re-syncing, in days.
  *
- * Amazon attributes a conversion to a click for 14 days — that is what the
- * sales14d / purchases14d columns mean — so a report date is not final until 14
- * days after the fact. 15 gives it one day of margin.
+ * Amazon attributes a conversion to a click for 14 days (sales14d / purchases14d),
+ * and it also restates spend afterwards (invalid-click credits and late
+ * adjustments), so a report date can keep moving well after the fact. 30, the
+ * same as REFRESH_WINDOW_DAYS and the dashboard's default range, keeps every day
+ * a seller usually looks at in step with the Ads console (Nov 2026: manual checks
+ * against the console found ad spend and sales off on several days at 15).
  *
- * At the old value of 7 every ad date stopped being refreshed a week early, and
- * every conversion Amazon attributed on days 8-14 was lost for good. Measured on
- * a live account: each date's last write was exactly 7 days after the report
- * date, sales7d equalled sales14d on every single date — impossible for a real
- * seller, and the fingerprint of having stopped looking before Amazon finished
- * attributing — and ad sales read $2,172.28 against Amazon's $2,250.89, 3.5% low.
+ * History: 7 lost every conversion attributed on days 8-14 (ad sales 3.5% low,
+ * sales7d equal to sales14d on every date); 15 covered attribution only.
  *
- * Cost is roughly double the nightly advertising report requests, since each
- * date now sits in the window for 15 nights instead of 7.
+ * Cost: each date sits in the window for 30 nights, about twice the nightly
+ * advertising report requests of the 15-day window. buildDateRange caps the
+ * rolling window at 30, so this is the widest the seeder acts on.
  */
-const ATTRIBUTION_WINDOW_DAYS = 15;
+const ATTRIBUTION_WINDOW_DAYS = 30;
 
 const ADV_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: string }> = [
   { event_type: ADV_REPORT, event_name: 'SP Campaigns' },
@@ -997,7 +997,7 @@ export const aiStrategyReportBackfillService = {
  *    7-day window a live account still read 67% Pending three weeks on, with
  *    Total Sales 15% above Amazon's own figure.
  *
- *  • the ADVERTISING reports → ATTRIBUTION_WINDOW_DAYS. Amazon attributes a
+ *  • the ADVERTISING reports → ATTRIBUTION_WINDOW_DAYS (30). Amazon attributes a
  *    conversion to a click for 14 days, so a 7-day window silently dropped every
  *    conversion attributed on days 8-14 — ad sales 3.5% low, and sales7d equal
  *    to sales14d on every single date.
