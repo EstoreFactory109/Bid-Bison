@@ -3,6 +3,8 @@ import { DatePicker } from "antd";
 import moment from "moment";
 import dayjs from "dayjs";
 import { Wrapper } from "./style";
+import { MakeApiCall } from "../../apis/make-api-call";
+import { getAuthToken } from "../../core/auth/tokenStorage";
 
 const { RangePicker } = DatePicker;
 
@@ -12,6 +14,45 @@ const { RangePicker } = DatePicker;
 export const getLatestDate = () => dayjs().subtract(1, "d").startOf("day");
 
 type PresetRange = [dayjs.Dayjs, dayjs.Dayjs];
+
+// The first day the account has report data (`GET advertising/data-range`). Days before it
+// hold nothing, so the picker refuses them and "Life Time" starts there. Loaded once per
+// session token (an admin or agency switching accounts gets a new token); null until loaded
+// or when the account has no data yet, which means no lower limit.
+let dataStart: dayjs.Dayjs | null = null;
+let dataStartFor: string | null = null;
+let dataStartLoad: Promise<dayjs.Dayjs | null> | null = null;
+
+export const getDataStartDate = (): dayjs.Dayjs | null =>
+  dataStartFor && dataStartFor === getAuthToken().token ? dataStart : null;
+
+export const loadDataStartDate = (): Promise<dayjs.Dayjs | null> => {
+  const token = getAuthToken().token;
+  if (!token) return Promise.resolve(null);
+  if (dataStartFor === token) return dataStartLoad ?? Promise.resolve(dataStart);
+  dataStartFor = token;
+  dataStart = null;
+  dataStartLoad = (async () => {
+    try {
+      const res = await MakeApiCall("advertising/data-range", "get", null, true);
+      const from = (res?.data as any)?.data?.from;
+      const day = typeof from === "string" && dayjs(from).isValid() ? dayjs(from).startOf("day") : null;
+      if (dataStartFor === token) dataStart = day;
+      return day;
+    } catch {
+      return null;
+    } finally {
+      if (dataStartFor === token) dataStartLoad = null;
+    }
+  })();
+  return dataStartLoad;
+};
+
+/** A preset that starts before the first data day starts on it instead (when it reaches it at all). */
+const clampToData = ([start, end]: PresetRange): PresetRange => {
+  const first = getDataStartDate();
+  return first && start.isBefore(first, "day") && !end.isBefore(first, "day") ? [first, end] : [start, end];
+};
 
 // Every preset is anchored on the latest day with data (yesterday). There is
 // no "Today" preset: today's data has not landed yet, and the old "Today"
@@ -42,20 +83,27 @@ const presetDefs: { label: string; filterKey: string; range: (l: dayjs.Dayjs) =>
     ],
   },
   { label: "Year to date", filterKey: "year_to_date", range: (l) => [l.startOf("year"), l] },
-  { label: "Life Time", filterKey: "life_time", range: (l) => [dayjs("2020-01-01"), l] },
+  { label: "Life Time", filterKey: "life_time", range: (l) => [getDataStartDate() ?? dayjs("2020-01-01"), l] },
 ];
 
 export const rangePresets = presetDefs.map(({ label, filterKey, range }) => ({
   label,
   filterKey,
   get value(): PresetRange {
-    return range(getLatestDate());
+    return clampToData(range(getLatestDate()));
   },
 }));
 
 const RangePickerESF = (props) => {
   const { presets, id, value, onPresetSelect, ...rest } = props;
   const [isOpen, setIsOpen] = useState(false);
+  const [firstDay, setFirstDay] = useState<dayjs.Dayjs | null>(getDataStartDate);
+
+  useEffect(() => {
+    let live = true;
+    loadDataStartDate().then((d) => { if (live) setFirstDay(d); });
+    return () => { live = false; };
+  }, []);
 
   const activePresets = (presets || rangePresets).map((p) => ({
     ...p,
@@ -106,7 +154,9 @@ const RangePickerESF = (props) => {
         classNames={{ popup: { root: id } }}
         onOpenChange={() => setIsOpen(!isOpen)}
         size="large"
-        disabledDate={(current) => current && current > getLatestDate().endOf("day")}
+        disabledDate={(current) =>
+          !!current && (current > getLatestDate().endOf("day") || (!!firstDay && current.isBefore(firstDay, "day")))
+        }
         {...rest}
       />
     </Wrapper>

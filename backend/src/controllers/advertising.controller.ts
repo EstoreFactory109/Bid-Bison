@@ -31,6 +31,7 @@ import type {
 } from '../types/advertising.types.js';
 import { clientErrorMessage } from '../utils/client-error.util.js';
 import { sendStrategyConflict } from './rule-preset.controller.js';
+import { reportDataRangeService } from '../services/report-data-range.service.js';
 
 /**
  * A per-row mutation's answer, honest about Amazon's refusals: nothing accepted -> 422 with
@@ -356,6 +357,18 @@ export const advertisingController = {
       const msg = clientErrorMessage(err, 'Something went wrong');
       const status = msg.includes('not found') ? 404 : 500;
       res.status(status).json({ success: false, message: msg });
+    }
+  },
+
+  // GET /api/v1/advertising/data-range: the first day with advertising report data (all marketplaces and
+  // per marketplace), so date pickers refuse days before it. No data yet = from null (no limit).
+  async getDataRange(req: Request, res: Response): Promise<void> {
+    try {
+      const data = await reportDataRangeService.forUser(req.user!.id);
+      res.status(200).json({ success: true, message: 'OK', data });
+    } catch (err) {
+      logger.warn(`getDataRange failed: ${err instanceof Error ? err.message : String(err)}`);
+      res.status(200).json({ success: true, message: 'OK', data: { from: null, by_marketplace: {} } });
     }
   },
 

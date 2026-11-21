@@ -326,6 +326,10 @@ router.post("/advertising/get-product-targeting-suggestions", authMiddleware, (r
 router.post("/advertising/get-categories-targeting-suggestions", authMiddleware, (req, res) =>
   advertisingController.getCategoryTargetingSuggestions(req, res),
 );
+// First day with report data (date pickers block days before it).
+router.get("/advertising/data-range", authMiddleware, (req, res) =>
+  advertisingController.getDataRange(req, res),
+);
 // Products with stock and no running campaign (the "not advertised" popup).
 router.get("/advertising/unadvertised-products", authMiddleware, (req, res) =>
   advertisingController.getUnadvertisedProducts(req, res),
