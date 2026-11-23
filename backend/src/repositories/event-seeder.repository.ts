@@ -376,6 +376,27 @@ export const eventSeederRepository = {
   },
 
   /**
+   * Advertising profiles whose credential Amazon stopped serving ("does not have access to
+   * profile": `reconnect_reason = 'profile_access'`, set by the ts_pipeline requester and
+   * cleared when a request is accepted again). Matched on the column, else the id inside
+   * credential_details (older rows). Fails open: any error is an empty set, so seeding goes
+   * on as before.
+   */
+  async getProfileAccessLostProfiles(dbName: string): Promise<Set<string>> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool
+      .query<RowDataPacket[]>(
+        `SELECT COALESCE(profile_id, IF(JSON_VALID(credential_details),
+                  JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.profile_id')), NULL)) AS p
+           FROM user_credentials
+          WHERE credential_type = 'Advertising-API' AND status = 1 AND deleted_at IS NULL
+            AND reconnect_required_at IS NOT NULL AND reconnect_reason = 'profile_access'`,
+      )
+      .catch(() => [[] as RowDataPacket[], null]);
+    return new Set((rows as RowDataPacket[]).map((r) => String(r['p'] ?? '')).filter(Boolean));
+  },
+
+  /**
    * Flip `previous_status` from 'active' → 'inactive' for all scheduler
    * configs in this tenant DB.
    *

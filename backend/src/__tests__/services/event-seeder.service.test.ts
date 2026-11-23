@@ -40,6 +40,7 @@ vi.mock('../../repositories/event-seeder.repository.js', () => ({
     bulkInsertEvents:              vi.fn(),
     syncPendingReportsCount:       vi.fn(),
     deactivatePreviousStatus:      vi.fn(),
+    getProfileAccessLostProfiles:  vi.fn(),
   },
 }));
 
@@ -69,6 +70,7 @@ beforeEach(() => {
   r.bulkInsertEvents.mockResolvedValue(0);
   r.syncPendingReportsCount.mockResolvedValue(undefined);
   r.deactivatePreviousStatus.mockResolvedValue(undefined);
+  r.getProfileAccessLostProfiles.mockResolvedValue(new Set<string>());
   vi.mocked(campaignSyncQueue.add).mockResolvedValue({ id: 'job-mock' } as never);
 });
 
@@ -619,5 +621,27 @@ describe('weekly restatement window (advertising reports)', () => {
     const sp = cfg({ event_type: 'SP API Report', event_name: 'get_merchant_listings_all_data', update_daily_days: 7 });
     expect(buildDateRange(sp, day, '187:ATVPDKIKX0DER')).toHaveLength(7);
     expect(buildDateRange(adv(), day)).toHaveLength(30);
+  });
+});
+
+describe('seedForUser, profiles Amazon no longer serves', () => {
+  const advCfg = (profile_id: string): SchedulerConfig => cfg({
+    event_type: 'Advertising Report', event_name: 'SP Campaigns', update_daily_days: 30, profile_id,
+  });
+  const seededDates = () => vi.mocked(eventSeederRepository).getExistingEventDates.mock.calls
+    .filter((c) => c[3] === 'attribution').flatMap((c) => c[2] as string[]);
+
+  it('seeds only one probe day for a profile that lost access', async () => {
+    vi.mocked(eventSeederRepository).getActiveConfigs.mockResolvedValue([advCfg('111')]);
+    vi.mocked(eventSeederRepository).getProfileAccessLostProfiles.mockResolvedValue(new Set(['111']));
+    await eventSeederService.seedForUser('187', 'esf_db_access_lost');
+    expect(seededDates()).toHaveLength(1);
+  });
+
+  it('seeds the full window for a profile that still has access', async () => {
+    vi.mocked(eventSeederRepository).getActiveConfigs.mockResolvedValue([advCfg('222')]);
+    vi.mocked(eventSeederRepository).getProfileAccessLostProfiles.mockResolvedValue(new Set(['111']));
+    await eventSeederService.seedForUser('187', 'esf_db_access_ok');
+    expect(seededDates().length).toBeGreaterThanOrEqual(30);
   });
 });

@@ -745,6 +745,12 @@ export const eventSeederService = {
       }
     }
 
+    // Profiles Amazon no longer lets us read (seller must reconnect). Their reports fail
+    // every time, so only yesterday is seeded as a probe: the pipeline clears the flag as
+    // soon as Amazon accepts a request, and the full window comes back the next run.
+    // Before this, four accounts sent ~500 refused requests a day each (Nov 2026).
+    const accessLost = await eventSeederRepository.getProfileAccessLostProfiles(dbName);
+
     let inserted = 0;
 
     for (const cfg of configs) {
@@ -771,7 +777,9 @@ export const eventSeederService = {
       // follow the profile's own calendar, and any date is re-fetched at most once
       // per seeding day — which is what makes running this hourly safe.
       const clock = seedClock(cfg);
-      const dates = buildDateRange(cfg, clock.today, `${userId}:${cfg.marketplace_id}`);
+      const dates = cfg.event_type === ADV_REPORT && cfg.profile_id && accessLost.has(String(cfg.profile_id))
+        ? [isoDateDaysAgo(1, clock.today)]
+        : buildDateRange(cfg, clock.today, `${userId}:${cfg.marketplace_id}`);
 
       // Which dates may be re-downloaded after they already have an event.
       //
