@@ -360,15 +360,15 @@ export const advertisingController = {
     }
   },
 
-  // GET /api/v1/advertising/data-range: the first day with advertising report data (all marketplaces and
-  // per marketplace), so date pickers refuse days before it. No data yet = from null (no limit).
+  // GET /api/v1/advertising/data-range: the first and last day with advertising report data (all
+  // marketplaces and per marketplace), so date pickers refuse days outside them. No data = nulls (no limit).
   async getDataRange(req: Request, res: Response): Promise<void> {
     try {
       const data = await reportDataRangeService.forUser(req.user!.id);
       res.status(200).json({ success: true, message: 'OK', data });
     } catch (err) {
       logger.warn(`getDataRange failed: ${err instanceof Error ? err.message : String(err)}`);
-      res.status(200).json({ success: true, message: 'OK', data: { from: null, by_marketplace: {} } });
+      res.status(200).json({ success: true, message: 'OK', data: { from: null, by_marketplace: {}, through: null, through_by_marketplace: {} } });
     }
   },
 

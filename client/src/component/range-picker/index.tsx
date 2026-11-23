@@ -8,36 +8,63 @@ import { getAuthToken } from "../../core/auth/tokenStorage";
 
 const { RangePicker } = DatePicker;
 
-// Data is always one day behind — cap all ranges at yesterday.
+// Data is always at least one day behind: cap all ranges at yesterday, or at the last day
+// whose reports have landed when that is earlier (yesterday's usually arrive during the day;
+// a range ending on a day not loaded yet reads low against the Ads console).
 // Computed on every read (not once at module load) so a tab left open past
 // midnight doesn't keep serving the previous day's ranges.
-export const getLatestDate = () => dayjs().subtract(1, "d").startOf("day");
+export const getLatestDate = () => {
+  const yesterday = dayjs().subtract(1, "d").startOf("day");
+  const through = getDataThroughDate();
+  return through && through.isBefore(yesterday, "day") ? through : yesterday;
+};
 
 type PresetRange = [dayjs.Dayjs, dayjs.Dayjs];
 
-// The first day the account has report data (`GET advertising/data-range`). Days before it
-// hold nothing, so the picker refuses them and "Life Time" starts there. Loaded once per
-// session token (an admin or agency switching accounts gets a new token); null until loaded
-// or when the account has no data yet, which means no lower limit.
+// The first and last day the account has report data (`GET advertising/data-range`). Days
+// before the first hold nothing, so the picker refuses them and "Life Time" starts there; the
+// last caps getLatestDate. Read per session token (an admin or agency switching accounts gets
+// a new token) and again every 30 minutes; null until loaded or when the account has no data
+// yet, which means no limit.
 let dataStart: dayjs.Dayjs | null = null;
+let dataThrough: dayjs.Dayjs | null = null;
 let dataStartFor: string | null = null;
+let dataLoadedAt = 0;
+// Reports land through the day, so the range is read again after this long.
+const DATA_RANGE_TTL_MS = 30 * 60_000;
 let dataStartLoad: Promise<dayjs.Dayjs | null> | null = null;
 
-export const getDataStartDate = (): dayjs.Dayjs | null =>
-  dataStartFor && dataStartFor === getAuthToken().token ? dataStart : null;
+const forThisSession = () => !!dataStartFor && dataStartFor === getAuthToken().token;
+
+export const getDataStartDate = (): dayjs.Dayjs | null => (forThisSession() ? dataStart : null);
+
+/** The last day whose reports have landed (`through`), or null when unknown. */
+export const getDataThroughDate = (): dayjs.Dayjs | null => (forThisSession() ? dataThrough : null);
 
 export const loadDataStartDate = (): Promise<dayjs.Dayjs | null> => {
   const token = getAuthToken().token;
   if (!token) return Promise.resolve(null);
-  if (dataStartFor === token) return dataStartLoad ?? Promise.resolve(dataStart);
+  if (dataStartFor === token && (dataStartLoad || Date.now() - dataLoadedAt < DATA_RANGE_TTL_MS)) {
+    return dataStartLoad ?? Promise.resolve(dataStart);
+  }
+  if (dataStartFor !== token) {
+    dataStart = null;
+    dataThrough = null;
+  }
   dataStartFor = token;
-  dataStart = null;
+  dataLoadedAt = Date.now();
   dataStartLoad = (async () => {
     try {
       const res = await MakeApiCall("advertising/data-range", "get", null, true);
-      const from = (res?.data as any)?.data?.from;
-      const day = typeof from === "string" && dayjs(from).isValid() ? dayjs(from).startOf("day") : null;
-      if (dataStartFor === token) dataStart = day;
+      // A failed read keeps what an earlier read found.
+      if (!res?.status) return dataStartFor === token ? dataStart : null;
+      const range = (res?.data as any)?.data;
+      const toDay = (v: unknown) => (typeof v === "string" && dayjs(v).isValid() ? dayjs(v).startOf("day") : null);
+      const day = toDay(range?.from);
+      if (dataStartFor === token) {
+        dataStart = day;
+        dataThrough = toDay(range?.through);
+      }
       return day;
     } catch {
       return null;
