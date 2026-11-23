@@ -50,7 +50,7 @@ vi.mock('../../lib/queue.js', () => ({
   campaignSyncQueue: { add: vi.fn().mockResolvedValue({ id: 'job-mock' }) },
 }));
 
-import { eventSeederService, refreshableDates, seedClock } from '../../services/event-seeder.service.js';
+import { buildDateRange, eventSeederService, isRestatementDay, refreshableDates, seedClock } from '../../services/event-seeder.service.js';
 import { campaignSyncQueue } from '../../lib/queue.js';
 import {
   eventSeederRepository,
@@ -595,5 +595,29 @@ describe('seedForUser, profile-local dates and the once-per-day re-fetch', () =>
     expect(advBoundary).toEqual([Math.floor(Date.parse('2026-10-08T10:00:00Z') / 1000)]);
     const spBoundary = calls.filter(c => c[3] === 'refresh').map(c => c[4]);
     expect(spBoundary).toEqual([Math.floor(Date.parse('2026-10-08T00:00:00Z') / 1000)]);
+  });
+});
+
+describe('weekly restatement window (advertising reports)', () => {
+  const adv = (): SchedulerConfig => cfg({ event_type: 'Advertising Report', event_name: 'SP Campaigns', update_daily_days: 30 });
+  // The week starting 2026-11-01 (a Sunday): exactly one of the seven days is the account's.
+  const week = Array.from({ length: 7 }, (_, i) => `2026-11-0${i + 1}`);
+
+  it('falls on exactly one day a week per account', () => {
+    expect(week.filter((d) => isRestatementDay(d, '187:ATVPDKIKX0DER'))).toHaveLength(1);
+  });
+
+  it('re-downloads 59 days on that day and the usual 30 on the others', () => {
+    const day = week.find((d) => isRestatementDay(d, '187:ATVPDKIKX0DER'))!;
+    expect(buildDateRange(adv(), day, '187:ATVPDKIKX0DER')).toHaveLength(59);
+    const other = week.find((d) => d !== day)!;
+    expect(buildDateRange(adv(), other, '187:ATVPDKIKX0DER')).toHaveLength(30);
+  });
+
+  it('never applies to SP-API reports, or without an account key', () => {
+    const day = week.find((d) => isRestatementDay(d, '187:ATVPDKIKX0DER'))!;
+    const sp = cfg({ event_type: 'SP API Report', event_name: 'get_merchant_listings_all_data', update_daily_days: 7 });
+    expect(buildDateRange(sp, day, '187:ATVPDKIKX0DER')).toHaveLength(7);
+    expect(buildDateRange(adv(), day)).toHaveLength(30);
   });
 });

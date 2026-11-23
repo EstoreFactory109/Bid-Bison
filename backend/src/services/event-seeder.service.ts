@@ -42,6 +42,7 @@ import { campaignSyncQueue } from '../lib/queue.js';
 import { pool } from '../config/db.js';
 import { quoteIdentifier, releaseOnMainDb } from './user-db-migration.service.js';
 import { logger } from '../utils/logger.js';
+import { jitterDay } from '../utils/jitter.util.js';
 import { TIMEZONE_BY_MARKETPLACE } from '../utils/marketplace.data.js';
 import {
   dataFetchGate,
@@ -137,6 +138,23 @@ const REFRESH_WINDOW_DAYS = 30;
  * rolling window at 30, so this is the widest the seeder acts on.
  */
 const ATTRIBUTION_WINDOW_DAYS = 30;
+
+/**
+ * Once a week, on a day spread per account (jitterDay), the advertising reports are also
+ * re-downloaded for days ATTRIBUTION_WINDOW_DAYS+1 .. ADV_RESTATEMENT_DAYS ago.
+ *
+ * Amazon credits invalid clicks back weeks after the fact: on account 192 Sep 28's SP spend
+ * dropped $4.12 well after its last download, and ZZcellular's Oct 11 / 14 / 20 each lost a
+ * click and $0.19-0.48, so every month read slightly above the console. 59 because Amazon
+ * keeps campaign reports for 60 days (a request starting earlier is refused). Weekly, not
+ * nightly: about a seventh of the cost of a 60-day nightly window.
+ */
+const ADV_RESTATEMENT_DAYS = 59;
+
+/** Whether `today` (YYYY-MM-DD) is this account's weekly restatement day. */
+export function isRestatementDay(today: string, weeklyKey: string): boolean {
+  return new Date(`${today}T00:00:00Z`).getUTCDay() === jitterDay(`restate:${weeklyKey}`);
+}
 
 const ADV_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: string }> = [
   { event_type: ADV_REPORT, event_name: 'SP Campaigns' },
@@ -488,7 +506,7 @@ export function seedClock(
  * If neither feature is active the seeder still seeds yesterday so
  * there is always at least one event row for the scheduler to drain.
  */
-function buildDateRange(cfg: SchedulerConfig, today: string = utcToday()): string[] {
+export function buildDateRange(cfg: SchedulerConfig, today: string = utcToday(), weeklyKey?: string): string[] {
   const dates = new Set<string>();
 
   const prevActive  = (cfg.previous_status    ?? '').toLowerCase() === 'active';
@@ -502,6 +520,11 @@ function buildDateRange(cfg: SchedulerConfig, today: string = utcToday()): strin
   if (dailyActive && cfg.update_daily_days > 0) {
     const cap = Math.min(cfg.update_daily_days, 30);
     for (let i = 1; i <= cap; i++) dates.add(isoDateDaysAgo(i, today));
+  }
+
+  // Advertising reports: once a week, the days Amazon may still restate beyond the nightly window.
+  if (dailyActive && weeklyKey && (cfg.event_type ?? '').trim() === ADV_REPORT && isRestatementDay(today, weeklyKey)) {
+    for (let i = 1; i <= ADV_RESTATEMENT_DAYS; i++) dates.add(isoDateDaysAgo(i, today));
   }
 
   // Always include at least yesterday
@@ -748,7 +771,7 @@ export const eventSeederService = {
       // follow the profile's own calendar, and any date is re-fetched at most once
       // per seeding day — which is what makes running this hourly safe.
       const clock = seedClock(cfg);
-      const dates = buildDateRange(cfg, clock.today);
+      const dates = buildDateRange(cfg, clock.today, `${userId}:${cfg.marketplace_id}`);
 
       // Which dates may be re-downloaded after they already have an event.
       //
