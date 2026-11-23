@@ -772,12 +772,20 @@ const BID_SPECS: Record<BidAdKey, {
   SB: {
     advertisingType: 'SPONSORED_BRANDS',
     // SB product/category targets are their own Amazon resource (/sb/targets); sent to
-    // /sb/keywords they were refused every time.
+    // /sb/keywords they were refused every time. PUT /sb/targets also needs each target's ad
+    // group and campaign: without them Amazon answers "Ad group was not found." (user 668,
+    // Nov 2026: every AI bid change on its SB ASIN targets, 830 in four days).
     isTarget: (m) => isTargetingClause(m),
-    appliers: (client) => ({
-      keyword: (u) => client.bulkUpdateSbKeywordBids(u),
-      target:  (u) => client.bulkUpdateSbTargetBids(u),
-    }),
+    appliers: (client, _data, pending) => {
+      const groupOf = new Map(pending.map((p) => [p.entityId, {
+        adGroupId: p.log.ad_group_id ? String(p.log.ad_group_id) : undefined,
+        campaignId: p.log.campaign_id ? String(p.log.campaign_id) : undefined,
+      }]));
+      return {
+        keyword: (u) => client.bulkUpdateSbKeywordBids(u),
+        target:  (u) => client.bulkUpdateSbTargetBids(u.map((t) => ({ ...t, ...groupOf.get(t.targetId) }))),
+      };
+    },
   },
   SD: {
     advertisingType: 'SPONSORED_DISPLAY',

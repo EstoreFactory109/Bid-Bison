@@ -1529,7 +1529,9 @@ exports[`SB bid executor, golden > AI strategy, live 1`] = `
       "method": "bulkUpdateSbTargetBids",
       "payload": [
         {
+          "adGroupId": "ag1",
           "bid": 0.8,
+          "campaignId": "c1",
           "targetId": "tgt",
         },
       ],
@@ -2598,7 +2600,9 @@ exports[`SB bid executor, golden > Rule Book rule, live 1`] = `
       "method": "bulkUpdateSbTargetBids",
       "payload": [
         {
+          "adGroupId": "ag1",
           "bid": 0.75,
+          "campaignId": "c1",
           "targetId": "tgtm",
         },
       ],
