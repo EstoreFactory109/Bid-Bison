@@ -2540,10 +2540,20 @@ export function teamRecipients(): string[] {
  * The weekly AI progress report (services/ai-progress-report.service.ts): a short summary,
  * anything that hurt, and the full report as a PDF. Team email, so not logged.
  */
+/** One list item: "Bids lowered: 7 worked, 2 no real change, 3 made it worse (58% worked)". */
+function verdictLine(label: string, v: { worked: number; flat: number; worse: number }): string {
+  const n = v.worked + v.flat + v.worse;
+  if (!n) return `<li style="margin-bottom:4px;">${label}: none judged this week</li>`;
+  return `<li style="margin-bottom:4px;">${label}: <strong style="color:#166534;">${v.worked} worked</strong>, ${v.flat} no real change, <strong style="color:#991B1B;">${v.worse} made it worse</strong> (${Math.round((v.worked / n) * 100)}% worked)</li>`;
+}
+
 export async function sendAiProgressReport(payload: {
   from: string;
   to: string;
-  totals: { accounts: number; failed: number; changes: number; raised: number; lowered: number; worked: number; flat: number; worse: number; hurt: string[] };
+  totals: {
+    accounts: number; failed: number; changes: number; raised: number; lowered: number; worked: number; flat: number; worse: number; hurt: string[];
+    judged: { lowered: { worked: number; flat: number; worse: number }; raised: { worked: number; flat: number; worse: number } };
+  };
   engineChanges: string[];
   pdf: Buffer;
 }): Promise<void> {
@@ -2552,9 +2562,14 @@ export async function sendAiProgressReport(payload: {
   const li = (items: string[], color: string) => items.map((x) => `<li style="margin-bottom:4px;color:${color};">${escHtml(x)}</li>`).join('');
   const body = `
     <p style="font-size:14px;color:#0F1923;margin:0 0 12px;">${t.accounts} account${t.accounts === 1 ? '' : 's'} with AI activity${t.failed ? ` (${t.failed} could not be read)` : ''}. The AI made <strong>${t.changes}</strong> bid change${t.changes === 1 ? '' : 's'}: ${t.raised} raised, ${t.lowered} lowered.</p>
-    <p style="font-size:14px;color:#0F1923;margin:0 0 12px;">Verdicts on changes made in this period: <strong style="color:#166534;">${t.worked} worked</strong>, ${t.flat} no real change, <strong style="color:#991B1B;">${t.worse} made it worse</strong> (the rest are still measuring).</p>
+    <p style="font-size:14px;color:#0F1923;margin:0 0 6px;">Verdicts reached this week, on earlier changes (a change is judged 7 or more days after it is made):</p>
+    <ul style="margin:0 0 6px;padding-left:20px;font-size:14px;color:#0F1923;">
+      ${verdictLine('Bids lowered', t.judged.lowered)}
+      ${verdictLine('Bids raised', t.judged.raised)}
+    </ul>
+    <p style="font-size:12px;color:#64748B;margin:0 0 12px;">This week's own changes are still being measured${t.worked + t.flat + t.worse ? ` (${t.worked} worked, ${t.flat} no real change, ${t.worse} made it worse so far)` : ''}.</p>
     ${t.hurt.length
-      ? `<p style="font-size:13px;font-weight:700;color:#991B1B;margin:0 0 6px;">Where the AI hurt</p><ul style="margin:0 0 12px;padding-left:20px;font-size:13px;">${li(t.hurt.slice(0, 20), '#991B1B')}</ul>`
+      ? `<p style="font-size:13px;font-weight:700;color:#991B1B;margin:0 0 2px;">Where the AI hurt</p><p style="font-size:12px;color:#64748B;margin:0 0 6px;">Measured over every AI change with 14 full days of results, not only this week's, against keywords the AI did not change.</p><ul style="margin:0 0 12px;padding-left:20px;font-size:13px;">${li(t.hurt.slice(0, 20), '#991B1B')}</ul>`
       : '<p style="font-size:13px;color:#166534;margin:0 0 12px;">No account where the AI&#39;s changes did more harm than good.</p>'}
     ${payload.engineChanges.length
       ? `<p style="font-size:13px;font-weight:700;color:#0F1923;margin:0 0 6px;">Engine changes in this period</p><ul style="margin:0 0 12px;padding-left:20px;font-size:13px;">${li(payload.engineChanges, '#334155')}</ul>`
@@ -2564,7 +2579,7 @@ export async function sendAiProgressReport(payload: {
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      NOTIFY_EMAILS,
-      subject: `AI progress ${payload.from} to ${payload.to}: ${t.changes} changes, ${t.worked} worked, ${t.worse} worse${t.hurt.length ? `, ${t.hurt.length} account${t.hurt.length === 1 ? '' : 's'} hurt` : ''}`,
+      subject: `AI progress ${payload.from} to ${payload.to}: ${t.changes} changes; judged this week ${t.judged.lowered.worked + t.judged.raised.worked} worked, ${t.judged.lowered.worse + t.judged.raised.worse} worse${t.hurt.length ? `, ${t.hurt.length} account${t.hurt.length === 1 ? '' : 's'} hurt` : ''}`,
       html: adminShell({
         title:      'AI progress, Bid Bison',
         badge:      '&#129302; AI progress',

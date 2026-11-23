@@ -112,12 +112,35 @@ export interface AccountProgress {
     wasted_spend_stopped: number;
   };
   verdicts: { worked: number; flat: number; worse: number; too_few: number; measuring: number; not_judged: number };
+  /**
+   * Verdicts that LANDED inside the window (bid_outcomes.created_at), on changes made before it:
+   * a change is judged 7+ days later, so `verdicts` (changes made in the window) is mostly
+   * "still measuring" in a weekly report. Too-few-clicks verdicts are left out.
+   */
+  judged: JudgedSplit;
   reasons: { raised: Counted[]; lowered: Counted[]; held: Counted[] };
   kpis: { current: Kpi; previous: Kpi };
   impact: Impact | null;
   decisions: { shown: DecisionLine[]; more: number };
   harvest: { blocked: HarvestLine[]; added: HarvestLine[] };
   weeks: WeekRow[];
+}
+
+export interface VerdictCount { worked: number; flat: number; worse: number }
+export interface JudgedSplit { lowered: VerdictCount; raised: VerdictCount }
+
+const noVerdicts = (): VerdictCount => ({ worked: 0, flat: 0, worse: 0 });
+const noJudged = (): JudgedSplit => ({ lowered: noVerdicts(), raised: noVerdicts() });
+
+/** Verdict rows (direction, verdict, n) into the lowered / raised split. */
+export function judgedSplit(rows: Record<string, unknown>[]): JudgedSplit {
+  const out = noJudged();
+  for (const r of rows) {
+    const side = r['direction'] === 'raise' ? out.raised : r['direction'] === 'lower' ? out.lowered : null;
+    const v = String(r['verdict'] ?? '');
+    if (side && (v === 'worked' || v === 'flat' || v === 'worse')) side[v] += Number(r['n']) || 0;
+  }
+  return out;
 }
 
 export interface ProgressReport {
@@ -135,6 +158,8 @@ export interface ProgressReport {
     worked: number;
     flat: number;
     worse: number;
+    /** Verdicts that landed in the window, on earlier changes (see AccountProgress.judged). */
+    judged: JudgedSplit;
     /** One line per account where the AI's changes did more harm than good. */
     hurt: string[];
   };
@@ -299,7 +324,7 @@ async function buildAccount(
   const logs = await loadLogs(tp, mkt, aiIds, from, to);
 
   const ruleIds = [...new Set(logs.map((l) => l.ruleId).filter((x): x is number => x != null))];
-  const [ruleRows, decisionRows, heldRows, outcomeRows, checkRows, holdoutRows, spend, outcomes, current, previous, impact] = await Promise.all([
+  const [ruleRows, decisionRows, heldRows, outcomeRows, checkRows, holdoutRows, spend, outcomes, current, previous, impact, judgedRows] = await Promise.all([
     ruleIds.length
       ? tp.query<RowDataPacket[]>(`SELECT id, rule_name FROM rule_management WHERE id IN (${ruleIds.map(() => '?').join(',')})`, ruleIds).catch(() => none)
       : Promise.resolve(none),
@@ -329,6 +354,12 @@ async function buildAccount(
     adTotals(u.dbName, mkt, from, to),
     adTotals(u.dbName, mkt, addDays(from, -days), addDays(from, -1)),
     aiImpactService.impact(u.dbName, mkt).catch(() => null),
+    tp.query<RowDataPacket[]>(
+      `SELECT direction, verdict, COUNT(*) AS n FROM bid_outcomes
+        WHERE marketplace_id = ? AND created_at >= ? AND created_at < ?
+          AND NOT (verdict = 'flat' AND reason LIKE 'Only % clicks in %')
+        GROUP BY direction, verdict`,
+      [mkt, fromSec, toSec]).catch(() => none),
   ]);
 
   const ruleName = new Map(ruleRows[0].map((r) => [Number(r['id']), String(r['rule_name'] ?? '')]));
@@ -465,6 +496,7 @@ async function buildAccount(
       wasted_spend_stopped: outcomes?.wasted_spend_stopped.amount ?? 0,
     },
     verdicts,
+    judged: judgedSplit(judgedRows[0]),
     reasons: {
       raised: tierCount('raise'),
       lowered: tierCount('lower'),
@@ -485,6 +517,7 @@ function failedAccount(u: { id: number; name: string; managed: boolean }, mkt: s
     currency: currencySymbolFor(mkt), managed_today: u.managed, error: error.slice(0, 300),
     summary: { checks: 0, keywords_watched: 0, changes: 0, keywords_changed: 0, raised: 0, lowered: 0, held: 0, rollbacks: 0, holdout: 0, terms_blocked: 0, keywords_added: 0, keyword_sales_since: 0, wasted_spend_stopped: 0 },
     verdicts: { worked: 0, flat: 0, worse: 0, too_few: 0, measuring: 0, not_judged: 0 },
+    judged: noJudged(),
     reasons: { raised: [], lowered: [], held: [] }, kpis: { current: kpi, previous: kpi }, impact: null,
     decisions: { shown: [], more: 0 }, harvest: { blocked: [], added: [] }, weeks: [],
   };
@@ -569,6 +602,10 @@ export const aiProgressReportService = {
         accounts: ok.length, failed: accounts.length - ok.length,
         changes: sum((a) => a.summary.changes), raised: sum((a) => a.summary.raised), lowered: sum((a) => a.summary.lowered),
         worked: sum((a) => a.verdicts.worked), flat: sum((a) => a.verdicts.flat), worse: sum((a) => a.verdicts.worse),
+        judged: {
+          lowered: { worked: sum((a) => a.judged.lowered.worked), flat: sum((a) => a.judged.lowered.flat), worse: sum((a) => a.judged.lowered.worse) },
+          raised: { worked: sum((a) => a.judged.raised.worked), flat: sum((a) => a.judged.raised.flat), worse: sum((a) => a.judged.raised.worse) },
+        },
         hurt: hurtLines(accounts),
       },
     };

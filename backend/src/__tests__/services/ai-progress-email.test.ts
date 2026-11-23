@@ -9,7 +9,8 @@ vi.mock('nodemailer', () => ({
   default: { createTransport: () => ({ sendMail: (...a: unknown[]) => sendMail(...a) }) },
 }));
 
-const totals = { accounts: 3, failed: 0, changes: 40, raised: 10, lowered: 30, worked: 12, flat: 5, worse: 2, hurt: ['Ann (USA): raising bids hurt against the comparison group'] };
+const totals = { accounts: 3, failed: 0, changes: 40, raised: 10, lowered: 30, worked: 12, flat: 5, worse: 2, hurt: ['Ann (USA): raising bids hurt against the comparison group'],
+  judged: { lowered: { worked: 7, flat: 2, worse: 3 }, raised: { worked: 0, flat: 0, worse: 0 } } };
 
 async function loadMail(notify: string) {
   vi.resetModules();
@@ -34,6 +35,12 @@ describe('sendAiProgressReport', () => {
     expect(m.attachments).toEqual([{ filename: 'ai-progress-2026-11-09-to-2026-11-15.pdf', content: pdf, contentType: 'application/pdf' }]);
     expect(m.subject).toContain('40 changes');
     expect(m.html).toContain('raising bids hurt');
+    // Verdicts that landed this week, not the (always measuring) changes made this week.
+    expect(m.html).toContain('Bids lowered: <strong style="color:#166534;">7 worked</strong>, 2 no real change');
+    expect(m.html).toContain('(58% worked)');
+    expect(m.html).toContain('Bids raised: none judged this week');
+    expect(m.html).toContain('not only this week');
+    expect(m.subject).toContain('judged this week 7 worked, 3 worse');
     expect(m.html).toContain('Cautious cuts');
     expect(`${m.subject}${m.html}`).not.toContain('—');
     expect(mail.teamRecipients()).toEqual(['ops@bidbison.com', 'sales@bidbison.com']);
