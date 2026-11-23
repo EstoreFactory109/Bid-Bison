@@ -332,6 +332,9 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
                 Bid Bison looks after your ads for you: it moves bids, finds new keywords and blocks
                 wasteful search terms, towards the goal you set.
               </span>
+              <span className="text-muted fs-8 fst-italic mt-1">
+                AI can make mistakes, so please keep an eye on the changes it makes.
+              </span>
             </div>
             <div className="card-toolbar gap-3">
               <Select
