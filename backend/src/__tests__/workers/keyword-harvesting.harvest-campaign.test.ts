@@ -92,12 +92,14 @@ beforeEach(() => {
 });
 
 describe('harvest campaigns switched off', () => {
-  it('routes to the manual campaign as today, with the rule\'s match types and no source negative', async () => {
+  it('routes to the manual campaign as today, with the rule\'s match types and blocks the term in its automatic ad group', async () => {
     const r = await run('off');
     expect(prepare).not.toHaveBeenCalled();
     expect(createKeywords.mock.calls[0]![0].map((k: { campaign_id: string; match_type: string }) => `${k.campaign_id}:${k.match_type}`))
       .toEqual(['man1:EXACT', 'man1:PHRASE']);
-    expect(createNegativeKeywords).not.toHaveBeenCalled();
+    expect(createNegativeKeywords.mock.calls[0]![0]).toEqual([
+      { campaign_id: 'auto1', ad_group_id: 'ag1', keyword_text: 'mouse mat', match_type: 'NEGATIVE_EXACT' },
+    ]);
     expect(r.createdCampaigns).toEqual([]);
   });
 });

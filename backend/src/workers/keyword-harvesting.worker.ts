@@ -682,7 +682,7 @@ export async function executeHarvestRule(
   // Today's routing: an enabled manual campaign of the same product, else none. With
   // AUTOPILOT_HARVEST_CAMPAIGNS on (Autopilot's rule only), the product's own harvest campaign
   // comes first (utils/harvest-campaign.util.ts), created on "Do it for me", suggested on "Ask
-  // me first", and the term is also blocked in the automatic ad group it came from.
+  // me first". Either way the term is then blocked in the automatic ad group it came from.
   const hcMode: HarvestCampaignMode = opts.harvestCampaigns ?? 'off';
   /** Winners placed this run whose term is blocked in its source ad group once Amazon accepted it. */
   const sourceNegates: Array<{ log: PendingLog; w: AutoWinner }> = [];
@@ -723,7 +723,10 @@ export async function executeHarvestRule(
         displayText: (`Harvest ${what} @ ${cur}${w.bid} into "${dest.campaignName}" / "${dest.adGroupName}" ` +
           `(sold in automatic campaign "${w.campaignName}"; ${dest.why}) (ROAS=${w.roas} ACoS=${w.acos}%)`).slice(0, 500),
       });
-      if (hcMode !== 'off' && w.adGroupId) sourceNegates.push({ log, w });
+      // The ad expert: a term moved to a manual campaign is blocked (negative exact) in the
+      // automatic ad group it came from, with or without harvest campaigns, so the two do not
+      // compete for it. Autopilot's rule only (routeAutoWinners); after Amazon accepted the move.
+      if (w.adGroupId) sourceNegates.push({ log, w });
       logger.info(
         `keyword-harvest: auto winner "${w.term}" from campaign=${w.campaignId} -> campaign=${dest.campaignId} ` +
         `adGroup=${dest.adGroupId} (${dest.why}) ruleId=${ruleId} mode=${data.mode}`,

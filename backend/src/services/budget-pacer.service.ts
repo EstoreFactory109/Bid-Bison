@@ -140,6 +140,7 @@ export function splitBudget(
   campaigns: PaceCampaign[],
   minBudget: number,
   decimals = 2,
+  floors?: ReadonlyMap<string, number>,
 ): Map<string, number> {
   const out = new Map<string, number>();
   if (!campaigns.length) return out;
@@ -158,11 +159,37 @@ export function splitBudget(
   const sum = weights.reduce((a, w) => a + w, 0) || 1;
 
   const f = 10 ** decimals;
+  const shares = campaigns.map((_, i) => (allowed * weights[i]!) / sum);
+  const lifted = floors && floors.size ? withFloors(shares, campaigns.map((c) => floors.get(c.id) ?? 0), allowed) : shares;
   campaigns.forEach((c, i) => {
-    const share = (allowed * weights[i]!) / sum;
-    out.set(c.id, Math.max(minBudget, Math.floor(share * f) / f));
+    out.set(c.id, Math.max(minBudget, Math.floor(lifted[i]! * f) / f));
   });
   return out;
+}
+
+/**
+ * Each campaign's minimum while pacing (ad expert, Nov 2026): CAMPAIGN_FLOOR_SHARE of its own
+ * budget, so launch and brand defence campaigns are not starved by the split.
+ */
+export const CAMPAIGN_FLOOR_SHARE = 0.5;
+
+/**
+ * Lifts shares under their floor up to it, taking the difference from the campaigns above their
+ * floor (in proportion to how far above they are), so the total stays `allowed`. When the floors
+ * alone are more than `allowed`, every campaign gets its floor scaled down to fit. Pure.
+ */
+export function withFloors(shares: number[], floors: number[], allowed: number): number[] {
+  const sumFloors = floors.reduce((a, v) => a + Math.max(0, v), 0);
+  if (sumFloors <= 0) return shares;
+  if (sumFloors >= allowed) return floors.map((v) => (Math.max(0, v) * allowed) / sumFloors);
+  const deficit = shares.reduce((a, s, i) => a + Math.max(0, floors[i]! - s), 0);
+  if (deficit <= 0) return shares;
+  const slack = shares.reduce((a, s, i) => a + Math.max(0, s - floors[i]!), 0);
+  return shares.map((s, i) => {
+    const fl = floors[i]!;
+    if (s <= fl) return fl;
+    return s - (deficit * (s - fl)) / (slack || 1);
+  });
 }
 
 /** The smallest daily budget Amazon takes: 1 in most currencies, 100 in yen. */
@@ -390,7 +417,17 @@ export const budgetPacerService = {
     }
 
     // ── on the way (90%+ included): share today's money ────────────────────────
-    const budgets = splitBudget(pace.allowedToday, running, minBudget, decimals);
+    // Each campaign keeps at least half its own budget (the one it had before the pacer) while
+    // pacing; from 90% the money left is shared evenly by the weights alone.
+    const own = new Map(state.map((st) => [String(st.campaign_id), Number(st.original_budget)]));
+    const floors = new Map<string, number>();
+    if (action !== 'tight') {
+      for (const c of running) {
+        const base = own.get(c.id) ?? snaps.get(c.id)?.budget ?? null;
+        if (base != null && base > 0) floors.set(c.id, Math.max(minBudget, base * CAMPAIGN_FLOOR_SHARE));
+      }
+    }
+    const budgets = splitBudget(pace.allowedToday, running, minBudget, decimals, floors);
     const changes = [...budgets.entries()].filter(([id, b]) => {
       const now = snaps.get(id)?.budget ?? null;
       if (now == null || now <= 0) return true;

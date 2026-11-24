@@ -83,3 +83,20 @@ describe('learning period (watch-only)', () => {
     expect(watchOnlyCut(0.1, 0.02, 2, 0.08)).toBe(0.08);
   });
 });
+
+import { splitBudget, withFloors } from '../../services/budget-pacer.service.js';
+
+describe('budget pacing keeps each campaign at half its own budget', () => {
+  it('lifts a starved campaign to its floor, taking it from the others', () => {
+    expect(withFloors([90, 10], [0, 30], 100)).toEqual([70, 30]);
+    expect(withFloors([90, 10], [0, 5], 100)).toEqual([90, 10]);
+  });
+  it('scales the floors down when they alone exceed the day', () => {
+    expect(withFloors([50, 50], [80, 40], 60)).toEqual([40, 20]);
+  });
+  it('splitBudget never sends more than allowed with floors', () => {
+    const b = splitBudget(100, [{ id: 'a', spend30: 900, sales30: 2700 }, { id: 'b', spend30: 10, sales30: 0 }], 1, 2, new Map([['b', 25]]));
+    expect(b.get('b')).toBe(25);
+    expect((b.get('a') ?? 0) + (b.get('b') ?? 0)).toBeLessThanOrEqual(100);
+  });
+});

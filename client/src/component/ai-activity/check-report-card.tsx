@@ -107,7 +107,7 @@ export default function CheckReportCard({
             <>
               Results in for <b>{judged}</b> earlier {judged === 1 ? "change" : "changes"}:{" "}
               <b className="text-success">{c.judged_worked} worked</b>
-              {c.judged_flat > 0 && <>, {c.judged_flat} made little difference</>}
+              {c.judged_flat > 0 && <>, {c.judged_flat} made little difference or had too little data to tell</>}
               {c.judged_worse > 0 && <>, {c.judged_worse} will be tried again</>}.
             </>
           ) : (

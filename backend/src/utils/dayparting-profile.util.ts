@@ -71,8 +71,11 @@ export function localDowHour(utc: string, tz: string): { dow: number; hour: numb
   return { dow, hour: hr };
 }
 
+/** An hour with fewer clicks than this keeps a flat bid (x1.0): too little data (ad expert, Nov 2026). */
+export const FLAT_BELOW_CLICKS = 5;
+
 function efficiencyMultiplier(cell: CellStats, campaignRoas: number): number {
-  if (cell.cost <= 0) return 1;
+  if (cell.cost <= 0 || cell.clicks < FLAT_BELOW_CLICKS) return 1;
   const eff = (cell.sales / cell.cost) / campaignRoas;
   const w = cell.clicks / (cell.clicks + SHRINK_K);
   return 1 + w * (eff - 1);

@@ -94,7 +94,14 @@ async function runRaises(job: LowImpressionJob, check: AiCheck, masters: Array<R
       [job.marketplaceId, start, end, part]);
     for (const r of rs) impressions.set(String(r['id']), Number(r['n']) || 0);
   }
-  const candidates = rows.filter((r) => (impressions.get(r.id) ?? 0) < LOW_IMPRESSION_MAX);
+  // Ad groups switched off on Amazon (the synced list) show nothing whatever the bid.
+  const [agRows] = await pool.query<RowDataPacket[]>(
+    `SELECT ad_group_id FROM advertising_campaign_ad_groups
+      WHERE marketplace_id = ? AND campaign_id IN (?) AND UPPER(COALESCE(ad_group_state, 'ENABLED')) <> 'ENABLED'`,
+    [job.marketplaceId, campaignIds],
+  ).catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
+  const offGroups = new Set(agRows.map((r) => String(r['ad_group_id'])));
+  const candidates = rows.filter((r) => (impressions.get(r.id) ?? 0) < LOW_IMPRESSION_MAX && !(r.adGroupId && offGroups.has(r.adGroupId)));
   if (!candidates.length) return;
   const candIds = candidates.map((r) => r.id);
 
@@ -130,18 +137,19 @@ async function runRaises(job: LowImpressionJob, check: AiCheck, masters: Array<R
   const { decimals } = getBidLimits(job.marketplaceId);
   const cur = currencySymbolFor(job.marketplaceId);
 
-  const planned: Array<{ row: Row; masterId: number; bid: number; text: string }> = [];
+  const planned: Array<{ row: Row; masterId: number; bid: number; text: string; ceiling: number | null }> = [];
   let noTraffic = 0;
   for (const r of candidates) {
     if (human.has(r.id)) continue;
     const masterId = owner.get(r.campaignId)!;
-    const caps = [ceilings.get(masterId) ?? null, maxOf('SP', r.campaignId, r.adGroupId, r.id)].filter((v): v is number => v != null && v > 0);
+    const caps = [ceilings.get(masterId) ?? null, maxOf('SP', r.campaignId, r.adGroupId, r.id)]
+      .filter((v): v is number => v != null && v > 0);
+    const ceiling = caps.length ? Math.min(...caps) : null;
     const d = lowImpressionDecision({
       impressions: impressions.get(r.id) ?? 0,
       liveDays: r.createdAt ? (since - r.createdAt) / 86_400 : null,
       budgetLimited: isBudgetLimited(budgetDays.get(r.campaignId) ?? []),
-      bid: r.bid, ceiling: caps.length ? Math.min(...caps) : null,
-      priorRaises: prior.get(r.id) ?? 0, decimals,
+      bid: r.bid, ceiling, priorRaises: prior.get(r.id) ?? 0, decimals,
     });
     if (d.action === 'no_traffic') {
       noTraffic++;
@@ -151,9 +159,27 @@ async function runRaises(job: LowImpressionJob, check: AiCheck, masters: Array<R
       continue;
     }
     if (d.action !== 'raise') continue;
-    planned.push({ row: r, masterId, bid: d.bid, text: lowImpressionText(cur, r.bid, d.bid, impressions.get(r.id) ?? 0, (prior.get(r.id) ?? 0) + 1) });
+    planned.push({ row: r, masterId, bid: d.bid, text: '', ceiling });
   }
-  logger.info(`low-impression: ${planned.length} raises, ${noTraffic} marked no traffic (window ${start}..${end}, live=${job.live}) userId=${job.userId} marketplace=${job.marketplaceId}`);
+  // At most MAX_RAISES_PER_CHECK a check, the keywords closest to getting traffic first (most
+  // impressions), so a big account is not raised all at once (account 192 preview: 1,325).
+  planned.sort((a, b) => (impressions.get(b.row.id) ?? 0) - (impressions.get(a.row.id) ?? 0) || a.row.id.localeCompare(b.row.id));
+  const deferred = Math.max(0, planned.length - MAX_RAISES_PER_CHECK);
+  planned.splice(MAX_RAISES_PER_CHECK);
+  // Then the top of Amazon's suggested range: the raise never goes above it either.
+  const tops = await suggestedTops(job, planned.map((p) => p.row));
+  for (let i = planned.length - 1; i >= 0; i--) {
+    const p = planned[i]!;
+    const d = lowImpressionDecision({
+      impressions: impressions.get(p.row.id) ?? 0, liveDays: LOW_IMPRESSION_WINDOW_DAYS, budgetLimited: false,
+      bid: p.row.bid, ceiling: [p.ceiling, tops.get(p.row.id) ?? null].filter((v): v is number => v != null && v > 0).reduce((m, v) => Math.min(m, v), Infinity),
+      priorRaises: prior.get(p.row.id) ?? 0, decimals,
+    });
+    if (d.action !== 'raise') { planned.splice(i, 1); continue; }
+    p.bid = d.bid;
+    p.text = lowImpressionText(cur, p.row.bid, d.bid, impressions.get(p.row.id) ?? 0, (prior.get(p.row.id) ?? 0) + 1);
+  }
+  logger.info(`low-impression: ${planned.length} raises${deferred ? ` (${deferred} more wait for later checks)` : ''}, ${noTraffic} marked no traffic, ${tops.size} with Amazon's suggested bid (window ${start}..${end}, live=${job.live}) userId=${job.userId} marketplace=${job.marketplaceId}`);
   for (const p of planned) check.touched.add(p.row.id);
   if (!planned.length) return;
   if (!job.live) {
@@ -196,6 +222,44 @@ async function runRaises(job: LowImpressionJob, check: AiCheck, masters: Array<R
       logger.warn(`low-impression: update failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
+}
+
+/** At most this many low-impression raises a check. */
+export const MAX_RAISES_PER_CHECK = 100;
+
+/** At most this many ad groups are asked for Amazon's suggested bids per check. */
+const MAX_SUGGESTION_AD_GROUPS = 40;
+
+/**
+ * The top of Amazon's suggested bid range per keyword (ad expert, Nov 2026: raise up to the
+ * strategy ceiling or the top of Amazon's suggested bid, whichever is lower). Keywords only
+ * (product targets have no keyword suggestion); at most MAX_SUGGESTION_AD_GROUPS ad groups a
+ * check. A refused or failed read leaves the keyword without one (the other caps still hold).
+ */
+async function suggestedTops(job: LowImpressionJob, rows: Row[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  const byGroup = new Map<string, Row[]>();
+  for (const r of rows) {
+    if (!r.adGroupId || !r.match || !/^(EXACT|PHRASE|BROAD)$/i.test(r.match) || !r.label) continue;
+    const k = `${r.campaignId}|${r.adGroupId}`;
+    byGroup.set(k, [...(byGroup.get(k) ?? []), r]);
+  }
+  if (!byGroup.size) return out;
+  const { AmazonAdvertisingClient } = await import('../lib/amazon-advertising.client.js');
+  const client = new AmazonAdvertisingClient(job.dbName, job.marketplaceId);
+  for (const [k, list] of [...byGroup].slice(0, MAX_SUGGESTION_AD_GROUPS)) {
+    const [campaignId, adGroupId] = k.split('|') as [string, string];
+    try {
+      const tops = await client.getExistingKeywordBidTops(campaignId, adGroupId, list.map((r) => ({ keyword: r.label, matchType: r.match! })));
+      for (const r of list) {
+        const top = tops.get(`${r.match!.toUpperCase()}|${r.label.toLowerCase()}`);
+        if (top) out.set(r.id, top);
+      }
+    } catch (err) {
+      logger.info(`low-impression: no suggested bids for adGroup=${adGroupId}: ${err instanceof Error ? err.message.slice(0, 200) : String(err)}`);
+    }
+  }
+  return out;
 }
 
 /**
