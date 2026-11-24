@@ -22,6 +22,8 @@ const ICON: Record<string, string> = {
   outside_changes: "👁️",
   // Winning search terms that sold only in automatic campaigns, so had nowhere to be added.
   harvest_no_destination: "🌱",
+  // The safety check stopped AI bid raises (spend spike or 90% of the monthly budget), and ended.
+  safety_raises_stopped: "🛡️", safety_cleared: "✅",
 };
 
 const timeOf = (unix: number): string =>

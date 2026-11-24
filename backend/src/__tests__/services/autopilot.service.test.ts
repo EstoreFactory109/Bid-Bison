@@ -33,6 +33,7 @@ vi.mock('../../repositories/autopilot.repository.js', () => ({
     touchLastPlanned: vi.fn(),
     pauseAutopilot: vi.fn(),
     resumeAutopilot: vi.fn(),
+    setSafety: vi.fn(),
     insertPlan: vi.fn(),
     updatePlan: vi.fn(),
     getPlanById: vi.fn(),
@@ -163,6 +164,7 @@ function installHappyPath(opts: { campaigns?: string[]; settingsOver?: Partial<A
   vi.mocked(autopilotRepository.supersedeOpenPlans).mockResolvedValue(0);
   vi.mocked(autopilotRepository.touchLastPlanned).mockResolvedValue(undefined);
   vi.mocked(autopilotRepository.pauseAutopilot).mockResolvedValue(undefined);
+  vi.mocked(autopilotRepository.setSafety).mockResolvedValue(undefined);
 
   vi.mocked(advertisingRepository.getCampaignMetricsSnapshot).mockResolvedValue({
     sp: ids.map((id) => metricRow(id)) as never,

@@ -134,6 +134,11 @@ export const AI_ENGINE_CHANGELOG: readonly EngineChange[] = [
     title: 'Ad expert review: gentler cuts, easier raises, settled data',
     description: 'Cuts on keywords with no sale move at most 40% a check (25% in the first 3 weeks of the AI on an account), and only after 1.5 / conversion rate clicks (at least 10). Keywords that sell move towards the bid that puts them on target, 10% to 25% a check by how far over target they are. Raises also allowed at 10 clicks and 1 order when ACoS is at most 0.7 x target, 10% to 25% a step by how far under target. After a rollback the same move is blocked for 30 days, then half a step until day 60. Any bid change a person made in the last 14 days is left alone. The last 3 days (SP) or 7 days (SB) are left out of the window the AI reads; low-traffic changes are judged after 21 days instead of 14. Default bid ceiling from order value x target ACoS x conversion rate. Day-parting boosts stop at 70% of the budget and never go above +30%.',
   },
+  {
+    date: '2026-11-24',
+    title: 'Safety check stops raises before pausing, monthly budget at 90%',
+    description: 'The spend safety check now also needs ACoS above the target. Spend up over 50% (ACoS worse and above target) stops every AI bid raise on the account and marketplace instead of pausing Autopilot; cuts, negatives and the rest carry on. Spend up 100% or more still pauses. Either ends only after at least 7 days and 3 days in a row back within limits, with an email when it starts and when it ends. Once 90% of the monthly budget is spent the AI stops raising bids until the 1st; at the cap, campaigns go to the minimum daily budget, or pause if the seller chose that.',
+  },
 ];
 
 /** The entries dated inside [from, to] (YYYY-MM-DD, inclusive), oldest first. */

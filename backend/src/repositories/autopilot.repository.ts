@@ -30,7 +30,9 @@ import type {
   PlanStatus,
   PlanSource,
   PlanTrigger,
+  SafetyDetail,
 } from '../types/autopilot.types.js';
+import { raisesStoppedFrom, type SafetyMark } from '../utils/autopilot-guard.util.js';
 import { nowSec } from '../utils/time.util.js';
 import { negateLogSql } from '../utils/harvest-log.util.js';
 import { chunk } from '../utils/number.util.js';
@@ -93,6 +95,16 @@ function safeJsonArray(raw: unknown): string[] {
   }
 }
 
+function parseSafetyDetail(raw: unknown): SafetyDetail | null {
+  if (raw == null || raw === '') return null;
+  try {
+    const v = JSON.parse(String(raw)) as SafetyDetail;
+    return v && typeof v === 'object' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 function toSettings(row: RowDataPacket): AutopilotSettings {
   return {
     id:                  Number(row['id']),
@@ -121,6 +133,12 @@ function toSettings(row: RowDataPacket): AutopilotSettings {
     paused_reason:       row['paused_reason'] == null ? null : String(row['paused_reason']),
     included_asins:      safeJsonArray(row['included_asins']).map((a) => a.toUpperCase()),
     monthly_budget_cap:  row['monthly_budget_cap'] == null ? null : Number(row['monthly_budget_cap']),
+    pause_at_cap:        Number(row['pause_at_cap'] ?? 0) === 1,
+    budget_raises_month: row['budget_raises_month'] == null ? null : String(row['budget_raises_month']),
+    safety_state:        row['safety_state'] === 'raises_stopped' || row['safety_state'] === 'paused' ? row['safety_state'] : null,
+    safety_since:        row['safety_since'] == null ? null : Number(row['safety_since']),
+    safety_clear_since:  row['safety_clear_since'] == null ? null : Number(row['safety_clear_since']),
+    safety_detail:       parseSafetyDetail(row['safety_detail']),
     created_at:          row['created_at'] == null ? null : Number(row['created_at']),
   };
 }
@@ -233,6 +251,7 @@ export interface SettingsPatch {
   dayparting_max_mult?: number;
   included_asins?:      string[];
   monthly_budget_cap?:  number | null;
+  pause_at_cap?:        boolean;
 }
 
 export interface NewPlanRow {
@@ -335,6 +354,7 @@ export const autopilotRepository = {
     if (patch.dayparting_max_mult !== undefined) cols['dayparting_max_mult'] = patch.dayparting_max_mult;
     if (patch.included_asins      !== undefined) cols['included_asins']      = JSON.stringify(patch.included_asins);
     if (patch.monthly_budget_cap  !== undefined) cols['monthly_budget_cap']  = patch.monthly_budget_cap;
+    if (patch.pause_at_cap        !== undefined) cols['pause_at_cap']        = patch.pause_at_cap ? 1 : 0;
 
     const names  = Object.keys(cols);
     const insertCols = ['marketplace_id', ...names, 'created_at', 'updated_at'];
@@ -507,6 +527,51 @@ export const autopilotRepository = {
       `UPDATE autopilot_settings SET paused_at = NULL, paused_reason = NULL, updated_at = ? WHERE marketplace_id = ?`,
       [nowSec(), marketplaceId],
     );
+  },
+
+  /**
+   * Stores the spend safety check's state (null state clears it). Throws: the caller decides
+   * whether a failed write may be ignored.
+   */
+  async setSafety(dbName: string, marketplaceId: string, mark: SafetyMark, detail?: SafetyDetail | null): Promise<void> {
+    await getTenantPool(dbName).query(
+      `UPDATE autopilot_settings
+          SET safety_state = ?, safety_since = ?, safety_clear_since = ?,
+              safety_detail = ${detail === undefined ? 'safety_detail' : '?'}, updated_at = ?
+        WHERE marketplace_id = ?`,
+      [
+        mark.state, mark.state ? mark.since : null, mark.state ? mark.clearSince : null,
+        ...(detail === undefined ? [] : [mark.state && detail ? JSON.stringify(detail) : null]),
+        nowSec(), marketplaceId,
+      ],
+    );
+  },
+
+  /** The month (YYYY-MM) AI raises stop for the monthly budget, or null. Throws. */
+  async setBudgetRaisesMonth(dbName: string, marketplaceId: string, month: string | null): Promise<void> {
+    await getTenantPool(dbName).query(
+      `UPDATE autopilot_settings SET budget_raises_month = ?, updated_at = ? WHERE marketplace_id = ?`,
+      [month, nowSec(), marketplaceId],
+    );
+  },
+
+  /**
+   * Whether AI bid raises are stopped for this marketplace (spend safety check, or the monthly
+   * budget at 90%+). Read by the rule engine with its own pool. Fails open: false on any error
+   * (a tenant not migrated yet, a passing DB error), so a read problem never freezes bids.
+   */
+  async raisesStopped(pool: Pool, marketplaceId: string, now = nowSec()): Promise<boolean> {
+    try {
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT mode, safety_state, budget_raises_month FROM autopilot_settings WHERE marketplace_id = ? LIMIT 1`,
+        [marketplaceId],
+      );
+      const r = (rows as RowDataPacket[])[0];
+      return raisesStoppedFrom(r ? { mode: r['mode'], safety_state: r['safety_state'], budget_raises_month: r['budget_raises_month'] } : null, now);
+    } catch (err) {
+      logger.debug(`autopilot-repo: raises-stopped flag not read for ${marketplaceId}: ${(err as Error).message}`);
+      return false;
+    }
   },
 
   async insertPlan(dbName: string, row: NewPlanRow): Promise<number> {

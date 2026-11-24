@@ -167,7 +167,7 @@ describe('a circuit-breaker pause', () => {
     const st = statusOf(input({ settings: settings({ paused_at: 1_760_050_000, paused_reason: 'Circuit breaker: Spend rose 79.6% (2328.55 → 4181.68) while ACoS worsened 16.4% → 24.5%.' }) }));
     expect(st.state).toBe('paused');
     expect(st.detail).toMatch(/^Autopilot paused itself to protect your budget\. Spend rose 79\.6%/);
-    expect(st.detail).toMatch(/starts again by itself once spend and ACoS are back within limits/);
+    expect(st.detail).toMatch(/starts again by itself once spend and ACoS have been back within limits for 3 days, at the earliest 7 days after it paused/);
     expect(st.detail).not.toMatch(/—/);
   });
 

@@ -42,6 +42,8 @@ const SettingsSchema = z.object({
   included_asins:      z.array(z.string().max(20)).max(500).optional(),
   // Money per calendar month, or null to remove the cap.
   monthly_budget_cap:  z.number().positive().max(100_000_000).nullable().optional(),
+  // At the cap: pause the managed campaigns (true) or drop them to the minimum budget (false).
+  pause_at_cap:        z.boolean().optional(),
   harvesting_enabled:  z.boolean().optional(),
   // The thresholds, not just the on/off. Until these were accepted here, onboarding was the
   // only way to set them and the settings screen silently dropped any change to them.

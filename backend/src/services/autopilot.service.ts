@@ -35,7 +35,11 @@ import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
 import { lifecycleActivationService } from './lifecycle-activation.service.js';
 import { daypartingAutopilotService } from './dayparting-autopilot.service.js';
-import { BREAKER_AUTO_RESUME_AFTER_DAYS, BREAKER_GRACE_AFTER_RESUME_DAYS, BREAKER_MIN_CAMPAIGN_AGE_DAYS, autopilotAdminStatus, isBreakerPause } from '../utils/autopilot-guard.util.js';
+import {
+  BREAKER_GRACE_AFTER_RESUME_DAYS, BREAKER_MIN_CAMPAIGN_AGE_DAYS, autopilotAdminStatus, breakerLevel, nextSafety,
+  safetyClearsAt, safetyMarkOf, type BreakerVerdict, type SafetyStep,
+} from '../utils/autopilot-guard.util.js';
+import { queueAutopilotNotice } from '../queues/email-sequence.queue.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { KpiSnapshot } from '../types/advertising.types.js';
 import type {
@@ -50,14 +54,13 @@ import type {
   PlanSource,
   PlanStatus,
   Rejection,
+  SafetyDetail,
 } from '../types/autopilot.types.js';
 import { nowSec, ymd } from '../utils/time.util.js';
+import { round1 } from '../utils/number.util.js';
 import { requireTenantDbName } from '../repositories/tenant-lookup.repository.js';
 
 const SECONDS_PER_DAY = 86_400;
-
-/** Spend circuit breaker. Both must trip together — growth alone is not a fault. */
-const SPEND_SPIKE_PCT = 50;
 
 /**
  * Output cap for a plan. A 60-campaign plan is roughly 60 assignments of ~40 tokens plus a
@@ -461,20 +464,46 @@ export function breakerKpis(
 export function shouldTripCircuitBreaker(
   recent: KpiSnapshot,
   prior: KpiSnapshot,
-): { trip: boolean; reason: string } {
-  if (prior.spend <= 0) return { trip: false, reason: 'no prior spend to compare' };
+  targetAcos?: number | null,
+): BreakerVerdict {
+  return breakerLevel(recent, prior, targetAcos);
+}
 
-  const spendChangePct = ((recent.spend - prior.spend) / prior.spend) * 100;
-  const acosWorsened = recent.acos > prior.acos;
-
-  if (spendChangePct > SPEND_SPIKE_PCT && acosWorsened) {
-    return {
-      trip: true,
-      reason: `Spend rose ${spendChangePct.toFixed(1)}% (${prior.spend.toFixed(2)} → ${recent.spend.toFixed(2)}) ` +
-              `while ACoS worsened ${prior.acos.toFixed(1)}% → ${recent.acos.toFixed(1)}%.`,
-    };
+/** The words the banner, the diary and the emails use for a safety check. Pure, for the tests. */
+export function safetyWords(
+  step: SafetyStep,
+  d: { spend_up_pct: number | null; acos: number | null; target_acos: number | null },
+  clearsAt: number,
+): { subject: string; heading: string; paragraphs: string[]; diary: string } {
+  const date = new Date(clearsAt * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+  const what = `Your ad spend over the last 7 days is up ${Math.round(d.spend_up_pct ?? 0)}% on the week before, `
+    + `and ACoS is ${d.acos != null ? `${d.acos.toFixed(1)}%` : 'up'}`
+    + `${d.target_acos != null ? `, above your ${d.target_acos}% target` : ''}.`;
+  const clearRule = `It checks every day. Once spend and ACoS have been back within limits for 3 days, it switches back by itself, ${date} at the earliest.`;
+  switch (step) {
+    case 'stop_raises':
+      return {
+        subject: 'Autopilot stopped raising bids for now',
+        heading: 'Autopilot stopped raising bids for now',
+        paragraphs: [what, 'To protect your budget, the AI is not raising any bids. It still lowers bids that cost too much, blocks wasteful search terms and does everything else as usual.', clearRule],
+        diary: `Safety check: bid raises stopped. ${what}`,
+      };
+    case 'pause':
+    case 'escalate':
+      return {
+        subject: 'Autopilot paused itself to protect your budget',
+        heading: 'Autopilot paused itself to protect your budget',
+        paragraphs: [what, 'Spend at least doubled, so Autopilot paused. Your other strategies and rules keep running.', clearRule.replace('switches back by itself', 'starts again by itself')],
+        diary: `Safety check: Autopilot paused. ${what}`,
+      };
+    default:
+      return {
+        subject: 'Autopilot is back to normal',
+        heading: 'Spend is back within limits',
+        paragraphs: ['Spend and ACoS have been back within limits for 3 days, so Autopilot is working normally again, bid raises included.'],
+        diary: 'Safety check cleared: spend and ACoS are back within limits, Autopilot works normally again.',
+      };
   }
-  return { trip: false, reason: 'within tolerance' };
 }
 
 export const autopilotService = {
@@ -608,6 +637,7 @@ export const autopilotService = {
       ...(input.dayparting_max_mult !== undefined ? { dayparting_max_mult: input.dayparting_max_mult } : {}),
       ...(includedAsins !== undefined ? { included_asins: includedAsins } : {}),
       ...(input.monthly_budget_cap !== undefined ? { monthly_budget_cap: input.monthly_budget_cap == null ? null : Number(input.monthly_budget_cap) } : {}),
+      ...(input.pause_at_cap !== undefined ? { pause_at_cap: input.pause_at_cap === true } : {}),
     });
 
     await this.recordSettingsEvents(dbName, marketplaceId, existing, {
@@ -658,8 +688,9 @@ export const autopilotService = {
 
     // The monthly cap was set, changed or removed: run the pacer now, so the budgets follow
     // straight away (and are handed back the moment the cap is removed).
-    const capChanged = input.monthly_budget_cap !== undefined
-      && (input.monthly_budget_cap ?? null) !== (existing?.monthly_budget_cap ?? null);
+    const capChanged = (input.monthly_budget_cap !== undefined
+      && (input.monthly_budget_cap ?? null) !== (existing?.monthly_budget_cap ?? null))
+      || (input.pause_at_cap !== undefined && input.pause_at_cap !== (existing?.pause_at_cap ?? false));
     if (capChanged || (turningOn && (existing?.monthly_budget_cap ?? null) != null)) {
       await autopilotQueue.add(
         'budget-pace',
@@ -1087,27 +1118,13 @@ export const autopilotService = {
     // activation. Checked later it would fire after the account's live strategies had
     // already been superseded, stranding it with no automation at all — the safety
     // mechanism would cause the outage it exists to prevent.
+    //
+    // Spend up 100%+ (ACoS worse and above target) pauses, as before; spend up 50%+ only stops
+    // the AI's bid raises and the plan goes ahead (applySafety).
     if (settings.mode === 'auto') {
-      const breaker = shouldTripCircuitBreaker(recent7, prior7);
-      if (breaker.trip && breakerExcluded > 0) {
-        breaker.reason += ` (${breakerExcluded} campaign${breakerExcluded === 1 ? '' : 's'} under ${BREAKER_MIN_CAMPAIGN_AGE_DAYS} days old left out)`;
-      }
-      // A seller who resumed Autopilot has looked at the numbers and chosen to carry on:
-      // pausing again on the same numbers the next minute only stops all optimisation.
-      const resumed = breaker.trip
-        ? await autopilotRepository.lastEventOfKind(dbName, marketplaceId, ['resumed']).catch(() => null)
-        : null;
-      if (resumed && now - resumed.created_at < BREAKER_GRACE_AFTER_RESUME_DAYS * SECONDS_PER_DAY) {
-        logger.info(`autopilot: circuit breaker would trip but the seller resumed ${Math.floor((now - resumed.created_at) / 3600)}h ago, carrying on plan=${planId} userId=${userId} - ${breaker.reason}`);
-      } else if (breaker.trip) {
-        await autopilotRepository.updatePlan(dbName, planId, { status: 'failed', error: `Circuit breaker: ${breaker.reason}` });
-        await autopilotRepository.pauseAutopilot(dbName, marketplaceId, `Circuit breaker: ${breaker.reason}`);
-        void this.syncAdminFlag(userId, dbName);
-        await autopilotRepository.addEvent(dbName, {
-          marketplace_id: marketplaceId, kind: 'failed', plan_id: planId,
-          message: `Autopilot paused itself to protect your money: ${breaker.reason}`,
-        });
-        logger.warn(`autopilot: circuit breaker tripped plan=${planId} userId=${userId} - ${breaker.reason}`);
+      const step = await this.applySafety(userId, dbName, marketplaceId, settings,
+        { recent7, prior7, excluded: breakerExcluded }, now, { planId, triggerOnly: true });
+      if (step === 'pause' || step === 'escalate') {
         return { planId, source, status: 'failed', rejections: validated.rejections };
       }
     }
@@ -1676,6 +1693,10 @@ export const autopilotService = {
   async resume(userId: string, marketplaceId: string, message = 'You resumed Autopilot.'): Promise<void> {
     const { dbName } = await requireDb(userId);
     await autopilotRepository.resumeAutopilot(dbName, marketplaceId);
+    // A resume ends the safety check's state too (the grace week below keeps it from
+    // starting again on the same numbers). Best-effort: a tenant not migrated yet has no column.
+    await autopilotRepository.setSafety(dbName, marketplaceId, { state: null, since: null, clearSince: null }, null)
+      .catch((err: Error) => logger.warn(`autopilot: safety state not cleared on resume userId=${userId} mkt=${marketplaceId}: ${err.message}`));
     void this.syncAdminFlag(userId, dbName);
     // kind 'resumed' either way: it also starts the breaker's grace week.
     await autopilotRepository.addEvent(dbName, { marketplace_id: marketplaceId, kind: 'resumed', message });
@@ -1690,27 +1711,129 @@ export const autopilotService = {
   },
 
   /**
-   * Daily, for a pause the circuit breaker made: when the last 7 days no longer trip it
-   * (established campaigns only, like the breaker itself), Autopilot starts again by itself.
-   * A pause stays a pause while the numbers still trip it, and a seller's own pause is never
-   * touched. Returns what happened, for the log.
+   * The breaker's two 7-day windows (established campaigns only, breakerKpis), without the
+   * rest of the planner's snapshot: the daily safety check needs only these.
    */
-  async autoResumeIfSettled(userId: string, dbName: string, marketplaceId: string): Promise<'not_paused' | 'seller_pause' | 'too_soon' | 'still_tripping' | 'resumed'> {
-    const s = await autopilotRepository.getSettings(dbName, marketplaceId);
-    if (!s || s.mode === 'off' || s.paused_at == null) return 'not_paused';
-    if (!isBreakerPause(s.paused_reason)) return 'seller_pause';
-    const now = nowSec();
-    if (now - s.paused_at < BREAKER_AUTO_RESUME_AFTER_DAYS * SECONDS_PER_DAY) return 'too_soon';
-    assertRunnable(s);
-    const { recent7, prior7 } = await this.buildSnapshot(userId, marketplaceId, s, now);
-    const breaker = shouldTripCircuitBreaker(recent7, prior7);
-    if (breaker.trip) {
-      logger.info(`autopilot: breaker pause kept, still tripping userId=${userId} mkt=${marketplaceId} - ${breaker.reason}`);
-      return 'still_tripping';
+  async breakerWindows(dbName: string, marketplaceId: string, now = nowSec()): Promise<{ recent7: KpiSnapshot; prior7: KpiSnapshot; excluded: number }> {
+    const wRecent = dateWindow(now, 7);
+    const wPrior = dateWindow(now, 7, 8);
+    const [bucketsRecent, bucketsPrior, meta] = await Promise.all([
+      advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, wRecent.start, wRecent.end),
+      advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, wPrior.start, wPrior.end),
+      advertisingRepository.listAllCampaignsMeta(dbName, { marketplace_id: marketplaceId }),
+    ]);
+    const startById = new Map<string, unknown>();
+    for (const row of meta) {
+      const id = String(row['campaign_id'] ?? '');
+      if (id && !startById.has(id)) startById.set(id, row['start_date']);
     }
-    await this.resume(userId, marketplaceId,
-      'Autopilot started again by itself: spend and ACoS are back within limits since it paused.');
-    return 'resumed';
+    const b = breakerKpis(flattenBuckets(bucketsRecent), flattenBuckets(bucketsPrior), (id) => ageDaysFrom(startById.get(id), now));
+    return { recent7: b.recent7, prior7: b.prior7, excluded: b.excluded };
+  },
+
+  /**
+   * Runs the spend safety check on two 7-day windows and acts on it (utils/autopilot-guard.util.ts
+   * nextSafety): starts a raises stop or a pause, keeps it, or ends it (at least SAFETY_MIN_DAYS
+   * from the start, and SAFETY_CLEAR_DAYS of clear numbers). Diary line and seller email on start
+   * and on end. `triggerOnly` (plan time): only starts or escalates; keeping and ending are the
+   * daily tick's. Returns the step taken.
+   */
+  async applySafety(
+    userId: string,
+    dbName: string,
+    marketplaceId: string,
+    settings: AutopilotSettings,
+    w: { recent7: KpiSnapshot; prior7: KpiSnapshot; excluded: number },
+    now: number,
+    opts: { planId?: number; triggerOnly?: boolean } = {},
+  ): Promise<SafetyStep> {
+    const verdict = shouldTripCircuitBreaker(w.recent7, w.prior7, settings.target_acos);
+    if (verdict.trip && w.excluded > 0) {
+      verdict.reason += ` (${w.excluded} campaign${w.excluded === 1 ? '' : 's'} under ${BREAKER_MIN_CAMPAIGN_AGE_DAYS} days old left out)`;
+    }
+    const cur = safetyMarkOf(settings);
+    // A seller who resumed Autopilot has looked at the numbers and chosen to carry on:
+    // starting again on the same numbers the next minute only stops all optimisation.
+    const resumed = verdict.trip
+      ? await autopilotRepository.lastEventOfKind(dbName, marketplaceId, ['resumed']).catch(() => null)
+      : null;
+    const inGrace = !!resumed && now - resumed.created_at < BREAKER_GRACE_AFTER_RESUME_DAYS * SECONDS_PER_DAY;
+    if (inGrace && resumed) {
+      logger.info(`autopilot: safety check would trip but the seller resumed ${Math.floor((now - resumed.created_at) / 3600)}h ago, carrying on userId=${userId} mkt=${marketplaceId} - ${verdict.reason}`);
+    }
+    const { mark, step } = nextSafety(cur, verdict.level, now, inGrace);
+    const starts = step === 'stop_raises' || step === 'pause' || step === 'escalate';
+    if (opts.triggerOnly && !starts) return 'none';
+    if (step === 'none') return step;
+
+    const fail = (what: string) => (err: Error) =>
+      logger.warn(`autopilot: safety ${what} not stored userId=${userId} mkt=${marketplaceId}: ${err.message}`);
+
+    if (step === 'hold' || step === 'clearing') {
+      await autopilotRepository.setSafety(dbName, marketplaceId, mark).catch(fail(step));
+      return step;
+    }
+
+    const detail: SafetyDetail | null = starts ? {
+      spend_up_pct: verdict.spendChangePct == null ? null : round1(verdict.spendChangePct),
+      acos: round1(w.recent7.acos), prior_acos: round1(w.prior7.acos),
+      target_acos: settings.target_acos, reason: verdict.reason,
+    } : null;
+
+    if (starts) {
+      await autopilotRepository.setSafety(dbName, marketplaceId, mark, detail).catch(fail(step));
+      if (step !== 'stop_raises') {
+        if (opts.planId != null) {
+          await autopilotRepository.updatePlan(dbName, opts.planId, { status: 'failed', error: `Circuit breaker: ${verdict.reason}` });
+        }
+        await autopilotRepository.pauseAutopilot(dbName, marketplaceId, `Circuit breaker: ${verdict.reason}`);
+        void this.syncAdminFlag(userId, dbName);
+      }
+      logger.warn(`autopilot: safety check ${step} userId=${userId} mkt=${marketplaceId} plan=${opts.planId ?? '-'} - ${verdict.reason}`);
+    } else if (cur.state === 'paused' && settings.paused_at != null) {
+      // step === 'clear' on a breaker pause: Autopilot starts again (resume also clears the mark).
+      await this.resume(userId, marketplaceId,
+        'Autopilot started again by itself: spend and ACoS have been back within limits for 3 days.');
+    } else {
+      await autopilotRepository.setSafety(dbName, marketplaceId, mark, null).catch(fail(step));
+    }
+
+    const words = safetyWords(step, detail ?? settings.safety_detail ?? { spend_up_pct: null, acos: null, target_acos: settings.target_acos }, safetyClearsAt(mark, now));
+    // A pause keeps the diary line it always had ('failed', which the timeline already shows).
+    const paused = step === 'pause' || step === 'escalate';
+    await autopilotRepository.addEvent(dbName, {
+      marketplace_id: marketplaceId,
+      kind: paused ? 'failed' : step === 'clear' ? 'safety_cleared' : 'safety_raises_stopped',
+      plan_id: opts.planId ?? null, detail,
+      message: paused ? `Autopilot paused itself to protect your money: ${verdict.reason}` : words.diary,
+    });
+    // One email when it starts (or escalates) and one when it ends; the job id keeps a retry
+    // from sending the same one twice.
+    await queueAutopilotNotice(userId, {
+      logAs: step === 'clear' ? 'Autopilot safety check cleared' : 'Autopilot safety check',
+      subject: words.subject, heading: words.heading, paragraphs: words.paragraphs,
+    }, `autopilot-safety-${step}-${userId}-${marketplaceId}-${step === 'clear' ? now : mark.since ?? now}`);
+    return step;
+  },
+
+  /**
+   * Daily (the budget-pace tick): the spend safety check for one marketplace. Starts, keeps or
+   * ends a raises stop or a breaker pause; a seller's own pause is never touched, and Autopilot
+   * switched off forgets any state. Returns what happened, for the log.
+   */
+  async safetyCheck(userId: string, dbName: string, marketplaceId: string): Promise<SafetyStep | 'off' | 'seller_pause'> {
+    const s = await autopilotRepository.getSettings(dbName, marketplaceId);
+    if (!s || s.mode === 'off') {
+      if (s?.safety_state) {
+        await autopilotRepository.setSafety(dbName, marketplaceId, { state: null, since: null, clearSince: null }, null)
+          .catch((err: Error) => logger.warn(`autopilot: safety state not cleared (off) userId=${userId}: ${err.message}`));
+      }
+      return 'off';
+    }
+    if (s.paused_at != null && safetyMarkOf(s).state !== 'paused') return 'seller_pause';
+    const now = nowSec();
+    const w = await this.breakerWindows(dbName, marketplaceId, now);
+    return this.applySafety(userId, dbName, marketplaceId, s, w, now);
   },
 
   async listPlans(

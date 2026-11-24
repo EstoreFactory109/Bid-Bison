@@ -63,10 +63,11 @@ async function runAutopilot(data: AutopilotJobData): Promise<void> {
     if (!(await appSettingsRepository.getAutopilotEnabled())) return;
     const outcome = await budgetPacerService.run(userId, dbName, marketplaceId);
     logger.info(`autopilot: budget pacer ${outcome} userId=${userId} mkt=${marketplaceId}`);
-    // The same daily tick looks again at a pause the circuit breaker made.
-    const resumed = await autopilotService.autoResumeIfSettled(userId, dbName, marketplaceId)
-      .catch((err: Error) => { logger.warn(`autopilot: auto-resume check failed userId=${userId} mkt=${marketplaceId}: ${err.message}`); return 'failed'; });
-    if (resumed === 'resumed' || resumed === 'still_tripping') logger.info(`autopilot: breaker pause check ${resumed} userId=${userId} mkt=${marketplaceId}`);
+    // The same daily tick runs the spend safety check: starts, keeps or ends a raises stop or
+    // a breaker pause (autopilotService.safetyCheck).
+    const safety = await autopilotService.safetyCheck(userId, dbName, marketplaceId)
+      .catch((err: Error) => { logger.warn(`autopilot: safety check failed userId=${userId} mkt=${marketplaceId}: ${err.message}`); return 'failed'; });
+    if (safety !== 'none' && safety !== 'off') logger.info(`autopilot: safety check ${safety} userId=${userId} mkt=${marketplaceId}`);
     return;
   }
 
