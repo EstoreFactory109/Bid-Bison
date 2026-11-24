@@ -41,7 +41,7 @@ import { allCampaignList } from '../migration/user_migrations/all_campaign_list.
 import { advertisingCampaignAdGroups } from '../migration/user_migrations/advertising_campaign_ad_groups.js';
 import { allTargetingList } from '../migration/user_migrations/advertising/all_targeting_list.js';
 import { autopilotEvents } from '../migration/user_migrations/autopilot_events.js';
-import { aiCheckRuns, bidDecisions, bidOutcomes } from '../migration/user_migrations/ai_check.js';
+import { aiCheckRuns, aiKeywordLocks, aiSettings, bidDecisions, bidOutcomes } from '../migration/user_migrations/ai_check.js';
 import { autopilotBudgetState } from '../migration/user_migrations/autopilot_budget_state.js';
 import { backfillChangeEventsFromLogs } from './change-event.service.js';
 import { dayPartingHistoryLogs } from '../migration/user_migrations/day_parting_history_logs.js';
@@ -869,6 +869,8 @@ export const autopilotSchemaBackfillService = {
       await applyTable(connection, aiCheckRuns as unknown as DrizzleTable);
       await applyTable(connection, bidDecisions as unknown as DrizzleTable);
       await applyTable(connection, bidOutcomes as unknown as DrizzleTable);
+      await applyTable(connection, aiSettings as unknown as DrizzleTable);
+      await applyTable(connection, aiKeywordLocks as unknown as DrizzleTable);
       // Best-effort: History starting empty is a cosmetic loss, never a reason to fail the
       // backfill that the Autopilot endpoints depend on.
       await backfillChangeEventsFromLogs(connection).catch((err: Error) =>
@@ -969,6 +971,8 @@ export const aiCheckSchemaService = {
       await applyTable(connection, aiCheckRuns as unknown as DrizzleTable);
       await applyTable(connection, bidDecisions as unknown as DrizzleTable);
       await applyTable(connection, bidOutcomes as unknown as DrizzleTable);
+      await applyTable(connection, aiSettings as unknown as DrizzleTable);
+      await applyTable(connection, aiKeywordLocks as unknown as DrizzleTable);
     } finally {
       await releaseOnMainDb(connection, mainDb, 'aiCheckSchema');
     }

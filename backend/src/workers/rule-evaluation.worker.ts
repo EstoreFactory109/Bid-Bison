@@ -35,7 +35,7 @@ import { advertisingRepository } from '../repositories/advertising.repository.js
 import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { atLeastFloor } from '../utils/max-bid.util.js';
-import { holdoutPct, inHoldout } from '../utils/ai-holdout.util.js';
+import { inHoldout } from '../utils/ai-holdout.util.js';
 import { allowedCostPerOrder, applyManualCeiling, cautiousCut, cautiousRaise, changeText, directionGuard, heldText, isNoConvertTier, manualCapRestore, manualCapText, manualRestoreText, raiseBrokeCeiling, rollbackBid, rollbackLimit, rollbackText, tierMinClicks, wasteMinClicks, wasteStep, wasteVerdict } from '../utils/ai-raise.util.js';
 import { capBid } from '../utils/max-bid.util.js';
 import { learnedMinBids, maxBidResolver } from '../repositories/max-bid.repository.js';
@@ -242,6 +242,8 @@ async function entitiesToSkip(
     if (opts.bids) await Promise.all([aiOrderValues(pool, ai, scopeIds), aiRollbacks(pool, ai, scopeIds)]);
   }
   if (ai) for (const id of await aiHoldSet(pool, ai, scopeIds)) skip.add(id);
+  // Keywords the seller locked are never changed by the AI (bids or on/off).
+  if (ai) for (const id of ai.check.locked) skip.add(id);
   // A keyword a person changed in the last 14 days is theirs: the AI leaves it alone, raises and
   // cuts alike. Except an AI raise that went above the seller's own lower bid: the executor takes
   // that back to their bid (manualCapRestore).
@@ -673,9 +675,10 @@ async function applyAndLog(
   // changes that were made (services/ai-impact.service.ts).
   const ai = currentAiScope();
   if (ai) for (const p of pending) if (p.state == null && p.log.rule_type === 'bid') ai.check.touched.add(p.entityId);
-  const pct = ai && pending.every(p => p.state == null && p.log.rule_type === 'bid') ? holdoutPct() : 0;
+  const pct = ai && pending.every(p => p.state == null && p.log.rule_type === 'bid') ? ai.check.holdoutPct : 0;
   if (ai && pct > 0) {
-    const held = pending.filter(p => inHoldout(String(p.log.marketplace_id ?? ''), p.entityId, pct));
+    const held = pending.filter(p => !ai.check.holdoutExcluded.has(p.entityId)
+      && inHoldout(String(p.log.marketplace_id ?? ''), p.entityId, pct));
     if (held.length) {
       for (const p of held) await ai.check.recordHoldout(ai, p.log);
       pending = pending.filter(p => !held.includes(p));
@@ -3375,7 +3378,10 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
       // AI-strategy sub-rules store [] → falls back to stratRange (unchanged).
       // Custom rules with no time_periods set → also falls back to stratRange.
       // Only custom rules with an explicit time_periods object get the user's setting.
-      const subRange = resolveSubRuleRange(sub['time_periods'], stratRange);
+      // An AI raise tier reads the latest days (ad expert, Nov 2026): late sales only make ACoS
+      // look worse, so a raise decided on them is already cautious. Cuts keep the lag.
+      const aiRaiseTier = isAiStrategy && String(sub['bid_change_type'] ?? '').toUpperCase() === 'INCREASE';
+      const subRange = resolveSubRuleRange(sub['time_periods'], aiRaiseTier ? baseRange : stratRange);
 
       // Pause/enable (state) actions take priority over the bid/budget action class —
       // they're a state change, not a bid/budget change. SP-only (custom Rule Book rules).

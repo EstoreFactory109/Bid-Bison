@@ -30,6 +30,44 @@ function fail(res: Response, err: unknown, where: string): void {
 }
 
 export const aiActivityController = {
+  // GET /ai-activity/settings
+  async settings(req: Request, res: Response): Promise<void> {
+    try {
+      const { dbName, marketplaceId } = await context(req);
+      res.json({ success: true, message: 'OK', data: await aiActivityService.settings(dbName, marketplaceId) });
+    } catch (err) {
+      fail(res, err, 'settings');
+    }
+  },
+
+  // PUT /ai-activity/settings { marketplace_id, holdout_enabled }
+  async saveSettings(req: Request, res: Response): Promise<void> {
+    try {
+      const { dbName, marketplaceId } = await context(req);
+      const v = (req.body as Record<string, unknown> | undefined)?.['holdout_enabled'];
+      if (typeof v !== 'boolean') throw new BadRequest('holdout_enabled must be true or false.');
+      const data = await aiActivityService.saveSettings(dbName, marketplaceId, { holdout_enabled: v });
+      res.json({ success: true, message: v ? 'The comparison group is on.' : 'The comparison group is off. Every keyword can now be changed by the AI.', data });
+    } catch (err) {
+      fail(res, err, 'save-settings');
+    }
+  },
+
+  // PUT /ai-activity/locks { marketplace_id, ids: string[], locked: boolean, ad_type? }
+  async setLocks(req: Request, res: Response): Promise<void> {
+    try {
+      const { dbName, marketplaceId } = await context(req);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const ids = Array.isArray(body['ids']) ? body['ids'].map(String) : [];
+      if (!ids.length) throw new BadRequest('Choose at least one keyword.');
+      if (typeof body['locked'] !== 'boolean') throw new BadRequest('locked must be true or false.');
+      const data = await aiActivityService.setLocks(dbName, marketplaceId, ids, body['locked'], Number(req.user!.id), body['ad_type'] == null ? null : String(body['ad_type']));
+      res.json({ success: true, message: body['locked'] ? 'Locked: the AI will not change these.' : 'Unlocked: the AI may change these again.', data });
+    } catch (err) {
+      fail(res, err, 'locks');
+    }
+  },
+
   // POST /ai-activity/check-now — run the AI check on every active AI strategy now.
   async checkNow(req: Request, res: Response): Promise<void> {
     try {

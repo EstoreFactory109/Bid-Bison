@@ -129,15 +129,19 @@ describe('cautious cuts', () => {
     expect(cautiousCut({ ...cut, currentBid: 0.05, proposedBid: 0.02 })).toEqual({ bid: 0.05, note: 'step_capped' });
   });
 
-  it('moves towards the bid that puts the keyword on target, 10% to 25% a step by the gap', () => {
+  it('moves towards the bid that puts the keyword on target, 5% to 25% a step by the gap', () => {
     expect(idealCutBid(0.8, 60, 30)).toBeCloseTo(0.4);
     expect(idealCutBid(0.8, 25, 30)).toBeNull();
     expect(cutStepPct(60, 30)).toBe(25);
-    expect(cutStepPct(33, 30)).toBe(10);
+    expect(cutStepPct(45, 30)).toBe(15);
+    // 1.1 to 1.25 x target: a 5% step; under 1.1 x: no cut (ad expert).
+    expect(cutStepPct(33, 30)).toBe(5);
+    expect(cutStepPct(32, 30)).toBe(0);
+    expect(cautiousCut({ ...cut, acos: 32, cpc: 0.8, targetAcos: 30 })).toEqual({ bid: 1, note: 'near_target' });
     // Twice the target: a 25% step (the rule only asked for 15%).
     expect(cautiousCut({ ...cut, acos: 60, cpc: 0.8, targetAcos: 30 })).toEqual({ bid: 0.75, note: 'step_capped' });
-    // Just over target: the ideal bid is close, a 10% step at most.
-    expect(cautiousCut({ ...cut, acos: 33, cpc: 0.8, targetAcos: 30 })).toEqual({ bid: 0.9, note: 'step_capped' });
+    // Just over target: a 5% step at most.
+    expect(cautiousCut({ ...cut, acos: 33, cpc: 0.8, targetAcos: 30 })).toEqual({ bid: 0.95, note: 'step_capped' });
     // The ideal bid within one step is sent as it is.
     expect(cautiousCut({ ...cut, acos: 33, cpc: 1, currentBid: 0.95, targetAcos: 30 })).toEqual({ bid: 0.91, note: 'step_capped' });
   });

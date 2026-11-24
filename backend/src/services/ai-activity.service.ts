@@ -10,9 +10,11 @@ import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { aiCheckSchemaService } from './user-db-migration.service.js';
 import { CHECK_EVERY_DAYS, MIN_VERDICTS_FOR_RATE, checkLine, nextAiCheckAt, resultsLine, successRate } from '../utils/ai-check.util.js';
-import { lastScheduledCheckAt } from './ai-check.service.js';
+import { lastScheduledCheckAt, loadKeywordLocks } from './ai-check.service.js';
 import { autopilotInsightsService } from './autopilot-insights.service.js';
+import { aiImpactService } from './ai-impact.service.js';
 import { logger } from '../utils/logger.js';
+import { nowSec } from '../utils/time.util.js';
 
 const ready = new Map<string, Promise<void>>();
 
@@ -410,6 +412,8 @@ export const aiActivityService = {
   async entities(dbName: string, marketplaceId: string, ids: string[]): Promise<{
     last_check_at: number | null;
     decisions: Record<string, Pick<DecisionRow, 'action' | 'old_bid' | 'new_bid' | 'reason'> & { at: number }>;
+    /** Of the asked ids, the ones the seller locked. */
+    locked: string[];
   }> {
     await ensureAiTables(dbName);
     const pool = getTenantPool(dbName);
@@ -435,7 +439,47 @@ export const aiActivityService = {
         };
       }
     }
-    return { last_check_at: Number(last[0]?.['at']) || null, decisions };
+    const locks = await loadKeywordLocks(pool, marketplaceId);
+    return { last_check_at: Number(last[0]?.['at']) || null, decisions, locked: clean.filter((id) => locks.has(id)) };
+  },
+
+  /** Lock (or unlock) keywords/targets: a locked one is never changed by the AI. */
+  async setLocks(dbName: string, marketplaceId: string, ids: string[], locked: boolean, userId: number, adType?: string | null): Promise<{ locked: string[] }> {
+    await ensureAiTables(dbName);
+    const pool = getTenantPool(dbName);
+    const clean = [...new Set(ids.map(String).filter((v) => /^[A-Za-z0-9_-]{1,64}$/.test(v)))].slice(0, 500);
+    if (clean.length) {
+      if (locked) {
+        const t = adType && ['SP', 'SB', 'SD'].includes(adType) ? adType : null;
+        await pool.query(
+          `INSERT IGNORE INTO ai_keyword_locks (marketplace_id, entity_id, ad_type, locked_by, created_at) VALUES ${clean.map(() => '(?, ?, ?, ?, ?)').join(',')}`,
+          clean.flatMap((id) => [marketplaceId, id, t, userId, nowSec()]));
+      } else {
+        await pool.query(
+          `DELETE FROM ai_keyword_locks WHERE marketplace_id = ? AND entity_id IN (${clean.map(() => '?').join(',')})`,
+          [marketplaceId, ...clean]);
+      }
+    }
+    const locks = await loadKeywordLocks(pool, marketplaceId);
+    return { locked: clean.filter((id) => locks.has(id)) };
+  },
+
+  /** The account's AI switches (ai_settings): the comparison group on or off. */
+  async settings(dbName: string, marketplaceId: string): Promise<{ holdout_enabled: boolean }> {
+    await ensureAiTables(dbName);
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      'SELECT holdout_off FROM ai_settings WHERE marketplace_id = ?', [marketplaceId]);
+    return { holdout_enabled: Number(rows[0]?.['holdout_off']) !== 1 };
+  },
+
+  async saveSettings(dbName: string, marketplaceId: string, s: { holdout_enabled: boolean }): Promise<{ holdout_enabled: boolean }> {
+    await ensureAiTables(dbName);
+    await getTenantPool(dbName).query(
+      `INSERT INTO ai_settings (marketplace_id, holdout_off, updated_at) VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE holdout_off = VALUES(holdout_off), updated_at = VALUES(updated_at)`,
+      [marketplaceId, s.holdout_enabled ? 0 : 1, nowSec()]);
+    aiImpactService.forget(dbName, marketplaceId);
+    return this.settings(dbName, marketplaceId);
   },
 };
 

@@ -141,3 +141,36 @@ export const bidOutcomes = mysqlTable(
     uniqueIndex('uniq-bid_outcomes-change').on(table.marketplace_id, table.entity_id, table.changed_on),
   ],
 );
+
+/**
+ * Per-marketplace switches for the AI's bid engine that are not Autopilot settings (AI
+ * strategies run without Autopilot too). `holdout_off` = 1: the seller turned the comparison
+ * group off, so every keyword may be changed and the impact shows "not measured".
+ */
+export const aiSettings = mysqlTable(
+  'ai_settings',
+  {
+    marketplace_id: varchar('marketplace_id', { length: 50 }).primaryKey(),
+    holdout_off:    int('holdout_off').default(0).notNull(),
+    updated_at:     bigint('updated_at', { mode: 'number' }),
+  },
+);
+
+/**
+ * Keywords / targets the seller locked: no AI strategy or Autopilot bid rule changes them, ever,
+ * until unlocked (ad expert, Nov 2026). One row per locked keyword.
+ */
+export const aiKeywordLocks = mysqlTable(
+  'ai_keyword_locks',
+  {
+    id:             int('id').primaryKey().autoincrement(),
+    marketplace_id: varchar('marketplace_id', { length: 50 }).notNull(),
+    entity_id:      varchar('entity_id', { length: 64 }).notNull(),
+    ad_type:        varchar('ad_type', { length: 4 }),
+    locked_by:      int('locked_by'),
+    created_at:     bigint('created_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    uniqueIndex('uniq-ai_keyword_locks-entity').on(table.marketplace_id, table.entity_id),
+  ],
+);

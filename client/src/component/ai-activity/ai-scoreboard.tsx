@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { httpClient } from "../../core/api/httpClient";
 import { dateTimeText, useAiSummary } from "./use-ai-summary";
 import { Stat } from "./check-report-card";
+import AiComparisonSetting from "./ai-comparison-setting";
 
 /**
  * "What the AI has done for you", since it started: money not wasted, keywords it found, ACoS
@@ -28,7 +29,7 @@ interface Scoreboard {
   } | null;
   checks: number;
   decisions: number;
-  success: { worked: number; flat: number; worse: number; total: number; rate: number | null; min_needed: number };
+  success: { worked: number; flat: number; worse: number; too_few?: number; total: number; rate: number | null; min_needed: number };
   since: number | null;
 }
 
@@ -106,7 +107,8 @@ export default function AiScoreboard({
         />
         <Stat
           accent="success" label="Changes that worked" count={s.rate != null ? `${s.rate}%` : "-"}
-          sub={s.rate != null ? `${s.worked} of ${s.total} judged` : `${s.total} of ${s.min_needed} results in`}
+          sub={(s.rate != null ? `${s.worked} of ${s.total} judged` : `${s.total} of ${s.min_needed} results in`)
+            + ((s.too_few ?? 0) > 0 ? `, ${s.too_few} inconclusive (too little data)` : "")}
         />
       </div>
 
@@ -129,6 +131,7 @@ export default function AiScoreboard({
           {perf?.available_on && <> Ready on {perf.available_on}.</>}
         </div>
       )}
+      <AiComparisonSetting marketplaceId={marketplaceId} />
     </>
   );
 

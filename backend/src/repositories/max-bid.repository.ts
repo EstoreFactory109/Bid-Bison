@@ -52,7 +52,7 @@ export const maxBidRepository = {
     if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
     await ensureTable(dbName);
     const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
-      `SELECT ad_type, max_bid, lower_existing FROM account_max_bids WHERE marketplace_id = ?`,
+      `SELECT ad_type, max_bid, lower_existing, keep_winners FROM account_max_bids WHERE marketplace_id = ?`,
       [marketplaceId],
     );
     const value: MaxBids = { ...NO_MAX_BIDS };
@@ -63,6 +63,7 @@ export const maxBidRepository = {
       // FLOAT columns read back as 0.25000000372; keep the cents the seller typed.
       value[t] = n != null && n > 0 ? Math.round(n * 10000) / 10000 : null;
       if (Number(r['lower_existing'] ?? 0) === 1) value.lower_existing = true;
+      if (Number(r['keep_winners'] ?? 0) === 1) value.keep_winners = true;
     }
     cache.set(key(dbName, marketplaceId), { at: Date.now(), value });
     return value;
@@ -74,11 +75,12 @@ export const maxBidRepository = {
     const now = Math.floor(Date.now() / 1000);
     for (const t of MAX_BID_AD_TYPES) {
       await pool.query(
-        `INSERT INTO account_max_bids (marketplace_id, ad_type, max_bid, lower_existing, updated_by, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO account_max_bids (marketplace_id, ad_type, max_bid, lower_existing, keep_winners, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE max_bid = VALUES(max_bid), lower_existing = VALUES(lower_existing),
+                                 keep_winners = VALUES(keep_winners),
                                  updated_by = VALUES(updated_by), updated_at = VALUES(updated_at)`,
-        [marketplaceId, t, value[t], value.lower_existing ? 1 : 0, userId, now],
+        [marketplaceId, t, value[t], value.lower_existing ? 1 : 0, value.keep_winners ? 1 : 0, userId, now],
       );
     }
     cache.delete(key(dbName, marketplaceId));

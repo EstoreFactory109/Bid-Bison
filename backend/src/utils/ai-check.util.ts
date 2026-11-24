@@ -51,9 +51,10 @@ export const LOOKBACK_DAYS = 28;
  * still landing (SP reports settle in about 3 days; SB uses a 14-day attribution). Cutting on
  * them cut keywords that were in fact working (ad expert, Nov 2026). The window keeps its length,
  * shifted back; a change's measuring days are counted against the same end, so "7 days of
- * results" means 7 days of settled results. SD is not covered by the advice yet: unchanged.
+ * results" means 7 days of settled results. SD lags like SB (ad expert, Nov 2026). Only cut
+ * tiers use the lagged window: raise tiers read the latest days (the worker's `aiRaiseTier`).
  */
-export const AI_DATA_LAG_DAYS: Readonly<Record<'SP' | 'SB' | 'SD', number>> = { SP: 3, SB: 7, SD: 1 };
+export const AI_DATA_LAG_DAYS: Readonly<Record<'SP' | 'SB' | 'SD', number>> = { SP: 3, SB: 7, SD: 7 };
 
 export interface WindowStats {
   /** Calendar days the window covers. */
@@ -124,6 +125,9 @@ export function acosOf(w: Pick<WindowStats, 'spend' | 'sales'>): number | null {
   return w.sales > 0 ? round1((w.spend / w.sales) * 100) : null;
 }
 
+/** ACoS this many times the target or more is "badly unprofitable" for judging a cut. */
+export const BADLY_UNPROFITABLE_RATIO = 2;
+
 const perDay = (w: WindowStats): number => (w.days > 0 ? w.sales / w.days : 0);
 
 const pct = (v: number | null): string => (v === null ? 'no sales' : `${v}%`);
@@ -168,6 +172,12 @@ export function judgeChange(i: JudgeInput): Judgement {
     const acosBetter = acosAfter !== null && (acosBefore === null || acosAfter < acosBefore * ar);
     if (acosBetter && !salesDropped && !lostAllOrders) {
       return { verdict: 'worked', reason: `Lowering the bid worked: ACoS ${pct(acosBefore)} → ${pct(acosAfter)} and sales held${peerNote}.`, ...base };
+    }
+    // A badly unprofitable keyword (ACoS at BADLY_UNPROFITABLE_RATIO x target or more) brought to
+    // target: worked, even if sales fell more than 10% (ad expert, Nov 2026).
+    if (target !== null && acosBefore !== null && acosAfter !== null &&
+        acosBefore >= target * BADLY_UNPROFITABLE_RATIO && acosAfter <= target) {
+      return { verdict: 'worked', reason: `Lowering the bid brought a badly unprofitable keyword to target: ACoS ${pct(acosBefore)} → ${pct(acosAfter)}.`, ...base };
     }
     // A keyword that sold nothing before: the cut was about wasted spend, so less spend IS the result.
     const spendPerDay = (w: WindowStats): number => (w.days > 0 ? w.spend / w.days : 0);

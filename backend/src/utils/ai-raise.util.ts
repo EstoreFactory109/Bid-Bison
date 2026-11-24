@@ -53,6 +53,12 @@ export const CUT_MIN_STEP_PCT = 10;
 export const CUT_MAX_STEP_PCT = 25;
 export const CUT_CLOSE_RATIO = 1.25;
 export const CUT_FAR_RATIO = 2;
+/**
+ * Just over target (ad expert, Nov 2026): no cut at all on a keyword that sells under
+ * CUT_NO_CUT_RATIO x target, and CUT_SMALL_STEP_PCT between that and CUT_CLOSE_RATIO.
+ */
+export const CUT_NO_CUT_RATIO = 1.1;
+export const CUT_SMALL_STEP_PCT = 5;
 
 /**
  * A cut on a keyword with NO orders moves at most this much a check, and at most
@@ -102,6 +108,9 @@ export function raiseStepPct(acos: number, target: number | null): number {
 /** The cut step (percent) for a keyword that sells, at `acos` against `target`. */
 export function cutStepPct(acos: number, target: number | null): number {
   if (!target || !(target > 0) || !(acos > 0)) return CUT_MIN_STEP_PCT;
+  const ratio = acos / target;
+  if (ratio < CUT_NO_CUT_RATIO) return 0;
+  if (ratio < CUT_CLOSE_RATIO) return CUT_SMALL_STEP_PCT;
   return Math.round(along(acos / target, CUT_CLOSE_RATIO, CUT_FAR_RATIO, CUT_MIN_STEP_PCT, CUT_MAX_STEP_PCT));
 }
 
@@ -185,7 +194,7 @@ export interface CutInput {
 export interface CutDecision {
   bid: number;
   /** Why the cut was refused or made smaller; null when it went through as proposed. */
-  note: 'last_cut_failed' | 'not_enough_evidence' | 'step_capped' | 'rolled_back_recently' | null;
+  note: 'last_cut_failed' | 'not_enough_evidence' | 'step_capped' | 'rolled_back_recently' | 'near_target' | null;
 }
 
 /**
@@ -210,8 +219,10 @@ export function cautiousCut(i: CutInput): CutDecision {
   if (i.clicks < CUT_MIN_CLICKS) return { bid: i.currentBid, note: 'not_enough_evidence' };
   if (i.orders < CUT_MIN_ORDERS && i.clicks < CUT_ONE_ORDER_MIN_CLICKS) return { bid: i.currentBid, note: 'not_enough_evidence' };
   const target = i.targetAcos ?? null;
+  const step = cutStepPct(i.acos ?? 0, target);
+  if (step <= 0) return { bid: i.currentBid, note: 'near_target' };
   const ideal = idealCutBid(i.cpc ?? 0, i.acos ?? 0, target);
-  const low = lowest(cutStepPct(i.acos ?? 0, target));
+  const low = lowest(step);
   // Towards the bid that would put the keyword on target, never further than one step.
   const want = ideal != null ? Math.max(ceilTo(ideal, d), i.floor ?? 0) : i.proposedBid;
   if (want >= i.currentBid) return { bid: i.currentBid, note: null };
@@ -482,6 +493,7 @@ export function heldText(note: RaiseDecision['note'] | CutDecision['note'], m: {
     case 'above_target': return `Raise held: ACoS ${m.acos}% is above the ${targetAcos != null ? `${targetAcos}% ` : ''}target`;
     case 'last_raise_failed': return 'Raise held: the last raise did not pay off';
     case 'last_cut_failed': return 'Cut held: the last cut cost sales';
+    case 'near_target': return `Cut held: ACoS ${m.acos}% is within 10% of the ${targetAcos != null ? `${targetAcos}% ` : ''}target`;
     case 'rolled_back_recently': return `Change held: the AI took back the same kind of change on this keyword less than ${ROLLBACK_BLOCK_DAYS} days ago`;
     default: return null;
   }

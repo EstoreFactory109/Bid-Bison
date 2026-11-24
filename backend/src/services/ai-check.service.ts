@@ -44,6 +44,7 @@ import { loadAveragePriceByAsin } from '../repositories/inventory.repository.js'
 import { ymd, nowSec as now, daysBetween as daysBetweenYmd, shiftYmdUtc as addDaysYmd } from '../utils/time.util.js';
 import { chunk } from '../utils/number.util.js';
 import { TARGETING_REPORT, type TargetingReportCols } from '../utils/targeting-report.util.js';
+import { holdoutPct, topSpendIds } from '../utils/ai-holdout.util.js';
 
 export type AdTypeKey = 'SP' | 'SB' | 'SD';
 
@@ -133,6 +134,48 @@ export function targetAcosOf(description: unknown): number | null {
   }
 }
 
+/** Days of spend the comparison group's top-spender exclusion and account size are read from. */
+const HOLDOUT_SPEND_DAYS = 30;
+
+/**
+ * The comparison group for this check: its share by account size, and the top spenders that
+ * never join it. Switched off by the seller (ai_settings) = 0. Fails open to the default share
+ * with no exclusions (an unreadable report never empties the group).
+ */
+async function loadHoldoutPlan(pool: Pool, check: AiCheck): Promise<void> {
+  try {
+    const [cfg] = await pool.query<RowDataPacket[]>(
+      'SELECT holdout_off FROM ai_settings WHERE marketplace_id = ?', [check.marketplaceId]);
+    if (Number(cfg[0]?.['holdout_off']) === 1) { check.holdoutPct = 0; return; }
+  } catch { /* no table yet: the group is on */ }
+  const spend = new Map<string, number>();
+  const since = addDaysYmd(ymd(new Date()), -HOLDOUT_SPEND_DAYS);
+  for (const t of Object.values(REPORT)) {
+    try {
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT ${t.id} AS id, SUM(cost) AS spend FROM ${t.table}
+          WHERE marketplace_id = ? AND report_date >= ? GROUP BY ${t.id}`,
+        [check.marketplaceId, since]);
+      for (const r of rows) spend.set(String(r['id']), Number(r['spend']) || 0);
+    } catch (err) {
+      logger.warn(`ai-check: comparison group could not read ${t.table}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  check.holdoutPct = holdoutPct(process.env, spend.size || null);
+  check.holdoutExcluded = topSpendIds(spend);
+}
+
+/** The keywords/targets the seller locked on this marketplace. Unreadable = none. */
+export async function loadKeywordLocks(pool: Pool, marketplaceId: string): Promise<Set<string>> {
+  try {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      'SELECT entity_id FROM ai_keyword_locks WHERE marketplace_id = ?', [marketplaceId]);
+    return new Set(rows.map((r) => String(r['entity_id'])));
+  } catch {
+    return new Set();
+  }
+}
+
 export class AiCheck {
   id = 0;
   readonly seen = new Set<string>();
@@ -181,6 +224,12 @@ export class AiCheck {
   readonly rollbacks = new Map<string, RollbackMark>();
   /** The AI is in its first EARLY_DAYS on this marketplace: smaller cuts on keywords with no sale. */
   early = true;
+  /** The comparison group's share on this account (0 = off: switched off by the seller). */
+  holdoutPct = 0;
+  /** The top-spending keywords, never in the comparison group. */
+  holdoutExcluded = new Set<string>();
+  /** Keywords the seller locked (ai_keyword_locks): never changed by the AI. */
+  locked = new Set<string>();
   /**
    * Why a keyword was not changed, written at finish() as `held` or `watching` rows for the ones
    * nothing else recorded: the report says why, instead of "on track".
@@ -226,6 +275,8 @@ export class AiCheck {
       ).catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
       const firstAt = Number(first?.[0]?.['at']) || 0;
       check.early = !firstAt || now() - firstAt < EARLY_DAYS * 86_400;
+      await loadHoldoutPlan(pool, check);
+      check.locked = await loadKeywordLocks(pool, p.marketplaceId);
       if (!p.live) return check; // previews still honour holds, but write nothing
       const [ins] = await pool.query<ResultSetHeader>(
         `INSERT INTO ai_check_runs (marketplace_id, status, \`trigger\`, created_at) VALUES (?, 'running', ?, ?)`,

@@ -7,7 +7,15 @@ import { subscriptionPauseGate } from './subscription-pause-gate.service.js';
 import type { ChangeSource } from './change-event.service.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
-import { capBid, hasAnyMax, MAX_BID_AD_TYPES, maxBidProblem, type MaxBidAdType, type MaxBids } from '../utils/max-bid.util.js';
+import { aboveMaxVerdict, capBid, hasAnyMax, MAX_BID_AD_TYPES, maxBidProblem, stepTowardsMax, type KeywordFacts, type MaxBidAdType, type MaxBids } from '../utils/max-bid.util.js';
+import type { RowDataPacket } from 'mysql2/promise';
+import { getTenantPool } from '../lib/tenant-db.js';
+import { campaignIdsOf } from '../repositories/placement.repository.js';
+import { targetAcosOf } from './ai-check.service.js';
+import { wasteMinClicks } from '../utils/ai-raise.util.js';
+import { TARGETING_REPORT } from '../utils/targeting-report.util.js';
+import { shiftYmdUtc, todayYmd } from '../utils/time.util.js';
+import { chunk } from '../utils/number.util.js';
 import { logger } from '../utils/logger.js';
 import { outsideChangeService } from './outside-change.service.js';
 import type { AccountLimits } from '../utils/outside-change.util.js';
@@ -45,6 +53,72 @@ export interface LowerResult {
   reason: string | null;
 }
 
+/** Days of results a keyword above the max is judged on (winner or not). */
+const WINNER_WINDOW_DAYS = 30;
+
+/**
+ * With `keep_winners`: which bids above the max to keep, and where the others go. Winners
+ * (selling at or under the target ACoS of the AI strategy on their campaign, else Autopilot's)
+ * keep their bid; unprofitable ones come down ABOVE_MAX_STEP_PCT towards the max; unclear ones
+ * wait. Keywords with no target come down to the max as before. Fails safe: on a read error
+ * every row is lowered to the max (the seller's cap wins).
+ */
+async function keepWinners(dbName: string, marketplaceId: string, rows: OverMaxRow[]): Promise<{ lower: OverMaxRow[]; winners: OverMaxRow[] }> {
+  const pool = getTenantPool(dbName);
+  try {
+    const [masters] = await pool.query<RowDataPacket[]>(
+      `SELECT m.description, r.campaign_list FROM rule_management r JOIN master_rule_data m ON m.id = r.master_rule_id
+        WHERE m.marketplace_id = ? AND m.deleted_at IS NULL AND r.deleted_at IS NULL
+          AND UPPER(COALESCE(m.rule_status, '')) = 'ACTIVE' AND m.rule_mode = 'AI_STRATEGY'`, [marketplaceId]);
+    const targetOf = new Map<string, number>();
+    for (const m of masters) {
+      const t = targetAcosOf(m['description']);
+      if (t == null) continue;
+      for (const c of campaignIdsOf(m['campaign_list'])) targetOf.set(c, Math.min(targetOf.get(c) ?? t, t));
+    }
+    const [ap] = await pool.query<RowDataPacket[]>(
+      'SELECT target_acos FROM autopilot_settings WHERE marketplace_id = ? LIMIT 1', [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
+    const autopilotTarget = Number(ap[0]?.['target_acos']) > 0 ? Number(ap[0]?.['target_acos']) : null;
+
+    const facts = new Map<string, KeywordFacts>();
+    const since = shiftYmdUtc(todayYmd(), -WINNER_WINDOW_DAYS);
+    let clicks = 0;
+    let orders = 0;
+    for (const t of MAX_BID_AD_TYPES) {
+      const ids = rows.filter((r) => r.ad_type === t).map((r) => r.keyword_id);
+      const rep = TARGETING_REPORT[t];
+      for (const part of chunk(ids, 500)) {
+        const [rs] = await pool.query<RowDataPacket[]>(
+          `SELECT ${rep.id} AS id, SUM(clicks) AS clicks, SUM(${rep.orders}) AS orders, SUM(cost) AS spend, SUM(${rep.sales}) AS sales
+             FROM ${rep.table} WHERE marketplace_id = ? AND report_date >= ? AND ${rep.id} IN (?) GROUP BY ${rep.id}`,
+          [marketplaceId, since, part]);
+        for (const r of rs) {
+          const f = { clicks: Number(r['clicks']) || 0, orders: Number(r['orders']) || 0, spend: Number(r['spend']) || 0, sales: Number(r['sales']) || 0 };
+          facts.set(String(r['id']), f);
+          clicks += f.clicks;
+          orders += f.orders;
+        }
+      }
+    }
+    // The waste threshold from these keywords' own conversion rate (the account's is not read here).
+    const waste = wasteMinClicks(clicks > 0 ? orders / clicks : null);
+    const decimals = getBidLimits(marketplaceId).decimals;
+    const lower: OverMaxRow[] = [];
+    const winners: OverMaxRow[] = [];
+    for (const r of rows) {
+      const target = (r.campaign_id ? targetOf.get(r.campaign_id) : undefined) ?? autopilotTarget;
+      const v = aboveMaxVerdict(facts.get(r.keyword_id), target, waste);
+      if (v === 'winner') winners.push(r);
+      else if (v === 'unprofitable') lower.push(target ? { ...r, max_bid: stepTowardsMax(r.bid, r.max_bid, decimals) } : r);
+    }
+    return { lower, winners };
+  } catch (err) {
+    logger.warn(`max-bid: keep-winners check failed, every bid above the max is lowered mkt=${marketplaceId}: ${String(err)}`);
+    return { lower: rows, winners: [] };
+  }
+}
+
 async function lowerRows(userId: string, marketplaceId: string, rows: OverMaxRow[], source: ChangeSource, sourceName?: (keywordId: string) => string | null): Promise<LowerResult> {
   const decimals = getBidLimits(marketplaceId).decimals;
   const out: LowerResult = { attempted: rows.length, lowered: 0, failed: 0, reason: null };
@@ -72,6 +146,8 @@ export const maxBidService = {
     const dbName = await requireDb(userId);
     const limits = await maxBidRepository.get(dbName, marketplaceId);
     const rows = await maxBidRepository.overMax(dbName, marketplaceId, limits);
+    // Winners kept above the max are flagged on the page (raises stay blocked by the max).
+    const winners = limits.keep_winners && rows.length ? (await keepWinners(dbName, marketplaceId, rows)).winners : [];
     const all = await maxBidRepository.getLimits(dbName, marketplaceId).catch(() => null);
     const campaignsOver = all ? await maxBidRepository.campaignsOverLimits(dbName, marketplaceId, all, LIST_LIMIT).catch(() => []) : [];
     return {
@@ -86,6 +162,8 @@ export const maxBidService = {
       over_total: rows.length,
       over_by_type: counts(rows),
       rows: rows.slice(0, LIST_LIMIT),
+      winners_kept: winners.length,
+      winner_ids: winners.slice(0, LIST_LIMIT).map((r) => r.keyword_id),
     };
   },
 
@@ -94,11 +172,12 @@ export const maxBidService = {
    * (as the seller's own change in History) and again after every daily bid sync.
    */
   async save(userId: string, marketplaceId: string, input: Partial<Record<MaxBidAdType, unknown>> & {
-    lower_existing?: unknown; max_placement_pct?: unknown; max_daily_budget?: Partial<Record<MaxBidAdType, unknown>>;
+    lower_existing?: unknown; keep_winners?: unknown; max_placement_pct?: unknown; max_daily_budget?: Partial<Record<MaxBidAdType, unknown>>;
   }) {
     const dbName = await requireDb(userId);
     const minBid = getBidLimits(marketplaceId).minBid;
-    const value: MaxBids = { SP: null, SB: null, SD: null, lower_existing: input.lower_existing === true || input.lower_existing === 1 || input.lower_existing === '1' || input.lower_existing === 'true' };
+    const yes = (v: unknown): boolean => v === true || v === 1 || v === '1' || v === 'true';
+    const value: MaxBids = { SP: null, SB: null, SD: null, lower_existing: yes(input.lower_existing), keep_winners: yes(input.keep_winners) };
     const names: Record<MaxBidAdType, string> = { SP: 'Sponsored Products', SB: 'Sponsored Brands', SD: 'Sponsored Display' };
     for (const t of MAX_BID_AD_TYPES) {
       const problem = maxBidProblem(input[t], minBid);
@@ -126,7 +205,8 @@ export const maxBidService = {
 
     let lowered: LowerResult | null = null;
     if (value.lower_existing && hasAnyMax(value)) {
-      const rows = await maxBidRepository.overMax(dbName, marketplaceId, value, 20000);
+      const all = await maxBidRepository.overMax(dbName, marketplaceId, value, 20000);
+      const rows = value.keep_winners ? (await keepWinners(dbName, marketplaceId, all)).lower : all;
       if (rows.length) lowered = await lowerRows(userId, marketplaceId, rows, 'you');
     }
     // Budgets and placements above the new limits, brought down as the bids are.
@@ -168,7 +248,8 @@ export const maxBidService = {
       const limits = await maxBidRepository.get(dbName, marketplaceId);
       if (!limits.lower_existing || !hasAnyMax(limits)) return;
       if (await subscriptionPauseGate.shouldSkip(userId, 'max-bid')) return;
-      const rows = await maxBidRepository.overMax(dbName, marketplaceId, limits, 20000);
+      const over = await maxBidRepository.overMax(dbName, marketplaceId, limits, 20000);
+      const rows = limits.keep_winners && over.length ? (await keepWinners(dbName, marketplaceId, over)).lower : over;
       if (!rows.length) return;
       const r = await lowerRows(userId, marketplaceId, rows, 'max_bid');
       logger.info(`max-bid: lowered ${r.lowered}/${r.attempted} bids to the max userId=${userId} mkt=${marketplaceId}${r.failed ? ` failed=${r.failed} (${r.reason})` : ''}`);
