@@ -311,6 +311,9 @@ export interface CheckCounts {
   /** SP campaigns whose Top of Search boost the AI raised / lowered this check (placement tuner). */
   placement_raised?: number;
   placement_lowered?: number;
+  /** Learning period (watch-only) end, unix seconds, while it lasts; and changes it held back. */
+  watch_until?: number | null;
+  watch_held?: number;
   judged_worked: number;
   judged_flat: number;
   judged_worse: number;
@@ -355,6 +358,11 @@ export function headlineFor(c: CheckCounts): string {
   if ((c.holdout ?? 0) > 0) parts.push(`${c.holdout!.toLocaleString('en-US')} held back unchanged as a comparison group`);
   if (placements) parts.push(placements);
   let line = `AI checked ${plural(c.seen, 'keyword')}: ${parts.join('; ')}.`;
+  if (c.watch_until) {
+    const until = new Date(c.watch_until * 1000).toISOString().slice(0, 10);
+    line = `Learning period until ${until}: the AI is watching first and only cuts keywords losing money badly` +
+      `${(c.watch_held ?? 0) > 0 ? `; ${plural(c.watch_held!, 'change')} it would have made ${c.watch_held === 1 ? 'is' : 'are'} listed under Held back` : ''}. ${line}`;
+  }
   const judged = c.judged_worked + c.judged_flat + c.judged_worse;
   if (judged > 0) {
     line += ` Of ${plural(judged, 'earlier change')} with results in, ${c.judged_worked} worked.`;

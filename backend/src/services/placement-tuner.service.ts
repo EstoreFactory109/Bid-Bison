@@ -69,6 +69,8 @@ export const placementTunerService = {
 };
 
 async function runTuner(job: TunerJob, check: AiCheck, masters: Array<Record<string, unknown>>): Promise<void> {
+  // Learning period: the AI only watches, so placements are left as they are.
+  if (check.watchUntil) return;
   const owner = tunableCampaigns(masters);
   if (!owner.size) return;
   const ids = [...owner.keys()];

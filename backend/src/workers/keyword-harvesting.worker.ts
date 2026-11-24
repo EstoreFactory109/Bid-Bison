@@ -79,6 +79,8 @@ import {
 } from '../utils/harvest-campaign.util.js';
 import { harvestCampaignService, type HarvestRunScope } from '../services/harvest-campaign.service.js';
 import { unixSecondsSql } from '../utils/sql-time.util.js';
+import { learningPeriodUntil } from '../services/ai-check.service.js';
+import { userRepository } from '../repositories/user.repository.js';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -340,6 +342,11 @@ export interface HarvestRunResult {
 
 export interface HarvestRunOptions {
   /**
+   * The AI's learning period (ad expert, Nov 2026): only wasteful terms are blocked; no keyword
+   * or target is added until it ends.
+   */
+  blockOnly?: boolean;
+  /**
    * Autopilot's own rule: a winner from an AUTOMATIC campaign is added to an enabled manual
    * Sponsored Products campaign that already advertises the same product (see
    * utils/harvest-destination.util.ts). Rule Book rules keep their own scope and leave such
@@ -399,7 +406,7 @@ export async function executeHarvestRule(
   const fixedNegTargets = negTargetIds.filter((id) => id !== NEGATE_IN_SOURCE_CAMPAIGN);
   const negTargetsFor = (sourceCampaignId: string): string[] =>
     [...new Set([...(negateInSource ? [sourceCampaignId] : []), ...fixedNegTargets])];
-  const harvestEnabled = criteria.length > 0;
+  const harvestEnabled = criteria.length > 0 && !opts.blockOnly;
   if ((!harvestEnabled && !negativesEnabled) || !campaignIds.length) return result;
   // One or more negative match types now, not just one — a legacy rule's single scalar value
   // normalizes to a 1-element array above, so this whitelist-filter behaves identically for it.
@@ -1019,6 +1026,12 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
     ? await autopilotRepository.getSettings(data.dbName, data.marketplaceId).then((s) => s?.mode ?? null).catch(() => null)
     : null;
 
+  // Autopilot's learning period: its own rule only blocks wasteful terms until it ends.
+  const learningUntil = masters.some(isAutopilotHarvestRule)
+    ? await learningPeriodUntil(pool, data.marketplaceId, await userRepository.findById(data.userId)
+      .then((u) => Number(u?.created_at) || null).catch(() => null))
+    : null;
+
   for (const master of masters) {
     const masterId = Number(master['id']);
     const runData: RuleEvaluationJobData = autopilotLive && isAutopilotHarvestRule(master) ? { ...data, mode: 'live' } : data;
@@ -1068,6 +1081,7 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
         const run = await executeHarvestRule(pool, runData, masterId, sub as Record<string, unknown>, start, end, {
           routeAutoWinners: isAutopilotHarvestRule(master),
           harvestCampaigns,
+          blockOnly: Boolean(learningUntil) && isAutopilotHarvestRule(master),
         });
         harvested += run.harvested;
         for (const t of run.skippedAutoTerms) skippedAuto.add(t);

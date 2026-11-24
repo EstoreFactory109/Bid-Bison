@@ -38,7 +38,7 @@ import {
 } from '../utils/ai-check.util.js';
 import {
   EARLY_DAYS, MANUAL_CAP_HOLD_DAYS, ROLLBACK_HALF_STEP_DAYS, ROLLBACK_PREFIX,
-  manualCeilings, manuallyChanged, raiseBrokeCeiling, type ManualCap, type RollbackMark,
+  manualCeilings, manuallyChanged, raiseBrokeCeiling, watchDaysFor, WATCH_NEW_ACCOUNT_DAYS, type ManualCap, type RollbackMark,
 } from '../utils/ai-raise.util.js';
 import { loadAveragePriceByAsin } from '../repositories/inventory.repository.js';
 import { autopilotRepository } from '../repositories/autopilot.repository.js';
@@ -171,6 +171,38 @@ async function loadHoldoutPlan(pool: Pool, check: AiCheck): Promise<void> {
   check.holdoutExcluded = topSpendIds(spend);
 }
 
+/**
+ * The learning period's end (unix seconds) while it lasts, else null. Counted from the AI's
+ * first check on the marketplace (now, when there is none yet). Pure.
+ */
+export function learningPeriodEnd(firstCheckAt: number | null | undefined, accountCreatedAt: number | null | undefined, at: number = now()): number | null {
+  const start = firstCheckAt && firstCheckAt > 0 ? firstCheckAt : at;
+  const until = start + watchDaysFor(start, accountCreatedAt) * 86_400;
+  return at < until ? until : null;
+}
+
+/**
+ * The learning period for a marketplace, for code outside a check (keyword harvesting, the
+ * placement tuner). Unreadable = not in it (fails open to today's behaviour).
+ */
+export async function learningPeriodUntil(pool: Pool, marketplaceId: string, accountCreatedAt: number | null | undefined): Promise<number | null> {
+  try {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      'SELECT MIN(created_at) AS at FROM ai_check_runs WHERE marketplace_id = ?', [marketplaceId]);
+    const firstAt = Number(rows[0]?.['at']) || null;
+    // No AI check yet (outside a check there is no "this one"): counted from signup, so an
+    // account whose AI never ran is not held in a learning period for ever.
+    if (!firstAt) {
+      if (!accountCreatedAt) return null;
+      const until = accountCreatedAt + WATCH_NEW_ACCOUNT_DAYS * 86_400;
+      return now() < until ? until : null;
+    }
+    return learningPeriodEnd(firstAt, accountCreatedAt);
+  } catch {
+    return null;
+  }
+}
+
 /** The keywords/targets the seller locked on this marketplace. Unreadable = none. */
 export async function loadKeywordLocks(pool: Pool, marketplaceId: string): Promise<Set<string>> {
   try {
@@ -242,6 +274,10 @@ export class AiCheck {
   holdoutExcluded = new Set<string>();
   /** Keywords the seller locked (ai_keyword_locks): never changed by the AI. */
   locked = new Set<string>();
+  /** Learning period end (unix seconds) while the AI is only watching on this account; else null. */
+  watchUntil: number | null = null;
+  /** Changes held back because of the learning period ("would have"). */
+  readonly watchHeld = new Set<string>();
   /**
    * AI bid raises are stopped for this marketplace (Autopilot's spend safety check, or the
    * monthly budget at 90%+): raises are held, cuts and everything else carry on. Loaded per
@@ -279,7 +315,7 @@ export class AiCheck {
    */
   static async open(
     pool: Pool,
-    p: { marketplaceId: string; trigger: 'schedule' | 'manual'; live: boolean },
+    p: { marketplaceId: string; trigger: 'schedule' | 'manual'; live: boolean; accountCreatedAt?: number | null },
   ): Promise<AiCheck | null> {
     try {
       const [masters] = await pool.query<RowDataPacket[]>(
@@ -293,6 +329,7 @@ export class AiCheck {
       ).catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
       const firstAt = Number(first?.[0]?.['at']) || 0;
       check.early = !firstAt || now() - firstAt < EARLY_DAYS * 86_400;
+      check.watchUntil = learningPeriodEnd(firstAt, p.accountCreatedAt);
       await loadHoldoutPlan(pool, check);
       check.locked = await loadKeywordLocks(pool, p.marketplaceId);
       if (!p.live) return check; // previews still honour holds, but write nothing
@@ -400,6 +437,8 @@ export class AiCheck {
       manual_protected: this.manualProtected.size,
       held: open.filter(([, n]) => n.action === 'held').length,
       watching: open.filter(([, n]) => n.action === 'watching').length,
+      watch_until: this.watchUntil,
+      watch_held: this.watchHeld.size,
       placement_raised: [...this.placementChanged.values()].filter((p) => p.direction === 'raise').length,
       placement_lowered: [...this.placementChanged.values()].filter((p) => p.direction === 'lower').length,
       judged_worked: this.judgedWorked,

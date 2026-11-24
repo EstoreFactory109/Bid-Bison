@@ -36,7 +36,8 @@ import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { atLeastFloor } from '../utils/max-bid.util.js';
 import { inHoldout } from '../utils/ai-holdout.util.js';
-import { RAISES_STOPPED_TEXT, allowedCostPerOrder, applyManualCeiling, cautiousCut, cautiousRaise, changeText, directionGuard, heldText, isNoConvertTier, manualCapRestore, manualCapText, manualRestoreText, raiseBrokeCeiling, rollbackBid, rollbackLimit, rollbackText, tierMinClicks, wasteMinClicks, wasteStep, wasteVerdict } from '../utils/ai-raise.util.js';
+import { userRepository } from '../repositories/user.repository.js';
+import { RAISES_STOPPED_TEXT, isSevereBleeder, watchOnlyCut, watchText, allowedCostPerOrder, applyManualCeiling, cautiousCut, cautiousRaise, changeText, directionGuard, heldText, isNoConvertTier, manualCapRestore, manualCapText, manualRestoreText, raiseBrokeCeiling, rollbackBid, rollbackLimit, rollbackText, tierMinClicks, wasteMinClicks, wasteStep, wasteVerdict } from '../utils/ai-raise.util.js';
 import { capBid } from '../utils/max-bid.util.js';
 import { learnedMinBids, maxBidResolver } from '../repositories/max-bid.repository.js';
 import { sdBidControlRepository } from '../repositories/sd-bid-control.repository.js';
@@ -303,9 +304,20 @@ type AiInfo = NoteInfo & { cur: string };
  * `note` is added to that line. A change held back entirely is noted for the report.
  * Manual Rule Book rules pass through untouched.
  */
+/** The account's signup time (unix seconds), for the learning period. Unreadable = unknown. */
+async function accountCreatedAt(userId: string | number): Promise<number | null> {
+  try {
+    const u = await userRepository.findById(userId);
+    return Number(u?.created_at) || null;
+  } catch {
+    return null;
+  }
+}
+
 function aiAdjust(
   entityId: string, ruleType: string, currentBid: number, proposedBid: number,
-  m: { clicks: number; orders: number; acos: number; cpc?: number }, decimals: number, info?: AiInfo, floor?: number,
+  m: { clicks: number; orders: number; acos: number; cpc?: number; spend?: number }, decimals: number,
+  info?: AiInfo & { adGroupId?: string | null }, floor?: number,
 ): { bid: number; adjusted: boolean; note?: string; proposed?: number } {
   const ai = currentAiScope();
   if (!ai) return { bid: proposedBid, adjusted: false };
@@ -317,6 +329,23 @@ function aiAdjust(
   const noteHeld = (reason: string | null) => {
     if (reason && info) ai.check.note(ai, entityId, 'held', reason, { ...info, oldBid: currentBid, newBid: proposedBid, metrics: m });
   };
+  // Learning period: only severe bleeders are cut (at most 25%); everything else is reported
+  // as what the AI would have done, never sent.
+  const watchUntil = ai.check.watchUntil;
+  if (watchUntil && guarded !== currentBid) {
+    const severe = guarded < currentBid && isSevereBleeder({
+      clicks: m.clicks, orders: m.orders, acos: m.acos, targetAcos: ai.targetAcos,
+      spend: m.spend ?? (m.cpc ?? 0) * m.clicks,
+      allowedCpo: allowedCostPerOrder(orderValueFor(ai, info?.adGroupId, info?.campaignId), ai.targetAcos),
+    });
+    if (!severe) {
+      ai.check.watchHeld.add(entityId);
+      noteHeld(watchText(guarded > currentBid ? 'raise' : 'lower', info?.cur ?? '', currentBid, guarded, watchUntil));
+      return { bid: currentBid, adjusted: false };
+    }
+    const bid = watchOnlyCut(currentBid, guarded, decimals, floor ?? 0);
+    return { bid, adjusted: bid !== guarded, proposed: guarded };
+  }
   if (guarded > currentBid) {
     // Autopilot's safety check (spend spike or monthly budget at 90%+) stops every AI raise.
     if (ai.check.raisesStopped) {
@@ -3323,6 +3352,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
           marketplaceId: data.marketplaceId,
           trigger: data.masterRuleId || data.aiCheckNow ? 'manual' : 'schedule',
           live: data.mode === 'live',
+          accountCreatedAt: await accountCreatedAt(data.userId),
         });
         // Once per check, before any AI bid rule: the Top of Search boost of SP campaigns.
         if (holder.check && !data.masterRuleId) {

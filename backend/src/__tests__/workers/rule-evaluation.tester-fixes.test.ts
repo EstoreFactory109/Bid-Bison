@@ -26,6 +26,8 @@ const query = vi.fn(async (sql: string, p: unknown[] = []) => {
     inserts.push({ sql: s, params: p });
     return [{ insertId: 7, affectedRows: 1 }];
   }
+  // The AI started on this account months ago: past its learning period.
+  if (s.startsWith('SELECT MIN(created_at) AS at FROM ai_check_runs')) return [[{ at: Math.floor(Date.now() / 1000) - 90 * 86_400 }]];
   if (scenario === 'guard') {
     if (s.includes('FROM master_rule_data WHERE')) return [[{ id: 2, name: 'Stock', rule_type: 'inventory', rule_mode: 'auto-run', description: null, campaign_list: '{}' }]];
     if (s.includes('FROM rule_management WHERE')) {

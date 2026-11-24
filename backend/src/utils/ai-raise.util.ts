@@ -172,6 +172,49 @@ export function directionGuard(ruleType: RuleDirection, currentBid: number, prop
   return proposedBid;
 }
 
+/**
+ * Learning period (ad expert, Nov 2026): when the AI starts on an account it first watches.
+ * WATCH_NEW_ACCOUNT_DAYS when the account signed up less than NEW_ACCOUNT_DAYS before the AI's
+ * first check, else WATCH_EXISTING_DAYS (an existing account already has history). During it the
+ * AI only cuts severe bleeders, by at most WATCH_MAX_CUT_PCT; everything else it would have done
+ * is reported, not sent. Search terms are still blocked as negatives.
+ */
+export const WATCH_NEW_ACCOUNT_DAYS = 14;
+export const WATCH_EXISTING_DAYS = 7;
+export const NEW_ACCOUNT_DAYS = 14;
+export const WATCH_MAX_CUT_PCT = 25;
+/** Severe bleeder: no order and spend above this many times what an order may cost... */
+export const SEVERE_SPEND_MULT = 3;
+/** ...or ACoS above this many times the target with SEVERE_MIN_CLICKS+ clicks. */
+export const SEVERE_ACOS_MULT = 3;
+export const SEVERE_MIN_CLICKS = 20;
+
+/** Days of watching for an account whose AI started at `aiStartSec` (unix seconds). */
+export function watchDaysFor(aiStartSec: number, accountCreatedSec: number | null | undefined): number {
+  if (!accountCreatedSec || !(accountCreatedSec > 0)) return WATCH_EXISTING_DAYS;
+  return aiStartSec - accountCreatedSec < NEW_ACCOUNT_DAYS * 86_400 ? WATCH_NEW_ACCOUNT_DAYS : WATCH_EXISTING_DAYS;
+}
+
+/** A keyword the AI may cut even while it is only watching. */
+export function isSevereBleeder(i: {
+  clicks: number; orders: number; spend: number; acos: number; targetAcos: number | null; allowedCpo: number | null;
+}): boolean {
+  if (!(i.orders > 0)) return i.allowedCpo != null && i.allowedCpo > 0 && i.spend > SEVERE_SPEND_MULT * i.allowedCpo;
+  return i.targetAcos != null && i.targetAcos > 0 && i.clicks >= SEVERE_MIN_CLICKS && i.acos > SEVERE_ACOS_MULT * i.targetAcos;
+}
+
+/** A severe bleeder's cut while watching: at most WATCH_MAX_CUT_PCT, never below the floor. */
+export function watchOnlyCut(currentBid: number, proposedBid: number, decimals = 2, floor = 0): number {
+  const low = Math.max(ceilTo(currentBid * (1 - WATCH_MAX_CUT_PCT / 100), decimals), floor);
+  return Math.min(currentBid, Math.max(proposedBid, low));
+}
+
+/** The report line for a change the AI would have made while watching. */
+export function watchText(direction: 'raise' | 'lower', cur: string, oldBid: number, newBid: number, until: number): string {
+  const d = new Date(until * 1000).toISOString().slice(0, 10);
+  return `Learning period until ${d}: the AI would have ${direction === 'raise' ? 'raised' : 'lowered'} this bid from ${cur}${oldBid} to ${cur}${newBid}`;
+}
+
 export interface CutInput {
   currentBid: number;
   proposedBid: number;

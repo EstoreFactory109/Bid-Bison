@@ -94,6 +94,8 @@ const query = async (sql: string, p: unknown[] = []): Promise<unknown> => {
     }], []];
   }
   if (s.startsWith("SELECT id FROM master_rule_data WHERE marketplace_id = ? AND rule_mode = 'AI_STRATEGY'")) return [[{ id: 1 }], []];
+  // The AI started on this account months ago: past its learning period.
+  if (s.startsWith('SELECT MIN(created_at) AS at FROM ai_check_runs')) return [[{ at: Math.floor(NOW.getTime() / 1000) - 90 * 86_400 }], []];
   if (s.includes('FROM rule_management WHERE')) return [scn.subs, []];
   if (s.includes(`FROM ${REPORT_TABLE[scn.adType]}`)) return [scn.rows.map((k) => reportRow(scn.adType, k)), []];
   if (s.startsWith('SELECT keyword_id, MAX(keyword_bid) AS bid FROM all_targeting_list')) {
@@ -107,6 +109,7 @@ const query = async (sql: string, p: unknown[] = []): Promise<unknown> => {
   if (s.includes(' AS s, SUM(')) return [[{ s: 1000, o: 20 }], []];
   return [[], []];
 };
+vi.mock('../../repositories/user.repository.js', () => ({ userRepository: { findById: async () => ({ created_at: 1_700_000_000 }) } }));
 vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: () => ({ query: (s: string, p?: unknown[]) => query(s, p) }) }));
 vi.mock('../../services/user-db-migration.service.js', () => ({
   aiCheckSchemaService: { ensureForTenant: async () => undefined },

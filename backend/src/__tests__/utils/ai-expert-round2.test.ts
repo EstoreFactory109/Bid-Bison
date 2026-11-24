@@ -57,3 +57,29 @@ describe('bids above the account max (keep winners)', () => {
     expect(stepTowardsMax(0.52, 0.5)).toBe(0.5);
   });
 });
+
+import { isSevereBleeder, watchDaysFor, watchOnlyCut } from '../../utils/ai-raise.util.js';
+import { learningPeriodEnd } from '../../services/ai-check.service.js';
+
+describe('learning period (watch-only)', () => {
+  const day = 86_400;
+  it('14 days for a new signup, 7 for an existing account', () => {
+    expect(watchDaysFor(100 * day, 95 * day)).toBe(14);
+    expect(watchDaysFor(100 * day, 10 * day)).toBe(7);
+    expect(watchDaysFor(100 * day, null)).toBe(7);
+  });
+  it('lasts from the first check, then ends', () => {
+    expect(learningPeriodEnd(100 * day, 10 * day, 103 * day)).toBe(107 * day);
+    expect(learningPeriodEnd(100 * day, 10 * day, 108 * day)).toBeNull();
+    expect(learningPeriodEnd(null, 10 * day, 50 * day)).toBe(57 * day);
+  });
+  it('only severe bleeders are cut, at most 25%', () => {
+    expect(isSevereBleeder({ clicks: 30, orders: 0, spend: 31, acos: 0, targetAcos: 30, allowedCpo: 10 })).toBe(true);
+    expect(isSevereBleeder({ clicks: 30, orders: 0, spend: 29, acos: 0, targetAcos: 30, allowedCpo: 10 })).toBe(false);
+    expect(isSevereBleeder({ clicks: 20, orders: 1, spend: 50, acos: 95, targetAcos: 30, allowedCpo: 10 })).toBe(true);
+    expect(isSevereBleeder({ clicks: 19, orders: 1, spend: 50, acos: 95, targetAcos: 30, allowedCpo: 10 })).toBe(false);
+    expect(watchOnlyCut(1, 0.4)).toBe(0.75);
+    expect(watchOnlyCut(1, 0.9)).toBe(0.9);
+    expect(watchOnlyCut(0.1, 0.02, 2, 0.08)).toBe(0.08);
+  });
+});
