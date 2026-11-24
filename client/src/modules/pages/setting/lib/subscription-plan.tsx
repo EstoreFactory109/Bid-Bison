@@ -20,8 +20,10 @@ import {
   capturePlanFromUrl,
   consumePendingPlan,
   peekPendingInterval,
+  peekPendingOffer,
   peekPendingPlan,
 } from "../../../../core/auth/planSelection";
+import { OfferNote, OfferPrice, useLinkOffer } from "../../pricing/link-offer";
 
 const CARD_BRAND: Record<string, string> = {
   visa: "Visa", mastercard: "Mastercard", amex: "American Express", discover: "Discover",
@@ -96,6 +98,9 @@ const SubscriptionPlan = () => {
   const [interval, setBillingInterval] = useState<BillingInterval>("month");
   // Fires at most once per mount — see the auto-apply effect below.
   const autoAppliedRef = useRef(false);
+  // Link offer (`?offer=BISON50`): it only discounts a NEW Checkout, so it is
+  // looked up and shown only once we know there is no live plan.
+  const offer = useLinkOffer(!loading && !!activePlanDetails && !hasActivePlan);
 
   const userData = safeJsonParse(localStorage.getItem("user_data"), {});
   const stripeStatus = userData?.stripe_status;
@@ -346,6 +351,8 @@ const SubscriptionPlan = () => {
         "post",
         {
           price_id: priceId,
+          // The server applies the offer only to a monthly price; yearly is full price.
+          offer_code: peekPendingOffer(),
           success_url: `${origin}/subscription/checkout-success?session_id={CHECKOUT_SESSION_ID}`,
           cancel_url: `${origin}/subscription/checkout-cancel`,
         },
@@ -1013,11 +1020,12 @@ const SubscriptionPlan = () => {
                         <h3 className="billing-plan-name">{plan.name}</h3>
                         <p className="billing-plan-desc">{plan.description}</p>
                         <div className="billing-plan-price">
-                          {plan.displayPrice}
+                          <OfferPrice plan={plan} offer={offer} />
                           <span className="fs-6 fw-normal text-muted">
                             {intervalSuffix(interval)}
                           </span>
                         </div>
+                        <OfferNote plan={plan} offer={offer} />
                         <span className="billing-plan-badge-free">
                           {trialDays}-day free trial
                         </span>

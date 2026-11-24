@@ -47,6 +47,7 @@ import './workers/lifecycle-email.worker.js'; // lifecycle flow emails; all flow
 import './workers/ams-ingest.worker.js';      // Marketing Stream records → tenant hourly tables
 import './workers/sales-snapshot.worker.js';  // admin list Sales (30d) / Products, every 6h
 import './workers/bmate-task.worker.js';      // B Mate background tasks (durable, DB is the authority)
+import { ensureOffers } from './lib/stripe-offers.js';
 
 // ── Required-env validation ───────────────────────────────────────────────────
 // Fail fast at startup rather than blowing up mid-request with a cryptic error.
@@ -109,6 +110,11 @@ mainDbMigrationService.syncSchema()
       // Start scheduler after server is listening so DB is ready
       schedulerService.start().catch((err: Error) => {
         logger.error(`Scheduler failed to start: ${err.message}`);
+      });
+      // Link offers (?offer=BISON50): create their Stripe Coupon / Promotion Code
+      // when missing. Idempotent, logs per offer, never blocks serving.
+      ensureOffers().catch((err: Error) => {
+        logger.error(`Offer sync failed: ${err.message}`);
       });
       // Backfill the one-account-per-marketplace DB constraint on existing tenants.
       // Non-blocking and idempotent — never prevents the server from serving traffic.

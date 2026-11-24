@@ -11,6 +11,7 @@ import CompleteStep from './steps/CompleteStep';
 import { MakeApiCall } from '../../../apis/make-api-call';
 import { openCalendly } from '../../../config/calendly';
 import { trackCheckout } from '../../../core/tracking/track';
+import { clearPendingOffer } from '../../../core/auth/planSelection';
 import { PageJsWrapper } from '../style';
 import './onboarding.css';
 
@@ -119,7 +120,13 @@ export default function OnboardingUser() {
         const sessionId = returnParams.get('session_id');
         if (sessionId) {
           (MakeApiCall(`subscription/checkout-success?session_id=${encodeURIComponent(sessionId)}`, 'get', null, true) as Promise<any>)
-            .then((res) => { if (res?.status && res?.data?.data?.verified) trackCheckout(sessionId, res.data.data); })
+            .then((res) => {
+              if (res?.status && res?.data?.data?.verified) {
+                // A link offer has done its job once a checkout is confirmed.
+                clearPendingOffer();
+                trackCheckout(sessionId, res.data.data);
+              }
+            })
             .catch(() => { /* tracking only — never blocks the wizard */ });
         }
         localStorage.setItem('onboarding_current_step', String(BILLING_STEP));

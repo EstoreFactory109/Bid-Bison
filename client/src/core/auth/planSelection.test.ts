@@ -35,9 +35,11 @@ Object.assign(globalThis, {
 
 const {
   capturePlanFromUrl,
+  clearPendingOffer,
   clearPendingPlan,
   consumePendingPlan,
   peekPendingInterval,
+  peekPendingOffer,
   peekPendingPlan,
   withPendingPlan,
 } = await import("./planSelection");
@@ -191,6 +193,45 @@ describe("planSelection", () => {
       visit("/sign-up?plan=growth&interval=year");
       capturePlanFromUrl();
       expect(withPendingPlan("/sign-in")).toBe("/sign-in?plan=growth&interval=year");
+    });
+  });
+
+  describe("offer", () => {
+    it("captures the offer with the plan, uppercased, and strips it from the URL", () => {
+      visit("/sign-up?plan=growth&offer=bison50&utm_source=ads");
+      capturePlanFromUrl();
+      expect(peekPendingOffer()).toBe("BISON50");
+      expect(peekPendingPlan()).toBe("growth");
+      expect(window.location.search).toBe("?utm_source=ads");
+    });
+
+    it("captures an offer that arrives without a plan", () => {
+      visit("/sign-up?offer=BISON50");
+      expect(capturePlanFromUrl()).toBeNull();
+      expect(peekPendingOffer()).toBe("BISON50");
+    });
+
+    it("ignores a malformed offer", () => {
+      visit("/sign-up?offer=<script>");
+      capturePlanFromUrl();
+      expect(peekPendingOffer()).toBeNull();
+    });
+
+    it("survives consuming the plan, and is cleared on its own", () => {
+      visit("/sign-up?plan=growth&offer=BISON50");
+      capturePlanFromUrl();
+      consumePendingPlan();
+      expect(peekPendingOffer()).toBe("BISON50");
+      clearPendingOffer();
+      expect(peekPendingOffer()).toBeNull();
+    });
+
+    it("is carried between the auth pages, with or without a plan", () => {
+      visit("/sign-up?plan=growth&offer=BISON50");
+      capturePlanFromUrl();
+      expect(withPendingPlan("/sign-in")).toBe("/sign-in?plan=growth&offer=BISON50");
+      clearPendingPlan();
+      expect(withPendingPlan("/sign-in")).toBe("/sign-in?offer=BISON50");
     });
   });
 });

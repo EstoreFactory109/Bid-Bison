@@ -66,6 +66,8 @@ export class StripeClient {
      * auto-charge, the trial pauses the subscription if no card was added.
      */
     collectCard?: boolean;
+    /** A Stripe Promotion Code id (promo_...) applied to the subscription (lib/stripe-offers.ts). */
+    promotionCodeId?: string;
   }): Promise<Stripe.Checkout.Session> {
     const stripe = getStripe();
     const collectCard = params.collectCard !== false;
@@ -73,6 +75,7 @@ export class StripeClient {
       customer: params.customerId,
       mode: 'subscription',
       line_items: [{ price: params.priceId, quantity: 1 }],
+      ...(params.promotionCodeId ? { discounts: [{ promotion_code: params.promotionCodeId }] } : {}),
       success_url: params.successUrl,
       cancel_url: params.cancelUrl,
       // 'always': collect a card even when a trial means $0 is due today, so the
@@ -93,6 +96,41 @@ export class StripeClient {
           }
         : {}),
     });
+  }
+
+  /** Active Promotion Codes with this customer-facing code, coupon expanded (normally 0 or 1). */
+  async listActivePromotionCodes(code: string): Promise<Stripe.PromotionCode[]> {
+    const stripe = getStripe();
+    const list = await stripe.promotionCodes.list({
+      code,
+      active: true,
+      limit: 10,
+      expand: ['data.promotion.coupon'],
+    });
+    return list.data;
+  }
+
+  /** The coupon with this id, or null when Stripe has none. */
+  async getCoupon(id: string): Promise<Stripe.Coupon | null> {
+    const stripe = getStripe();
+    try {
+      return await stripe.coupons.retrieve(id);
+    } catch (err) {
+      if ((err as { statusCode?: number }).statusCode === 404) return null;
+      throw err;
+    }
+  }
+
+  async createCoupon(params: Stripe.CouponCreateParams): Promise<Stripe.Coupon> {
+    return getStripe().coupons.create(params);
+  }
+
+  async createPromotionCode(params: Stripe.PromotionCodeCreateParams): Promise<Stripe.PromotionCode> {
+    return getStripe().promotionCodes.create(params);
+  }
+
+  async deactivatePromotionCode(id: string): Promise<void> {
+    await getStripe().promotionCodes.update(id, { active: false });
   }
 
   async getCheckoutSession(sessionId: string): Promise<Stripe.Checkout.Session> {

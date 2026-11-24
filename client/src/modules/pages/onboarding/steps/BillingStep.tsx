@@ -8,8 +8,10 @@ import IntervalToggle from '../../pricing/interval-toggle';
 import {
   consumePendingPlan,
   peekPendingInterval,
+  peekPendingOffer,
   peekPendingPlan,
 } from '../../../../core/auth/planSelection';
+import { OfferNote, OfferPrice, useLinkOffer } from '../../pricing/link-offer';
 
 /**
  * Onboarding step 5 — choose a package.
@@ -58,6 +60,9 @@ export default function BillingStep({ onContinue }: Props) {
   // A pre-selected tier that turned out not to be purchasable.
   const [autoUnavailable, setAutoUnavailable] = useState<string | null>(null);
   const autoAppliedRef = useRef(false);
+  // A link offer (`?offer=BISON50`) only discounts a NEW Checkout, so it is shown
+  // only while there is no subscription (the cards then switch tiers in place).
+  const offer = useLinkOffer(!loading && !hasSubscription);
 
   useEffect(() => {
     let cancelled = false;
@@ -152,7 +157,8 @@ export default function BillingStep({ onContinue }: Props) {
       const response = (await MakeApiCall(
         'subscription/checkout',
         'post',
-        { price_id: priceId, ...returnUrls() },
+        // The server applies the offer only to a monthly price; yearly is full price.
+        { price_id: priceId, offer_code: peekPendingOffer(), ...returnUrls() },
         true,
       )) as any;
 
@@ -265,13 +271,14 @@ export default function BillingStep({ onContinue }: Props) {
             Taking you to secure checkout for the {autoPlan.name} plan…
           </div>
           <div className="onb-billing-auto-meta">
-            {autoPlan.displayPrice}
+            <OfferPrice plan={autoPlan} offer={offer} />
             {autoPlan.live?.billing_interval === 'year' ? '/year' : '/month'}
             {autoPlan.maxMarketplaces === -1
               ? ' · unlimited marketplaces'
               : ` · ${autoPlan.maxMarketplaces} marketplace${autoPlan.maxMarketplaces === 1 ? '' : 's'}`}
             {` · ${trialDays}-day free trial`}
           </div>
+          <OfferNote plan={autoPlan} offer={offer} />
           <button
             type="button"
             className="onb-explore-link"
@@ -327,9 +334,10 @@ export default function BillingStep({ onContinue }: Props) {
               </div>
               <div className="onb-billing-name">{plan.name}</div>
               <div className="onb-billing-price">
-                {plan.displayPrice}
+                <OfferPrice plan={plan} offer={offer} />
                 <small>{intervalSuffix(interval)}</small>
               </div>
+              <OfferNote plan={plan} offer={offer} />
               <div className="onb-billing-meta">
                 {plan.maxMarketplaces === -1
                   ? 'Unlimited marketplaces'
