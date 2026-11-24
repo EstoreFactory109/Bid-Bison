@@ -45,6 +45,7 @@ import { flagFromRefusals } from '../services/sd-bid-control.service.js';
 import { placementRepository } from '../repositories/placement.repository.js';
 import { holdForPlacements, type PlacementSpend, type Placements } from '../utils/placement-cpc.util.js';
 import { placementTunerService, placementWindow } from '../services/placement-tuner.service.js';
+import { lowImpressionService } from '../services/low-impression.service.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger }                       from '../utils/logger.js';
 import { loadDailyUnitsByAsin, loadFirstSeenDates, loadOutOfStockDates, loadStockByAsin } from '../repositories/inventory.repository.js';
@@ -3342,7 +3343,10 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
         });
         // Once per check, before any AI bid rule: the Top of Search boost of SP campaigns.
         if (holder.check && !data.masterRuleId) {
-          await placementTunerService.run({ userId: data.userId, dbName: data.dbName, marketplaceId: data.marketplaceId, live: data.mode === 'live' }, holder.check, masters as Array<Record<string, unknown>>);
+          const tunerJob = { userId: data.userId, dbName: data.dbName, marketplaceId: data.marketplaceId, live: data.mode === 'live' };
+          await placementTunerService.run(tunerJob, holder.check, masters as Array<Record<string, unknown>>);
+          // Keywords with almost no impressions: raised before the tiers, which leave them alone after.
+          await lowImpressionService.run(tunerJob, holder.check, masters as Array<Record<string, unknown>>);
         }
       }
       if (holder.check && !holder.dataNoted) {

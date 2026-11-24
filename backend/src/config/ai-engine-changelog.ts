@@ -159,6 +159,11 @@ export const AI_ENGINE_CHANGELOG: readonly EngineChange[] = [
     title: 'One strategy per lever: AI strategies and Rule Book bid rules',
     description: 'A switched-on Rule Book bid rule and an AI bid strategy no longer set bids on the same campaign: saving or switching on either one over the other is refused until the seller picks which controls the bids, and the campaign is taken out of the other one (History records it). Autopilot leaves campaigns in a seller Rule Book bid rule alone, when planning and again when a plan is switched on. Search term, budget and stock rules still run alongside.',
   },
+  {
+    date: '2026-11-24',
+    title: 'Ad expert round 2: learning period, low impressions, comparison group, locks',
+    description: 'No cut on a keyword that sells under 1.1 x target, a 5% step between 1.1 and 1.25 x. Raise tiers read the latest days, cut tiers keep the lag; Sponsored Display lag 7 days. A cut that brings a keyword at 2 x target or more to target counts as worked. Comparison group 5% (3% at 10,000+ keywords), the top 10% spenders never in it, a new group every 90 days, and the seller can switch it off. Keywords the seller locks are never changed. Learning period when the AI starts: 14 days for a new signup, 7 for an existing account; only keywords losing money badly are cut (at most 25%), the rest is reported as what the AI would have done. Keywords live 14+ days with under 100 impressions in 14 days, in campaigns not running out of budget, are raised 20% a check up to the strategy ceiling and the account max; after 3 raises with still no traffic they are left. Optional: keywords above the account max that sell at or under target keep their bid, unprofitable ones come down 10% a day.',
+  },
 ];
 
 /** The entries dated inside [from, to] (YYYY-MM-DD, inclusive), oldest first. */

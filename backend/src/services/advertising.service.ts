@@ -3894,7 +3894,7 @@ export const advertisingService = {
     return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
   },
 
-  async updateKeywordBids(userId: string, body: KeywordBidUpdateRequest, opts: { source?: ChangeSource; sourceName?: (keywordId: string) => string | null } = {}): Promise<MutationResult> {
+  async updateKeywordBids(userId: string, body: KeywordBidUpdateRequest, opts: { source?: ChangeSource; sourceName?: (keywordId: string) => string | null; sourceId?: (keywordId: string) => number | null } = {}): Promise<MutationResult> {
     const { dbName } = await requireDb(userId);
     const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
     const mode = isDryRun ? 'dry_run' : 'live';
@@ -4024,6 +4024,7 @@ export const advertisingService = {
               ad_group_id: b?.ad_group_id ?? null, ad_group_name: b?.ad_group_name ?? null,
               field: 'bid', old_value: b?.bid ?? null, new_value: u.bid, source: opts.source ?? 'you',
               source_name: opts.sourceName?.(String(u.keyword_id)) ?? null,
+              source_id: opts.sourceId?.(String(u.keyword_id)) ?? null,
             };
           }));
 
