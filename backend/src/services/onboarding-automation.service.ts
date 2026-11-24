@@ -58,6 +58,8 @@ export interface AutomationChoiceInput {
   included_asins?: string[] | null;
   /** Most Autopilot's campaigns may spend per calendar month, marketplace currency. Null = no limit. */
   monthly_budget_cap?: number | null;
+  /** At the cap: pause the campaigns (true) or drop them to the minimum budget (false, default). */
+  pause_at_cap?: boolean;
 
   /** Autopilot — percent and marketplace currency. */
   target_acos?: number | null;
@@ -187,6 +189,7 @@ export const onboardingAutomationService = {
       ...merged,
       included_asins: includedAsins,
       monthly_budget_cap: input.monthly_budget_cap == null ? null : Number(input.monthly_budget_cap),
+      pause_at_cap: input.pause_at_cap === true,
       ...(input.aggressiveness ? { aggressiveness: input.aggressiveness } : {}),
       harvesting_enabled: input.harvesting_enabled ?? true,
       negation_enabled:   input.negation_enabled ?? true,

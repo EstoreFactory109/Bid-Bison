@@ -1774,6 +1774,44 @@ export async function sendAlertEmail(
   }
 }
 
+// ─── Autopilot notice (safety check, monthly budget) ─────────────────────────
+
+/**
+ * Something Autopilot did by itself that the seller should hear about: the spend safety check
+ * started or ended, or the monthly budget ran out. Plain sentences in, escaped here.
+ */
+export async function sendAutopilotNoticeEmail(
+  email: string,
+  name: string,
+  notice: { logAs: string; subject: string; heading: string; paragraphs: string[] },
+  userId: string | number,
+): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const paras = notice.paragraphs
+    .map((p) => `<p style="margin:0 0 16px;font-size:15px;color:#475569;line-height:1.7;">${escapeHtml(p)}</p>`)
+    .join('');
+  const body = `
+    <h1 style="margin:0 0 16px;font-size:22px;font-weight:700;color:#0F1923;">${escapeHtml(notice.heading)}</h1>
+    <p style="margin:0 0 16px;font-size:15px;color:#475569;line-height:1.7;">Hi ${escapeHtml(firstName)},</p>
+    ${paras}
+    <div style="height:12px;"></div>
+    ${ctaButton('Open Autopilot &#8594;', `${appBaseUrl()}/automation/autopilot`)}`;
+  try {
+    const info = await send({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      logAs:   notice.logAs,
+      subject: notice.subject,
+      html:    sequenceBase(notice.heading, body, unsubscribeUrl(userId)),
+      listUnsubUrl: unsubscribeUrl(userId),
+    });
+    console.log(`[mail] autopilot-notice "${notice.logAs}" sent to ${email} - ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] autopilot-notice failed for ${email}:`, err);
+    throw err;
+  }
+}
+
 // ─── OTP reminder (sent to unverified users 24 h after signup) ───────────────
 
 export async function sendOtpReminderEmail(email: string, name: string, userId?: string | number): Promise<void> {

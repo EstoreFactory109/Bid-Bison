@@ -25,6 +25,8 @@ const ICON: Record<string, string> = {
   // Autopilot's exact-match harvest campaign per parent product (created / suggested).
   harvest_campaign_created: "🌾",
   harvest_campaign_suggested: "💡",
+  // The safety check stopped AI bid raises (spend spike or 90% of the monthly budget), and ended.
+  safety_raises_stopped: "🛡️", safety_cleared: "✅",
 };
 
 const timeOf = (unix: number): string =>

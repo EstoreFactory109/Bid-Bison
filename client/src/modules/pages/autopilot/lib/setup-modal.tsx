@@ -10,6 +10,7 @@ import {
   type AutomationFormValue,
 } from "../../../../component/automation-setup/automation-setup-form";
 import { useStockRuleLists } from "../../inventory-guard/lib/use-stock-rule-lists";
+import { PauseAtCapChoice } from "./start-wizard";
 
 /**
  * Setting Autopilot up, one question at a time.
@@ -89,6 +90,7 @@ export default function AutopilotSetupModal({
   const [v, setV] = useState<AutomationFormValue>(emptyAutomationValue());
   const [ownLimits, setOwnLimits] = useState(false);
   const [capOn, setCapOn] = useState(true);
+  const [pauseAtCap, setPauseAtCap] = useState(false);
   const [suggestedCap, setSuggestedCap] = useState<number | null>(null);
   const [scope, setScope] = useState<"all" | "some">("all");
   const [minBid, setMinBid] = useState<number | null>(null);
@@ -104,6 +106,7 @@ export default function AutopilotSetupModal({
     setV(emptyAutomationValue());
     setOwnLimits(false);
     setCapOn(true);
+    setPauseAtCap(false);
     setScope("all");
     let live = true;
     (async () => {
@@ -166,6 +169,7 @@ export default function AutopilotSetupModal({
       bid_floor: ownLimits ? v.bid_floor : null,
       bid_ceiling: ownLimits ? v.bid_ceiling : null,
       monthly_budget_cap: capOn ? v.monthly_budget_cap : null,
+      pause_at_cap: capOn ? pauseAtCap : false,
       included_asins: scope === "some" ? v.included_asins : [],
       stock_resume_at_days: v.stock_rules_enabled ? v.stock_resume_at_days : null,
     }, true);
@@ -239,6 +243,7 @@ export default function AutopilotSetupModal({
                 <span className="text-muted fs-7">No limit</span>
               )}
             </div>
+            {capOn && <PauseAtCapChoice checked={pauseAtCap} onChange={setPauseAtCap} />}
           </Field>
         </>
       );

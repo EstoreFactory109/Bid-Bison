@@ -1,4 +1,4 @@
-import { Button, Collapse, InputNumber, Radio, Select, Switch } from "antd";
+import { Button, Checkbox, Collapse, InputNumber, Radio, Select, Switch } from "antd";
 import ProductMultiSelect from "../../../../component/product-multi-select";
 import { useEffect, useMemo, useState } from "react";
 import { httpClient } from "../../../../core/api/httpClient";
@@ -84,6 +84,8 @@ export default function StartWizard({
   // What the account spent on ads in the last 30 days — the suggested monthly budget.
   const [suggestedCap, setSuggestedCap] = useState<number | null>(null);
   const [cap, setCap] = useState<number | null>(null);
+  // At the cap: pause the campaigns (on) or keep them on the minimum budget (off, the default).
+  const [pauseAtCap, setPauseAtCap] = useState(false);
   const [mode, setMode] = useState<Mode>("suggest");
   const [floor, setFloor] = useState<number | null>(null);
   const [ceiling, setCeiling] = useState<number | null>(null);
@@ -100,6 +102,7 @@ export default function StartWizard({
     // Everyone else starts with the cap switched on.
     setCapOn(settings?.monthly_budget_cap != null || !alreadyOn);
     setCap(settings?.monthly_budget_cap ?? null);
+    setPauseAtCap(settings?.pause_at_cap === true);
     setMode(settings?.mode === "auto" ? "auto" : "suggest");
     setFloor(settings?.bid_floor ?? null);
     setCeiling(settings?.bid_ceiling ?? null);
@@ -139,6 +142,7 @@ export default function StartWizard({
       target_acos: targetAcos,
       included_asins: scope === "some" ? asins : [],
       monthly_budget_cap: capOn ? cap : null,
+      pause_at_cap: capOn ? pauseAtCap : false,
       aggressiveness: push,
       ...(floor != null ? { bid_floor: floor } : {}),
       ...(ceiling != null ? { bid_ceiling: ceiling } : {}),
@@ -200,6 +204,7 @@ export default function StartWizard({
                   Autopilot spreads this over the month and stops before going over.
                   {suggestedCap != null && ` You spent about ${currencySign}${suggestedCap.toLocaleString()} on ads in the last 30 days.`}
                 </div>
+                <PauseAtCapChoice checked={pauseAtCap} onChange={setPauseAtCap} />
               </>
             ) : (
               <div className="text-muted fs-8" style={{ maxWidth: 320 }}>
@@ -263,6 +268,26 @@ export default function StartWizard({
           {alreadyOn ? "Save changes" : "Start Autopilot"}
         </Button>
         {onCancel && <Button size="large" onClick={onCancel} disabled={saving}>Cancel</Button>}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * "Pause campaigns when the monthly cap is reached". Off by default: at the cap the campaigns
+ * then run on Amazon's minimum daily budget until the 1st instead of stopping. Shared with the
+ * setup dialog.
+ */
+export function PauseAtCapChoice({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <div className="mt-2" style={{ maxWidth: 360 }}>
+      <Checkbox checked={checked} onChange={(e) => onChange(e.target.checked)}>
+        Pause campaigns when the monthly cap is reached
+      </Checkbox>
+      <div className="text-muted fs-8 mt-1">
+        {checked
+          ? "At the cap, Autopilot's campaigns stop until the 1st."
+          : "At the cap, Autopilot's campaigns keep running on the smallest daily budget Amazon allows until the 1st, and we email you."}
       </div>
     </div>
   );

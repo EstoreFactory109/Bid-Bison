@@ -144,6 +144,11 @@ export const AI_ENGINE_CHANGELOG: readonly EngineChange[] = [
     title: 'Harvest campaigns and slower blocking',
     description: 'Autopilot blocks a search term with no order only after 2 / the account conversion rate clicks (at least the old minimum). With AUTOPILOT_HARVEST_CAMPAIGNS on, winners from automatic campaigns go to one exact-match harvest campaign per parent product (created on Do it for me, suggested on Ask me first; budget = the terms 30-day spend / 30 x 1.5, at least 10, held at the account max) and are blocked as negative exact in the automatic ad group they came from.',
   },
+  {
+    date: '2026-11-24',
+    title: 'Safety check stops raises before pausing, monthly budget at 90%',
+    description: 'The spend safety check now also needs ACoS above the target. Spend up over 50% (ACoS worse and above target) stops every AI bid raise on the account and marketplace instead of pausing Autopilot; cuts, negatives and the rest carry on. Spend up 100% or more still pauses. Either ends only after at least 7 days and 3 days in a row back within limits, with an email when it starts and when it ends. Once 90% of the monthly budget is spent the AI stops raising bids until the 1st; at the cap, campaigns go to the minimum daily budget, or pause if the seller chose that.',
+  },
 ];
 
 /** The entries dated inside [from, to] (YYYY-MM-DD, inclusive), oldest first. */

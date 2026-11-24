@@ -86,6 +86,19 @@ export const autopilotSettings = mysqlTable(
     // CURRENCY. The most the seller wants Autopilot's campaigns to spend in a calendar month.
     // Null = no cap. The budget pacer spreads it across the month (budget-pacer.service.ts).
     monthly_budget_cap:  float('monthly_budget_cap'),
+    // 1 = pause the managed campaigns when the cap is reached (until the 1st). 0 (default) =
+    // drop their budgets to Amazon's minimum instead, so they keep a trickle of sales.
+    pause_at_cap:        tinyint('pause_at_cap').default(0),
+    // The month (YYYY-MM, UTC) in which 90% of the cap was spent: AI bid raises stop for the
+    // rest of it. Read by autopilotRepository.raisesStopped; a new month clears it by itself.
+    budget_raises_month: varchar('budget_raises_month', { length: 7 }),
+    // Spend safety check (utils/autopilot-guard.util.ts nextSafety): 'raises_stopped' or
+    // 'paused', when it started, the first daily check that found the numbers clear again,
+    // and what tripped it (JSON: spend_up_pct, acos, prior_acos, target_acos, reason).
+    safety_state:        varchar('safety_state', { length: 16 }),
+    safety_since:        bigint('safety_since', { mode: 'number' }),
+    safety_clear_since:  bigint('safety_clear_since', { mode: 'number' }),
+    safety_detail:       text('safety_detail'),
     // Autopilot's OWN latch. Never share the first-analysis email's latch: the two features
     // must not be able to suppress each other.
     last_planned_at:     bigint('last_planned_at', { mode: 'number' }),

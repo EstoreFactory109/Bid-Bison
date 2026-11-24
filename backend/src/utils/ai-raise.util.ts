@@ -487,6 +487,9 @@ export function wasteVerdict(i: {
 }
 
 /** Plain words for a raise or cut the AI held back (bid_decisions action `held`). */
+/** The held line for a raise the safety check stopped (Autopilot spend check or monthly budget). */
+export const RAISES_STOPPED_TEXT = 'Raise held: raises paused by the safety check';
+
 export function heldText(note: RaiseDecision['note'] | CutDecision['note'], m: { clicks: number; orders: number; acos: number }, targetAcos: number | null): string | null {
   switch (note) {
     case 'not_enough_evidence': return `Change held: ${m.clicks} clicks and ${m.orders} orders, not enough evidence yet`;

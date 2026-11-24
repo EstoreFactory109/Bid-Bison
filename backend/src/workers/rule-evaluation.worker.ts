@@ -36,7 +36,7 @@ import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { atLeastFloor } from '../utils/max-bid.util.js';
 import { inHoldout } from '../utils/ai-holdout.util.js';
-import { allowedCostPerOrder, applyManualCeiling, cautiousCut, cautiousRaise, changeText, directionGuard, heldText, isNoConvertTier, manualCapRestore, manualCapText, manualRestoreText, raiseBrokeCeiling, rollbackBid, rollbackLimit, rollbackText, tierMinClicks, wasteMinClicks, wasteStep, wasteVerdict } from '../utils/ai-raise.util.js';
+import { RAISES_STOPPED_TEXT, allowedCostPerOrder, applyManualCeiling, cautiousCut, cautiousRaise, changeText, directionGuard, heldText, isNoConvertTier, manualCapRestore, manualCapText, manualRestoreText, raiseBrokeCeiling, rollbackBid, rollbackLimit, rollbackText, tierMinClicks, wasteMinClicks, wasteStep, wasteVerdict } from '../utils/ai-raise.util.js';
 import { capBid } from '../utils/max-bid.util.js';
 import { learnedMinBids, maxBidResolver } from '../repositories/max-bid.repository.js';
 import { sdBidControlRepository } from '../repositories/sd-bid-control.repository.js';
@@ -52,7 +52,7 @@ import { bandFor, parseStockBidBands } from '../utils/stock-rule.util.js';
 import { dataFetchGate }                from '../services/data-fetch-gate.service.js';
 import { subscriptionPauseGate }        from '../services/subscription-pause-gate.service.js';
 import {
-  AD_TYPE_KEY, AiCheck, aiCheckStore, aiPlacementHold, aiHoldSet, aiManualCaps, aiOrderValues, aiRollbacks, aiSeen, currentAiScope, lastScheduledCheckAt, orderValueFor, targetAcosOf,
+  AD_TYPE_KEY, AiCheck, aiCheckStore, aiPlacementHold, aiHoldSet, aiManualCaps, aiOrderValues, aiRaisesStopped, aiRollbacks, aiSeen, currentAiScope, lastScheduledCheckAt, orderValueFor, targetAcosOf,
   type NoteInfo,
 } from '../services/ai-check.service.js';
 import { AI_DATA_LAG_DAYS, aiCheckDueToday, aiScheduleOf } from '../utils/ai-check.util.js';
@@ -240,7 +240,7 @@ async function entitiesToSkip(
   if (ai) {
     // The seller's own lower bids first: aiHoldSet frees an AI raise that went above one.
     await aiManualCaps(pool, ai, scopeIds);
-    if (opts.bids) await Promise.all([aiOrderValues(pool, ai, scopeIds), aiRollbacks(pool, ai, scopeIds)]);
+    if (opts.bids) await Promise.all([aiOrderValues(pool, ai, scopeIds), aiRollbacks(pool, ai, scopeIds), aiRaisesStopped(pool, ai)]);
   }
   if (ai) for (const id of await aiHoldSet(pool, ai, scopeIds)) skip.add(id);
   // Keywords the seller locked are never changed by the AI (bids or on/off).
@@ -281,6 +281,8 @@ function aiRollback(entityId: string, currentBid: number, decimals: number): { b
   }
   const back = rollbackBid(prior, currentBid, decimals);
   if (back == null) return null;
+  // Taking back a cut is a raise: held while the safety check has raises stopped.
+  if (back > currentBid && ai.check.raisesStopped) return null;
   const held = applyManualCeiling(currentBid, back, cap);
   if (held.held) ai.check.manualHeld.add(entityId);
   if (held.bid === currentBid) return null;
@@ -316,6 +318,12 @@ function aiAdjust(
     if (reason && info) ai.check.note(ai, entityId, 'held', reason, { ...info, oldBid: currentBid, newBid: proposedBid, metrics: m });
   };
   if (guarded > currentBid) {
+    // Autopilot's safety check (spend spike or monthly budget at 90%+) stops every AI raise.
+    if (ai.check.raisesStopped) {
+      ai.check.raiseHeld.set(entityId, 'safety_check');
+      noteHeld(RAISES_STOPPED_TEXT);
+      return { bid: currentBid, adjusted: false };
+    }
     const r = cautiousRaise({
       currentBid, proposedBid: guarded, clicks: m.clicks, orders: m.orders, acos: m.acos,
       targetAcos: ai.targetAcos, prior, decimals, rollback: rollbackLimit(ai.check.rollbacks.get(entityId), 'raise'),

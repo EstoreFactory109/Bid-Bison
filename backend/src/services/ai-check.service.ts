@@ -41,6 +41,7 @@ import {
   manualCeilings, manuallyChanged, raiseBrokeCeiling, type ManualCap, type RollbackMark,
 } from '../utils/ai-raise.util.js';
 import { loadAveragePriceByAsin } from '../repositories/inventory.repository.js';
+import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { ymd, nowSec as now, daysBetween as daysBetweenYmd, shiftYmdUtc as addDaysYmd } from '../utils/time.util.js';
 import { chunk } from '../utils/number.util.js';
 import { TARGETING_REPORT, type TargetingReportCols } from '../utils/targeting-report.util.js';
@@ -241,6 +242,12 @@ export class AiCheck {
   holdoutExcluded = new Set<string>();
   /** Keywords the seller locked (ai_keyword_locks): never changed by the AI. */
   locked = new Set<string>();
+  /**
+   * AI bid raises are stopped for this marketplace (Autopilot's spend safety check, or the
+   * monthly budget at 90%+): raises are held, cuts and everything else carry on. Loaded per
+   * scope by aiRaisesStopped; false (fail open) when it cannot be read.
+   */
+  raisesStopped = false;
   /**
    * Why a keyword was not changed, written at finish() as `held` or `watching` rows for the ones
    * nothing else recorded: the report says why, instead of "on track".
@@ -841,6 +848,13 @@ export function aiRollbacks(pool: Pool, scope: MasterScope, scopeIds: string[]):
       const undid = String(r['txt'] ?? '').slice(ROLLBACK_PREFIX.length).startsWith('cut') ? 'lower' : 'raise';
       scope.check.rollbacks.set(String(r['keyword_id']), { undid, daysAgo: Math.max(0, daysBetweenYmd(String(r['d']), today)) });
     }
+  });
+}
+
+/** Whether AI raises are stopped for this marketplace (check.raisesStopped). One query, fails open. */
+export function aiRaisesStopped(pool: Pool, scope: MasterScope): Promise<void> {
+  return onceFor(scope, 'raises stopped', [], async () => {
+    scope.check.raisesStopped = await autopilotRepository.raisesStopped(pool, scope.check.marketplaceId);
   });
 }
 
