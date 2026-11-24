@@ -90,7 +90,13 @@ vi.mock('../../lib/amazon-advertising.client.js', () => ({
   },
 }));
 vi.mock('../../repositories/max-bid.repository.js', () => ({ maxBidResolver: async () => () => null, learnedMinBids: async () => ({}) }));
-vi.mock('../../repositories/placement.repository.js', () => ({ placementRepository: { placementsOf: async () => new Map() } }));
+vi.mock('../../repositories/placement.repository.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../repositories/placement.repository.js')>()),
+  placementRepository: {
+    placementsOf: async () => new Map(), spendByPlacement: async () => new Map(),
+    campaignMeta: async () => new Map(), statsByPlacement: async () => new Map(), lastTopChanges: async () => new Map(),
+  },
+}));
 
 const replaceForRule = vi.fn(async () => undefined);
 vi.mock('../../repositories/stock-bid-cap.repository.js', () => ({ stockBidCapRepository: { replaceForRule: (...a: unknown[]) => replaceForRule(...(a as [])) } }));

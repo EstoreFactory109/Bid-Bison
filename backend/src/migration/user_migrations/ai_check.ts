@@ -49,6 +49,9 @@ export const aiCheckRuns = mysqlTable(
     held:           int('held').notNull().default(0),
     /** Keywords with spend and no sale yet that no rule could act on: the reason is in bid_decisions. */
     watching:       int('watching').notNull().default(0),
+    /** SP campaigns whose Top of Search boost the AI raised / lowered (services/placement-tuner.service.ts). */
+    placement_raised:  int('placement_raised').notNull().default(0),
+    placement_lowered: int('placement_lowered').notNull().default(0),
     /** Earlier changes whose result came in during this check. */
     judged_worked:  int('judged_worked').notNull().default(0),
     judged_flat:    int('judged_flat').notNull().default(0),

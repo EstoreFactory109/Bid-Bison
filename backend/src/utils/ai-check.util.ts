@@ -298,6 +298,9 @@ export interface CheckCounts {
   held?: number;
   /** Spend and no sale yet, not acted on; each with a reason row in the report. */
   watching?: number;
+  /** SP campaigns whose Top of Search boost the AI raised / lowered this check (placement tuner). */
+  placement_raised?: number;
+  placement_lowered?: number;
   judged_worked: number;
   judged_flat: number;
   judged_worse: number;
@@ -309,8 +312,21 @@ const plural = (n: number, one: string, many = `${one}s`): string => `${n.toLoca
  * The one-sentence summary of a check. Built only from the counts, so it cannot claim more
  * than happened. A check that changed nothing says why — that is the sentence sellers trust.
  */
+/** "Top of Search boost raised on 2 campaigns, lowered on 1", or null when the AI moved none. */
+export function placementLine(c: Pick<CheckCounts, 'placement_raised' | 'placement_lowered'>): string | null {
+  const up = c.placement_raised ?? 0, down = c.placement_lowered ?? 0;
+  if (!up && !down) return null;
+  const bits: string[] = [];
+  if (up) bits.push(`raised on ${plural(up, 'campaign')}`);
+  if (down) bits.push(`lowered on ${plural(down, 'campaign')}`);
+  return `Top of Search boost ${bits.join(', ')} (bids in ${up + down === 1 ? 'that campaign wait' : 'those campaigns wait'} for the next check)`;
+}
+
 export function headlineFor(c: CheckCounts): string {
-  if (c.seen === 0) return 'AI checked your strategies; there were no active keywords to look at yet.';
+  const placements = placementLine(c);
+  if (c.seen === 0) {
+    return placements ? `AI checked your strategies: ${placements}.` : 'AI checked your strategies; there were no active keywords to look at yet.';
+  }
   const changed = c.raised + c.lowered;
   const parts: string[] = [];
   if (c.left_alone > 0) parts.push(`${c.left_alone.toLocaleString('en-US')} already fine and left alone`);
@@ -327,6 +343,7 @@ export function headlineFor(c: CheckCounts): string {
   if (c.kept > 0) parts.push(`${c.kept.toLocaleString('en-US')} kept because the last change worked`);
   if (c.measuring > 0) parts.push(`${c.measuring.toLocaleString('en-US')} still being measured`);
   if ((c.holdout ?? 0) > 0) parts.push(`${c.holdout!.toLocaleString('en-US')} held back unchanged as a comparison group`);
+  if (placements) parts.push(placements);
   let line = `AI checked ${plural(c.seen, 'keyword')}: ${parts.join('; ')}.`;
   const judged = c.judged_worked + c.judged_flat + c.judged_worse;
   if (judged > 0) {

@@ -49,6 +49,7 @@ interface Scenario {
   maxBid?: number | null;
   learned?: Record<string, number>;
   placements?: Map<string, { top: number; rest: number; product: number }>;
+  placementSpend?: Map<string, Partial<Record<'top' | 'rest' | 'product' | 'off', number>>>;
   prior?: Row[];
   windows?: Row[];
   manual?: Row[];
@@ -136,7 +137,15 @@ vi.mock('../../repositories/max-bid.repository.js', () => ({
   },
   learnedMinBids: async () => scn.learned ?? {},
 }));
-vi.mock('../../repositories/placement.repository.js', () => ({ placementRepository: { placementsOf: async () => scn.placements ?? new Map() } }));
+vi.mock('../../repositories/placement.repository.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../repositories/placement.repository.js')>()),
+  placementRepository: {
+    placementsOf: async () => scn.placements ?? new Map(),
+    spendByPlacement: async () => scn.placementSpend ?? new Map(),
+    // The AI's Top of Search tuning (services/placement-tuner.service.ts) finds nothing to change here.
+    campaignMeta: async () => new Map(), statsByPlacement: async () => new Map(), lastTopChanges: async () => new Map(),
+  },
+}));
 vi.mock('../../repositories/sd-bid-control.repository.js', () => ({
   sdBidControlRepository: {
     controlledAdGroups: async () => scn.controlled ?? new Map(),
