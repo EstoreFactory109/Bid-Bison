@@ -36,7 +36,10 @@ import {
   type Judgement,
   type WindowStats,
 } from '../utils/ai-check.util.js';
-import { MANUAL_CAP_HOLD_DAYS, ROLLBACK_PREFIX, manualCeilings, raiseBrokeCeiling, type ManualCap } from '../utils/ai-raise.util.js';
+import {
+  EARLY_DAYS, MANUAL_CAP_HOLD_DAYS, ROLLBACK_HALF_STEP_DAYS, ROLLBACK_PREFIX,
+  manualCeilings, manuallyChanged, raiseBrokeCeiling, type ManualCap, type RollbackMark,
+} from '../utils/ai-raise.util.js';
 import { loadAveragePriceByAsin } from '../repositories/inventory.repository.js';
 import { ymd, nowSec as now, daysBetween as daysBetweenYmd, shiftYmdUtc as addDaysYmd } from '../utils/time.util.js';
 import { chunk } from '../utils/number.util.js';
@@ -90,6 +93,8 @@ export interface MasterScope {
   loads: Map<string, Promise<void>>;
   /** Expected value of one order, for the allowed cost per order (aiOrderValues). */
   orderValue: { byAdGroup: Map<string, number>; byCampaign: Map<string, number>; account: number | null };
+  /** The account's conversion rate for this ad type (orders / clicks), from aiOrderValues; null = unknown. */
+  cvr: number | null;
 }
 
 /** At most this many `watching` rows are stored per check (the biggest spenders). */
@@ -168,6 +173,14 @@ export class AiCheck {
   readonly manualHeld = new Set<string>();
   /** Keywords the no-sale tier cut for spending more than an order may cost. */
   readonly wasteFlagged = new Set<string>();
+  /** Keywords a person changed in the last MANUAL_CAP_HOLD_DAYS (manuallyChanged), left alone. */
+  readonly manualChanged = new Set<string>();
+  /** Of those, the ones this check skipped (counted in the headline). */
+  readonly manualProtected = new Set<string>();
+  /** The last rollback per keyword in ROLLBACK_HALF_STEP_DAYS (aiRollbacks). */
+  readonly rollbacks = new Map<string, RollbackMark>();
+  /** The AI is in its first EARLY_DAYS on this marketplace: smaller cuts on keywords with no sale. */
+  early = true;
   /**
    * Why a keyword was not changed, written at finish() as `held` or `watching` rows for the ones
    * nothing else recorded: the report says why, instead of "on track".
@@ -207,6 +220,12 @@ export class AiCheck {
         [p.marketplaceId],
       );
       const check = new AiCheck(pool, p.marketplaceId, masters.map((m) => Number(m['id'])));
+      // The first check on this marketplace starts the AI's early weeks. Unreadable = early (the gentler side).
+      const [first] = await pool.query<RowDataPacket[]>(
+        `SELECT MIN(created_at) AS at FROM ai_check_runs WHERE marketplace_id = ?`, [p.marketplaceId],
+      ).catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
+      const firstAt = Number(first?.[0]?.['at']) || 0;
+      check.early = !firstAt || now() - firstAt < EARLY_DAYS * 86_400;
       if (!p.live) return check; // previews still honour holds, but write nothing
       const [ins] = await pool.query<ResultSetHeader>(
         `INSERT INTO ai_check_runs (marketplace_id, status, \`trigger\`, created_at) VALUES (?, 'running', ?, ?)`,
@@ -224,7 +243,7 @@ export class AiCheck {
     this.strategies.add(masterId);
     return {
       check: this, masterId, adType, targetAcos, windowEnd, holds: new Map(), loads: new Map(),
-      orderValue: { byAdGroup: new Map(), byCampaign: new Map(), account: null },
+      orderValue: { byAdGroup: new Map(), byCampaign: new Map(), account: null }, cvr: null,
     };
   }
 
@@ -297,6 +316,7 @@ export class AiCheck {
       rolled_back: [...this.rolledBack].filter((id) => this.lowered.has(id) || this.raised.has(id)).length,
       manual_cap: [...this.manualHeld].filter((id) => !this.lowered.has(id)).length,
       waste_cut: [...this.wasteFlagged].filter((id) => this.lowered.has(id)).length,
+      manual_protected: this.manualProtected.size,
       held: open.filter(([, n]) => n.action === 'held').length,
       watching: open.filter(([, n]) => n.action === 'watching').length,
       judged_worked: this.judgedWorked,
@@ -716,6 +736,32 @@ export function aiManualCaps(pool: Pool, scope: MasterScope, scopeIds: string[])
       [scope.check.marketplaceId, now() - MANUAL_CAP_HOLD_DAYS * 86_400, ...scopeIds],
     );
     for (const [id, cap] of manualCeilings(rows ?? [])) scope.check.manualCaps.set(id, cap);
+    for (const id of manuallyChanged(rows ?? [])) scope.check.manualChanged.add(id);
+  });
+}
+
+/**
+ * The last rollback per keyword in these campaigns (ROLLBACK_HALF_STEP_DAYS), into
+ * check.rollbacks: the AI then does not move it the same way for a while (rollbackLimit). One query.
+ */
+export function aiRollbacks(pool: Pool, scope: MasterScope, scopeIds: string[]): Promise<void> {
+  if (!scopeIds.length) return Promise.resolve();
+  return onceFor(scope, 'rollbacks', scopeIds, async () => {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT keyword_id, DATE_FORMAT(date, '%Y-%m-%d') AS d, LEFT(display_change_text, 30) AS txt
+         FROM adv_applied_rule_logs
+        WHERE marketplace_id = ? AND status = 'success' AND rule_type = 'bid'
+          AND display_change_text LIKE ? AND date >= ?
+          AND keyword_id IS NOT NULL AND keyword_id <> ''
+          AND campaign_id IN (${scopeIds.map(() => '?').join(',')})
+        ORDER BY date ASC, id ASC`,
+      [scope.check.marketplaceId, `${ROLLBACK_PREFIX}%`, addDaysYmd(scope.windowEnd, -ROLLBACK_HALF_STEP_DAYS), ...scopeIds],
+    );
+    const today = ymd(new Date());
+    for (const r of rows ?? []) {
+      const undid = String(r['txt'] ?? '').slice(ROLLBACK_PREFIX.length).startsWith('cut') ? 'lower' : 'raise';
+      scope.check.rollbacks.set(String(r['keyword_id']), { undid, daysAgo: Math.max(0, daysBetweenYmd(String(r['d']), today)) });
+    }
   });
 }
 
@@ -746,11 +792,13 @@ export function aiOrderValues(pool: Pool, scope: MasterScope, scopeIds: string[]
     }
     if (scope.orderValue.account == null) {
       const [acc] = await pool.query<RowDataPacket[]>(
-        `SELECT SUM(${t.sales}) AS s, SUM(${t.orders}) AS o FROM ${t.table} WHERE marketplace_id = ? AND report_date BETWEEN ? AND ?`,
+        `SELECT SUM(${t.sales}) AS s, SUM(${t.orders}) AS o, SUM(clicks) AS c FROM ${t.table} WHERE marketplace_id = ? AND report_date BETWEEN ? AND ?`,
         [mkt, from, scope.windowEnd],
       );
       const o = Number(acc?.[0]?.['o']) || 0;
+      const c = Number(acc?.[0]?.['c']) || 0;
       if (o > 0) scope.orderValue.account = (Number(acc?.[0]?.['s']) || 0) / o;
+      if (c > 0) scope.cvr = o / c;
     }
     if (scope.adType !== 'SP') return;
     const [groups] = await pool.query<RowDataPacket[]>(

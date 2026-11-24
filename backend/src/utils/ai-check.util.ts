@@ -37,8 +37,23 @@ export const RAISE_MIN_SALES_GAIN = 0.05;
 export const RAISE_ACOS_TOLERANCE = 1.10;
 /** A raised bid "failed" when ACoS ran past this multiple of the target. */
 export const RAISE_ACOS_FAIL = 1.25;
-/** Changes older than this are never considered again. */
-export const LOOKBACK_DAYS = 21;
+/**
+ * A change on a keyword with too little traffic to judge is given up on (counted `flat`, "too
+ * few clicks") after this many days, so a keyword is never frozen (ad expert, Nov 2026: 14 was
+ * too short for low-traffic keywords).
+ */
+export const LOW_TRAFFIC_RELEASE_DAYS = 21;
+/** Changes older than this are never considered again (must cover LOW_TRAFFIC_RELEASE_DAYS). */
+export const LOOKBACK_DAYS = 28;
+
+/**
+ * Days at the end of the report window an AI strategy leaves out, per ad type: their sales are
+ * still landing (SP reports settle in about 3 days; SB uses a 14-day attribution). Cutting on
+ * them cut keywords that were in fact working (ad expert, Nov 2026). The window keeps its length,
+ * shifted back; a change's measuring days are counted against the same end, so "7 days of
+ * results" means 7 days of settled results. SD is not covered by the advice yet: unchanged.
+ */
+export const AI_DATA_LAG_DAYS: Readonly<Record<'SP' | 'SB' | 'SD', number>> = { SP: 3, SB: 7, SD: 1 };
 
 export interface WindowStats {
   /** Calendar days the window covers. */
@@ -122,7 +137,7 @@ export function judgeChange(i: JudgeInput): Judgement {
   const base = { acosBefore, acosAfter, salesPerDayBefore: spdBefore, salesPerDayAfter: spdAfter };
 
   const lowTraffic = i.after.clicks < MATURE_MIN_CLICKS;
-  if (i.daysSince < MATURE_MIN_DAYS || (lowTraffic && i.daysSince < KEEP_MAX_DAYS)) {
+  if (i.daysSince < MATURE_MIN_DAYS || (lowTraffic && i.daysSince < LOW_TRAFFIC_RELEASE_DAYS)) {
     return {
       verdict: 'measuring',
       reason: `Measuring the last change: ${Math.max(0, i.daysSince)} of ${MATURE_MIN_DAYS} days and ` +
@@ -277,6 +292,8 @@ export interface CheckCounts {
   manual_cap?: number;
   /** Keywords with no orders cut for spending more than an order may cost (counted in `lowered` too). */
   waste_cut?: number;
+  /** Keywords a person changed in the last MANUAL_CHANGE_HOLD_DAYS, left alone (utils/ai-raise.util.ts). */
+  manual_protected?: number;
   /** Changes held back, each with a reason row in the report. */
   held?: number;
   /** Spend and no sale yet, not acted on; each with a reason row in the report. */
@@ -303,6 +320,7 @@ export function headlineFor(c: CheckCounts): string {
   }
   if ((c.waste_cut ?? 0) > 0) parts.push(`${plural(c.waste_cut!, 'keyword')} with no sale cut for spending more than an order may cost`);
   if ((c.manual_cap ?? 0) > 0) parts.push(`${plural(c.manual_cap!, 'raise')} stopped at your own lower bid`);
+  if ((c.manual_protected ?? 0) > 0) parts.push(`${plural(c.manual_protected!, 'keyword')} left alone because you changed ${c.manual_protected === 1 ? 'its bid' : 'their bids'} in the last 14 days`);
   if ((c.watching ?? 0) > 0) parts.push(`${c.watching!.toLocaleString('en-US')} with spend and no sale yet, watched (the report says why each was left)`);
   if ((c.raise_held ?? 0) > 0) parts.push(`${plural(c.raise_held!, 'raise')} held back until there is more evidence`);
   if ((c.cut_held ?? 0) > 0) parts.push(`${plural(c.cut_held!, 'cut')} held back because the keyword still sells`);

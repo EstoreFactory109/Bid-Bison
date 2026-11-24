@@ -167,7 +167,7 @@ function aiRows(adType: AdType): K[] {
     { id: 'raiseweak', bid: 1, clicks: 10, spend: 1, sales: 20, orders: 2 },
     { id: 'cut', bid: 1, clicks: 50, spend: 30, sales: 50, orders: 3 },
     { id: 'nosale', bid: 1, clicks: 30, spend: 20 },
-    { id: 'waste', bid: 2.24, clicks: 6, spend: 19.05 },
+    { id: 'waste', bid: 2.24, clicks: 12, spend: 19.05 },
     { id: 'young', bid: 1, clicks: 2, spend: 3 },
     { id: 'rb', bid: 1.2, clicks: 25, spend: 10, sales: 40, orders: 2 },
     { id: 'meas', bid: 0.9, clicks: 40, spend: 10, sales: 100, orders: 5 },

@@ -18,19 +18,106 @@
 
 import type { Verdict } from './ai-check.util.js';
 
-/** A raise needs at least this many clicks and orders in the rule's window. */
+/** A raise needs at least this many clicks and orders in the rule's window... */
 export const RAISE_MIN_CLICKS = 20;
 export const RAISE_MIN_ORDERS = 2;
-/** At most this much higher per change. */
-export const RAISE_MAX_STEP_PCT = 15;
+/**
+ * ...or, when ACoS is well under target (at most RAISE_EASY_ACOS_SHARE of it), this many
+ * clicks and one order (ad expert, Nov 2026: the 20/2 rule meant small accounts never got a raise).
+ */
+export const RAISE_EASY_MIN_CLICKS = 10;
+export const RAISE_EASY_MIN_ORDERS = 1;
+export const RAISE_EASY_ACOS_SHARE = 0.7;
+/**
+ * The step grows with how far under target the keyword is: RAISE_MIN_STEP_PCT when ACoS is close
+ * to target (RAISE_CLOSE_SHARE of it or more), RAISE_MAX_STEP_PCT when it is RAISE_FAR_SHARE or
+ * less, in between on a straight line. Without a target, the small step.
+ */
+export const RAISE_MIN_STEP_PCT = 10;
+export const RAISE_MAX_STEP_PCT = 25;
+export const RAISE_CLOSE_SHARE = 0.9;
+export const RAISE_FAR_SHARE = 0.5;
 
 /** A cut on a keyword that sells needs this many clicks in the rule window... */
 export const CUT_MIN_CLICKS = 20;
 /** ...and 2+ orders, or, with a single order (an ACoS read from one sale is noise), this many clicks. */
 export const CUT_MIN_ORDERS = 2;
 export const CUT_ONE_ORDER_MIN_CLICKS = 30;
-/** At most this much lower per change, for a keyword that sells. */
-export const CUT_MAX_STEP_PCT = 10;
+/**
+ * The step for a keyword that sells, from how far over target it is (ACoS / target):
+ * CUT_MIN_STEP_PCT at CUT_CLOSE_RATIO or under, CUT_MAX_STEP_PCT at CUT_FAR_RATIO or over, in
+ * between on a straight line. Without a target, the small step (ad expert, Nov 2026: -10% was
+ * too slow on keywords far over target).
+ */
+export const CUT_MIN_STEP_PCT = 10;
+export const CUT_MAX_STEP_PCT = 25;
+export const CUT_CLOSE_RATIO = 1.25;
+export const CUT_FAR_RATIO = 2;
+
+/**
+ * A cut on a keyword with NO orders moves at most this much a check, and at most
+ * NO_SALE_EARLY_MAX_STEP_PCT while the AI is new on the account (EARLY_DAYS since its first
+ * check). A strategy's no-sale tier used to drop such keywords straight to the floor
+ * (a new account, Nov 2026: 0.35-0.40 to 0.02 in the first days).
+ */
+export const NO_SALE_MAX_STEP_PCT = 40;
+export const NO_SALE_EARLY_MAX_STEP_PCT = 25;
+export const EARLY_DAYS = 21;
+
+/**
+ * After a change is rolled back, the AI does not move that keyword the same way again for
+ * ROLLBACK_BLOCK_DAYS, and then only by half its usual step until ROLLBACK_HALF_STEP_DAYS.
+ */
+export const ROLLBACK_BLOCK_DAYS = 30;
+export const ROLLBACK_HALF_STEP_DAYS = 60;
+
+/** The last rollback on a keyword: which way the undone change went, and when. */
+export interface RollbackMark {
+  undid: 'raise' | 'lower';
+  /** Days since the rollback. */
+  daysAgo: number;
+}
+
+/** What a rollback means for a move in `direction` now: blocked, half step, or nothing. */
+export function rollbackLimit(mark: RollbackMark | undefined, direction: 'raise' | 'lower'): 'blocked' | 'half' | null {
+  if (!mark || mark.undid !== direction) return null;
+  if (mark.daysAgo < ROLLBACK_BLOCK_DAYS) return 'blocked';
+  if (mark.daysAgo < ROLLBACK_HALF_STEP_DAYS) return 'half';
+  return null;
+}
+
+/** A straight line from `lo` to `hi` as `x` goes from `x0` to `x1` (clamped). */
+function along(x: number, x0: number, x1: number, lo: number, hi: number): number {
+  if (x1 === x0) return lo;
+  const t = Math.min(1, Math.max(0, (x - x0) / (x1 - x0)));
+  return lo + (hi - lo) * t;
+}
+
+/** The raise step (percent) for a keyword at `acos` against `target`. */
+export function raiseStepPct(acos: number, target: number | null): number {
+  if (!target || !(target > 0) || !(acos > 0)) return RAISE_MIN_STEP_PCT;
+  return Math.round(along(acos / target, RAISE_CLOSE_SHARE, RAISE_FAR_SHARE, RAISE_MIN_STEP_PCT, RAISE_MAX_STEP_PCT));
+}
+
+/** The cut step (percent) for a keyword that sells, at `acos` against `target`. */
+export function cutStepPct(acos: number, target: number | null): number {
+  if (!target || !(target > 0) || !(acos > 0)) return CUT_MIN_STEP_PCT;
+  return Math.round(along(acos / target, CUT_CLOSE_RATIO, CUT_FAR_RATIO, CUT_MIN_STEP_PCT, CUT_MAX_STEP_PCT));
+}
+
+/**
+ * The bid at which the keyword would sit on target: CPC x target / ACoS (ad expert, Nov 2026).
+ * Null when any of them is unknown or the keyword is not over target.
+ */
+export function idealCutBid(cpc: number, acos: number, target: number | null): number | null {
+  if (!(cpc > 0) || !(acos > 0) || !target || !(target > 0) || acos <= target) return null;
+  return (cpc * target) / acos;
+}
+
+/** The most a cut on a keyword with no orders may take: the early step in the AI's first weeks. */
+export function noSaleStepPct(early: boolean): number {
+  return early ? NO_SALE_EARLY_MAX_STEP_PCT : NO_SALE_MAX_STEP_PCT;
+}
 
 /** The AI's last change to this keyword and the verdict on it (AiCheck.prior). */
 export interface PriorBidChange {
@@ -83,28 +170,53 @@ export interface CutInput {
   orders: number;
   prior?: PriorBidChange;
   decimals?: number;
+  /** ACoS (percent) and CPC over the rule window, and the strategy's target ACoS: the ideal bid. */
+  acos?: number;
+  cpc?: number;
+  targetAcos?: number | null;
+  /** The lowest bid that may be sent (marketplace / learned minimum). */
+  floor?: number;
+  /** The AI is in its first weeks on the account (EARLY_DAYS). */
+  early?: boolean;
+  /** A rollback of an earlier cut limits this one (rollbackLimit). */
+  rollback?: 'blocked' | 'half' | null;
 }
 
 export interface CutDecision {
   bid: number;
   /** Why the cut was refused or made smaller; null when it went through as proposed. */
-  note: 'last_cut_failed' | 'not_enough_evidence' | 'step_capped' | null;
+  note: 'last_cut_failed' | 'not_enough_evidence' | 'step_capped' | 'rolled_back_recently' | null;
 }
 
-/** The cut to send. Anything that is not a cut, or a cut on a keyword with no orders, passes through. */
+/**
+ * The cut to send. Anything that is not a cut passes through. A keyword with no orders only has
+ * its step limited (noSaleStepPct). A keyword that sells needs evidence, and moves towards the
+ * bid that would put it on target (idealCutBid), at most cutStepPct a check.
+ */
 export function cautiousCut(i: CutInput): CutDecision {
   const d = i.decimals ?? 2;
-  if (!(i.proposedBid < i.currentBid) || !(i.orders > 0)) return { bid: i.proposedBid, note: null };
+  if (!(i.proposedBid < i.currentBid)) return { bid: i.proposedBid, note: null };
+  if (i.rollback === 'blocked') return { bid: i.currentBid, note: 'rolled_back_recently' };
+  const half = i.rollback === 'half' ? 0.5 : 1;
+  const lowest = (pct: number): number => Math.max(ceilTo(i.currentBid * (1 - (pct * half) / 100), d), i.floor ?? 0);
+  if (!(i.orders > 0)) {
+    const low = lowest(noSaleStepPct(Boolean(i.early)));
+    if (i.proposedBid >= low) return { bid: i.proposedBid, note: null };
+    return low < i.currentBid ? { bid: low, note: 'step_capped' } : { bid: i.currentBid, note: 'step_capped' };
+  }
   if (i.prior && i.prior.direction === 'lower' && i.prior.verdict === 'worse') {
     return { bid: i.currentBid, note: 'last_cut_failed' };
   }
   if (i.clicks < CUT_MIN_CLICKS) return { bid: i.currentBid, note: 'not_enough_evidence' };
   if (i.orders < CUT_MIN_ORDERS && i.clicks < CUT_ONE_ORDER_MIN_CLICKS) return { bid: i.currentBid, note: 'not_enough_evidence' };
-  const floor = ceilTo(i.currentBid * (1 - CUT_MAX_STEP_PCT / 100), d);
-  if (i.proposedBid < floor) {
-    return floor < i.currentBid ? { bid: floor, note: 'step_capped' } : { bid: i.currentBid, note: 'step_capped' };
-  }
-  return { bid: i.proposedBid, note: null };
+  const target = i.targetAcos ?? null;
+  const ideal = idealCutBid(i.cpc ?? 0, i.acos ?? 0, target);
+  const low = lowest(cutStepPct(i.acos ?? 0, target));
+  // Towards the bid that would put the keyword on target, never further than one step.
+  const want = ideal != null ? Math.max(ceilTo(ideal, d), i.floor ?? 0) : i.proposedBid;
+  if (want >= i.currentBid) return { bid: i.currentBid, note: null };
+  if (want < low) return low < i.currentBid ? { bid: low, note: 'step_capped' } : { bid: i.currentBid, note: 'step_capped' };
+  return { bid: want, note: ideal != null && want !== i.proposedBid ? 'step_capped' : null };
 }
 
 export interface RaiseInput {
@@ -118,12 +230,21 @@ export interface RaiseInput {
   targetAcos: number | null;
   prior?: PriorBidChange;
   decimals?: number;
+  /** A rollback of an earlier raise limits this one (rollbackLimit). */
+  rollback?: 'blocked' | 'half' | null;
 }
 
 export interface RaiseDecision {
   bid: number;
   /** Why the raise was refused or made smaller; null when it went through as proposed. */
-  note: 'last_raise_failed' | 'not_enough_evidence' | 'above_target' | 'step_capped' | null;
+  note: 'last_raise_failed' | 'not_enough_evidence' | 'above_target' | 'step_capped' | 'rolled_back_recently' | null;
+}
+
+/** Enough evidence for a raise: 20 clicks and 2 orders, or 10 clicks and 1 order well under target. */
+export function raiseHasEvidence(clicks: number, orders: number, acos: number, target: number | null): boolean {
+  if (clicks >= RAISE_MIN_CLICKS && orders >= RAISE_MIN_ORDERS) return true;
+  return clicks >= RAISE_EASY_MIN_CLICKS && orders >= RAISE_EASY_MIN_ORDERS
+    && target != null && target > 0 && acos > 0 && acos <= target * RAISE_EASY_ACOS_SHARE;
 }
 
 /** The raise to send. Anything that is not a raise passes through untouched. */
@@ -133,9 +254,11 @@ export function cautiousRaise(i: RaiseInput): RaiseDecision {
   if (i.prior && i.prior.direction === 'raise' && (i.prior.verdict === 'worse' || i.prior.verdict === 'flat')) {
     return { bid: i.currentBid, note: 'last_raise_failed' };
   }
-  if (i.clicks < RAISE_MIN_CLICKS || i.orders < RAISE_MIN_ORDERS) return { bid: i.currentBid, note: 'not_enough_evidence' };
+  if (i.rollback === 'blocked') return { bid: i.currentBid, note: 'rolled_back_recently' };
+  if (!raiseHasEvidence(i.clicks, i.orders, i.acos, i.targetAcos)) return { bid: i.currentBid, note: 'not_enough_evidence' };
   if (i.targetAcos && i.targetAcos > 0 && i.acos > i.targetAcos) return { bid: i.currentBid, note: 'above_target' };
-  const cap = floorTo(i.currentBid * (1 + RAISE_MAX_STEP_PCT / 100), d);
+  const step = raiseStepPct(i.acos, i.targetAcos) * (i.rollback === 'half' ? 0.5 : 1);
+  const cap = floorTo(i.currentBid * (1 + step / 100), d);
   if (i.proposedBid > cap) {
     return cap > i.currentBid ? { bid: cap, note: 'step_capped' } : { bid: i.currentBid, note: 'step_capped' };
   }
@@ -154,13 +277,20 @@ export const ROLLBACK_PREFIX = 'Rolled back the ';
 
 /**
  * The change line for the log and History. When the AI sent a different step than the rule
- * asked for (made smaller), it says what was really sent, never the rule's own percentage.
+ * asked for, it says what was really sent, never the rule's own percentage: a smaller step "to be
+ * safe", or (a keyword that sells, far over target) a step towards the bid that puts it on target.
+ * `proposedBid` = what the rule asked for; without it a different step reads as a smaller one.
  */
-export function changeText(ruleLabel: string, cur: string, oldBid: number, newBid: number, adjusted: boolean): string {
+export function changeText(ruleLabel: string, cur: string, oldBid: number, newBid: number, adjusted: boolean, proposedBid?: number): string {
   if (!adjusted) return `Bid ${ruleLabel}: ${cur}${oldBid} → ${cur}${newBid}`;
   const pct = oldBid > 0 ? Math.round(Math.abs(newBid / oldBid - 1) * 100) : 0;
   const verb = newBid > oldBid ? 'INCREASE' : 'DECREASE';
-  return `Bid ${verb} ${pct}% (smaller step than the rule's ${ruleLabel.replace(/^(INCREASE|DECREASE|SET_TO) /, '')}, to be safe): ${cur}${oldBid} → ${cur}${newBid}`;
+  const rule = ruleLabel.replace(/^(INCREASE|DECREASE|SET_TO) /, '');
+  const larger = proposedBid != null && Math.abs(newBid - oldBid) > Math.abs(proposedBid - oldBid) + 1e-9;
+  // A placement hold can make the rule's own step larger than its label, so a smaller step is
+  // not said to be smaller than the label's number.
+  const why = larger ? `instead of the rule's ${rule}, towards the bid that puts it on your target ACoS` : 'a smaller step than the rule asked for, to be safe';
+  return `Bid ${verb} ${pct}% (${why}): ${cur}${oldBid} → ${cur}${newBid}`;
 }
 
 // ─── the seller's own lower bid is the AI's ceiling ─────────────────────────────
@@ -201,6 +331,21 @@ export function manualCeilings(rows: Array<Record<string, unknown>>): Map<string
   const out = new Map<string, ManualCap>();
   for (const [id, c] of last) if (Number.isFinite(c.old) && c.bid < c.old) out.set(id, { bid: c.bid, at: c.at, source: c.source });
   return out;
+}
+
+/**
+ * Keywords whose NEWEST bid change in the rows was made by a person (History rows, oldest first).
+ * The AI leaves them alone for MANUAL_CAP_HOLD_DAYS, raises and cuts alike (ad expert, Nov 2026:
+ * respect the seller's raises too, not only their cuts). A later AI or rule change ends it.
+ */
+export function manuallyChanged(rows: Array<Record<string, unknown>>): Set<string> {
+  const lastHuman = new Map<string, boolean>();
+  for (const r of rows) {
+    const id = String(r['entity_id'] ?? '');
+    if (!id) continue;
+    lastHuman.set(id, (HUMAN_BID_SOURCES as readonly string[]).includes(String(r['source'] ?? '')));
+  }
+  return new Set([...lastHuman].filter(([, human]) => human).map(([id]) => id));
 }
 
 /** "10 Nov", the day a ceiling was set (UTC). */
@@ -249,7 +394,19 @@ export function manualRestoreText(prior: PriorBidChange, cap: ManualCap, cur: st
 // x target ACoS), once it has WASTE_MIN_CLICKS clicks. Engine-level, so existing strategies get
 // it without rewriting their stored tiers. A keyword with any order never goes through it.
 
-export const WASTE_MIN_CLICKS = 5;
+/**
+ * The fewest clicks before a keyword with no sale counts as waste: WASTE_CVR_FACTOR / the
+ * account's conversion rate, never under WASTE_MIN_CLICKS (ad expert, Nov 2026: at a 10%
+ * conversion rate 5 clicks with no order is normal).
+ */
+export const WASTE_MIN_CLICKS = 10;
+export const WASTE_CVR_FACTOR = 1.5;
+
+/** The waste click threshold for an account converting `cvr` (orders / clicks, 0..1); null = unknown. */
+export function wasteMinClicks(cvr: number | null | undefined): number {
+  if (!(cvr != null && cvr > 0)) return WASTE_MIN_CLICKS;
+  return Math.max(WASTE_MIN_CLICKS, Math.ceil(WASTE_CVR_FACTOR / cvr));
+}
 /** A cut taken only because of spend with no sale moves at most this much a check. */
 export const WASTE_MAX_STEP_PCT = 20;
 
@@ -301,16 +458,19 @@ const clicksText = (n: number): string => `${n} click${n === 1 ? '' : 's'}`;
  */
 export function wasteVerdict(i: {
   clicks: number; spend: number; orders: number; allowedCpo: number | null; minClicks: number | null; cur: string;
+  /** The account's waste click threshold (wasteMinClicks); WASTE_MIN_CLICKS when not given. */
+  wasteClicks?: number;
 }): { act: boolean; reason: string } | null {
+  const need = i.wasteClicks ?? WASTE_MIN_CLICKS;
   if (i.orders > 0 || !(i.spend > 0)) return null;
   const spent = `${clicksText(i.clicks)}, ${money(i.cur, i.spend)} spent with no sale yet`;
   const under = i.minClicks != null && i.clicks < i.minClicks ? `, under the ${i.minClicks}-click minimum` : '';
   if (i.allowedCpo == null) return { act: false, reason: `${spent}${under} (no order value known to compare the spend with)` };
   if (i.spend > i.allowedCpo) {
-    if (i.clicks >= WASTE_MIN_CLICKS) {
+    if (i.clicks >= need) {
       return { act: true, reason: `No sale after ${money(i.cur, i.spend)} spent, more than the ${money(i.cur, i.allowedCpo)} an order may cost at your target ACoS` };
     }
-    return { act: false, reason: `${spent}, over the ${money(i.cur, i.allowedCpo)} an order may cost, but only ${clicksText(i.clicks)} so far (the AI waits for ${WASTE_MIN_CLICKS})` };
+    return { act: false, reason: `${spent}, over the ${money(i.cur, i.allowedCpo)} an order may cost, but only ${clicksText(i.clicks)} so far (the AI waits for ${need})` };
   }
   return { act: false, reason: `${spent}${under}; spend is under the ${money(i.cur, i.allowedCpo)} an order may cost, so the AI is waiting` };
 }
@@ -322,6 +482,7 @@ export function heldText(note: RaiseDecision['note'] | CutDecision['note'], m: {
     case 'above_target': return `Raise held: ACoS ${m.acos}% is above the ${targetAcos != null ? `${targetAcos}% ` : ''}target`;
     case 'last_raise_failed': return 'Raise held: the last raise did not pay off';
     case 'last_cut_failed': return 'Cut held: the last cut cost sales';
+    case 'rolled_back_recently': return `Change held: the AI took back the same kind of change on this keyword less than ${ROLLBACK_BLOCK_DAYS} days ago`;
     default: return null;
   }
 }

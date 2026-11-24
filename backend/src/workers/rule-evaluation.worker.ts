@@ -36,7 +36,7 @@ import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { atLeastFloor } from '../utils/max-bid.util.js';
 import { holdoutPct, inHoldout } from '../utils/ai-holdout.util.js';
-import { allowedCostPerOrder, applyManualCeiling, cautiousCut, cautiousRaise, changeText, directionGuard, heldText, isNoConvertTier, manualCapRestore, manualCapText, manualRestoreText, rollbackBid, rollbackText, tierMinClicks, wasteStep, wasteVerdict } from '../utils/ai-raise.util.js';
+import { allowedCostPerOrder, applyManualCeiling, cautiousCut, cautiousRaise, changeText, directionGuard, heldText, isNoConvertTier, manualCapRestore, manualCapText, manualRestoreText, raiseBrokeCeiling, rollbackBid, rollbackLimit, rollbackText, tierMinClicks, wasteMinClicks, wasteStep, wasteVerdict } from '../utils/ai-raise.util.js';
 import { capBid } from '../utils/max-bid.util.js';
 import { learnedMinBids, maxBidResolver } from '../repositories/max-bid.repository.js';
 import { sdBidControlRepository } from '../repositories/sd-bid-control.repository.js';
@@ -51,10 +51,10 @@ import { bandFor, parseStockBidBands } from '../utils/stock-rule.util.js';
 import { dataFetchGate }                from '../services/data-fetch-gate.service.js';
 import { subscriptionPauseGate }        from '../services/subscription-pause-gate.service.js';
 import {
-  AD_TYPE_KEY, AiCheck, aiCheckStore, aiHoldSet, aiManualCaps, aiOrderValues, aiSeen, currentAiScope, lastScheduledCheckAt, orderValueFor, targetAcosOf,
+  AD_TYPE_KEY, AiCheck, aiCheckStore, aiHoldSet, aiManualCaps, aiOrderValues, aiRollbacks, aiSeen, currentAiScope, lastScheduledCheckAt, orderValueFor, targetAcosOf,
   type NoteInfo,
 } from '../services/ai-check.service.js';
-import { aiCheckDueToday, aiScheduleOf } from '../utils/ai-check.util.js';
+import { AI_DATA_LAG_DAYS, aiCheckDueToday, aiScheduleOf } from '../utils/ai-check.util.js';
 import { maybeQueueFirstCheckEmail } from '../services/ai-check-email.service.js';
 import { aiCheckSchemaService } from '../services/user-db-migration.service.js';
 import type { RuleEvaluationJobData }   from '../types/advertising.types.js';
@@ -239,9 +239,19 @@ async function entitiesToSkip(
   if (ai) {
     // The seller's own lower bids first: aiHoldSet frees an AI raise that went above one.
     await aiManualCaps(pool, ai, scopeIds);
-    if (opts.bids) await aiOrderValues(pool, ai, scopeIds);
+    if (opts.bids) await Promise.all([aiOrderValues(pool, ai, scopeIds), aiRollbacks(pool, ai, scopeIds)]);
   }
   if (ai) for (const id of await aiHoldSet(pool, ai, scopeIds)) skip.add(id);
+  // A keyword a person changed in the last 14 days is theirs: the AI leaves it alone, raises and
+  // cuts alike. Except an AI raise that went above the seller's own lower bid: the executor takes
+  // that back to their bid (manualCapRestore).
+  if (ai && opts.bids) {
+    for (const id of ai.check.manualChanged) {
+      if (raiseBrokeCeiling(ai.check.prior.get(id), ai.check.manualCaps.get(id))) continue;
+      skip.add(id);
+      ai.check.manualProtected.add(id);
+    }
+  }
   // A comparison-group keyword already held back by an earlier tier of this check is not
   // looked at again today, like a keyword that was changed (utils/ai-holdout.util.ts).
   if (ai && opts.bids) for (const id of ai.check.holdout) skip.add(id);
@@ -290,8 +300,8 @@ type AiInfo = NoteInfo & { cur: string };
  */
 function aiAdjust(
   entityId: string, ruleType: string, currentBid: number, proposedBid: number,
-  m: { clicks: number; orders: number; acos: number }, decimals: number, info?: AiInfo,
-): { bid: number; adjusted: boolean; note?: string } {
+  m: { clicks: number; orders: number; acos: number; cpc?: number }, decimals: number, info?: AiInfo, floor?: number,
+): { bid: number; adjusted: boolean; note?: string; proposed?: number } {
   const ai = currentAiScope();
   if (!ai) return { bid: proposedBid, adjusted: false };
   // A waste-only cut (spend with no sale, the strategy's own no-sale tier did not match) is a
@@ -305,7 +315,7 @@ function aiAdjust(
   if (guarded > currentBid) {
     const r = cautiousRaise({
       currentBid, proposedBid: guarded, clicks: m.clicks, orders: m.orders, acos: m.acos,
-      targetAcos: ai.targetAcos, prior, decimals,
+      targetAcos: ai.targetAcos, prior, decimals, rollback: rollbackLimit(ai.check.rollbacks.get(entityId), 'raise'),
     });
     if (r.note) ai.check.raiseHeld.set(entityId, r.note);
     if (r.bid === currentBid) { noteHeld(heldText(r.note, m, ai.targetAcos)); return { bid: currentBid, adjusted: false }; }
@@ -320,10 +330,14 @@ function aiAdjust(
     return { bid: r.bid, adjusted: r.note === 'step_capped' };
   }
   if (guarded < currentBid) {
-    const r = cautiousCut({ currentBid, proposedBid: guarded, clicks: m.clicks, orders: m.orders, prior, decimals });
+    const r = cautiousCut({
+      currentBid, proposedBid: guarded, clicks: m.clicks, orders: m.orders, prior, decimals,
+      acos: m.acos, cpc: m.cpc, targetAcos: ai.targetAcos, floor, early: ai.check.early,
+      rollback: rollbackLimit(ai.check.rollbacks.get(entityId), 'lower'),
+    });
     if (r.note) ai.check.cutHeld.set(entityId, r.note);
     if (r.bid === currentBid) noteHeld(heldText(r.note, m, ai.targetAcos));
-    return { bid: r.bid, adjusted: r.note === 'step_capped' };
+    return { bid: r.bid, adjusted: r.note === 'step_capped', proposed: guarded };
   }
   return { bid: guarded, adjusted: false };
 }
@@ -340,6 +354,7 @@ function aiWaste(entityId: string, criteria: unknown, m: { clicks: number; spend
   const v = wasteVerdict({
     clicks: m.clicks, spend: m.spend, orders: m.orders, cur: info.cur, minClicks: tierMinClicks(criteria),
     allowedCpo: allowedCostPerOrder(orderValueFor(ai, info.adGroupId, info.campaignId), ai.targetAcos),
+    wasteClicks: wasteMinClicks(ai.cvr),
   });
   if (!v) return null;
   if (v.act) { ai.check.wasteFlagged.add(entityId); return v.reason; }
@@ -350,10 +365,10 @@ function aiWaste(entityId: string, criteria: unknown, m: { clicks: number; spend
 /** The log / History line of an executor's bid change. */
 function bidChangeText(
   rollback: { text: (cur: string) => string } | null, waste: string | null,
-  label: string, cur: string, oldBid: number, newBid: number, adj: { adjusted: boolean; note?: string },
+  label: string, cur: string, oldBid: number, newBid: number, adj: { adjusted: boolean; note?: string; proposed?: number },
 ): string {
   if (rollback) return rollback.text(cur);
-  const line = changeText(label, cur, oldBid, newBid, adj.adjusted) + (adj.note ? `, ${adj.note}` : '');
+  const line = changeText(label, cur, oldBid, newBid, adj.adjusted, adj.proposed) + (adj.note ? `, ${adj.note}` : '');
   return waste ? `${waste}. ${line}` : line;
 }
 
@@ -998,7 +1013,7 @@ function decideBid(
     if (held.held) { newBid = held.bid; heldForPlacements = true; }
   }
   const adj = rollback ? { bid: rollback.bid, adjusted: false }
-    : aiAdjust(c.id, String(sub['bid_change_type'] ?? 'INCREASE'), c.baseBid, newBid, c.metrics, s.decimals, c.info);
+    : aiAdjust(c.id, String(sub['bid_change_type'] ?? 'INCREASE'), c.baseBid, newBid, c.metrics, s.decimals, c.info, s.floor);
   return {
     newBid: adj.bid,
     heldForPlacements,
@@ -3271,9 +3286,15 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
     const adType = parseStrategyAdType((master as Record<string, unknown>)['description']);
     // SB/SD strategies may use a longer lookback (e.g. SD Lane B / SB Video = 45 days),
     // read from the master metadata. SP keeps the global 30-day window unchanged.
-    const stratRange = adType === 'SPONSORED_PRODUCTS'
+    const baseRange = adType === 'SPONSORED_PRODUCTS'
       ? { start, end }
       : lookbackRange(parseStrategyLookbackDays((master as Record<string, unknown>)['description']), delayDays);
+    // AI strategies leave out the last days whose sales are still landing (AI_DATA_LAG_DAYS),
+    // the same window length shifted back, never less lag than the sweep's own delay.
+    const lagKey = AD_TYPE_KEY[adType] ?? 'SP';
+    const stratRange = isAiStrategy && AI_DATA_LAG_DAYS[lagKey] > delayDays
+      ? lookbackRange(adType === 'SPONSORED_PRODUCTS' ? 30 : parseStrategyLookbackDays((master as Record<string, unknown>)['description']), AI_DATA_LAG_DAYS[lagKey])
+      : baseRange;
 
     // Enter this master's AI check scope (or leave any previous master's). Everything below —
     // entitiesToSkip, writeLog — finds it through AsyncLocalStorage.
@@ -3294,7 +3315,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
         holder.check
           ? holder.check.scopeFor(
               masterId, AD_TYPE_KEY[adType] ?? 'SP',
-              targetAcosOf((master as Record<string, unknown>)['description']), end,
+              targetAcosOf((master as Record<string, unknown>)['description']), stratRange.end,
             )
           : undefined,
       );

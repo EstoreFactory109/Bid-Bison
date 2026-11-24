@@ -18,8 +18,8 @@ vi.mock('../../repositories/user.repository.js', () => ({
   userRepository: { findById: vi.fn(), setAutomationChoice: vi.fn() },
 }));
 vi.mock('../../services/autopilot.service.js', () => ({
-  autopilotService: { resolveDb: vi.fn(), enqueueFirstPlan: vi.fn(), averageCpc: vi.fn(async () => 0.8), syncAdminFlag: vi.fn(async () => undefined) },
-  defaultBidLimits: (cpc: number | null, l: { minBid: number | null }) => ({ bid_floor: l.minBid ?? 0.02, bid_ceiling: Math.round((cpc ?? 0) * 3 * 100) / 100 }),
+  autopilotService: { resolveDb: vi.fn(), enqueueFirstPlan: vi.fn(), bidStats: vi.fn(async () => ({ cpc: 0.8, orderValue: null, cvr: null, orders: 0 })), syncAdminFlag: vi.fn(async () => undefined) },
+  defaultBidLimits: (s: { cpc: number | null } | null, l: { minBid: number | null }) => ({ bid_floor: l.minBid ?? 0.02, bid_ceiling: Math.round((s?.cpc ?? 0) * 3 * 100) / 100 }),
   normalizeAsins: (a: unknown[]) => (a as string[]).map((x) => String(x).toUpperCase()).filter((x) => /^[A-Z0-9]{10}$/.test(x)),
 }));
 vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: vi.fn() }));

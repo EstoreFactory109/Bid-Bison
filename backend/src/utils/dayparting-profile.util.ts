@@ -41,6 +41,8 @@ export interface CampaignProfile {
 }
 
 export const SHRINK_K = 20;
+/** No Autopilot day-parting boost goes above this multiplier, whatever the seller's own max (ad expert, Nov 2026). */
+export const DAYPARTING_MAX_BOOST = 1.3;
 export const POOL_BELOW_CLICKS = 300;
 export const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'] as const;
 

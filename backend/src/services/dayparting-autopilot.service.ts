@@ -26,7 +26,7 @@ import { isUserAllowedNow } from '../utils/autopilot-access.util.js';
 import { isAmsAllowedForUser } from '../config/ams.config.js';
 import { TIMEZONE_BY_MARKETPLACE } from '../utils/marketplace.data.js';
 import {
-  applyPreset, buildCampaignProfile, clampAndRound, fallbackDaypartingPreset, gridToConfiguration,
+  applyPreset, buildCampaignProfile, clampAndRound, DAYPARTING_MAX_BOOST, fallbackDaypartingPreset, gridToConfiguration,
   hourOfDayEfficiency, isNeutral, limitChurn, profileEvidence, type CampaignProfile, type HourlyPoint,
 } from '../utils/dayparting-profile.util.js';
 import {
@@ -201,7 +201,7 @@ export const daypartingAutopilotService = {
     for (const ch of choices) {
       const p = profiles.get(ch.campaignId)!;
       const previous = prev.get(ch.campaignId) ?? null;
-      let grid = clampAndRound(applyPreset(p.rawGrid, ch.preset), settings.dayparting_min_mult, settings.dayparting_max_mult);
+      let grid = clampAndRound(applyPreset(p.rawGrid, ch.preset), settings.dayparting_min_mult, Math.min(settings.dayparting_max_mult, DAYPARTING_MAX_BOOST));
       grid = limitChurn(grid, previous);
       if (isNeutral(grid)) continue;
       planCampaigns.push({

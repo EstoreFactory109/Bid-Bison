@@ -99,7 +99,7 @@ describe('the waste rule', () => {
   });
 
   it('cuts the Vitalura keyword: $19.05 spent, no order, $12.50 allowed', () => {
-    const v = wasteVerdict({ clicks: 6, spend: 19.05, orders: 0, allowedCpo: 12.5, minClicks: 20, cur: '$' });
+    const v = wasteVerdict({ clicks: WASTE_MIN_CLICKS, spend: 19.05, orders: 0, allowedCpo: 12.5, minClicks: 20, cur: '$' });
     expect(v?.act).toBe(true);
     expect(v?.reason).toContain('$19.05');
     expect(v?.reason).toContain('$12.50');
@@ -108,6 +108,11 @@ describe('the waste rule', () => {
   it('never for a keyword with an order, or with no spend', () => {
     expect(wasteVerdict({ clicks: 30, spend: 90, orders: 1, allowedCpo: 12.5, minClicks: 20, cur: '$' })).toBeNull();
     expect(wasteVerdict({ clicks: 3, spend: 0, orders: 0, allowedCpo: 12.5, minClicks: 20, cur: '$' })).toBeNull();
+  });
+
+  it("waits for the account's own click threshold when given", () => {
+    expect(wasteVerdict({ clicks: 12, spend: 19.05, orders: 0, allowedCpo: 12.5, minClicks: 20, cur: '$', wasteClicks: 15 })?.act).toBe(false);
+    expect(wasteVerdict({ clicks: 15, spend: 19.05, orders: 0, allowedCpo: 12.5, minClicks: 20, cur: '$', wasteClicks: 15 })?.act).toBe(true);
   });
 
   it('says why it waits', () => {

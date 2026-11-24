@@ -102,19 +102,43 @@ export function normalizeAsins(raw: unknown): string[] {
   return [...out].slice(0, 500);
 }
 
+/** The account's last 30 days, for the default bid ceiling (autopilotService.bidStats). */
+export interface AccountBidStats {
+  cpc: number | null;
+  /** Ad sales per order. */
+  orderValue: number | null;
+  /** Orders per click (0..1). */
+  cvr: number | null;
+  orders: number;
+}
+
+/** Orders needed before the ceiling is worked out from order value and conversion rate. */
+export const CEILING_MIN_ORDERS = 10;
+
 /**
  * Bid limits a seller who only gave a target ACoS gets: the marketplace minimum as the floor,
- * and three times their average cost per click as the ceiling (never below ten floors, so a
- * brand-new account with no clicks yet still gets room to bid). Pure, for the tests.
+ * and as the ceiling the most a click may cost at the target, order value x target ACoS x
+ * conversion rate (ad expert, Nov 2026: the average CPC mixes cheap and expensive keywords).
+ * With fewer than CEILING_MIN_ORDERS orders, or no target, three times the average cost per
+ * click. Never below ten floors, so a brand-new account still gets room to bid. A bare number
+ * is read as the average CPC. Pure, for the tests.
  */
 export function defaultBidLimits(
-  avgCpc: number | null,
+  stats: AccountBidStats | number | null,
   limits: { minBid: number | null; decimals: number },
+  targetAcos?: number | null,
 ): { bid_floor: number; bid_ceiling: number } {
+  const s: AccountBidStats = typeof stats === 'number' || stats == null
+    ? { cpc: stats ?? null, orderValue: null, cvr: null, orders: 0 }
+    : stats;
   const floor = limits.minBid ?? 0.02;
   const f = 10 ** limits.decimals;
-  const fromCpc = avgCpc != null && avgCpc > 0 ? avgCpc * 3 : 0;
-  const ceiling = Math.max(fromCpc, floor * 10);
+  const affordable = s.orders >= CEILING_MIN_ORDERS && s.orderValue != null && s.orderValue > 0
+    && s.cvr != null && s.cvr > 0 && targetAcos != null && targetAcos > 0
+    ? s.orderValue * (targetAcos / 100) * s.cvr
+    : 0;
+  const fromCpc = s.cpc != null && s.cpc > 0 ? s.cpc * 3 : 0;
+  const ceiling = Math.max(affordable > 0 ? affordable : fromCpc, floor * 10);
   return { bid_floor: floor, bid_ceiling: Math.round(ceiling * f) / f };
 }
 
@@ -532,8 +556,8 @@ export const autopilotService = {
     // fall back to the marketplace minimum and three times their average click cost. They
     // can change both under "Advanced".
     if (nextMode !== 'off' && (merged.bid_floor == null || merged.bid_ceiling == null)) {
-      const avgCpc = await this.averageCpc(dbName, marketplaceId).catch(() => null);
-      const d = defaultBidLimits(avgCpc, getBidLimits(marketplaceId));
+      const stats = await this.bidStats(dbName, marketplaceId).catch(() => null);
+      const d = defaultBidLimits(stats, getBidLimits(marketplaceId), merged.target_acos);
       if (merged.bid_floor == null) merged.bid_floor = d.bid_floor;
       if (merged.bid_ceiling == null) merged.bid_ceiling = Math.max(d.bid_ceiling, merged.bid_floor * 2);
     }
@@ -654,10 +678,20 @@ export const autopilotService = {
 
   /** Account-wide average cost per click over the last 30 days, or null with no clicks. */
   async averageCpc(dbName: string, marketplaceId: string): Promise<number | null> {
+    return (await this.bidStats(dbName, marketplaceId)).cpc;
+  },
+
+  /** The account's last 30 days for the default bid ceiling: CPC, order value, conversion rate. */
+  async bidStats(dbName: string, marketplaceId: string): Promise<AccountBidStats> {
     const w = dateWindow(nowSec(), 30);
     const buckets = await advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, w.start, w.end);
-    const total = sumKpi([...flattenBuckets(buckets).values()].map((v) => v.kpi));
-    return total.clicks > 0 ? total.spend / total.clicks : null;
+    const t = sumKpi([...flattenBuckets(buckets).values()].map((v) => v.kpi));
+    return {
+      cpc: t.clicks > 0 ? t.spend / t.clicks : null,
+      orderValue: t.orders > 0 ? t.sales / t.orders : null,
+      cvr: t.clicks > 0 ? t.orders / t.clicks : null,
+      orders: t.orders,
+    };
   },
 
   /** Queues a plan with a job id that can never collide with an earlier one. */

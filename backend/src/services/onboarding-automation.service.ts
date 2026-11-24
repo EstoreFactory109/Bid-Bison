@@ -172,8 +172,8 @@ export const onboardingAutomationService = {
     // Autopilot page uses (marketplace minimum, and three times the account's own average
     // click cost). A limit the seller did type is kept exactly as typed.
     if (merged.bid_floor == null || merged.bid_ceiling == null) {
-      const avgCpc = await autopilotService.averageCpc(dbName, marketplaceId).catch(() => null);
-      const d = defaultBidLimits(avgCpc, getBidLimits(marketplaceId));
+      const stats = await autopilotService.bidStats(dbName, marketplaceId).catch(() => null);
+      const d = defaultBidLimits(stats, getBidLimits(marketplaceId), merged.target_acos);
       if (merged.bid_floor == null) merged.bid_floor = d.bid_floor;
       if (merged.bid_ceiling == null) merged.bid_ceiling = Math.max(d.bid_ceiling, merged.bid_floor * 2);
     }
