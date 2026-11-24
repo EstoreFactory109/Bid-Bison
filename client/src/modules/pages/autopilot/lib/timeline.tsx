@@ -22,6 +22,9 @@ const ICON: Record<string, string> = {
   outside_changes: "👁️",
   // Winning search terms that sold only in automatic campaigns, so had nowhere to be added.
   harvest_no_destination: "🌱",
+  // Autopilot's exact-match harvest campaign per parent product (created / suggested).
+  harvest_campaign_created: "🌾",
+  harvest_campaign_suggested: "💡",
 };
 
 const timeOf = (unix: number): string =>

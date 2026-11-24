@@ -2876,6 +2876,8 @@ export async function sendAiWeeklySummaryEmail(
     blocked_terms: Array<{ term: string; spend: number; clicks: number }>;
     products_paused: number;
     products_resumed: number;
+    /** Optional: digests built before harvest campaigns existed have none. */
+    harvest_campaigns?: Array<{ name: string; budget: number; keywords: number }>;
     sales_growth: { this_week: number; last_week: number; pct: number } | null;
     acos: { this_week: number | null; last_week: number | null } | null;
   },
@@ -2917,6 +2919,15 @@ export async function sendAiWeeklySummaryEmail(
     if (digest.products_paused > 0) bits.push(`${num(digest.products_paused)} paused on low stock`);
     if (digest.products_resumed > 0) bits.push(`${num(digest.products_resumed)} back on after restock`);
     lines.push(line('&#128230;', `<strong>Stock guard:</strong> ${bits.join(', ')}.`));
+  }
+  const harvestCampaigns = digest.harvest_campaigns ?? [];
+  if (harvestCampaigns.length) {
+    const shown = harvestCampaigns.slice(0, 3)
+      .map((c) => `&ldquo;${escapeHtml(c.name)}&rdquo; (${money(c.budget)}/day)`).join(', ');
+    const more = harvestCampaigns.length > 3 ? ` and ${num(harvestCampaigns.length - 3)} more` : '';
+    lines.push(line('&#127793;',
+      `<strong>${num(harvestCampaigns.length)} harvest campaign${harvestCampaigns.length === 1 ? '' : 's'} created</strong>` +
+      ` for search terms that sold in automatic campaigns: ${shown}${more}.`));
   }
 
   // The headline figure, and the one most worth getting right. Shown only when there is a

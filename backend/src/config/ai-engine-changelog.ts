@@ -139,6 +139,11 @@ export const AI_ENGINE_CHANGELOG: readonly EngineChange[] = [
     title: 'AI tunes the Top of Search boost',
     description: 'On SP campaigns of AI strategies and Autopilot, the AI moves the Top of Search placement boost 10 points a check: up when Top of Search ACoS is 25% or more below Rest of Search, down when 25% or more above (or no sale after spending 1.25 x what Rest of Search pays per order). Needs 30 Top of Search and 10 Rest of Search clicks over 14 settled days, at most one change per campaign every 14 days, 0% to 100% and never above the account placement limit. Bids in a campaign whose boost moved wait for the next check. The bid hold for placements now allows for the highest boost only when Top of Search takes more than half the spend, otherwise for the boost of the placement that takes the most (none when that is off Amazon).',
   },
+  {
+    date: '2026-11-24',
+    title: 'Harvest campaigns and slower blocking',
+    description: 'Autopilot blocks a search term with no order only after 2 / the account conversion rate clicks (at least the old minimum). With AUTOPILOT_HARVEST_CAMPAIGNS on, winners from automatic campaigns go to one exact-match harvest campaign per parent product (created on Do it for me, suggested on Ask me first; budget = the terms 30-day spend / 30 x 1.5, at least 10, held at the account max) and are blocked as negative exact in the automatic ad group they came from.',
+  },
 ];
 
 /** The entries dated inside [from, to] (YYYY-MM-DD, inclusive), oldest first. */

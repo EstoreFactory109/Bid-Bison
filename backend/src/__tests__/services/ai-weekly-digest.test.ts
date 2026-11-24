@@ -133,6 +133,14 @@ describe('build, a quiet week', () => {
     } as never);
     expect(await aiWeeklyDigestService.build(DB, MKT)).toBeNull();
   });
+
+  it('a harvest campaign Autopilot created is news on its own, named from the diary', async () => {
+    poolReturning((sql) => (sql.includes('FROM autopilot_events')
+      ? [[{ detail: JSON.stringify({ campaign_name: 'BB Harvest | B0PARENT01 | Exact', budget: 12.5, keywords: 3 }) }], null]
+      : [[], null]));
+    const d = await aiWeeklyDigestService.build(DB, MKT);
+    expect(d?.harvest_campaigns).toEqual([{ name: 'BB Harvest | B0PARENT01 | Exact', budget: 12.5, keywords: 3 }]);
+  });
 });
 
 describe('build, a week with changes', () => {

@@ -35,6 +35,12 @@ import { nowSec } from '../utils/time.util.js';
 import { negateLogSql } from '../utils/harvest-log.util.js';
 import { chunk } from '../utils/number.util.js';
 import { emptyHarvestDestinationIndex, type HarvestDestinationIndex } from '../utils/harvest-destination.util.js';
+import {
+  HARVEST_KEYWORD_AD_GROUP,
+  HARVEST_TARGET_AD_GROUP,
+  harvestCampaignName,
+  type HarvestCampaignRef,
+} from '../utils/harvest-campaign.util.js';
 import { unixSecondsSql } from '../utils/sql-time.util.js';
 
 /**
@@ -934,6 +940,139 @@ export const autopilotRepository = {
       });
     }
     return index;
+  },
+
+  /**
+   * Autopilot's harvest campaigns (one per parent ASIN) with the campaign's synced state.
+   * Throws when the table cannot be read: a run that cannot tell whether a campaign exists
+   * must not create a second one (the caller then falls back to today's behaviour).
+   */
+  async loadHarvestCampaigns(pool: Pool, marketplaceId: string): Promise<Map<string, HarvestCampaignRef>> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT h.parent_asin, h.campaign_id, h.campaign_name, h.keyword_ad_group_id, h.target_ad_group_id,
+              h.advertised_asins,
+              (SELECT MAX(UPPER(c.state)) FROM all_campaign_list c
+                WHERE c.marketplace_id = h.marketplace_id AND c.campaign_id = h.campaign_id) AS state
+         FROM autopilot_harvest_campaigns h
+        WHERE h.marketplace_id = ?`,
+      [marketplaceId],
+    );
+    const out = new Map<string, HarvestCampaignRef>();
+    for (const r of rows as RowDataPacket[]) {
+      const parent = String(r['parent_asin'] ?? '').toUpperCase();
+      if (!parent || !r['campaign_id']) continue;
+      out.set(parent, {
+        parentAsin: parent,
+        campaignId: String(r['campaign_id']),
+        campaignName: String(r['campaign_name'] ?? harvestCampaignName(parent)),
+        keywordAdGroupId: r['keyword_ad_group_id'] ? String(r['keyword_ad_group_id']) : null,
+        targetAdGroupId: r['target_ad_group_id'] ? String(r['target_ad_group_id']) : null,
+        asins: safeJsonArray(r['advertised_asins']).map((a) => a.toUpperCase()),
+        state: r['state'] == null ? null : String(r['state']),
+      });
+    }
+    return out;
+  },
+
+  /**
+   * Harvest campaigns found by their NAME in the synced lists, for parents whose table row was
+   * never written (the create succeeded but the save did not). Amazon refuses a second
+   * campaign of the same name, so this keeps a later run from failing on it for ever.
+   */
+  async findHarvestCampaignsByName(pool: Pool, marketplaceId: string, parents: string[]): Promise<Map<string, HarvestCampaignRef>> {
+    const out = new Map<string, HarvestCampaignRef>();
+    if (!parents.length) return out;
+    const nameOf = new Map(parents.map((p) => [harvestCampaignName(p), p.toUpperCase()]));
+    const camps = await readIn(pool,
+      `SELECT campaign_id, MAX(campaign_name) AS name, MAX(UPPER(state)) AS state FROM all_campaign_list
+        WHERE marketplace_id = ? AND ad_type = 'SPONSORED_PRODUCTS' AND campaign_name IN (%IN%)
+        GROUP BY campaign_id`, marketplaceId, [...nameOf.keys()]);
+    if (!camps.length) return out;
+    const groups = await readIn(pool,
+      `SELECT campaign_id, ad_group_id, MAX(ad_group_name) AS name FROM advertising_campaign_ad_groups
+        WHERE marketplace_id = ? AND campaign_id IN (%IN%) AND COALESCE(UPPER(ad_group_state), '') <> 'ARCHIVED'
+        GROUP BY campaign_id, ad_group_id`, marketplaceId, camps.map((c) => String(c['campaign_id'])));
+    for (const c of camps) {
+      const parent = nameOf.get(String(c['name']));
+      if (!parent || String(c['state']) === 'ARCHIVED') continue;
+      const cid = String(c['campaign_id']);
+      const groupNamed = (n: string): string | null => {
+        const g = groups.find((x) => String(x['campaign_id']) === cid && String(x['name']) === n);
+        return g ? String(g['ad_group_id']) : null;
+      };
+      out.set(parent, {
+        parentAsin: parent, campaignId: cid, campaignName: String(c['name']),
+        keywordAdGroupId: groupNamed(HARVEST_KEYWORD_AD_GROUP), targetAdGroupId: groupNamed(HARVEST_TARGET_AD_GROUP),
+        asins: [], state: c['state'] == null ? null : String(c['state']),
+      });
+    }
+    return out;
+  },
+
+  /** Saves (or replaces) the harvest campaign of a parent ASIN. Throws on failure. */
+  async saveHarvestCampaign(pool: Pool, marketplaceId: string, c: HarvestCampaignRef & { dailyBudget: number | null }): Promise<void> {
+    const now = nowSec();
+    await pool.query(
+      `INSERT INTO autopilot_harvest_campaigns
+         (marketplace_id, parent_asin, campaign_id, campaign_name, keyword_ad_group_id, target_ad_group_id,
+          advertised_asins, daily_budget, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         campaign_id = VALUES(campaign_id), campaign_name = VALUES(campaign_name),
+         keyword_ad_group_id = VALUES(keyword_ad_group_id), target_ad_group_id = VALUES(target_ad_group_id),
+         advertised_asins = VALUES(advertised_asins),
+         daily_budget = COALESCE(VALUES(daily_budget), daily_budget), updated_at = VALUES(updated_at)`,
+      [marketplaceId, c.parentAsin.toUpperCase(), c.campaignId, c.campaignName.slice(0, 255), c.keywordAdGroupId,
+        c.targetAdGroupId, JSON.stringify([...new Set(c.asins.map((a) => a.toUpperCase()))]), c.dailyBudget, now, now],
+    );
+  },
+
+  /**
+   * Parent ASIN per child ASIN (upper case), from the listings, then the Sales and Traffic
+   * report. A child with no known parent is left out (the caller uses the child itself).
+   * Never throws.
+   */
+  async loadParentAsins(pool: Pool, marketplaceId: string, asins: string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const wanted = [...new Set(asins.map((a) => a.toUpperCase()).filter(Boolean))];
+    if (!wanted.length) return out;
+    const rows = await readIn(pool,
+      `SELECT 1 AS src, UPPER(asin1) AS child, MAX(UPPER(NULLIF(TRIM(parent_asin), ''))) AS parent FROM product_report_data
+        WHERE marketplace_id = ? AND UPPER(asin1) IN (%IN%) GROUP BY UPPER(asin1)
+       UNION ALL
+       SELECT 2 AS src, UPPER(child_asin) AS child, MAX(UPPER(NULLIF(TRIM(parent_asin), ''))) AS parent FROM fba_sales_and_traffic_report
+        WHERE marketplace_id = ? AND UPPER(child_asin) IN (%IN%) GROUP BY UPPER(child_asin)`,
+      marketplaceId, wanted, 2);
+    for (const r of [...rows].sort((a, b) => Number(a['src']) - Number(b['src']))) {
+      const child = String(r['child'] ?? '');
+      const parent = r['parent'] == null ? '' : String(r['parent']);
+      // The listings first; a parent equal to the child says nothing new.
+      if (child && parent && parent !== child && !out.has(child)) out.set(child, parent);
+    }
+    return out;
+  },
+
+  /**
+   * The ASINs each ad group advertises with their last 30 days of ad sales (SP advertised-product
+   * report), for "which child sold". Never throws.
+   */
+  async soldAsinsByAdGroup(pool: Pool, marketplaceId: string, adGroupIds: string[]): Promise<Map<string, Array<{ asin: string; sales: number }>>> {
+    const out = new Map<string, Array<{ asin: string; sales: number }>>();
+    const ids = [...new Set(adGroupIds.filter(Boolean).map(String))];
+    if (!ids.length) return out;
+    const rows = await readIn(pool,
+      `SELECT ad_group_id, UPPER(advertised_asin) AS asin, COALESCE(SUM(sales14d), 0) AS sales
+         FROM sp_advertised_product_report
+        WHERE marketplace_id = ? AND ad_group_id IN (%IN%) AND NULLIF(advertised_asin, '') IS NOT NULL
+          AND report_date >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)
+        GROUP BY ad_group_id, UPPER(advertised_asin)`, marketplaceId, ids);
+    for (const r of rows) {
+      const ag = String(r['ad_group_id']);
+      const list = out.get(ag) ?? [];
+      list.push({ asin: String(r['asin']), sales: Number(r['sales']) || 0 });
+      out.set(ag, list);
+    }
+    return out;
   },
 
   /** Campaign ids every ACTIVE Autopilot strategy covers — the campaigns it manages. */

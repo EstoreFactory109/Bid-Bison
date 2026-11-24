@@ -47,6 +47,7 @@ import { unadvertisedProductsService } from './unadvertised-products.service.js'
 import { ymd } from '../utils/time.util.js';
 import { round2 as r2, finiteOrNull } from '../utils/number.util.js';
 import { PLACEMENT_PREDICATE } from '../utils/placement-cpc.util.js';
+import { loadSkusByAsin } from '../repositories/product-sku.repository.js';
 
 export interface ToolContext {
   userId: string;
@@ -3404,14 +3405,7 @@ export function shortAdType(t: string): 'SP' | 'SB' | 'SD' | 'TV' {
 
 /** Each ASIN's seller SKU from the account's own reports; refuses ASINs this seller has no SKU for. */
 async function skusFor(ctx: ToolContext, asins: string[]): Promise<Map<string, string>> {
-  const [rows] = await getTenantPool(ctx.dbName).query<RowDataPacket[]>(
-    `SELECT UPPER(asin) AS asin, MAX(sku) AS sku FROM (
-       SELECT advertised_asin AS asin, advertised_sku AS sku FROM sp_advertised_product_report WHERE marketplace_id = ? AND advertised_asin IN (${marks(asins.length)})
-       UNION ALL SELECT asin1, seller_sku FROM product_report_data WHERE marketplace_id = ? AND asin1 IN (${marks(asins.length)})
-     ) x WHERE sku IS NOT NULL AND sku <> '' GROUP BY UPPER(asin)`,
-    [ctx.marketplaceId, ...asins, ctx.marketplaceId, ...asins],
-  );
-  const skuOf = new Map((rows as RowDataPacket[]).map((r) => [String(r['asin']), String(r['sku'])]));
+  const skuOf = await loadSkusByAsin(getTenantPool(ctx.dbName), ctx.marketplaceId, asins);
   const missing = asins.filter((x) => !skuOf.has(x));
   if (missing.length) throw new ToolRefused(`No SKU found in this account for ${missing.join(', ')}. Use list_products to pick products this seller sells.`);
   return skuOf;

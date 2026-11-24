@@ -2412,6 +2412,9 @@ export const advertisingService = {
     // Every SB ad we successfully create, so the campaign's creative can be persisted
     // once at the end rather than with a write per ad group.
     const createdSbAds: SbAdRecord[] = [];
+    // Amazon's id of each ad group, in the order of ad_groups_data (null = refused), for callers
+    // that add to them afterwards (Autopilot's harvest campaigns).
+    const adGroupIds: Array<string | null> = [];
     if (!isDryRun && campaignId && adGroupsData.length) {
       for (const ag of adGroupsData) {
         const agName0 = String(ag['name'] ?? 'Ad Group 1');
@@ -2467,6 +2470,7 @@ export const advertisingService = {
           agEvent.error  = err instanceof Error ? err.message : 'Amazon API error';
         }
         history.actions.push(agEvent);
+        adGroupIds.push(adGroupId ?? null);
 
         // ── Sub-entities (only if ad group was created successfully) ──────────
         if (adGroupId) {
@@ -2772,7 +2776,7 @@ export const advertisingService = {
     const summary = formatMutationSummary(finalizeMutationHistory(history));
     // A new campaign: the "products with no campaign" popup must not keep naming its products.
     if (campaignId && !isDryRun) unadvertisedProductsService.forget(dbName, marketplaceId);
-    return { ...summary, campaign_id: campaignId ?? null, ...(notes.length ? { notes: [...new Set(notes)] } : {}) } as unknown as MutationResult;
+    return { ...summary, campaign_id: campaignId ?? null, ad_group_ids: adGroupIds, ...(notes.length ? { notes: [...new Set(notes)] } : {}) } as unknown as MutationResult;
   },
 
   // ── Sponsored Brands creative ──────────────────────────────────────────────
