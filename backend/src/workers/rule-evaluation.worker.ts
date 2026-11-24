@@ -1047,7 +1047,7 @@ function decideBid(
   if (waste) passed = true;
   if (!passed) return null;
 
-  const cap = s.maxOf(key, c.info.campaignId, c.capAdGroupId);
+  const cap = s.maxOf(key, c.info.campaignId, c.capAdGroupId, c.id);
   let newBid = ruleBid(sub, s, c.baseBid, cap);
   let heldForPlacements = false;
   const placements = s.placements.get(c.info.campaignId);
