@@ -1250,6 +1250,14 @@ exports[`SB bid executor, golden > AI strategy with a comparison group 1`] = `
       ],
       "sql": "UPDATE ai_check_runs SET held = ?, watching = ? WHERE id = ?",
     },
+    {
+      "params": [
+        0,
+        0,
+        7,
+      ],
+      "sql": "UPDATE ai_check_runs SET placement_raised = ?, placement_lowered = ? WHERE id = ?",
+    },
   ],
 }
 `;
@@ -2489,6 +2497,14 @@ exports[`SB bid executor, golden > AI strategy, live 1`] = `
         7,
       ],
       "sql": "UPDATE ai_check_runs SET held = ?, watching = ? WHERE id = ?",
+    },
+    {
+      "params": [
+        0,
+        0,
+        7,
+      ],
+      "sql": "UPDATE ai_check_runs SET placement_raised = ?, placement_lowered = ? WHERE id = ?",
     },
     {
       "params": [
@@ -4260,6 +4276,14 @@ exports[`SD bid executor, golden > AI strategy with a comparison group 1`] = `
       ],
       "sql": "UPDATE ai_check_runs SET held = ?, watching = ? WHERE id = ?",
     },
+    {
+      "params": [
+        0,
+        0,
+        7,
+      ],
+      "sql": "UPDATE ai_check_runs SET placement_raised = ?, placement_lowered = ? WHERE id = ?",
+    },
   ],
 }
 `;
@@ -5367,6 +5391,14 @@ exports[`SD bid executor, golden > AI strategy, live 1`] = `
         7,
       ],
       "sql": "UPDATE ai_check_runs SET held = ?, watching = ? WHERE id = ?",
+    },
+    {
+      "params": [
+        0,
+        0,
+        7,
+      ],
+      "sql": "UPDATE ai_check_runs SET placement_raised = ?, placement_lowered = ? WHERE id = ?",
     },
     {
       "params": [
@@ -7068,6 +7100,14 @@ exports[`SP bid executor, golden > AI strategy with a comparison group 1`] = `
       ],
       "sql": "UPDATE ai_check_runs SET held = ?, watching = ? WHERE id = ?",
     },
+    {
+      "params": [
+        0,
+        0,
+        7,
+      ],
+      "sql": "UPDATE ai_check_runs SET placement_raised = ?, placement_lowered = ? WHERE id = ?",
+    },
   ],
 }
 `;
@@ -8323,6 +8363,14 @@ exports[`SP bid executor, golden > AI strategy, live 1`] = `
         7,
       ],
       "sql": "UPDATE ai_check_runs SET held = ?, watching = ? WHERE id = ?",
+    },
+    {
+      "params": [
+        0,
+        0,
+        7,
+      ],
+      "sql": "UPDATE ai_check_runs SET placement_raised = ?, placement_lowered = ? WHERE id = ?",
     },
     {
       "params": [

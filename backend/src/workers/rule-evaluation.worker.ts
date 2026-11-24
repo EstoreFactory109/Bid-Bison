@@ -42,7 +42,8 @@ import { learnedMinBids, maxBidResolver } from '../repositories/max-bid.reposito
 import { sdBidControlRepository } from '../repositories/sd-bid-control.repository.js';
 import { flagFromRefusals } from '../services/sd-bid-control.service.js';
 import { placementRepository } from '../repositories/placement.repository.js';
-import { holdForPlacements, type Placements } from '../utils/placement-cpc.util.js';
+import { holdForPlacements, type PlacementSpend, type Placements } from '../utils/placement-cpc.util.js';
+import { placementTunerService, placementWindow } from '../services/placement-tuner.service.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger }                       from '../utils/logger.js';
 import { loadDailyUnitsByAsin, loadFirstSeenDates, loadOutOfStockDates, loadStockByAsin } from '../repositories/inventory.repository.js';
@@ -51,7 +52,7 @@ import { bandFor, parseStockBidBands } from '../utils/stock-rule.util.js';
 import { dataFetchGate }                from '../services/data-fetch-gate.service.js';
 import { subscriptionPauseGate }        from '../services/subscription-pause-gate.service.js';
 import {
-  AD_TYPE_KEY, AiCheck, aiCheckStore, aiHoldSet, aiManualCaps, aiOrderValues, aiRollbacks, aiSeen, currentAiScope, lastScheduledCheckAt, orderValueFor, targetAcosOf,
+  AD_TYPE_KEY, AiCheck, aiCheckStore, aiPlacementHold, aiHoldSet, aiManualCaps, aiOrderValues, aiRollbacks, aiSeen, currentAiScope, lastScheduledCheckAt, orderValueFor, targetAcosOf,
   type NoteInfo,
 } from '../services/ai-check.service.js';
 import { AI_DATA_LAG_DAYS, aiCheckDueToday, aiScheduleOf } from '../utils/ai-check.util.js';
@@ -836,6 +837,8 @@ interface BidRuleSetup {
   maxOf: Awaited<ReturnType<typeof maxBidResolver>>;
   /** Placement adjustments per campaign; empty unless the placement hold applies (SP AI strategies). */
   placements: Map<string, Placements>;
+  /** Spend per placement over the tuner's 14 settled days: which placement % the hold allows for. */
+  placementSpend: Map<string, PlacementSpend>;
   criteria: unknown[];
   campaignIds: string[];
   filteredBy: Array<{ field: string; value: string }>;
@@ -858,11 +861,14 @@ async function bidRuleSetup(
   const placements = withPlacements
     ? await placementRepository.placementsOf(data.dbName, data.marketplaceId).catch(() => new Map<string, Placements>())
     : new Map<string, Placements>();
+  const placementSpend = withPlacements && placements.size
+    ? await placementRepository.spendByPlacement(data.dbName, data.marketplaceId, placementWindow().start, placementWindow().end).catch(() => new Map<string, PlacementSpend>())
+    : new Map<string, PlacementSpend>();
   // Amazon's own minimum for the ad type, when a refusal has told us one (it can sit above the currency floor).
   const floor = Math.max(minBid ?? 0.02, (await learnedMinBids(data.dbName, data.marketplaceId))[key] ?? 0);
   const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
   return {
-    ruleId: Number(sub['id']), decimals, floor, maxOf, placements,
+    ruleId: Number(sub['id']), decimals, floor, maxOf, placements, placementSpend,
     cur: currencySymbolFor(data.marketplaceId),
     criteria: safeJson<unknown[]>(sub['criteria'], []),
     campaignIds: Object.keys(campaignList).filter(Boolean),
@@ -996,6 +1002,8 @@ function ruleBid(sub: Record<string, unknown>, s: BidRuleSetup, base: number, ca
 function decideBid(
   s: BidRuleSetup, sub: Record<string, unknown>, key: BidAdKey, wasteTier: boolean, c: BidCandidate,
 ): { newBid: number; displayText: string; heldForPlacements: boolean } | null {
+  // The AI changed this campaign's Top of Search boost in this check: its bids wait for the next one.
+  if (aiPlacementHold(c.info.campaignId)) return null;
   // A raise by the AI that made things worse is taken back before any rule is looked at.
   const rollback = aiRollback(c.id, c.baseBid, s.decimals);
   let passed = rollback ? true : evaluateRule({ criteria: s.criteria as never }, c.metrics).passed;
@@ -1012,7 +1020,7 @@ function decideBid(
       sub['max_bid'] != null ? Number(sub['max_bid']) : null,
       sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : null,
       cap,
-    ], placements, s.floor, s.decimals);
+    ], placements, s.floor, s.decimals, s.placementSpend.get(c.info.campaignId));
     if (held.held) { newBid = held.bid; heldForPlacements = true; }
   }
   const adj = rollback ? { bid: rollback.bid, adjusted: false }
@@ -3308,6 +3316,10 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
           trigger: data.masterRuleId || data.aiCheckNow ? 'manual' : 'schedule',
           live: data.mode === 'live',
         });
+        // Once per check, before any AI bid rule: the Top of Search boost of SP campaigns.
+        if (holder.check && !data.masterRuleId) {
+          await placementTunerService.run({ userId: data.userId, dbName: data.dbName, marketplaceId: data.marketplaceId, live: data.mode === 'live' }, holder.check, masters as Array<Record<string, unknown>>);
+        }
       }
       if (holder.check && !holder.dataNoted) {
         holder.dataNoted = true;

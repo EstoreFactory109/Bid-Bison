@@ -803,6 +803,7 @@ function matchTypeLabel(v: unknown): string {
 async function recordPlacementChanges(
   dbName: string, marketplaceId: string, campaignId: string,
   sent: Array<{ predicate: string; percentage: number }>, source: ChangeSource,
+  by: { sourceId?: number | null; sourceName?: string | null } = {},
 ): Promise<void> {
   const { placementField } = await import('../utils/outside-change.util.js');
   const pool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
@@ -822,6 +823,7 @@ async function recordPlacementChanges(
       marketplace_id: marketplaceId, ad_type: changeAdTypeOf(before?.['ad_type'] as string | undefined), entity_type: 'campaign', entity_id: campaignId,
       entity_label: (before?.['campaign_name'] as string | undefined) ?? null, campaign_id: campaignId, campaign_name: (before?.['campaign_name'] as string | undefined) ?? null,
       field, old_value: known ? Number(before?.[column[field]!] ?? 0) : null, new_value: Number(p.percentage), source,
+      ...(by.sourceId != null ? { source_id: by.sourceId } : {}), ...(by.sourceName ? { source_name: by.sourceName } : {}),
     });
     await pool.query(`UPDATE all_campaign_list SET ${column[field]} = ? WHERE campaign_id = ? AND marketplace_id = ?`, [Number(p.percentage), campaignId, marketplaceId]).catch(() => undefined);
   }
@@ -3271,7 +3273,8 @@ export const advertisingService = {
   async bulkUpdateCampaignPlacements(
     userId: string,
     body: { marketplace_id: string; updates: Array<{ campaign_id: string; placement: string; percentage: number }> },
-    opts: { source?: ChangeSource } = {},
+    /** `sourceId` / `sourceName`: the rule behind an automated change (History), e.g. the AI's placement tuning. */
+    opts: { source?: ChangeSource; sourceId?: number | null; sourceName?: string | null } = {},
   ): Promise<MutationResult & { held_count?: number }> {
     const { dbName } = await requireDb(userId);
     const { placementToSend, PLACEMENT_PREDICATE } = await import('../utils/placement-cpc.util.js');
@@ -3311,7 +3314,7 @@ export const advertisingService = {
         const event = createAuditEvent('placement', campaignId, 'UPDATE_PLACEMENT', null, { placements: sent }, 'live');
         if (accepted.has(campaignId)) {
           event.status = 'applied';
-          await recordPlacementChanges(dbName, body.marketplace_id, campaignId, sent, opts.source ?? 'you');
+          await recordPlacementChanges(dbName, body.marketplace_id, campaignId, sent, opts.source ?? 'you', { sourceId: opts.sourceId, sourceName: opts.sourceName });
         } else {
           event.status = 'failed';
           event.error = reason ?? 'Amazon did not confirm the change.';

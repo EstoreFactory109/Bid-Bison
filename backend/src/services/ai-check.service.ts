@@ -123,6 +123,11 @@ export function aiSeen(entityId: string): void {
   currentAiScope()?.check.seen.add(entityId);
 }
 
+/** True when this check changed the campaign's Top of Search boost: its bids wait for the next check. */
+export function aiPlacementHold(campaignId: string): boolean {
+  return Boolean(campaignId) && (currentAiScope()?.check.placementChanged.has(String(campaignId)) ?? false);
+}
+
 /** Reads `target_acos` from a strategy master's description metadata. */
 export function targetAcosOf(description: unknown): number | null {
   try {
@@ -222,6 +227,12 @@ export class AiCheck {
   readonly manualProtected = new Set<string>();
   /** The last rollback per keyword in ROLLBACK_HALF_STEP_DAYS (aiRollbacks). */
   readonly rollbacks = new Map<string, RollbackMark>();
+  /**
+   * Campaigns whose Top of Search adjustment this check changed (services/placement-tuner.service.ts).
+   * Their bids are left alone for the rest of the check (aiPlacementHold), so the two moves are
+   * never mixed up when the results come in.
+   */
+  readonly placementChanged = new Map<string, { direction: 'raise' | 'lower'; from: number; to: number; campaignName: string | null }>();
   /** The AI is in its first EARLY_DAYS on this marketplace: smaller cuts on keywords with no sale. */
   early = true;
   /** The comparison group's share on this account (0 = off: switched off by the seller). */
@@ -347,6 +358,18 @@ export class AiCheck {
     });
   }
 
+  notePlacementChange(campaignId: string, c: { direction: 'raise' | 'lower'; from: number; to: number; campaignName: string | null }): void {
+    if (campaignId) this.placementChanged.set(String(campaignId), c);
+  }
+
+  /** The campaigns whose placement changed, as skipped-campaign rows (their bids wait for the next check). */
+  private placementSkipped(): Array<{ campaign_id: string; campaign_name: string | null; reason: string }> {
+    return [...this.placementChanged].map(([id, p]) => ({
+      campaign_id: id, campaign_name: p.campaignName,
+      reason: `Placement changed this check: Top of Search boost ${p.direction === 'raise' ? 'raised' : 'lowered'} from ${p.from}% to ${p.to}%. Bids wait for the next check.`,
+    }));
+  }
+
   counts(): CheckCounts {
     const acted = new Set<string>([...this.raised, ...this.lowered, ...this.measuring, ...this.kept, ...this.holdout, ...this.raiseHeld.keys(), ...this.cutHeld.keys(), ...this.manualHeld, ...this.notes.keys()]);
     const open = this.openNotes();
@@ -370,6 +393,8 @@ export class AiCheck {
       manual_protected: this.manualProtected.size,
       held: open.filter(([, n]) => n.action === 'held').length,
       watching: open.filter(([, n]) => n.action === 'watching').length,
+      placement_raised: [...this.placementChanged.values()].filter((p) => p.direction === 'raise').length,
+      placement_lowered: [...this.placementChanged.values()].filter((p) => p.direction === 'lower').length,
       judged_worked: this.judgedWorked,
       judged_flat: this.judgedFlat,
       judged_worse: this.judgedWorse,
@@ -379,7 +404,9 @@ export class AiCheck {
   async finish(ok: boolean): Promise<void> {
     if (!this.id) return;
     const c = this.counts();
-    const skipped = await this.skipped().catch(() => []);
+    const skippedOut = await this.skipped().catch(() => []);
+    const skippedIds = new Set(skippedOut.map((r) => r.campaign_id));
+    const skipped = [...skippedOut, ...this.placementSkipped().filter((r) => !skippedIds.has(r.campaign_id))];
     try {
       await this.pool.query(
         `UPDATE ai_check_runs SET status = ?, strategies = ?, campaigns = ?, seen = ?, raised = ?, lowered = ?,
@@ -396,6 +423,7 @@ export class AiCheck {
       ).catch(() => null);
       await this.pool.query(`UPDATE ai_check_runs SET holdout = ? WHERE id = ?`, [c.holdout ?? 0, this.id]).catch(() => null);
       await this.pool.query(`UPDATE ai_check_runs SET held = ?, watching = ? WHERE id = ?`, [c.held ?? 0, c.watching ?? 0, this.id]).catch(() => null);
+      await this.pool.query(`UPDATE ai_check_runs SET placement_raised = ?, placement_lowered = ? WHERE id = ?`, [c.placement_raised ?? 0, c.placement_lowered ?? 0, this.id]).catch(() => null);
       await this.writeNotes();
     } catch (err) {
       logger.warn(`ai-check: could not close check ${this.id}: ${err instanceof Error ? err.message : String(err)}`);
