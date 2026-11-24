@@ -1864,6 +1864,15 @@ export const advertisingRepository = {
     );
   },
 
+  /** One sub-rule's campaigns (the form's `filtered_by` pick and the stored list), e.g. after a campaign is taken out of it. */
+  async updateSubRuleCampaigns(dbName: string, subRuleId: number, filteredByJson: string, campaignListJson: string): Promise<void> {
+    const pool = getTenantPool(dbName);
+    await pool.query(
+      `UPDATE rule_management SET filtered_by = ?, campaign_list = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ? AND deleted_at IS NULL`,
+      [filteredByJson, campaignListJson, subRuleId],
+    );
+  },
+
   async getAppliedRuleLogs(
     dbName: string,
     q: { marketplace_id?: string; rule_id?: string | number; master_rule_id?: string | number; rule_type?: string; campaign_id?: string; start_date?: string; end_date?: string },

@@ -50,8 +50,8 @@ describe('overlapGroups', () => {
   it('lists every campaign in two or more strategies, marking Autopilot', () => {
     const g = overlapGroups(strategies.map((s) => ({ ...s, autopilot: s.id === 3 })));
     expect(g).toEqual([
-      { campaign_id: 'c1', campaign_name: 'Camp One', strategies: [{ id: 1, name: 'Reduce ACoS · 2 campaigns', autopilot: false }, { id: 2, name: 'Scale Winners · 1 campaign', autopilot: false }] },
-      { campaign_id: 'c2', campaign_name: 'Camp Two', strategies: [{ id: 1, name: 'Reduce ACoS · 2 campaigns', autopilot: false }, { id: 3, name: 'Autopilot plan', autopilot: true }] },
+      { campaign_id: 'c1', campaign_name: 'Camp One', strategies: [{ id: 1, name: 'Reduce ACoS · 2 campaigns', autopilot: false, kind: 'strategy' }, { id: 2, name: 'Scale Winners · 1 campaign', autopilot: false, kind: 'strategy' }] },
+      { campaign_id: 'c2', campaign_name: 'Camp Two', strategies: [{ id: 1, name: 'Reduce ACoS · 2 campaigns', autopilot: false, kind: 'strategy' }, { id: 3, name: 'Autopilot plan', autopilot: true, kind: 'strategy' }] },
     ]);
   });
 
@@ -117,8 +117,8 @@ describe('the 409 payload and taking campaigns over', () => {
     const err = await assertNoActiveOverlap('esf_db_test', 'M1', ['c1', 'c9']).catch((e) => e);
     expect(err.code).toBe('STRATEGY_CONFLICT');
     expect(err.conflicts).toEqual([
-      { campaign_id: 'c1', campaign_name: 'Camp One', strategy_id: 1, strategy_name: 'Reduce ACoS · 2 campaigns', autopilot: false },
-      { campaign_id: 'c1', campaign_name: 'Camp One', strategy_id: 2, strategy_name: 'Scale Winners · 1 campaign', autopilot: false },
+      { campaign_id: 'c1', campaign_name: 'Camp One', strategy_id: 1, strategy_name: 'Reduce ACoS · 2 campaigns', autopilot: false, kind: 'strategy' },
+      { campaign_id: 'c1', campaign_name: 'Camp One', strategy_id: 2, strategy_name: 'Scale Winners · 1 campaign', autopilot: false, kind: 'strategy' },
     ]);
     const json = vi.fn();
     const res = { status: vi.fn(() => ({ json })) };

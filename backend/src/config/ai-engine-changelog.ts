@@ -154,6 +154,11 @@ export const AI_ENGINE_CHANGELOG: readonly EngineChange[] = [
     title: 'Stock rules: bids as a % of the bid, resume on received stock',
     description: 'A stock rule band can cap each keyword at a % of its bid, taken once when the product enters the band and kept until it leaves (another % band starts from the bid before the first cut). New stock rules and the stock rule Autopilot creates: 75% of the bid under 30 days of cover, 50% under 14, pause under 7, ads back at 10. Units Amazon is receiving can delay a pause but never switch ads back on: resuming reads fulfillable stock only. Saved rules are unchanged.',
   },
+  {
+    date: '2026-11-24',
+    title: 'One strategy per lever: AI strategies and Rule Book bid rules',
+    description: 'A switched-on Rule Book bid rule and an AI bid strategy no longer set bids on the same campaign: saving or switching on either one over the other is refused until the seller picks which controls the bids, and the campaign is taken out of the other one (History records it). Autopilot leaves campaigns in a seller Rule Book bid rule alone, when planning and again when a plan is switched on. Search term, budget and stock rules still run alongside.',
+  },
 ];
 
 /** The entries dated inside [from, to] (YYYY-MM-DD, inclusive), oldest first. */

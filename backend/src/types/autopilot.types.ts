@@ -160,6 +160,7 @@ export const REJECTION_CODES = [
   'CAMPAIGN_EXCLUDED',
   'CAMPAIGN_NOT_ELIGIBLE',
   'CAMPAIGN_MANUALLY_MANAGED',
+  'CAMPAIGN_RULE_MANAGED',
   'CONTRADICTS_METRICS',
   'UNKNOWN_PRESET',
   'AD_TYPE_MISMATCH',
@@ -215,6 +216,11 @@ export interface GuardContext {
    * of the two reasons applied — they look identical in effect and mean different things.
    */
   manuallyManagedCampaignIds?: string[];
+  /**
+   * Campaigns whose bids a switched-on Rule Book bid rule of the seller's sets (one strategy
+   * per lever): Autopilot leaves them alone rather than override the seller's rule.
+   */
+  ruleManagedCampaignIds?: string[];
   breakEvenAcos:       number | null;
   maxActionsPerRun:    number;
   bidFloor:            number;

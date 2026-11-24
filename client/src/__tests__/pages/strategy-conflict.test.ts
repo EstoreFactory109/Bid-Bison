@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { byCampaign, canMove, choiceOf, conflictOf } from "../../modules/pages/ai-strategies/lib/strategy-conflict";
+import {
+  byCampaign, canMove, choiceOf, conflictOf, isLeverConflict, ownerName, withoutPickedCampaigns,
+} from "../../modules/pages/ai-strategies/lib/strategy-conflict";
 import { describe as describeChange } from "../../modules/pages/history/lib/describe";
 
 const body = (code: string, conflicts: unknown[]) => ({ status: false, body: { code, message: "m", conflicts } });
-const c = (campaign_id: string, strategy_id: number, autopilot = false) =>
-  ({ campaign_id, campaign_name: `Camp ${campaign_id}`, strategy_id, strategy_name: `S${strategy_id}`, autopilot });
+const c = (campaign_id: string, strategy_id: number, autopilot = false, kind: "strategy" | "rule" = "strategy") =>
+  ({ campaign_id, campaign_name: `Camp ${campaign_id}`, strategy_id, strategy_name: `S${strategy_id}`, autopilot, kind });
 
 describe("strategy conflict (409)", () => {
   it("reads the server payload, and nothing else", () => {
@@ -23,6 +25,34 @@ describe("strategy conflict (409)", () => {
   it("the choice: chosen campaigns move, the rest (and Autopilot ones) stay", () => {
     const rows = byCampaign([c("c1", 1), c("c2", 3, true), c("c3", 2)]);
     expect(choiceOf(rows, new Set(["c1", "c2"]))).toEqual({ takeOver: ["c1"], keepElsewhere: ["c2", "c3"] });
+  });
+});
+
+describe("one strategy per lever (AI strategy vs Rule Book bid rule)", () => {
+  it("reads the kind, defaulting to an AI strategy", () => {
+    const { kind: _k, ...old } = c("c1", 1);
+    expect(conflictOf(body("STRATEGY_CONFLICT", [old]))?.conflicts[0]?.kind).toBe("strategy");
+    expect(conflictOf(body("STRATEGY_CONFLICT", [c("c1", 7, false, "rule")]))?.conflicts[0]?.kind).toBe("rule");
+  });
+
+  it("words the owner and knows when it is about bids", () => {
+    expect(ownerName(c("c1", 7, false, "rule"))).toBe('Rule Book rule "S7"');
+    expect(ownerName(c("c1", 1))).toBe('AI strategy "S1"');
+    expect(isLeverConflict([c("c1", 1)])).toBe(false);
+    expect(isLeverConflict([c("c1", 1)], "rule")).toBe(true);
+    expect(isLeverConflict([c("c1", 7, false, "rule")])).toBe(true);
+  });
+
+  it("keeping a campaign elsewhere takes it out of the form's sub-rules, naming any left empty", () => {
+    const subs = [
+      { rule_name: "A", filtered_by: { campaign_list: [{ campaign_id: "c1" }, { campaign_id: "c2" }] } },
+      { rule_name: "B", filtered_by: { campaign_list: [{ campaign_id: "c1" }] } },
+      { rule_name: "C", filtered_by: { campaign_list: [{ campaign_id: "c3" }] } },
+    ];
+    const out = withoutPickedCampaigns(subs, ["c1"]);
+    expect(out.subRules.map((s) => s.filtered_by.campaign_list.map((x: { campaign_id: string }) => x.campaign_id))).toEqual([["c2"], [], ["c3"]]);
+    expect(out.emptied).toEqual(["B"]);
+    expect(out.subRules[2]).toBe(subs[2]);
   });
 });
 

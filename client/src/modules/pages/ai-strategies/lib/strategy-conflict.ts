@@ -12,7 +12,11 @@ export interface StrategyConflict {
   strategy_id: number;
   strategy_name: string;
   autopilot: boolean;
+  /** What sets the bids now: an AI strategy, or a Rule Book bid rule (one strategy per lever). */
+  kind: OwnerKind;
 }
+
+export type OwnerKind = "strategy" | "rule";
 
 export interface ConflictInfo {
   code: "STRATEGY_CONFLICT" | "AUTOPILOT_OWNED";
@@ -34,6 +38,7 @@ export function conflictOf(res: { status?: boolean; body?: unknown } | null | un
       strategy_id: Number(c.strategy_id),
       strategy_name: String(c.strategy_name ?? ""),
       autopilot: !!c.autopilot,
+      kind: c.kind === "rule" ? "rule" : "strategy",
     })),
   };
 }
@@ -65,4 +70,33 @@ export function choiceOf(rows: Array<{ campaign_id: string; holders: StrategyCon
   const keepElsewhere: string[] = [];
   for (const r of rows) (moveIds.has(r.campaign_id) && canMove(r) ? takeOver : keepElsewhere).push(r.campaign_id);
   return { takeOver, keepElsewhere };
+}
+
+/** `AI strategy "X"` / `Rule Book rule "Y"`. */
+export const ownerName = (h: { kind: OwnerKind; strategy_name: string }): string =>
+  `${h.kind === "rule" ? "Rule Book rule" : "AI strategy"} "${h.strategy_name}"`;
+
+/** True when a Rule Book rule is on either side, so the wording is about bids, not strategies. */
+export const isLeverConflict = (conflicts: StrategyConflict[], newKind: OwnerKind = "strategy"): boolean =>
+  newKind === "rule" || conflicts.some((c) => c.kind === "rule");
+
+/**
+ * The Rule Book form's sub-rules with these campaigns taken out of their picked campaigns
+ * (`filtered_by.campaign_list`), for "keep it where it is". `emptied` names the sub-rules
+ * left with no campaign (the form cannot save those). Pure.
+ */
+export function withoutPickedCampaigns<T extends { rule_name?: string; filtered_by?: any }>(
+  subRules: T[], ids: string[],
+): { subRules: T[]; emptied: string[] } {
+  const drop = new Set(ids.map(String));
+  const emptied: string[] = [];
+  const out = subRules.map((s) => {
+    const list = s?.filtered_by?.campaign_list;
+    if (!Array.isArray(list)) return s;
+    const kept = list.filter((c: any) => !drop.has(String(c?.campaign_id ?? "")));
+    if (kept.length === list.length) return s;
+    if (!kept.length) emptied.push(String(s?.rule_name ?? ""));
+    return { ...s, filtered_by: { ...s.filtered_by, campaign_list: kept } };
+  });
+  return { subRules: out, emptied };
 }

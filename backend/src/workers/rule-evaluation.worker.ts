@@ -61,6 +61,7 @@ import { aiCheckSchemaService } from '../services/user-db-migration.service.js';
 import type { RuleEvaluationJobData }   from '../types/advertising.types.js';
 import { dateValueToYmd as toYmd, shiftYmdUtc as shiftYmdDays, todayYmd as today } from '../utils/time.util.js';
 import { chunk as chunked } from '../utils/number.util.js';
+import { FORM_BID_ACTIONS, formCampaignMap } from '../utils/bid-lever.util.js';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -3080,13 +3081,7 @@ async function executeSdBidRule(
 // It is shape-detecting and idempotent: any field already in canonical form is passed
 // through untouched, so preset rules are a guaranteed no-op (and the caller skips it
 // for presets anyway).
-const FORM_BID_ACTIONS: Record<string, { type: string; valueType: string }> = {
-  decrease_bids_percent: { type: 'DECREASE', valueType: 'PERCENTAGE' },
-  decrease_bids_value:   { type: 'DECREASE', valueType: 'FIXED' },
-  increase_bids_percent: { type: 'INCREASE', valueType: 'PERCENTAGE' },
-  increase_bids_value:   { type: 'INCREASE', valueType: 'FIXED' },
-  set_bids:              { type: 'SET_TO',   valueType: 'FIXED' },
-};
+// FORM_BID_ACTIONS: utils/bid-lever.util.ts (shared with the one-strategy-per-lever check).
 
 // Portfolio budget-cap action tokens (from the client rulePortfolioDD) → canonical
 // {action, valueType}. Reuses the same bid_change_type/bid_value_type/bid_value fields that
@@ -3157,15 +3152,8 @@ export function normalizeFormSubRule(sub: Record<string, unknown>): Record<strin
   const fb = safeJson<unknown>(sub['filtered_by'], null);
   if (fb && !Array.isArray(fb) && typeof fb === 'object') {
     const obj = fb as Record<string, unknown>;
-    const campaigns = Array.isArray(obj['campaign_list']) ? obj['campaign_list'] : [];
-    if (campaigns.length) {
-      const clMap: Record<string, string> = {};
-      for (const c of campaigns as Record<string, unknown>[]) {
-        const id = c?.['campaign_id'];
-        if (id != null && id !== '') clMap[String(id)] = String(c?.['campaign_name'] ?? '');
-      }
-      out['campaign_list'] = clMap;
-    }
+    const clMap = formCampaignMap(obj);
+    if (clMap) out['campaign_list'] = clMap;
     // Portfolio scope: the form nests portfolio ids under filtered_by.portfolio_list (array or
     // a single id). Surface them as a flat portfolio_ids array for executePortfolioBudgetRule,
     // since the reshaped filtered_by array below drops them.

@@ -14,6 +14,8 @@ import dayjs from "dayjs";
 import React, { useEffect, useState } from "react";
 import { Modal } from "react-bootstrap";
 import { MakeApiCall } from "../../../../apis/make-api-call";
+import { useStrategyOwner, withOwnerChoice } from "../../ai-strategies/lib/strategy-conflict-modal";
+import { withoutPickedCampaigns } from "../../ai-strategies/lib/strategy-conflict";
 import { DateFormat, DisplayNotification } from "../../../../config";
 import {
   ruleCampaignDD,
@@ -57,6 +59,7 @@ const toArray = (val) => {
 };
 
 function AddRuleBookModal(props) {
+  const owner = useStrategyOwner();
   const {
     show,
     onHide,
@@ -547,7 +550,28 @@ function AddRuleBookModal(props) {
     const path = rule_details?.id
       ? `rule-management/update-rule/${rule_details?.id}`
       : `rule-management/create-rule`;
-    const response = await MakeApiCall(path, method, data, true);
+    const first = await MakeApiCall(path, method, data, true);
+    // One strategy per lever: a bid rule on campaigns an AI strategy already sets bids for is
+    // refused (409). Ask which should control each campaign, then save once more.
+    const pickedIds = [...new Set<string>((data?.sub_rules || []).flatMap((s) =>
+      (s?.filtered_by?.campaign_list || []).map((c) => String(c?.campaign_id ?? ""))))].filter(Boolean);
+    const response = await withOwnerChoice(owner.ask, first, `"${data?.name ?? "this rule"}"`, pickedIds,
+      async (keepElsewhere, takeOver) => {
+        const { subRules, emptied } = withoutPickedCampaigns(data?.sub_rules || [], keepElsewhere);
+        if (emptied.length) {
+          return {
+            status: false,
+            message: `Sub rule ${emptied.map((n) => `"${n}"`).join(", ")} would have no campaigns left. Pick other campaigns for it, or let this rule control their bids.`,
+          } as typeof first;
+        }
+        return MakeApiCall(path, method, { ...data, sub_rules: subRules, take_over_campaign_ids: takeOver }, true);
+      },
+      { newKind: "rule" });
+    if (!response) {
+      // Cancelled, or every campaign stays where it is: nothing to save.
+      setSending(false);
+      return;
+    }
     if (response?.status) {
       message.destroy();
       DisplayNotification("success", "Success", response?.message);
@@ -739,7 +763,10 @@ function AddRuleBookModal(props) {
     }
   };
   return (
-    <Modal show={show} onHide={onHide} size="xl" centered backdrop="static">
+    <>
+    {owner.modal}
+    {/* enforceFocus off: the "who sets the bids" question opens above this modal and needs focus. */}
+    <Modal show={show} onHide={onHide} size="xl" centered backdrop="static" enforceFocus={false}>
       <Modal.Header closeButton>
         <Modal.Title>
           {isAgencyBroadcast
@@ -3085,6 +3112,7 @@ function AddRuleBookModal(props) {
         </button>
       </Modal.Footer>
     </Modal>
+    </>
   );
 }
 

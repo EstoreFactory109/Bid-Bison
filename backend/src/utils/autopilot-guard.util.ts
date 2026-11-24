@@ -461,6 +461,7 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
   const byId = new Map(ctx.campaigns.map((c) => [c.campaignId, c]));
   const excluded = new Set(ctx.excludedCampaignIds);
   const manuallyManaged = new Set(ctx.manuallyManagedCampaignIds ?? []);
+  const ruleManaged = new Set(ctx.ruleManagedCampaignIds ?? []);
   const churnWindowSec = (ctx.churnWindowDays ?? DEFAULT_CHURN_WINDOW_DAYS) * SECONDS_PER_DAY;
 
   const seen = new Set<string>();
@@ -485,6 +486,17 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
         code: 'CAMPAIGN_MANUALLY_MANAGED',
         campaignId: a.campaignId,
         detail: 'Campaign already has a strategy you applied yourself; Autopilot left it alone.',
+      });
+      continue;
+    }
+
+    // One strategy per lever: a Rule Book bid rule the seller switched on sets this campaign's
+    // bids. Autopilot does not override it, and does not take the campaign out of the rule.
+    if (ruleManaged.has(a.campaignId)) {
+      rejections.push({
+        code: 'CAMPAIGN_RULE_MANAGED',
+        campaignId: a.campaignId,
+        detail: 'A Rule Book bid rule you switched on sets this campaign\'s bids; Autopilot left it alone.',
       });
       continue;
     }
@@ -611,6 +623,7 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
       if (seen.has(c.campaignId)) continue;
       if (excluded.has(c.campaignId)) continue;
       if (manuallyManaged.has(c.campaignId)) continue;
+      if (ruleManaged.has(c.campaignId)) continue;
       if (c.state !== 'ENABLED') continue;
 
       const key = c.fallbackPresetKey;
