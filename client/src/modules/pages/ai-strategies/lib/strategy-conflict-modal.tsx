@@ -1,19 +1,25 @@
 /**
  * "Which strategy should run these campaigns?" Shown when saving would put a campaign in a
- * second switched-on AI strategy (the server's 409). Per campaign: keep it where it is, or
- * move it to the strategy being saved. A campaign Autopilot runs stays with Autopilot.
+ * second switched-on AI strategy, or give an AI strategy and a Rule Book bid rule the same
+ * campaign (the server's 409, one strategy per lever). Per campaign: keep it where it is, or
+ * move it to what is being saved. A campaign Autopilot runs stays with Autopilot.
  *
- * `useStrategyOwner()` returns `ask(conflict, newName, { allowKeep })`, a promise of the
- * seller's choice (null = cancelled), and the modal element to render.
+ * `useStrategyOwner()` returns `ask(conflict, newName, { allowKeep, newKind })`, a promise of
+ * the seller's choice (null = cancelled), and the modal element to render.
  */
 import { Alert, Modal, Radio, Tag } from "antd";
 import React, { useRef, useState } from "react";
-import { byCampaign, canMove, choiceOf, conflictOf, type ConflictInfo, type OwnerChoice } from "./strategy-conflict";
+import {
+  byCampaign, canMove, choiceOf, conflictOf, isLeverConflict, ownerName,
+  type ConflictInfo, type OwnerChoice, type OwnerKind,
+} from "./strategy-conflict";
 
 interface Pending {
   info: ConflictInfo;
   newName: string;
   allowKeep: boolean;
+  /** What is being saved: an AI strategy (default) or a Rule Book rule. */
+  newKind: OwnerKind;
 }
 
 /**
@@ -28,10 +34,11 @@ export async function withOwnerChoice<T extends { status?: boolean; body?: unkno
   newName: string,
   campaignIds: string[],
   retry: (keepElsewhere: string[], takeOver: string[]) => Promise<T>,
+  opts: { newKind?: OwnerKind } = {},
 ): Promise<T | null> {
   const conflict = conflictOf(response);
   if (!conflict) return response;
-  const choice = await ask(conflict, newName);
+  const choice = await ask(conflict, newName, { newKind: opts.newKind });
   if (!choice) return null;
   if (!campaignIds.some((id) => !choice.keepElsewhere.includes(id))) return null;
   return retry(choice.keepElsewhere, choice.takeOver);
@@ -42,11 +49,11 @@ export function useStrategyOwner() {
   const [move, setMove] = useState<Set<string>>(new Set());
   const resolver = useRef<((c: OwnerChoice | null) => void) | null>(null);
 
-  const ask = (info: ConflictInfo, newName: string, opts: { allowKeep?: boolean } = {}): Promise<OwnerChoice | null> =>
+  const ask = (info: ConflictInfo, newName: string, opts: { allowKeep?: boolean; newKind?: OwnerKind } = {}): Promise<OwnerChoice | null> =>
     new Promise((resolve) => {
       resolver.current = resolve;
       setMove(new Set());
-      setPending({ info, newName, allowKeep: opts.allowKeep !== false });
+      setPending({ info, newName, allowKeep: opts.allowKeep !== false, newKind: opts.newKind ?? "strategy" });
     });
 
   const finish = (c: OwnerChoice | null) => {
@@ -59,22 +66,36 @@ export function useStrategyOwner() {
   const movable = rows.filter(canMove);
   // Without "keep", every campaign must be movable and moves.
   const blockedAll = !!pending && !pending.allowKeep && movable.length < rows.length;
+  // A Rule Book rule on either side: the question is who sets the bids, worded that way.
+  const lever = !!pending && isLeverConflict(pending.info.conflicts, pending.newKind);
+  const holderText = (r: (typeof rows)[number]) =>
+    r.holders.map((h) => (lever ? ownerName(h) : h.strategy_name)).join(", ");
 
   const modal = (
     <Modal
       open={!!pending}
-      title="These campaigns already have an AI strategy"
+      title={lever ? "These campaigns already have their bids set" : "These campaigns already have an AI strategy"}
       okText={pending?.allowKeep ? "Save with these choices" : "Move them here"}
       okButtonProps={{ disabled: blockedAll }}
       onOk={() => finish(choiceOf(rows, pending?.allowKeep ? move : new Set(rows.map((r) => r.campaign_id))))}
       onCancel={() => finish(null)}
       destroyOnClose
       width={640}
+      // Above a react-bootstrap modal (z-index 1055) such as the Rule Book form.
+      zIndex={1100}
     >
-      <p>
-        Two strategies on one campaign work against each other: one raises a bid the other lowers.
-        Choose which strategy should run each campaign.
-      </p>
+      {lever ? (
+        <p>
+          Only one thing should set a campaign's bids: an AI strategy and a Rule Book bid rule on the same
+          campaign work against each other. Choose which should control each campaign's bids.
+          Rules for search terms, budgets and stock can still run alongside.
+        </p>
+      ) : (
+        <p>
+          Two strategies on one campaign work against each other: one raises a bid the other lowers.
+          Choose which strategy should run each campaign.
+        </p>
+      )}
       {blockedAll && (
         <Alert
           type="warning"
@@ -85,12 +106,12 @@ export function useStrategyOwner() {
       )}
       <div style={{ maxHeight: 360, overflowY: "auto" }}>
         {rows.map((r) => {
-          const holder = r.holders.map((h) => h.strategy_name).join(", ");
+          const holder = holderText(r);
           return (
             <div key={r.campaign_id} style={{ padding: "8px 0", borderBottom: "1px solid #f0f0f0" }}>
               <div style={{ fontWeight: 600, wordBreak: "break-word" }}>{r.campaign_name}</div>
               <div style={{ fontSize: 12, color: "#888", marginBottom: 4 }}>
-                Now run by {holder}
+                {lever ? `Its bids are set by ${holder} now. Which should control its bids?` : `Now run by ${holder}`}
                 {r.holders.some((h) => h.autopilot) && <Tag color="purple" style={{ marginLeft: 6 }}>Autopilot</Tag>}
               </div>
               {pending?.allowKeep && (

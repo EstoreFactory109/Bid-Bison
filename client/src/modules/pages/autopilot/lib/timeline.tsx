@@ -22,6 +22,8 @@ const ICON: Record<string, string> = {
   outside_changes: "👁️",
   // Winning search terms that sold only in automatic campaigns, so had nowhere to be added.
   harvest_no_destination: "🌱",
+  // Campaigns left to a Rule Book bid rule the seller switched on (one strategy per lever).
+  left_out_rule_book: "📘",
 };
 
 const timeOf = (unix: number): string =>

@@ -17,6 +17,9 @@ import {
   safeJsonParse,
 } from "../../../config";
 import AddRuleBookModal from "./lib/add-rule";
+import StrategyOverlaps from "../ai-strategies/lib/strategy-overlaps";
+import { useStrategyOwner } from "../ai-strategies/lib/strategy-conflict-modal";
+import { conflictOf } from "../ai-strategies/lib/strategy-conflict";
 import RuleClientsModal from "./lib/rule-clients-modal";
 import CampaignModal from "./lib/campaign-modal";
 import DateWiseActionlogModal from "./lib/date-wise-actionlog-modal";
@@ -291,13 +294,26 @@ const RuleBook = () => {
     }
   };
 
-  const UpdateRuleStatusAction = async (ruleId, data) => {
+  const owner = useStrategyOwner();
+  const UpdateRuleStatusAction = async (ruleId, data, take_over_campaign_ids?: string[]) => {
     const response = await MakeApiCall(
       `rule-management/update-status-rule/${ruleId}`,
       `put`,
-      data,
+      { ...data, ...(take_over_campaign_ids ? { take_over_campaign_ids } : {}) },
       true
     );
+    const conflict = conflictOf(response);
+    if (conflict && !take_over_campaign_ids) {
+      // One strategy per lever: an AI strategy sets the bids of some of this rule's campaigns.
+      const name = (ruleList as any[]).find((r) => r?.id === ruleId)?.name ?? "this rule";
+      const choice = await owner.ask(conflict, `"${name}"`, { allowKeep: false, newKind: "rule" });
+      if (choice) return UpdateRuleStatusAction(ruleId, data, choice.takeOver);
+      // Cancelled: the switch goes back to how it was.
+      setLoading(true);
+      setUpdatingRuleStatus(false);
+      GetRuleManagementList(all_filters);
+      return;
+    }
     if (response?.status) {
       setLoading(true);
       setUpdatingRuleStatus(false);
@@ -1015,6 +1031,16 @@ const RuleBook = () => {
         {activeTab === "stock-rules" && <InventoryGuard embedded />}
 
         {activeTab === "rule-book" && <div className="row gy-5 g-xl-5">
+          {!isAgency && (
+            <div className="col-xxl-12">
+              <StrategyOverlaps
+                marketplaceId={selected_marketplace}
+                refreshKey={ruleList}
+                onChanged={() => { setLoading(true); GetRuleManagementList(all_filters); }}
+              />
+            </div>
+          )}
+          {owner.modal}
           <div className="col-xxl-12">
             <div className="card card-xxl-stretch mb-5 mb-xl-8">
               <div className="card-header border-0">

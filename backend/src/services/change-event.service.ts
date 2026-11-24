@@ -17,9 +17,11 @@ import { logger } from '../utils/logger.js';
 export type ChangeAdType = 'SP' | 'SB' | 'SD';
 export type ChangeEntityType =
   | 'keyword' | 'target' | 'negative_keyword' | 'negative_target'
-  | 'campaign' | 'ad_group' | 'portfolio' | 'product_ad' | 'schedule' | 'strategy';
+  | 'campaign' | 'ad_group' | 'portfolio' | 'product_ad' | 'schedule' | 'strategy'
+  /** A Rule Book rule (so far only `campaign_removed`: one strategy per lever). */
+  | 'rule';
 export type ChangeField = 'bid' | 'budget' | 'state' | 'created' | 'removed' | 'schedule' | 'strategy' | 'name'
-  /** A campaign taken out of an AI strategy so another strategy alone runs it (not undoable). */
+  /** A campaign taken out of an AI strategy or Rule Book bid rule so one owner alone sets its bids (not undoable). */
   | 'campaign_removed'
   | 'placement_top' | 'placement_rest' | 'placement_product'
   /** SP "Adjust reach on and off Amazon": 'increase' / 'limit'. */

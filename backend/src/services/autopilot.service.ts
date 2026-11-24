@@ -24,7 +24,8 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { HARVEST_RULE_NAME, HARVEST_RULE_NAMES, NEGATE_IN_SOURCE_CAMPAIGN, nameInClause } from '../constants/automation-rule-names.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
-import { rulePresetService } from './rule-preset.service.js';
+import { activeBidRuleCampaigns, removeFromStrategy, rulePresetService } from './rule-preset.service.js';
+import { safeJson } from '../utils/json.util.js';
 import { aiProvider } from '../lib/ai-provider.js';
 import { autopilotQueue } from '../lib/queue.js';
 import { validatePlan, validateSettings, normalizeAdType } from '../utils/autopilot-guard.util.js';
@@ -280,6 +281,57 @@ async function setOwnMasterStatus(
   await rulePresetService.setStrategyStatus(userId, masterId, status, { internal: true });
 }
 
+/** Campaign id -> Rule Book bid rule name; unreadable = none (logged), so planning goes on. */
+async function ruleBookBidCampaigns(dbName: string, marketplaceId: string): Promise<Map<string, string>> {
+  return activeBidRuleCampaigns(dbName, marketplaceId).catch((err: unknown) => {
+    logger.warn(`autopilot: Rule Book bid rules not read marketplace=${marketplaceId} db=${dbName}: ${err instanceof Error ? err.message : String(err)}`);
+    return new Map<string, string>();
+  });
+}
+
+/**
+ * One strategy per lever, at activation: Autopilot's own strategies give up every campaign a
+ * switched-on Rule Book bid rule of the seller's sets (a rule switched on after the plan was
+ * made). Autopilot never overrides the seller's rule and never edits it. Recorded in the diary
+ * (`left_out_rule_book`). Returns the strategies left with no campaign, which stay off.
+ */
+async function leaveRuleBookCampaignsOut(
+  dbName: string, marketplaceId: string, masterIds: number[], planId: number,
+): Promise<Set<number>> {
+  const emptied = new Set<number>();
+  const ruled = await ruleBookBidCampaigns(dbName, marketplaceId);
+  if (!ruled.size || !masterIds.length) return emptied;
+  const left: Array<{ id: string; name: string; rule: string }> = [];
+  for (const masterId of masterIds) {
+    try {
+      const { master } = await advertisingRepository.getMasterRuleById(dbName, Number(masterId));
+      if (!master) continue;
+      const m = master as Record<string, unknown>;
+      const list = safeJson<Record<string, string>>(m['campaign_list'], {});
+      const ids = Object.keys(list).filter((id) => ruled.has(id));
+      if (!ids.length) continue;
+      const out = await removeFromStrategy(dbName, {
+        id: Number(masterId), name: String(m['name'] ?? ''), campaign_list: list, description: m['description'],
+      }, ids);
+      if (!Object.keys(out.next).length) emptied.add(Number(masterId));
+      for (const id of ids) left.push({ id, name: list[id] || id, rule: ruled.get(id) ?? '' });
+    } catch (err) {
+      logger.warn(`autopilot: could not leave Rule Book campaigns out of master=${masterId} plan=${planId}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  if (left.length) {
+    const rules = [...new Set(left.map((l) => `"${l.rule}"`))].slice(0, 3).join(', ');
+    await autopilotRepository.addEvent(dbName, {
+      marketplace_id: marketplaceId, kind: 'left_out_rule_book', plan_id: planId,
+      detail: { campaigns: left },
+      message: `Autopilot left ${left.length} campaign(s) alone because your Rule Book bid rule ${rules} sets their bids. ` +
+        'To let Autopilot set them, switch the rule off or take those campaigns out of it.',
+    });
+    logger.info(`autopilot: left ${left.length} Rule Book campaign(s) out of plan=${planId} marketplace=${marketplaceId} emptied=${[...emptied].join(',') || '-'}`);
+  }
+  return emptied;
+}
+
 // The name Autopilot's own harvesting rule carries, so it can find and update its own, plus
 // the legacy name rules written before the "(by Bid Bison AI)" suffix still hold. See
 // constants/automation-rule-names.ts for why the lookup has to accept both.
@@ -396,6 +448,7 @@ export function guardContextFrom(
   settings: RunnableSettings,
   now: number,
   manuallyManaged: string[] = [],
+  ruleManaged: string[] = [],
 ): GuardContext {
   return {
     campaigns: snapshot.campaigns.map((c) => ({
@@ -414,6 +467,7 @@ export function guardContextFrom(
     targetAcos:          settings.target_acos ?? 0,
     excludedCampaignIds: settings.excluded_campaigns,
     manuallyManagedCampaignIds: manuallyManaged,
+    ruleManagedCampaignIds: ruleManaged,
     breakEvenAcos:       settings.break_even_acos,
     maxActionsPerRun:    settings.max_actions_per_run,
     // Autopilot manages the whole account. The model only sees the top campaigns by spend,
@@ -769,6 +823,8 @@ export const autopilotService = {
     breakerExcluded: number;
     /** Campaigns a hand-applied AI Strategy already covers — Autopilot must not touch them. */
     manuallyManaged: string[];
+    /** Campaigns whose bids a switched-on Rule Book bid rule sets: Autopilot leaves them alone too. */
+    ruleManaged: string[];
     /** Campaigns with any data at all, before the product filter. Zero = data not arrived. */
     campaignsWithData: number;
   }> {
@@ -785,6 +841,7 @@ export const autopilotService = {
       advertisingRepository.listAllCampaignsMeta(dbName, { marketplace_id: marketplaceId }),
       rulePresetService.listActiveStrategies(userId, marketplaceId).catch(() => ({ records: [], total: 0 })),
     ]);
+    const ruleManaged = await ruleBookBidCampaigns(dbName, marketplaceId);
 
     const m30     = flattenBuckets(buckets30);
     const mRecent = flattenBuckets(bucketsRecent);
@@ -892,6 +949,7 @@ export const autopilotService = {
       prior7:  breaker.prior7,
       breakerExcluded: breaker.excluded,
       manuallyManaged: [...manuallyManaged],
+      ruleManaged: [...ruleManaged.keys()],
       campaignsWithData: m30.size,
     };
   },
@@ -950,7 +1008,7 @@ export const autopilotService = {
     assertRunnable(settings);
 
     const now = nowSec();
-    const { snapshot, recent7, prior7, breakerExcluded, manuallyManaged, campaignsWithData } = await this.buildSnapshot(userId, marketplaceId, settings, now);
+    const { snapshot, recent7, prior7, breakerExcluded, manuallyManaged, ruleManaged, campaignsWithData } = await this.buildSnapshot(userId, marketplaceId, settings, now);
 
     let source: PlanSource = 'rule_based';
     let rawContent: string | null = null;
@@ -980,7 +1038,7 @@ export const autopilotService = {
         inputTokens  = result.usage?.inputTokens ?? null;
         outputTokens = result.usage?.outputTokens ?? null;
 
-        const ctx = guardContextFrom(snapshot, settings, now, manuallyManaged);
+        const ctx = guardContextFrom(snapshot, settings, now, manuallyManaged, ruleManaged);
         const firstPass = validatePlan(result.content, ctx);
 
         if (firstPass.ok) {
@@ -1026,7 +1084,7 @@ export const autopilotService = {
     // zero rejections (pinned by its own test); running it through anyway keeps a single
     // definition of what a written plan must satisfy.
     if (!validated) {
-      const ctx = guardContextFrom(snapshot, settings, now, manuallyManaged);
+      const ctx = guardContextFrom(snapshot, settings, now, manuallyManaged, ruleManaged);
       validated = validatePlan(planCandidate, ctx);
     }
 
@@ -1498,8 +1556,13 @@ export const autopilotService = {
       }
     }
 
+    // One strategy per lever: campaigns a Rule Book bid rule of the seller's took over since
+    // the plan was made are left out (the rule wins); a strategy left with none stays off.
+    const emptied = await leaveRuleBookCampaignsOut(dbName, row.marketplace_id, row.applied_master_ids, planId);
+
     let activated = 0;
     for (const masterId of row.applied_master_ids) {
+      if (emptied.has(Number(masterId))) continue;
       try {
         await setOwnMasterStatus(userId, dbName, masterId, 'ACTIVE');
         activated += 1;
@@ -1617,8 +1680,11 @@ export const autopilotService = {
       .catch(() => ({ rows: [] as AutopilotPlanRow[], total: 0 }));
     const plan = rows[0];
     if (!plan) return 0;
+    // Rule Book bid rules switched on while Autopilot was paused keep their campaigns.
+    const emptied = await leaveRuleBookCampaignsOut(dbName, marketplaceId, plan.applied_master_ids, plan.id);
     let n = 0;
     for (const masterId of plan.applied_master_ids) {
+      if (emptied.has(Number(masterId))) continue;
       await setOwnMasterStatus(userId, dbName, Number(masterId), 'ACTIVE')
         .then(() => { n += 1; })
         .catch((err: Error) => logger.warn(`autopilot: reactivate failed master=${masterId} plan=${plan.id}: ${err.message}`));

@@ -34,10 +34,20 @@ import { strategyInsightsService } from './strategy-insights.service.js';
 import { noEmDash } from '../utils/plain-text.util.js';
 import { round2 } from '../utils/number.util.js';
 import { requireTenantDbName } from '../repositories/tenant-lookup.repository.js';
+import { bidRuleCampaigns, isScheduledBidRule, setsBids, subRuleCampaigns, withoutCampaigns } from '../utils/bid-lever.util.js';
 
 const STRATEGY_RULE_MODE = 'AI_STRATEGY';
 
-/** One campaign already run by another switched-on AI strategy. */
+/**
+ * What sets a campaign's bids: an AI strategy (Autopilot's included) or a Rule Book bid rule
+ * the seller wrote. One lever, one owner (ad expert review, Nov 2026): two AI strategies on one
+ * campaign, or an AI strategy and a Rule Book bid rule, work against each other. Two Rule Book
+ * rules may share a campaign (the seller wrote both), and rules for the other levers (search
+ * terms, budgets, stock) run beside anything.
+ */
+export type BidOwnerKind = 'strategy' | 'rule';
+
+/** One campaign whose bids something else already sets. */
 export interface StrategyConflict {
   campaign_id: string;
   campaign_name: string;
@@ -45,11 +55,14 @@ export interface StrategyConflict {
   strategy_name: string;
   /** Autopilot runs that strategy: Bid Bison never takes a campaign out of it. */
   autopilot: boolean;
+  /** What `strategy_id` is: an AI strategy or a Rule Book bid rule (the page words it). */
+  kind: BidOwnerKind;
 }
 
 /**
- * Refused because the campaigns already have a switched-on AI strategy. `conflicts` goes to
- * the page in the 409 body, so it can ask which strategy should own each campaign.
+ * Refused because the campaigns already have their bids set by a switched-on AI strategy or
+ * Rule Book bid rule. `conflicts` goes to the page in the 409 body, so it can ask which one
+ * should set each campaign's bids.
  */
 export class StrategyConflictError extends Error {
   constructor(message: string, readonly conflicts: StrategyConflict[] = [], readonly code = 'STRATEGY_CONFLICT') {
@@ -58,7 +71,7 @@ export class StrategyConflictError extends Error {
 }
 
 /**
- * Which of these campaigns already belong to another ACTIVE AI strategy, and which one. Two
+ * Which of these campaigns already belong to another ACTIVE bid owner, and which one. Two
  * strategies on one campaign fight (one raises the bid the other lowers): an account was
  * found with five different presets switched on over the same 923 campaigns (audit, Nov 2026).
  * Pure, for the tests.
@@ -81,11 +94,22 @@ export function strategyOverlaps(
 function campaignMapOf(raw: unknown): Record<string, string> {
   try {
     const v = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, string> : {};
+    return v && typeof v === 'object' && !Array.isArray(v) ? { ...(v as Record<string, string>) } : {};
   } catch { return {}; }
 }
 
-export interface ActiveStrategy { id: number; name: string; campaign_list: unknown; description?: unknown; autopilot: boolean }
+/**
+ * A switched-on bid owner. For a Rule Book rule (`kind: 'rule'`), `campaign_list` is the
+ * campaigns its BID sub-rules run on (bidRuleCampaigns), `subs` its sub-rules and
+ * `stored_campaign_list` the master's own column.
+ */
+export interface ActiveStrategy {
+  id: number; name: string; campaign_list: unknown; description?: unknown; autopilot: boolean;
+  kind?: BidOwnerKind;
+  rule_type?: unknown;
+  subs?: Array<Record<string, unknown>>;
+  stored_campaign_list?: unknown;
+}
 
 /** Every switched-on AI strategy of a marketplace, marked when Autopilot owns it. */
 async function activeStrategies(dbName: string, marketplaceId: string): Promise<ActiveStrategy[]> {
@@ -99,8 +123,82 @@ async function activeStrategies(dbName: string, marketplaceId: string): Promise<
   ]);
   return (rows as RowDataPacket[]).map((r) => ({
     id: Number(r['id']), name: noEmDash(String(r['name'] ?? '')) ?? '', campaign_list: r['campaign_list'],
-    description: r['description'], autopilot: owned.has(Number(r['id'])),
+    description: r['description'], autopilot: owned.has(Number(r['id'])), kind: 'strategy' as const,
   }));
+}
+
+/**
+ * Every switched-on, scheduled Rule Book rule of a marketplace that sets bids on at least one
+ * campaign. Rules Autopilot wrote (its harvesting and stock rules) are never bid rules, and are
+ * left out all the same.
+ */
+async function activeBidRules(dbName: string, marketplaceId: string): Promise<ActiveStrategy[]> {
+  const pool = getTenantPool(dbName);
+  const [[rows], owned] = await Promise.all([
+    pool.query<RowDataPacket[]>(
+      `SELECT id, name, description, rule_type, rule_status, rule_mode, campaign_list FROM master_rule_data
+        WHERE marketplace_id = ? AND rule_status = 'ACTIVE' AND deleted_at IS NULL
+          AND COALESCE(rule_mode, '') NOT IN (?, 'manual') AND COALESCE(rule_type, '') IN ('bid', '')`,
+      [marketplaceId, STRATEGY_RULE_MODE],
+    ),
+    autopilotRepository.listOwnMasterIds(dbName, marketplaceId).catch(() => new Set<number>()),
+  ]);
+  const masters = (rows as RowDataPacket[]).filter((r) => isScheduledBidRule(r as Record<string, unknown>) && !owned.has(Number(r['id'])));
+  if (!masters.length) return [];
+  const ids = masters.map((r) => Number(r['id']));
+  const [subRows] = await pool.query<RowDataPacket[]>(
+    `SELECT id, master_rule_id, rule_type, bid_change_type, campaign_list, filtered_by FROM rule_management
+      WHERE master_rule_id IN (${ids.map(() => '?').join(',')}) AND deleted_at IS NULL
+        AND (rule_status = 'ACTIVE' OR rule_status IS NULL)`,
+    ids,
+  );
+  const subsOf = new Map<number, Array<Record<string, unknown>>>();
+  for (const s of subRows as RowDataPacket[]) {
+    const id = Number(s['master_rule_id']);
+    subsOf.set(id, [...(subsOf.get(id) ?? []), s as Record<string, unknown>]);
+  }
+  return masters
+    .map((r) => {
+      const subs = subsOf.get(Number(r['id'])) ?? [];
+      return {
+        id: Number(r['id']), name: noEmDash(String(r['name'] ?? '')) ?? '',
+        campaign_list: bidRuleCampaigns(subs, r['rule_type']), description: r['description'],
+        autopilot: false, kind: 'rule' as const, rule_type: r['rule_type'], subs, stored_campaign_list: r['campaign_list'],
+      };
+    })
+    .filter((m) => Object.keys(m.campaign_list).length > 0);
+}
+
+/**
+ * Everything that sets bids in a marketplace: AI strategies, then Rule Book bid rules. A
+ * failure reading the rules is logged and treated as none (the AI-vs-AI check still runs).
+ */
+async function bidOwners(dbName: string, marketplaceId: string): Promise<ActiveStrategy[]> {
+  const [strategies, rules] = await Promise.all([
+    activeStrategies(dbName, marketplaceId),
+    activeBidRules(dbName, marketplaceId).catch((err: unknown) => {
+      logger.warn(`rule-preset: Rule Book bid rules not read marketplace=${marketplaceId} db=${dbName}: ${err instanceof Error ? err.message : String(err)}`);
+      return [] as ActiveStrategy[];
+    }),
+  ]);
+  return [...strategies, ...rules];
+}
+
+/**
+ * Who may NOT share a campaign with an owner of this kind: an AI strategy shares with
+ * nothing; a Rule Book rule shares with other Rule Book rules (the seller wrote both). Pure.
+ */
+export function rivalsOf(owners: ActiveStrategy[], kind: BidOwnerKind): ActiveStrategy[] {
+  return kind === 'rule' ? owners.filter((o) => (o.kind ?? 'strategy') !== 'rule') : owners;
+}
+
+/** Campaign id -> name of the Rule Book bid rule that sets its bids (Autopilot keeps out of these). */
+export async function activeBidRuleCampaigns(dbName: string, marketplaceId: string): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const r of await activeBidRules(dbName, marketplaceId)) {
+    for (const id of Object.keys(campaignMapOf(r.campaign_list))) if (!out.has(id)) out.set(id, r.name);
+  }
+  return out;
 }
 
 const conflictOf = (h: { campaign_id: string; strategy_id: number; strategy_name: string }, byId: Map<number, ActiveStrategy>): StrategyConflict => ({
@@ -109,15 +207,21 @@ const conflictOf = (h: { campaign_id: string; strategy_id: number; strategy_name
   strategy_id: h.strategy_id,
   strategy_name: h.strategy_name,
   autopilot: !!byId.get(h.strategy_id)?.autopilot,
+  kind: byId.get(h.strategy_id)?.kind ?? 'strategy',
 });
 
+/** `the AI strategy "X"` / `the Rule Book rule "Y"`, for messages. */
+const ownerLabel = (kind: BidOwnerKind, name: string): string =>
+  `${kind === 'rule' ? 'the Rule Book rule' : 'the AI strategy'} "${noEmDash(name)}"`;
+
 /**
- * Campaigns in two or more switched-on AI strategies, each with every strategy holding it.
- * Pure (built on strategyOverlaps), for the tests.
+ * Campaigns whose bids two or more switched-on owners set, each with every owner holding it:
+ * two AI strategies, or an AI strategy and a Rule Book bid rule. Campaigns shared only by Rule
+ * Book rules are not listed. Pure (built on strategyOverlaps), for the tests.
  */
 export function overlapGroups(active: ActiveStrategy[]): Array<{
   campaign_id: string; campaign_name: string;
-  strategies: Array<{ id: number; name: string; autopilot: boolean }>;
+  strategies: Array<{ id: number; name: string; autopilot: boolean; kind: BidOwnerKind }>;
 }> {
   const all = [...new Set(active.flatMap((m) => Object.keys(campaignMapOf(m.campaign_list))))];
   const byId = new Map(active.map((m) => [m.id, m]));
@@ -126,43 +230,109 @@ export function overlapGroups(active: ActiveStrategy[]): Array<{
     byCampaign.set(h.campaign_id, [...(byCampaign.get(h.campaign_id) ?? []), conflictOf(h, byId)]);
   }
   return [...byCampaign.values()]
-    .filter((list) => list.length > 1)
+    .filter((list) => list.length > 1 && list.some((c) => c.kind === 'strategy'))
     .map((list) => ({
       campaign_id: list[0]!.campaign_id,
       campaign_name: list.find((c) => c.campaign_name !== c.campaign_id)?.campaign_name ?? list[0]!.campaign_id,
-      strategies: list.map((c) => ({ id: c.strategy_id, name: c.strategy_name, autopilot: c.autopilot })),
+      strategies: list.map((c) => ({ id: c.strategy_id, name: c.strategy_name, autopilot: c.autopilot, kind: c.kind })),
     }))
     .sort((a, b) => a.campaign_name.localeCompare(b.campaign_name));
 }
 
-/** Throws StrategyConflictError (carrying every conflict) when another active strategy runs these campaigns. */
-export async function assertNoActiveOverlap(dbName: string, marketplaceId: string, campaignIds: string[], exceptMasterId?: number): Promise<void> {
-  const active = await activeStrategies(dbName, marketplaceId);
+/**
+ * Throws StrategyConflictError (carrying every conflict) when something else already sets the
+ * bids of these campaigns. `kind` is what is being saved: an AI strategy (checked against AI
+ * strategies and Rule Book bid rules) or a Rule Book bid rule (checked against AI strategies).
+ */
+export async function assertNoActiveOverlap(
+  dbName: string, marketplaceId: string, campaignIds: string[], exceptMasterId?: number, kind: BidOwnerKind = 'strategy',
+): Promise<void> {
+  const active = rivalsOf(await bidOwners(dbName, marketplaceId), kind);
   const hits = strategyOverlaps(campaignIds, active, exceptMasterId);
   if (!hits.length) return;
   const byId = new Map(active.map((m) => [m.id, m]));
-  const names = [...new Set(hits.map((h) => `"${noEmDash(h.strategy_name)}"`))].slice(0, 3).join(', ');
+  const conflicts = hits.map((h) => conflictOf(h, byId));
   const n = new Set(hits.map((h) => h.campaign_id)).size;
+  if (kind === 'strategy' && conflicts.every((c) => c.kind === 'strategy')) {
+    const names = [...new Set(hits.map((h) => `"${noEmDash(h.strategy_name)}"`))].slice(0, 3).join(', ');
+    throw new StrategyConflictError(
+      `${n} of these campaign(s) are already run by the AI strategy ${names}. Two strategies on one campaign work against each other: choose which strategy should run each campaign, or leave those campaigns out.`,
+      conflicts,
+    );
+  }
+  const names = [...new Map(conflicts.map((c) => [c.strategy_id, ownerLabel(c.kind, c.strategy_name)])).values()].slice(0, 3).join(', ');
   throw new StrategyConflictError(
-    `${n} of these campaign(s) are already run by the AI strategy ${names}. Two strategies on one campaign work against each other: choose which strategy should run each campaign, or leave those campaigns out.`,
-    hits.map((h) => conflictOf(h, byId)),
+    `${n} of these campaign(s) already have their bids set by ${names}. Two things setting bids on one campaign work against each other: choose which one should control each campaign's bids, or leave those campaigns out.`,
+    conflicts,
   );
 }
 
+/** History's ad type for a master's `description` JSON (`{ ad_type }`); Sponsored Products when unknown. */
+function changeAdTypeOf(description: unknown): 'SP' | 'SB' | 'SD' {
+  let adType = 'SPONSORED_PRODUCTS';
+  try { adType = String((JSON.parse(String(description ?? '{}')) as { ad_type?: unknown }).ad_type ?? adType); } catch { /* ignore */ }
+  return adType.includes('BRAND') ? 'SB' : adType.includes('DISPLAY') ? 'SD' : 'SP';
+}
+
 /**
- * Takes these campaigns out of every OTHER switched-on AI strategy, so only `keep` runs them.
- * Refuses, changing nothing, when one of those is Autopilot's: its next plan would put the
- * campaign back, so the page offers to keep the campaign in Autopilot instead. A strategy left
- * with no campaigns is switched off. Each removal is a History row (field `campaign_removed`)
- * that History does not undo: putting the campaign back would give it two strategies again.
+ * Takes campaigns out of an AI strategy's list (master and sub-rules), renaming "<preset> ·
+ * N campaigns" to the new count. Returns the new list and name; switching off is the caller's call.
+ */
+export async function removeFromStrategy(
+  dbName: string,
+  m: { id: number; name: string; campaign_list: unknown; description?: unknown },
+  ids: string[],
+): Promise<{ next: Record<string, string>; name: string }> {
+  const list = campaignMapOf(m.campaign_list);
+  const next = { ...list };
+  for (const id of ids) delete next[id];
+  const json = JSON.stringify(next);
+  let meta: Partial<StrategyMeta> = {};
+  try { meta = JSON.parse(String(m.description ?? '{}')) as Partial<StrategyMeta>; } catch { /* ignore */ }
+  // "<preset> · N campaigns" follows the new count; a name the seller chose is kept.
+  const rename = meta.preset_name && m.name === strategyNameFor(meta.preset_name, Object.keys(list).length)
+    ? strategyNameFor(meta.preset_name, Object.keys(next).length) : undefined;
+  await advertisingRepository.updateMasterRule(dbName, m.id, { campaign_list: json, ...(rename ? { name: rename } : {}) });
+  await advertisingRepository.updateSubRulesCampaignList(dbName, m.id, json);
+  return { next, name: rename ?? m.name };
+}
+
+/**
+ * Takes campaigns out of a Rule Book rule's BID sub-rules (the form's pick and the stored list)
+ * and out of the master's own list. Its other sub-rules (pause/enable) keep them. True when the
+ * rule is left with no campaign in any sub-rule: the caller switches it off.
+ */
+async function removeFromRule(dbName: string, m: ActiveStrategy, ids: string[]): Promise<boolean> {
+  const after: Array<Record<string, unknown>> = [];
+  for (const s of m.subs ?? []) {
+    const w = setsBids(s, m.rule_type) ? withoutCampaigns(s, ids) : null;
+    if (!w) { after.push(s); continue; }
+    await advertisingRepository.updateSubRuleCampaigns(dbName, Number(s['id']), w.filtered_by, w.campaign_list);
+    after.push({ ...s, filtered_by: w.filtered_by, campaign_list: w.campaign_list });
+  }
+  const stored = campaignMapOf(m.stored_campaign_list);
+  if (ids.some((id) => id in stored)) {
+    for (const id of ids) delete stored[id];
+    await advertisingRepository.updateMasterRule(dbName, m.id, { campaign_list: JSON.stringify(stored) });
+  }
+  return after.every((s) => !Object.keys(subRuleCampaigns(s)).length);
+}
+
+/**
+ * Takes these campaigns out of every rival bid owner (rivalsOf `keep.kind`), so only `keep`
+ * sets their bids. Refuses, changing nothing, when one of those is Autopilot's: its next plan
+ * would put the campaign back, so the page offers to keep the campaign in Autopilot instead.
+ * An owner left with no campaigns is switched off. Each removal is a History row (field
+ * `campaign_removed`) that History does not undo: putting the campaign back would give it two
+ * owners again.
  */
 export async function takeCampaignsOver(
   dbName: string,
   marketplaceId: string,
   campaignIds: string[],
-  keep: { id?: number; label: string },
+  keep: { id?: number; label: string; kind?: BidOwnerKind },
 ): Promise<{ removed: number; switched_off: number[] }> {
-  const active = await activeStrategies(dbName, marketplaceId);
+  const active = rivalsOf(await bidOwners(dbName, marketplaceId), keep.kind ?? 'strategy');
   const hits = strategyOverlaps(campaignIds, active, keep.id);
   const byId = new Map(active.map((m) => [m.id, m]));
   const blocked = hits.filter((h) => byId.get(h.strategy_id)?.autopilot);
@@ -174,56 +344,76 @@ export async function takeCampaignsOver(
       'AUTOPILOT_OWNED',
     );
   }
-  const byStrategy = new Map<number, string[]>();
-  for (const h of hits) byStrategy.set(h.strategy_id, [...(byStrategy.get(h.strategy_id) ?? []), h.campaign_id]);
+  const byOwner = new Map<number, string[]>();
+  for (const h of hits) byOwner.set(h.strategy_id, [...(byOwner.get(h.strategy_id) ?? []), h.campaign_id]);
 
   const switchedOff: number[] = [];
   const history: ChangeEventInput[] = [];
-  for (const [strategyId, ids] of byStrategy) {
-    const m = byId.get(strategyId)!;
-    const list = campaignMapOf(m.campaign_list);
-    const next = { ...list };
-    for (const id of ids) delete next[id];
-    const json = JSON.stringify(next);
-    let meta: Partial<StrategyMeta> = {};
-    try { meta = JSON.parse(String(m.description ?? '{}')) as Partial<StrategyMeta>; } catch { /* ignore */ }
-    // "<preset> · N campaigns" follows the new count; a name the seller chose is kept.
-    const rename = meta.preset_name && m.name === strategyNameFor(meta.preset_name, Object.keys(list).length)
-      ? strategyNameFor(meta.preset_name, Object.keys(next).length) : undefined;
-    await advertisingRepository.updateMasterRule(dbName, strategyId, { campaign_list: json, ...(rename ? { name: rename } : {}) });
-    await advertisingRepository.updateSubRulesCampaignList(dbName, strategyId, json);
-    if (!Object.keys(next).length) {
-      await advertisingRepository.updateRuleStatus(dbName, strategyId, 'INACTIVE');
-      switchedOff.push(strategyId);
+  for (const [ownerId, ids] of byOwner) {
+    const m = byId.get(ownerId)!;
+    const names = campaignMapOf(m.campaign_list);
+    const isRule = m.kind === 'rule';
+    let label = m.name;
+    let emptied: boolean;
+    if (isRule) {
+      emptied = await removeFromRule(dbName, m, ids);
+    } else {
+      const out = await removeFromStrategy(dbName, m, ids);
+      label = out.name;
+      emptied = !Object.keys(out.next).length;
     }
-    const adType = String(meta.ad_type ?? 'SPONSORED_PRODUCTS');
+    if (emptied) {
+      await advertisingRepository.updateRuleStatus(dbName, ownerId, 'INACTIVE');
+      switchedOff.push(ownerId);
+    }
     for (const id of ids) {
       history.push({
         marketplace_id: marketplaceId,
-        ad_type: adType.includes('BRAND') ? 'SB' : adType.includes('DISPLAY') ? 'SD' : 'SP',
-        entity_type: 'strategy', entity_id: String(strategyId), entity_label: rename ?? m.name,
-        campaign_id: id, campaign_name: list[id] || id,
+        ad_type: changeAdTypeOf(m.description),
+        entity_type: isRule ? 'rule' : 'strategy', entity_id: String(ownerId), entity_label: label,
+        campaign_id: id, campaign_name: names[id] || id,
         field: 'campaign_removed', old_value: m.name, new_value: keep.label,
-        source: 'you', source_id: strategyId,
+        source: 'you', source_id: ownerId,
       });
     }
   }
   if (history.length) await changeEventService.record(dbName, history);
-  if (hits.length) logger.info(`rule-preset: ${hits.length} campaign slot(s) moved to "${keep.label}" marketplace=${marketplaceId} switched_off=${switchedOff.join(',') || '-'}`);
+  if (hits.length) logger.info(`rule-preset: ${hits.length} campaign slot(s) moved to "${keep.label}" (${keep.kind ?? 'strategy'}) marketplace=${marketplaceId} switched_off=${switchedOff.join(',') || '-'}`);
   return { removed: hits.length, switched_off: switchedOff };
 }
 
 /**
- * Before switching a strategy on: campaigns the seller chose to move here (`takeOver`) are
- * taken out of the strategies that run them now; any other overlap is refused (409).
+ * Before switching a bid owner on: campaigns the seller chose to move here (`takeOver`) are
+ * taken out of the owners that set their bids now; any other overlap is refused (409).
  * The check runs first, so a refusal changes nothing.
  */
 export async function settleStrategyOverlaps(
-  dbName: string, marketplaceId: string, campaignIds: string[], takeOver: string[] | undefined, label: string, exceptMasterId?: number,
+  dbName: string, marketplaceId: string, campaignIds: string[], takeOver: string[] | undefined, label: string,
+  exceptMasterId?: number, kind: BidOwnerKind = 'strategy',
 ): Promise<void> {
   const moving = new Set((takeOver ?? []).map(String).filter((id) => campaignIds.includes(id)));
-  await assertNoActiveOverlap(dbName, marketplaceId, campaignIds.filter((id) => !moving.has(id)), exceptMasterId);
-  if (moving.size) await takeCampaignsOver(dbName, marketplaceId, [...moving], { id: exceptMasterId, label });
+  await assertNoActiveOverlap(dbName, marketplaceId, campaignIds.filter((id) => !moving.has(id)), exceptMasterId, kind);
+  if (moving.size) await takeCampaignsOver(dbName, marketplaceId, [...moving], { id: exceptMasterId, label, kind });
+}
+
+/**
+ * A Rule Book rule about to be saved or switched on: when it is a scheduled, switched-on bid
+ * rule, its bid campaigns must not be in a switched-on AI strategy (409, or taken out of the
+ * strategy for `takeOver`). Anything else (search-term, budget, stock, a manual rule, a rule
+ * saved off) passes. `subs` are the sub-rules as they will be stored (form shape is fine);
+ * `onlyCampaignIds` limits the check to campaigns being added.
+ */
+export async function settleRuleBookBidOverlaps(
+  dbName: string,
+  rule: { id?: number; name: string; marketplace_id: string; rule_type?: unknown; rule_status?: unknown; rule_mode?: unknown; subs: Array<Record<string, unknown>> },
+  takeOver: string[] | undefined,
+  onlyCampaignIds?: string[],
+): Promise<void> {
+  if (!rule.marketplace_id || !isScheduledBidRule(rule)) return;
+  let ids = Object.keys(bidRuleCampaigns(rule.subs, rule.rule_type));
+  if (onlyCampaignIds) ids = ids.filter((id) => onlyCampaignIds.includes(id));
+  if (!ids.length) return;
+  await settleStrategyOverlaps(dbName, rule.marketplace_id, ids, takeOver, noEmDash(rule.name) ?? '', rule.id, 'rule');
 }
 
 export interface ApplyPresetInput {
@@ -715,31 +905,37 @@ export const rulePresetService = {
     };
   },
 
-  /** Campaigns in two or more switched-on AI strategies (AI Strategies page, "Campaigns in two strategies"). */
+  /**
+   * Campaigns whose bids two switched-on owners set: two AI strategies, or an AI strategy and
+   * a Rule Book bid rule (AI Strategies and Rule Book pages, "Campaigns in two strategies").
+   */
   async listOverlaps(userId: string, marketplaceId: string) {
     const { dbName } = await requireDb(userId);
-    const records = overlapGroups(await activeStrategies(dbName, marketplaceId));
+    const records = overlapGroups(await bidOwners(dbName, marketplaceId));
     return { records, total: records.length };
   },
 
   /**
-   * "Keep in <strategy>": the campaign is taken out of every other switched-on AI strategy.
-   * Never out of Autopilot's (refused with code AUTOPILOT_OWNED; the page offers keeping it
-   * in Autopilot instead). Recorded in History, not undoable there.
+   * "Keep in <strategy or rule>": the campaign is taken out of every rival that sets its bids
+   * (keeping an AI strategy: every other strategy and Rule Book bid rule; keeping a Rule Book
+   * rule: the AI strategies). Never out of Autopilot's (refused with code AUTOPILOT_OWNED; the
+   * page offers keeping it in Autopilot instead). Recorded in History, not undoable there.
    */
   async resolveOverlap(userId: string, input: { marketplace_id: string; campaign_id: string; keep_master_id: number }) {
     const { dbName } = await requireDb(userId);
-    const active = await activeStrategies(dbName, input.marketplace_id);
+    const active = await bidOwners(dbName, input.marketplace_id);
     const keep = active.find((m) => m.id === Number(input.keep_master_id));
     if (!keep || !(String(input.campaign_id) in campaignMapOf(keep.campaign_list))) {
       throw new Error('That strategy is not switched on for this campaign any more. Refresh the page and try again.');
     }
-    const out = await takeCampaignsOver(dbName, input.marketplace_id, [String(input.campaign_id)], { id: keep.id, label: keep.name });
+    const kind = keep.kind ?? 'strategy';
+    const out = await takeCampaignsOver(dbName, input.marketplace_id, [String(input.campaign_id)], { id: keep.id, label: keep.name, kind });
+    const sole = kind === 'rule' ? `"${keep.name}" sets this campaign's bids now, not an AI strategy.` : `Only "${keep.name}" runs this campaign now.`;
     return {
       ...out,
       message: out.removed
-        ? `Done. Only "${keep.name}" runs this campaign now.${out.switched_off.length ? ' A strategy left with no campaigns was switched off.' : ''}`
-        : `Only "${keep.name}" runs this campaign already.`,
+        ? `Done. ${sole}${out.switched_off.length ? ' A strategy or rule left with no campaigns was switched off.' : ''}`
+        : kind === 'rule' ? `No AI strategy sets this campaign's bids any more.` : `Only "${keep.name}" runs this campaign already.`,
     };
   },
 

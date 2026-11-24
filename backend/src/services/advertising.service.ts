@@ -93,6 +93,7 @@ import { changeEventRepository } from '../repositories/change-event.repository.j
 import { lwaRefresh } from '../utils/lwa-refresh.util.js';
 import { round2 as r2 } from '../utils/number.util.js';
 import { requireTenantDbName } from '../repositories/tenant-lookup.repository.js';
+import { BID_SETTING_ACTIONS } from '../utils/bid-lever.util.js';
 
 async function requireDb(userId: string): Promise<{ dbName: string }> {
   return { dbName: await requireTenantDbName(userId) };
@@ -493,6 +494,22 @@ export function toStringArray(val: unknown): string[] {
 // truncated. Custom rules are a single master (unlike AI-strategy presets, which chunk into
 // multiple strategies), so the user must split into multiple rules.
 const MAX_CAMPAIGN_LIST_BYTES = 60_000; // margin under the 65535 column limit
+/**
+ * One strategy per lever: a switched-on Rule Book BID rule may not set bids on a campaign a
+ * switched-on AI strategy runs (409 StrategyConflictError, or the campaigns are taken out of
+ * the strategy for `takeOver`). See settleRuleBookBidOverlaps. Imported lazily, like the
+ * other rule-preset calls in this file.
+ */
+async function settleRuleBookBidLever(
+  dbName: string,
+  rule: { id?: number; name: string; marketplace_id: string; rule_type?: unknown; rule_status?: unknown; rule_mode?: unknown; subs: Array<Record<string, unknown>> },
+  takeOver: string[] | undefined,
+  onlyCampaignIds?: string[],
+): Promise<void> {
+  const { settleRuleBookBidOverlaps } = await import('./rule-preset.service.js');
+  await settleRuleBookBidOverlaps(dbName, rule, takeOver, onlyCampaignIds);
+}
+
 function assertCampaignListSize(map: Record<string, string>): string {
   const json = JSON.stringify(map ?? {});
   // Measure BYTES, not UTF-16 chars — the TEXT column limit is bytes, and multi-byte campaign
@@ -527,10 +544,7 @@ function buildRuleDescription(body: Partial<MasterRuleInput>): string | undefine
 // (which the worker would otherwise skip or misroute).
 // Exported so agency-broadcast.service.ts can pre-filter a multi-ad-type broadcast's sub_rules
 // down to only the ones valid for each ad type, using the exact same compatibility rule.
-export const SBSD_ALLOWED_ACTIONS = new Set([
-  'decrease_bids_percent', 'decrease_bids_value', 'increase_bids_percent', 'increase_bids_value',
-  'set_bids', 'INCREASE', 'DECREASE', 'SET_TO', 'do_nothing',
-]);
+export const SBSD_ALLOWED_ACTIONS = new Set([...BID_SETTING_ACTIONS, 'do_nothing']);
 function assertAdTypeSupported(body: Partial<MasterRuleInput>): void {
   const at = body.advertising_type;
   if (!at || at === 'SPONSORED_PRODUCTS') return;
@@ -1820,10 +1834,15 @@ export const advertisingService = {
     };
   },
 
-  async createRule(userId: string, body: MasterRuleInput) {
+  async createRule(userId: string, body: MasterRuleInput, opts: { take_over_campaign_ids?: string[] } = {}) {
     const { dbName } = await requireDb(userId);
     assertAdTypeSupported(body);
     await assertNoSameScopeStockRule(dbName, body, null);
+    await settleRuleBookBidLever(dbName, {
+      name: body.name, marketplace_id: body.marketplace_id, rule_type: body.rule_type,
+      rule_status: body.rule_status ?? 'ACTIVE', rule_mode: body.rule_mode,
+      subs: (body.sub_rules ?? []) as unknown as Array<Record<string, unknown>>,
+    }, opts.take_over_campaign_ids);
     const masterId = await advertisingRepository.createMasterRule(dbName, {
       name:                  body.name,
       description:           buildRuleDescription(body),
@@ -1850,16 +1869,27 @@ export const advertisingService = {
     return { id: masterId, message: 'Rule created successfully.' };
   },
 
-  async updateRule(userId: string, ruleId: number, body: Partial<MasterRuleInput>) {
+  async updateRule(userId: string, ruleId: number, body: Partial<MasterRuleInput>, opts: { take_over_campaign_ids?: string[] } = {}) {
     const { dbName } = await requireDb(userId);
-    const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
+    const { master, subRules } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
     if (!master) throw new Error('Rule not found');
     assertAdTypeSupported(body);
+    const m = master as Record<string, unknown>;
     await assertNoSameScopeStockRule(dbName, {
       ...body,
-      rule_type: body.rule_type ?? (master as Record<string, unknown>)['rule_type'] as MasterRuleInput['rule_type'],
-      marketplace_id: body.marketplace_id ?? String((master as Record<string, unknown>)['marketplace_id'] ?? ''),
+      rule_type: body.rule_type ?? m['rule_type'] as MasterRuleInput['rule_type'],
+      marketplace_id: body.marketplace_id ?? String(m['marketplace_id'] ?? ''),
     }, ruleId);
+    // Checked as the rule will be after this save.
+    await settleRuleBookBidLever(dbName, {
+      id: ruleId,
+      name: body.name ?? String(m['name'] ?? ''),
+      marketplace_id: body.marketplace_id ?? String(m['marketplace_id'] ?? ''),
+      rule_type: body.rule_type ?? m['rule_type'],
+      rule_status: body.rule_status ?? m['rule_status'],
+      rule_mode: body.rule_mode ?? m['rule_mode'],
+      subs: (body.sub_rules?.length ? body.sub_rules : subRules) as unknown as Array<Record<string, unknown>>,
+    }, opts.take_over_campaign_ids);
 
     await advertisingRepository.updateMasterRule(dbName, ruleId, {
       name:               body.name,
@@ -1910,7 +1940,7 @@ export const advertisingService = {
 
   async addCampaignsToRule(userId: string, ruleId: number, campaigns: Record<string, string>, opts: { take_over_campaign_ids?: string[] } = {}) {
     const { dbName } = await requireDb(userId);
-    const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
+    const { master, subRules } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
     if (!master) throw new Error('Rule not found');
     // A switched-on AI strategy: a campaign another strategy runs is refused (409 with the
     // conflicts) unless the seller chose to move it here.
@@ -1919,6 +1949,15 @@ export const advertisingService = {
       const { settleStrategyOverlaps } = await import('./rule-preset.service.js');
       await settleStrategyOverlaps(dbName, String(m['marketplace_id'] ?? ''), Object.keys(campaigns),
         opts.take_over_campaign_ids, String(m['name'] ?? ''), ruleId);
+    } else {
+      // A switched-on Rule Book bid rule: the added campaigns, as each sub-rule will read them
+      // (the stored list written below), must not be in a switched-on AI strategy.
+      const nextList = JSON.stringify({ ...safeJsonParse<Record<string, string>>(m['campaign_list'], {}), ...campaigns });
+      await settleRuleBookBidLever(dbName, {
+        id: ruleId, name: String(m['name'] ?? ''), marketplace_id: String(m['marketplace_id'] ?? ''),
+        rule_type: m['rule_type'], rule_status: m['rule_status'], rule_mode: m['rule_mode'],
+        subs: (subRules as Array<Record<string, unknown>>).map((sr) => ({ ...sr, campaign_list: nextList })),
+      }, opts.take_over_campaign_ids, Object.keys(campaigns));
     }
 
     const existing: Record<string, string> = {};
@@ -1947,10 +1986,18 @@ export const advertisingService = {
     return { message: 'Rule deleted successfully.' };
   },
 
-  async updateRuleStatus(userId: string, ruleId: number, status: string) {
+  async updateRuleStatus(userId: string, ruleId: number, status: string, opts: { take_over_campaign_ids?: string[] } = {}) {
     const { dbName } = await requireDb(userId);
-    const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
+    const { master, subRules } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
     if (!master) throw new Error('Rule not found');
+    if (status === 'ACTIVE') {
+      const m = master as Record<string, unknown>;
+      await settleRuleBookBidLever(dbName, {
+        id: ruleId, name: String(m['name'] ?? ''), marketplace_id: String(m['marketplace_id'] ?? ''),
+        rule_type: m['rule_type'], rule_status: 'ACTIVE', rule_mode: m['rule_mode'],
+        subs: subRules as Array<Record<string, unknown>>,
+      }, opts.take_over_campaign_ids);
+    }
     await advertisingRepository.updateRuleStatus(dbName, ruleId, status);
     // Lifecycle emails: automation may have completed "card on file + automation on".
     void lifecycleActivationService.activationChanged(userId);
