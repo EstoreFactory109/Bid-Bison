@@ -251,7 +251,7 @@ export default function AutopilotSetupModal({
             checked={v.stock_rules_enabled}
             onChange={(x) => set("stock_rules_enabled", x)}
             title="Pause ads for products running low"
-            hint="Stops paying for clicks on a product that is about to sell out, and brings the ads back once it is restocked."
+            hint="Stops paying for clicks on a product that is about to sell out, and brings the ads back once it is restocked. Before that, bids are lowered: to 75% under 30 days of stock, 50% under 14."
           />
           {v.stock_rules_enabled && (
             <div className="d-flex flex-wrap gap-5 ms-sm-12">

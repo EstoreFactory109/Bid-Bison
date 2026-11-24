@@ -30,7 +30,7 @@ import { getBidLimits } from '../utils/bid-limits.util.js';
 import { STOCK_RULE_NAME, STOCK_RULE_NAMES, nameInClause } from '../constants/automation-rule-names.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
-import { summarizeStockRule } from '../utils/stock-rule.util.js';
+import { DEFAULT_STOCK_BID_BANDS, DEFAULT_STOCK_PAUSE_DAYS, DEFAULT_STOCK_RESUME_DAYS, summarizeStockRule } from '../utils/stock-rule.util.js';
 import { logger } from '../utils/logger.js';
 import { INTERNAL_USER_TYPES, USER_TYPE } from '../constants/user-types.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
@@ -200,8 +200,9 @@ export const onboardingAutomationService = {
     if (input.stock_rules_enabled) {
       try {
         stockRuleId = await createStockRule(dbName, marketplaceId, {
-          pauseBelowDays: input.stock_pause_below_days ?? 14,
-          resumeAtDays:   input.stock_resume_at_days ?? null,
+          pauseBelowDays: input.stock_pause_below_days ?? DEFAULT_STOCK_PAUSE_DAYS,
+          // Left out = the default; an explicit null = "as soon as it clears the pause level".
+          resumeAtDays:   input.stock_resume_at_days === undefined ? DEFAULT_STOCK_RESUME_DAYS : input.stock_resume_at_days,
         });
       } catch (err) {
         // Not fatal. The seller said yes to three things; failing all of them because one
@@ -282,8 +283,11 @@ async function createStockRule(
        (master_rule_id, rule_name, rule_type, bid_change_type, campaign_list,
         asin_included, criteria, negative_criteria, filtered_by, time_periods,
         rule_status, marketplace_id, created_at, updated_at)
-     VALUES (?, ?, 'products', 'paused', '{}', '[]', ?, ?, '[]', '[]', 'ACTIVE', ?, ?, ?)`,
-    [masterId, STOCK_RULE_NAME, JSON.stringify(criteria), JSON.stringify(negative), marketplaceId, ts, ts],
+     VALUES (?, ?, 'products', 'paused', '{}', '[]', ?, ?, ?, '[]', 'ACTIVE', ?, ?, ?)`,
+    // The default max bid bands (75% of the bid under 30 days, 50% under 14), in filtered_by
+    // like the Stock Rules page writes them.
+    [masterId, STOCK_RULE_NAME, JSON.stringify(criteria), JSON.stringify(negative),
+      JSON.stringify({ max_bid_bands: DEFAULT_STOCK_BID_BANDS }), marketplaceId, ts, ts],
   );
 
   return masterId;

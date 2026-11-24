@@ -290,12 +290,12 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
           <div>
             {bands.map((b, i) => (
               <Tag key={i} bordered={false} color="blue" className="mb-1">
-                {b.max_days == null ? `${b.min_days}+ days` : `${b.min_days} to ${b.max_days} days`}: max {b.max_bid}
+                {b.max_days == null ? `${b.min_days}+ days` : `${b.min_days} to ${b.max_days} days`}: {b.bid_pct != null ? `${b.bid_pct}% of bid` : `max ${b.max_bid}`}
               </Tag>
             ))}
             {products > 0 ? (
               <Tooltip
-                title={caps.slice(0, 30).map((c) => `${c.asin}: max ${c.max_bid} (${c.days_of_cover == null ? "unlimited cover" : `${Math.round(c.days_of_cover * 10) / 10} days of cover`}) in ${c.campaign_name || c.campaign_id || "an ad group"}`).join("\n")}
+                title={caps.slice(0, 30).map((c) => `${c.asin}: ${c.bid_pct != null ? `${c.bid_pct}% of bid on ${c.keywords ?? 0} keyword${c.keywords === 1 ? "" : "s"}, lowest max ${c.max_bid}` : `max ${c.max_bid}`} (${c.days_of_cover == null ? "unlimited cover" : `${Math.round(c.days_of_cover * 10) / 10} days of cover`}) in ${c.campaign_name || c.campaign_id || "an ad group"}`).join("\n")}
                 overlayStyle={{ whiteSpace: "pre-line" }}
               >
                 <div className="fs-8 text-primary" style={{ cursor: "help" }}>Holding bids for {products} product{products === 1 ? "" : "s"} now</div>

@@ -29,7 +29,7 @@ import { changeEventService, adTypeOf as changeAdTypeOf, type ChangeEventInput }
 import { AmazonAdvertisingClient }      from '../lib/amazon-advertising.client.js';
 import { QUEUE_NAMES }                  from '../lib/queue.js';
 import { evaluateRule, computeNewBid, computeNewBudget, computeNewPortfolioBudget } from '../utils/rule-engine.util.js';
-import { PAUSE_STREAK_DAYS, STOCK_STALE_DAYS, computeDaysOfStock, decideGuardAction, demandSample, guardDataNotes, guardRunSummary, type DailyUnitsRow } from '../utils/inventory-guard.util.js';
+import { PAUSE_STREAK_DAYS, STOCK_STALE_DAYS, computeDaysOfStock, coverWithReceiving, decideGuardAction, demandSample, guardDataNotes, guardRunSummary, guardSignals, type DailyUnitsRow } from '../utils/inventory-guard.util.js';
 import { isRuleDueToday, nextDueDate } from '../utils/rule-schedule.util.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type.util.js';
@@ -46,8 +46,7 @@ import { holdForPlacements, type Placements } from '../utils/placement-cpc.util.
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger }                       from '../utils/logger.js';
 import { loadDailyUnitsByAsin, loadFirstSeenDates, loadOutOfStockDates, loadStockByAsin } from '../repositories/inventory.repository.js';
-import { stockBidCapRepository, type StockCapRow } from '../repositories/stock-bid-cap.repository.js';
-import { bandFor, parseStockBidBands } from '../utils/stock-rule.util.js';
+import { bandFor, bandLimitText, parseStockBidBands } from '../utils/stock-rule.util.js';
 import { dataFetchGate }                from '../services/data-fetch-gate.service.js';
 import { subscriptionPauseGate }        from '../services/subscription-pause-gate.service.js';
 import {
@@ -2401,13 +2400,17 @@ async function executeInventoryGuardRule(
       valid_days: result.validDays,
     };
 
-    const pauseMatched = criteria.length ? evaluateRule({ criteria: criteria as never }, metrics).passed : false;
-    // With no resume level configured, "recovered" is simply "no longer matching
-    // the pause condition" — the one-threshold behaviour, preserved for rules that
-    // predate the setting.
-    const resumeMatched = resumeCriteria.length
-      ? evaluateRule({ criteria: resumeCriteria as never }, metrics).passed
-      : !pauseMatched;
+    // Units Amazon is receiving now (Manage Inventory report) may hold off a pause, never
+    // resume: the resume level is read on fulfillable stock only (guardSignals). With no
+    // resume level configured, "recovered" is simply "no longer matching the pause condition"
+    // on fulfillable stock, the one-threshold behaviour, preserved for rules that predate it.
+    const receiving = reading?.receiving ?? 0;
+    const coverForPause = coverWithReceiving({ stockQty: result.stockQty, avgDailyUnits: result.avgDailyUnits, daysRemaining: result.daysRemaining, receiving });
+    const { pauseMatched, resumeMatched } = guardSignals({
+      criteria, resumeCriteria, metrics, coverForPause, receiving, isPaused: state.isPaused,
+      matches: (c, m) => evaluateRule({ criteria: c as never }, m).passed,
+    });
+    const urgentCover = state.isPaused ? result.daysRemaining : coverForPause;
 
     planned.push({
       asin,
@@ -2416,7 +2419,7 @@ async function executeInventoryGuardRule(
         { consecutiveBelowDays: state.consecutiveBelowDays, isPaused: state.isPaused },
         { pauseMatched, resumeMatched },
         PAUSE_STREAK_DAYS,
-        result.infinite ? null : result.daysRemaining,
+        Number.isFinite(urgentCover) ? urgentCover : null,
       ),
       metrics: {
         stockQty: result.stockQty,
@@ -2424,7 +2427,10 @@ async function executeInventoryGuardRule(
         validDays: result.validDays,
         daysRemaining: result.infinite ? null : result.daysRemaining,
       },
-      explain: result.explain,
+      explain: receiving > 0
+        ? `${result.explain}; ${receiving} units being received at Amazon count toward the pause check ` +
+          `(${Number.isFinite(coverForPause) ? `${coverForPause} days` : 'unlimited cover'} with them), not toward switching ads back on`
+        : result.explain,
       firstSighting: !prior,
     });
   }
@@ -2472,7 +2478,7 @@ async function executeInventoryGuardRule(
       await writeLog(pool, {
         date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
         asin: p.asin,
-        display_change_text: (band ? `Would hold bids at ${previewCur}${band.max_bid} or less. ` : '') + (p.decision.action === 'pause'
+        display_change_text: (band ? `Would hold bids at ${bandLimitText(band, previewCur)} or less. ` : '') + (p.decision.action === 'pause'
           ? `Would pause ads (low stock): ${coverOf(p)}`
           : p.decision.action === 'resume'
             ? `Would re-enable ads (stock recovered): ${coverOf(p)}`
@@ -2710,36 +2716,28 @@ async function executeInventoryGuardRule(
     }
   }
 
-  // Max bid by days of stock (utils/stock-rule.util.ts): each judged product inside a band caps
-  // the SP ad groups advertising it; out of every band, its caps lift (bids are not raised
+  // Max bid by days of stock (services/stock-band-caps.service.ts): each judged product inside a
+  // band caps the SP ad groups advertising it (amount band) or each keyword in them, locked
+  // once from its bid (percent band); out of every band, its caps lift (bids are not raised
   // back). Products not judged this run keep their caps. Then bids already above a cap are
   // lowered (History source stock_guard, with the reason). Best-effort: a failure here never
   // undoes the pauses above.
   let capNote = '';
   try {
-    const judged = planned.filter((p) => !p.inconclusive);
-    const capRows: StockCapRow[] = [];
-    for (const p of judged) {
-      const band = bandFor(bands, p.metrics.daysRemaining);
-      if (!band) continue;
-      for (const ad of adsByAsin.get(p.asin) ?? []) {
-        if (ad.adType !== 'SPONSORED_PRODUCTS' || !ad.adGroupId) continue;
-        capRows.push({ asin: p.asin, campaign_id: ad.campaignId || null, ad_group_id: ad.adGroupId, max_bid: band.max_bid, days_of_cover: p.metrics.daysRemaining });
-      }
-    }
-    if (bands.length) {
-      await stockBidCapRepository.replaceForRule(data.dbName, data.marketplaceId, masterId, judged.map((p) => p.asin), capRows);
-    } else if (judged.length) {
-      // No bands (the usual case): only lift caps a band left behind earlier. Quietly, so a
-      // rule that never used bands never reports a band problem in its run summary.
-      await stockBidCapRepository.replaceForRule(data.dbName, data.marketplaceId, masterId, judged.map((p) => p.asin), [])
-        .catch((err: unknown) => logger.warn(`rule-eval: inventory guard rule=${ruleId} could not clear old band caps: ${err instanceof Error ? err.message : String(err)}`));
-    }
-    if (capRows.length) {
-      const { maxBidService } = await import('../services/max-bid.service.js');
-      const lowered = await maxBidService.enforceStockCaps(String(data.userId), data.dbName, data.marketplaceId);
-      const products = new Set(capRows.map((r) => r.asin)).size;
+    const { applyStockBidBands } = await import('../services/stock-band-caps.service.js');
+    const capped = await applyStockBidBands({
+      userId: String(data.userId), dbName: data.dbName, marketplaceId: data.marketplaceId, ruleId: masterId, bands,
+      judged: planned.filter((p) => !p.inconclusive).map((p) => ({
+        asin: p.asin,
+        daysOfCover: p.metrics.daysRemaining,
+        spAdGroups: (adsByAsin.get(p.asin) ?? []).flatMap((ad) => (ad.adType === 'SPONSORED_PRODUCTS' && ad.adGroupId
+          ? [{ ad_group_id: ad.adGroupId, campaign_id: ad.campaignId || null }] : [])),
+      })),
+    });
+    if (capped.lowered) {
+      const { products, lowered } = capped;
       capNote = `; max bid held for ${products} product${products === 1 ? '' : 's'} by days of stock` +
+        (capped.pctProducts ? ` (${capped.pctProducts} at a % of the bid, locked when it entered the band)` : '') +
         (lowered.attempted ? `, ${lowered.lowered} of ${lowered.attempted} bids lowered${lowered.failed ? ` (${lowered.failed} refused: ${lowered.reason})` : ''}` : '');
     }
   } catch (err) {

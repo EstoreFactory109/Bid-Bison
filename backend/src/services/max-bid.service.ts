@@ -145,16 +145,17 @@ export const maxBidService = {
   },
 
   /**
-   * A stock rule's max bid bands (stock_bid_caps): every live SP bid above its ad group's cap is
-   * lowered to it, recorded in History as the stock rule's change with the reason ("stock rule:
-   * 7 days of cover, max £0.13"). Called by the inventory guard after it writes the caps.
+   * A stock rule's max bid bands (stock_bid_caps per ad group, stock_bid_pct_caps per keyword):
+   * every live SP bid above its cap is lowered to it, recorded in History as the stock rule's
+   * change with the reason ("stock rule: 7 days of cover, max £0.13", plus ", 50% of the bid" for
+   * a percent band). Called by the inventory guard after it writes the caps.
    */
   async enforceStockCaps(userId: string, dbName: string, marketplaceId: string): Promise<LowerResult> {
-    const caps = await stockBidCapRepository.caps(dbName, marketplaceId);
+    const caps = await stockBidCapRepository.all(dbName, marketplaceId);
     const rows = await stockBidCapRepository.overCap(dbName, marketplaceId, caps);
     if (!rows.length) return { attempted: 0, lowered: 0, failed: 0, reason: null };
     const cur = currencySymbolFor(marketplaceId);
-    const why = new Map(rows.map((r) => [r.keyword_id, stockCapText(r.cap.days_of_cover, r.cap.max_bid, cur)]));
+    const why = new Map(rows.map((r) => [r.keyword_id, stockCapText(r.cap.days_of_cover, r.cap.max_bid, cur, r.cap.bid_pct)]));
     return lowerRows(userId, marketplaceId, rows, 'stock_guard', (id) => why.get(id) ?? null);
   },
 
