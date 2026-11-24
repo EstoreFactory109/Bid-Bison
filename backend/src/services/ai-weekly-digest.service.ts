@@ -36,6 +36,7 @@ import { advertisingRepository } from '../repositories/advertising.repository.js
 import { currencySymbolFor, getMarketplaceById } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
 import { ymd } from '../utils/time.util.js';
+import { HARVEST_CAMPAIGN_CREATED_KIND } from '../utils/harvest-campaign.util.js';
 
 /** How far back a negated term's wasted spend is counted. */
 const WASTE_LOOKBACK_DAYS = 30;
@@ -66,6 +67,9 @@ export interface AiWeeklyDigest {
 
   products_paused: number;
   products_resumed: number;
+
+  /** Harvest campaigns Autopilot created this week (AUTOPILOT_HARVEST_CAMPAIGNS), from its diary. */
+  harvest_campaigns: Array<{ name: string; budget: number; keywords: number }>;
 
   /** Only populated when sales actually grew. Null otherwise — see the note above. */
   sales_growth: { this_week: number; last_week: number; pct: number } | null;
@@ -153,8 +157,10 @@ export const aiWeeklyDigestService = {
     const productsPaused = sum(stock, 'entities_paused');
     const productsResumed = sum(stock, 'entities_enabled');
 
+    const harvestCampaigns = await harvestCampaignsCreated(dbName, marketplaceId, lastWeekStart, lastWeekEnd);
+
     // Nothing happened at all. Said once here rather than by sending an empty page.
-    if (!bidChanges && !keywordsAdded && !keywordsNegated && !productsPaused && !productsResumed) {
+    if (!bidChanges && !keywordsAdded && !keywordsNegated && !productsPaused && !productsResumed && !harvestCampaigns.length) {
       return null;
     }
 
@@ -184,6 +190,7 @@ export const aiWeeklyDigestService = {
 
       products_paused: productsPaused,
       products_resumed: productsResumed,
+      harvest_campaigns: harvestCampaigns,
 
       // Growth only. See the note at the top of this file.
       sales_growth: sales && sales.pct > 0 ? sales : null,
@@ -191,6 +198,33 @@ export const aiWeeklyDigestService = {
     };
   },
 };
+
+// ── harvest campaigns ────────────────────────────────────────────────────────
+
+/**
+ * The harvest campaigns Autopilot created in the week, read from its diary
+ * (HARVEST_CAMPAIGN_CREATED_KIND, written by services/harvest-campaign.service.ts). Best-effort:
+ * an unreadable diary reads as none.
+ */
+async function harvestCampaignsCreated(
+  dbName: string, marketplaceId: string, weekStart: string, weekEnd: string,
+): Promise<Array<{ name: string; budget: number; keywords: number }>> {
+  const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+    `SELECT detail FROM autopilot_events
+      WHERE marketplace_id = ? AND kind = ?
+        AND created_at >= UNIX_TIMESTAMP(?) AND created_at < UNIX_TIMESTAMP(DATE_ADD(?, INTERVAL 1 DAY))
+      ORDER BY created_at LIMIT 50`,
+    [marketplaceId, HARVEST_CAMPAIGN_CREATED_KIND, weekStart, weekEnd],
+  ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+  const out: Array<{ name: string; budget: number; keywords: number }> = [];
+  for (const r of (rows ?? []) as RowDataPacket[]) {
+    try {
+      const d = JSON.parse(String(r['detail'] ?? '{}')) as Record<string, unknown>;
+      if (d['campaign_name']) out.push({ name: String(d['campaign_name']), budget: Number(d['budget']) || 0, keywords: Number(d['keywords']) || 0 });
+    } catch { /* a malformed diary row is left out */ }
+  }
+  return out;
+}
 
 // ── the money a negation stopped ─────────────────────────────────────────────
 

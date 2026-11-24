@@ -53,6 +53,7 @@ import type {
 } from '../types/autopilot.types.js';
 import { nowSec, ymd } from '../utils/time.util.js';
 import { requireTenantDbName } from '../repositories/tenant-lookup.repository.js';
+import { wasteNegativeMinClicks } from '../utils/harvest-campaign.util.js';
 
 const SECONDS_PER_DAY = 86_400;
 
@@ -1263,7 +1264,17 @@ export const autopilotService = {
     // the model re-proposes them every week.
     const minClicks   = settings.harvest_min_clicks ?? plan.harvesting?.minClicks ?? 10;
     const acosMult    = settings.harvest_max_acos_multiple ?? plan.harvesting?.maxAcosMultiple ?? 1;
-    const negClicks   = settings.negation_min_clicks_no_sale ?? plan.negation?.minClicksNoSale ?? 15;
+    // Blocking a wasteful term (0 orders) waits for at least 2 / the account's conversion rate
+    // clicks (ad expert, Nov 2026): an account converting 1 click in 20 has not proved a term
+    // wasteful at 15 clicks. The seller's own figure, when they gave one, still wins; the
+    // plan's or the default is raised to that level (wasteNegativeMinClicks).
+    const negClicks   = settings.negation_min_clicks_no_sale
+      ?? (negateOn
+        ? wasteNegativeMinClicks(
+          plan.negation?.minClicksNoSale ?? 15,
+          (await this.bidStats(dbName, marketplaceId).catch(() => null))?.cvr ?? null,
+        )
+        : plan.negation?.minClicksNoSale ?? 15);
     const negMatch    = settings.negation_match_type ?? plan.negation?.matchType ?? 'NEGATIVE_EXACT';
 
     // Promote a term only once it has converted. Clicks and ACoS alone would promote a

@@ -43,6 +43,7 @@ import { allTargetingList } from '../migration/user_migrations/advertising/all_t
 import { autopilotEvents } from '../migration/user_migrations/autopilot_events.js';
 import { aiCheckRuns, bidDecisions, bidOutcomes } from '../migration/user_migrations/ai_check.js';
 import { autopilotBudgetState } from '../migration/user_migrations/autopilot_budget_state.js';
+import { autopilotHarvestCampaigns } from '../migration/user_migrations/autopilot_harvest_campaigns.js';
 import { backfillChangeEventsFromLogs } from './change-event.service.js';
 import { dayPartingHistoryLogs } from '../migration/user_migrations/day_parting_history_logs.js';
 import { userRepository } from '../repositories/user.repository.js';
@@ -866,6 +867,8 @@ export const autopilotSchemaBackfillService = {
       await applyTable(connection, stockBidCaps as unknown as DrizzleTable);
       await applyTable(connection, autopilotEvents as unknown as DrizzleTable);
       await applyTable(connection, autopilotBudgetState as unknown as DrizzleTable);
+      // Autopilot's harvest campaigns (parent ASIN -> campaign), read by keyword harvesting.
+      await applyTable(connection, autopilotHarvestCampaigns as unknown as DrizzleTable);
       await applyTable(connection, aiCheckRuns as unknown as DrizzleTable);
       await applyTable(connection, bidDecisions as unknown as DrizzleTable);
       await applyTable(connection, bidOutcomes as unknown as DrizzleTable);

@@ -134,6 +134,11 @@ export const AI_ENGINE_CHANGELOG: readonly EngineChange[] = [
     title: 'Ad expert review: gentler cuts, easier raises, settled data',
     description: 'Cuts on keywords with no sale move at most 40% a check (25% in the first 3 weeks of the AI on an account), and only after 1.5 / conversion rate clicks (at least 10). Keywords that sell move towards the bid that puts them on target, 10% to 25% a check by how far over target they are. Raises also allowed at 10 clicks and 1 order when ACoS is at most 0.7 x target, 10% to 25% a step by how far under target. After a rollback the same move is blocked for 30 days, then half a step until day 60. Any bid change a person made in the last 14 days is left alone. The last 3 days (SP) or 7 days (SB) are left out of the window the AI reads; low-traffic changes are judged after 21 days instead of 14. Default bid ceiling from order value x target ACoS x conversion rate. Day-parting boosts stop at 70% of the budget and never go above +30%.',
   },
+  {
+    date: '2026-11-24',
+    title: 'Harvest campaigns and slower blocking',
+    description: 'Autopilot blocks a search term with no order only after 2 / the account conversion rate clicks (at least the old minimum). With AUTOPILOT_HARVEST_CAMPAIGNS on, winners from automatic campaigns go to one exact-match harvest campaign per parent product (created on Do it for me, suggested on Ask me first; budget = the terms 30-day spend / 30 x 1.5, at least 10, held at the account max) and are blocked as negative exact in the automatic ad group they came from.',
+  },
 ];
 
 /** The entries dated inside [from, to] (YYYY-MM-DD, inclusive), oldest first. */
