@@ -149,6 +149,11 @@ export const AI_ENGINE_CHANGELOG: readonly EngineChange[] = [
     title: 'Safety check stops raises before pausing, monthly budget at 90%',
     description: 'The spend safety check now also needs ACoS above the target. Spend up over 50% (ACoS worse and above target) stops every AI bid raise on the account and marketplace instead of pausing Autopilot; cuts, negatives and the rest carry on. Spend up 100% or more still pauses. Either ends only after at least 7 days and 3 days in a row back within limits, with an email when it starts and when it ends. Once 90% of the monthly budget is spent the AI stops raising bids until the 1st; at the cap, campaigns go to the minimum daily budget, or pause if the seller chose that.',
   },
+  {
+    date: '2026-11-24',
+    title: 'Stock rules: bids as a % of the bid, resume on received stock',
+    description: 'A stock rule band can cap each keyword at a % of its bid, taken once when the product enters the band and kept until it leaves (another % band starts from the bid before the first cut). New stock rules and the stock rule Autopilot creates: 75% of the bid under 30 days of cover, 50% under 14, pause under 7, ads back at 10. Units Amazon is receiving can delay a pause but never switch ads back on: resuming reads fulfillable stock only. Saved rules are unchanged.',
+  },
 ];
 
 /** The entries dated inside [from, to] (YYYY-MM-DD, inclusive), oldest first. */

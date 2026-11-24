@@ -4,7 +4,7 @@ import { getBidLimits, minBidFromRefusal } from '../utils/bid-limits.util.js';
 import { capBid, hasAnyMax, MAX_BID_AD_TYPES, maxBidAdType, NO_MAX_BIDS, type MaxBidAdType, type MaxBids } from '../utils/max-bid.util.js';
 import { logger } from '../utils/logger.js';
 import { sdBidControlRepository } from './sd-bid-control.repository.js';
-import { stockBidCapRepository } from './stock-bid-cap.repository.js';
+import { stockBidCapRepository, stockCapFor, type StockCaps } from './stock-bid-cap.repository.js';
 import type { AccountLimits } from '../utils/outside-change.util.js';
 
 /**
@@ -256,26 +256,28 @@ export const maxBidRepository = {
  */
 export async function maxBidResolver(
   dbName: string, marketplaceId: string,
-): Promise<(adType: string | null | undefined, campaignId?: string | null, adGroupId?: string | null) => number | null> {
-  // A stock rule's band cap on the SP ad group (stock_bid_caps), the lower of the two wins.
-  const stock = await stockBidCapRepository.capsOrNone(dbName, marketplaceId);
-  const withStock = (t: MaxBidAdType | null, max: number | null, adGroupId?: string | null): number | null => {
-    const s = t === 'SP' && adGroupId ? stock.get(String(adGroupId))?.max_bid ?? null : null;
+): Promise<(adType: string | null | undefined, campaignId?: string | null, adGroupId?: string | null, keywordId?: string | null) => number | null> {
+  // A stock rule's band cap: the SP ad group's (amount bands, stock_bid_caps) and the keyword's
+  // own (percent bands, stock_bid_pct_caps, only when the caller passes the keyword id; the Ads
+  // client holds it at send otherwise). The lowest of them and the account max wins.
+  const stock = await stockBidCapRepository.allOrNone(dbName, marketplaceId);
+  const withStock = (t: MaxBidAdType | null, max: number | null, adGroupId?: string | null, keywordId?: string | null): number | null => {
+    const s = t === 'SP' ? stockCapFor(stock, adGroupId, keywordId) : null;
     return s == null ? max : max == null ? s : Math.min(s, max);
   };
   try {
     const m = await maxBidRepository.get(dbName, marketplaceId);
-    if (!hasAnyMax(m)) return (adType, _c, adGroupId) => withStock(maxBidAdType(adType), null, adGroupId);
+    if (!hasAnyMax(m)) return (adType, _c, adGroupId, keywordId) => withStock(maxBidAdType(adType), null, adGroupId, keywordId);
     const vcpm = m.SB != null || m.SD != null ? await maxBidRepository.vcpmCampaignIds(dbName, marketplaceId) : new Set<string>();
-    return (adType, campaignId, adGroupId) => {
+    return (adType, campaignId, adGroupId, keywordId) => {
       const t = maxBidAdType(adType);
       if (!t) return null;
       if (t !== 'SP' && campaignId && vcpm.has(String(campaignId))) return null;
-      return withStock(t, m[t], adGroupId);
+      return withStock(t, m[t], adGroupId, keywordId);
     };
   } catch (err) {
     logger.warn(`max-bid: lookup failed db=${dbName} mkt=${marketplaceId}: ${String(err)}`);
-    return (adType, _c, adGroupId) => withStock(maxBidAdType(adType), null, adGroupId);
+    return (adType, _c, adGroupId, keywordId) => withStock(maxBidAdType(adType), null, adGroupId, keywordId);
   }
 }
 
@@ -344,10 +346,14 @@ export async function capBidsForAmazon<T>(
     logger.warn(`max-bid: lookup failed db=${dbName} mkt=${marketplaceId}, bids sent unchecked: ${String(err)}`);
     max = null;
   }
-  // A stock rule's band cap per SP ad group (stock_bid_caps). Fails open (none).
-  const stock = adType === 'SP' ? await stockBidCapRepository.capsOrNone(dbName, marketplaceId) : new Map();
-  if (max == null && !stock.size) return items;
-  const lowestStock = stock.size ? Math.min(...[...stock.values()].map((c) => c.max_bid)) : null;
+  // A stock rule's band caps: per SP ad group (amount bands) and per keyword (percent bands).
+  // Fails open (none).
+  const stock: StockCaps = adType === 'SP'
+    ? await stockBidCapRepository.allOrNone(dbName, marketplaceId)
+    : { byGroup: new Map(), byKeyword: new Map() };
+  const stockSize = stock.byGroup.size + stock.byKeyword.size;
+  if (max == null && !stockSize) return items;
+  const lowestStock = stockSize ? Math.min(...[...stock.byGroup.values(), ...stock.byKeyword.values()].map((c) => c.max_bid)) : null;
   const over = items.filter((i) => {
     const b = opts.bidOf(i);
     if (b == null) return false;
@@ -380,14 +386,14 @@ export async function capBidsForAmazon<T>(
   };
   const idOf = (i: T): string | null => (opts.idOf?.(i) ?? field(i, 'keywordId', 'targetId', 'keyword_id')) || null;
   let groupById = new Map<string, string>();
-  if (stock.size) {
+  if (stock.byGroup.size) {
     const missing = over.filter((i) => !field(i, 'adGroupId', 'ad_group_id')).map(idOf).filter((x): x is string => !!x);
     groupById = await stockBidCapRepository.adGroupOf(dbName, marketplaceId, missing).catch(() => new Map<string, string>());
   }
   const stockCapOf = (i: T): number | null => {
-    if (!stock.size) return null;
-    const g = field(i, 'adGroupId', 'ad_group_id') ?? groupById.get(idOf(i) ?? '');
-    return g ? stock.get(g)?.max_bid ?? null : null;
+    if (!stockSize) return null;
+    const id = idOf(i);
+    return stockCapFor(stock, field(i, 'adGroupId', 'ad_group_id') ?? groupById.get(id ?? ''), id);
   };
 
   const decimals = getBidLimits(marketplaceId).decimals;
@@ -402,6 +408,6 @@ export async function capBidsForAmazon<T>(
     capped++;
     return opts.withBid(i, capBid(Number(b), cap, decimals));
   });
-  if (capped) logger.info(`max-bid: held ${capped} ${adType} bid(s) at the max (account ${max ?? 'none'}, stock caps ${stock.size}) db=${dbName} mkt=${marketplaceId}`);
+  if (capped) logger.info(`max-bid: held ${capped} ${adType} bid(s) at the max (account ${max ?? 'none'}, stock caps ${stockSize}) db=${dbName} mkt=${marketplaceId}`);
   return out;
 }

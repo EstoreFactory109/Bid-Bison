@@ -37,6 +37,7 @@ import { automationChangeSummary } from '../migration/user_migrations/automation
 import { changeEvents } from '../migration/user_migrations/change_events.js';
 import { accountMaxBids } from '../migration/user_migrations/account_max_bids.js';
 import { stockBidCaps } from '../migration/user_migrations/stock_bid_caps.js';
+import { stockBidPctCaps } from '../migration/user_migrations/stock_bid_pct_caps.js';
 import { allCampaignList } from '../migration/user_migrations/all_campaign_list.js';
 import { advertisingCampaignAdGroups } from '../migration/user_migrations/advertising_campaign_ad_groups.js';
 import { allTargetingList } from '../migration/user_migrations/advertising/all_targeting_list.js';
@@ -865,6 +866,7 @@ export const autopilotSchemaBackfillService = {
       await applyTable(connection, changeEvents as unknown as DrizzleTable);
       await applyTable(connection, accountMaxBids as unknown as DrizzleTable);
       await applyTable(connection, stockBidCaps as unknown as DrizzleTable);
+      await applyTable(connection, stockBidPctCaps as unknown as DrizzleTable);
       await applyTable(connection, autopilotEvents as unknown as DrizzleTable);
       await applyTable(connection, autopilotBudgetState as unknown as DrizzleTable);
       // Autopilot's harvest campaigns (parent ASIN -> campaign), read by keyword harvesting.
@@ -995,6 +997,8 @@ export const maxBidSchemaService = {
       await applyTable(connection, accountMaxBids as unknown as DrizzleTable);
       // stock_bid_caps (a stock rule's max bid by days of stock), read beside the max bid.
       await applyTable(connection, stockBidCaps as unknown as DrizzleTable);
+      // stock_bid_pct_caps (percent bands, locked per keyword), read beside it.
+      await applyTable(connection, stockBidPctCaps as unknown as DrizzleTable);
       await applyTable(connection, allCampaignList as unknown as DrizzleTable);
       // all_targeting_list.bid_synced_at (outside-change detection, bid-sync).
       await applyTable(connection, allTargetingList as unknown as DrizzleTable);

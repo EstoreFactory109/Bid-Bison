@@ -3873,7 +3873,7 @@ export const advertisingService = {
         const bidDecimals = getBidLimits(body.marketplace_id).decimals;
         body = { ...body, updates: body.updates.map(u => {
           const b = before.get(String(u.keyword_id));
-          const held = capBid(Number(u.bid), maxOf(u.campaign_type ?? b?.ad_type, b?.campaign_id, b?.ad_group_id), bidDecimals);
+          const held = capBid(Number(u.bid), maxOf(u.campaign_type ?? b?.ad_type, b?.campaign_id, b?.ad_group_id, String(u.keyword_id)), bidDecimals);
           if (held === Number(u.bid)) return u;
           cappedIds.add(String(u.keyword_id));
           return { ...u, bid: held };

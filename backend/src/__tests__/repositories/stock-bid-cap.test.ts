@@ -7,9 +7,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 let accountRows: Array<Record<string, unknown>> = [];
 let capRows: Array<Record<string, unknown>> = [];
+let pctRows: Array<Record<string, unknown>> = [];
 const query = vi.fn(async (sql: string, _p?: unknown) => {
   if (sql.includes('FROM account_max_bids')) return [accountRows, null];
   if (sql.includes('FROM stock_bid_caps')) return [capRows, null];
+  if (sql.includes('FROM stock_bid_pct_caps')) return [pctRows, null];
   if (sql.includes('SELECT keyword_id, ad_group_id FROM all_targeting_list')) return [[{ keyword_id: 'k9', ad_group_id: 'agLow' }], null];
   return [[], null];
 });
@@ -29,6 +31,7 @@ beforeEach(() => {
   clearMaxBidCache();
   clearStockCapCache();
   accountRows = [];
+  pctRows = [];
   capRows = [{ ad_group_id: 'agLow', asin: 'B0LOW', max_bid: 0.13, days_of_cover: 7, rule_id: 2 }];
 });
 
@@ -59,6 +62,23 @@ describe('capBidsForAmazon with stock caps', () => {
     query.mockImplementationOnce(async () => [[], null]).mockImplementationOnce(async () => { throw Object.assign(new Error('no table'), { code: 'ER_NO_SUCH_TABLE' }); });
     const out = await send([{ keywordId: 'k1', adGroupId: 'agLow', bid: 0.18 }]);
     expect(out[0]!.bid).toBe(0.18);
+  });
+});
+
+describe('percent band caps (per keyword)', () => {
+  beforeEach(() => { pctRows = [{ keyword_id: 'k1', asin: 'B0LOW', max_bid: 0.09, bid_pct: 50, days_of_cover: 9, rule_id: 2 }]; });
+
+  it('holds a keyword at its own cap, the lower of it and the ad group cap', async () => {
+    const out = await send([{ keywordId: 'k1', adGroupId: 'agLow', bid: 0.18 }, { keywordId: 'k2', adGroupId: 'agOther', bid: 0.18 }, { keywordId: 'k1', adGroupId: 'agOther', bid: 0.18 }]);
+    expect(out.map((i) => i.bid)).toEqual([0.09, 0.18, 0.09]);
+  });
+
+  it('the resolver applies it only when given the keyword id', async () => {
+    const maxOf = await maxBidResolver('db', 'A1F83G8C2ARO7P');
+    expect(maxOf('SP', 'c1', 'agOther', 'k1')).toBe(0.09);
+    expect(maxOf('SP', 'c1', 'agLow', 'k1')).toBe(0.09);
+    expect(maxOf('SP', 'c1', 'agLow', 'k2')).toBe(0.13);
+    expect(maxOf('SD', 'c1', 'agLow', 'k1')).toBeNull();
   });
 });
 
