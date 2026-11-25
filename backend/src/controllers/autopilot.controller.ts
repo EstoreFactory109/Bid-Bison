@@ -17,6 +17,7 @@ import { appSettingsRepository } from '../repositories/app-settings.repository.j
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { jitterDay } from '../services/scheduler.service.js';
 import { logger } from '../utils/logger.js';
+import { subscriptionPauseGate } from '../services/subscription-pause-gate.service.js';
 import type { AutopilotSettings, PlanStatus } from '../types/autopilot.types.js';
 import { clientErrorMessage } from '../utils/client-error.util.js';
 
@@ -122,6 +123,23 @@ export const autopilotController = {
   // GET /api/v1/autopilot/budget?marketplace_id= — the monthly cap's progress bar
   async budget(req: Request, res: Response): Promise<void> {
     await pageRead(req, res, 'budget', (_u, db, m) => budgetPacerService.status(db, m));
+  },
+
+  // POST /api/v1/autopilot/budget/approve { marketplace_id } — "Ask me first": the seller's OK
+  // for today's monthly-budget step (pace, minimum budgets or pause). Runs it once, now.
+  async approveBudget(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = requireMarketplace(req);
+      if (await subscriptionPauseGate.shouldSkip(req.user!.id, 'autopilot')) {
+        res.status(409).json({ success: false, message: 'Your subscription is paused, so Autopilot changes nothing until it resumes.' });
+        return;
+      }
+      const { dbName } = await autopilotService.resolveDb(req.user!.id);
+      const data = await budgetPacerService.approve(req.user!.id, dbName, marketplaceId);
+      res.status(200).json({ success: true, message: 'Done.', data });
+    } catch (err) {
+      fail(res, err, 'approveBudget', req.correlationId);
+    }
   },
 
   // GET /api/v1/autopilot/settings?marketplace_id=

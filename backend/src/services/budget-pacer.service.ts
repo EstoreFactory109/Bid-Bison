@@ -228,6 +228,12 @@ export interface PacerStatus {
   paused_by_pacer: number;
   last_run_at: number | null;
   last_message: string | null;
+  /** "Ask me first": the pacer changes nothing on its own, the seller approves (approve()). */
+  asks: boolean;
+  /** Pause campaigns at the cap (on) or drop them to the minimum budget (off). */
+  pause_at_cap: boolean;
+  /** What the pacer is waiting to do this month, for the seller's OK (asks only). */
+  waiting: { action: 'pace' | 'floor' | 'pause'; message: string } | null;
 }
 
 export const budgetPacerService = {
@@ -268,26 +274,45 @@ export const budgetPacerService = {
       autopilotRepository.listBudgetState(dbName, marketplaceId),
       autopilotRepository.lastEventOfKind(dbName, marketplaceId, ['budget_paced', 'budget_cap_reached', 'budget_restored', 'budget_waiting']),
     ]);
+    const asks = isPacerLive() && settings?.mode === 'suggest';
+    const lastDetail = (last?.detail ?? null) as { message?: string; asks?: boolean; action?: 'pace' | 'floor' | 'pause'; month?: string } | null;
+    const month = paceMonth(cap ?? 0, 0, today).month;
     const base: PacerStatus = {
       enabled: cap != null, live: isPacerLive(), cap, currency: currencySymbolFor(marketplaceId),
       pace: null, managed_campaigns: managed.length,
       paused_by_pacer: state.filter((s) => s.paused_by_pacer).length,
       last_run_at: last?.created_at ?? null,
-      last_message: (last?.detail as { message?: string } | null)?.message ?? null,
+      last_message: lastDetail?.message ?? null,
+      asks,
+      pause_at_cap: settings?.pause_at_cap === true,
+      waiting: asks && lastDetail?.asks && lastDetail.action && lastDetail.month === month
+        ? { action: lastDetail.action, message: lastDetail.message ?? '' } : null,
     };
     if (cap == null || !managed.length) return base;
     const { spentThisMonth, dataThrough } = await this.measure(dbName, marketplaceId, managed, today);
     return { ...base, pace: paceMonth(cap, spentThisMonth, today, SAFETY_BUFFER_PCT, dataThrough) };
   },
 
-  /** The daily run. Safe to call any number of times a day. */
-  async run(userId: string, dbName: string, marketplaceId: string, today = new Date()): Promise<string> {
+  /**
+   * The daily run. Safe to call any number of times a day.
+   *
+   * "Ask me first" (mode suggest): the pacer never pauses a campaign or changes a budget on
+   * its own. It works out what it would do, records it (event detail `asks`, `action`) and the
+   * Autopilot page asks the seller; `opts.approved` (approve()) is the seller's OK for one run.
+   * Giving budgets back (cap removed, a new month) still runs on its own: it only undoes
+   * Autopilot's own changes.
+   */
+  async run(userId: string, dbName: string, marketplaceId: string, today = new Date(), opts: { approved?: boolean } = {}): Promise<string> {
     const settings = await autopilotRepository.getSettings(dbName, marketplaceId);
     const live = isPacerLive();
     const state = await autopilotRepository.listBudgetState(dbName, marketplaceId);
     const cur = currencySymbolFor(marketplaceId);
     const money = (n: number): string => `${cur}${n.toFixed(2)}`;
     const practice = live ? '' : 'Practice run, nothing was changed: ';
+    const asks = live && settings?.mode === 'suggest' && !opts.approved;
+    /** Changes budgets / pauses on Amazon in this run. */
+    const act = live && !asks;
+    const prefix = asks ? 'Waiting for your OK (Ask me first), nothing was changed yet: ' : practice;
 
     const capActive = settings?.monthly_budget_cap != null && settings.mode !== 'off' && settings.paused_at == null;
 
@@ -346,18 +371,21 @@ export const budgetPacerService = {
     if (action === 'pause') {
       const toPause = managed.filter((id) => (snaps.get(id)?.state ?? 'ENABLED') === 'ENABLED');
       let paused = 0;
-      if (live && toPause.length) {
+      if (act && toPause.length) {
         paused = await this.send(dbName, marketplaceId, toPause.map((id) => ({
           id, adType: snaps.get(id)?.ad_type ?? null, state: 'PAUSED' as const,
           before: { budget: snaps.get(id)?.budget ?? null, state: 'ENABLED' },
           name: snaps.get(id)?.name ?? null,
         })), pace.month);
       }
-      const msg = `${practice}You have spent ${money(pace.spent)} of your ${money(cap)} monthly budget, so Autopilot paused ${live ? paused : toPause.length} campaign(s) until the 1st.`;
+      const msg = asks
+        ? `${prefix}You have spent ${money(pace.spent)} of your ${money(cap)} monthly budget. Autopilot would pause ${toPause.length} campaign(s) until the 1st.`
+        : `${practice}You have spent ${money(pace.spent)} of your ${money(cap)} monthly budget, so Autopilot paused ${act ? paused : toPause.length} campaign(s) until the 1st.`;
       await autopilotRepository.addEvent(dbName, {
         marketplace_id: marketplaceId, kind: 'budget_cap_reached',
-        detail: { ...pace, message: msg }, message: msg,
+        detail: { ...pace, asks, action: 'pause', message: msg }, message: msg,
       });
+      if (asks) await this.askByEmail(userId, marketplaceId, pace, cap, money, 'pause', toPause.length, 0);
       return 'cap reached';
     }
 
@@ -384,7 +412,7 @@ export const budgetPacerService = {
       const onFloor = managed.filter((id) => pausedIds.has(id) || (snaps.get(id)?.state ?? 'ENABLED') === 'ENABLED');
       const changes = onFloor.filter((id) => snaps.get(id)?.budget == null || Number(snaps.get(id)?.budget) !== minBudget);
       let sent = 0;
-      if (live && changes.length) {
+      if (act && changes.length) {
         sent = await this.send(dbName, marketplaceId, changes.map((id) => ({
           id, adType: snaps.get(id)?.ad_type ?? null, budget: minBudget,
           before: { budget: snaps.get(id)?.budget ?? null, state: snaps.get(id)?.state ?? null },
@@ -395,12 +423,15 @@ export const budgetPacerService = {
       const prev = await autopilotRepository.lastEventOfKind(dbName, marketplaceId, ['budget_cap_reached']);
       const prevDetail = (prev?.detail ?? null) as { month?: string; floor?: boolean } | null;
       const firstThisMonth = !(prevDetail?.floor && prevDetail.month === pace.month);
-      const msg = `${practice}You have spent ${money(pace.spent)} of your ${money(cap)} monthly budget, so Autopilot set ${live ? sent : changes.length} campaign budget(s) to the minimum of ${money(minBudget)} a day until the 1st.`;
+      const msg = asks
+        ? `${prefix}You have spent ${money(pace.spent)} of your ${money(cap)} monthly budget. Autopilot would set ${changes.length} campaign budget(s) to the minimum of ${money(minBudget)} a day until the 1st.`
+        : `${practice}You have spent ${money(pace.spent)} of your ${money(cap)} monthly budget, so Autopilot set ${act ? sent : changes.length} campaign budget(s) to the minimum of ${money(minBudget)} a day until the 1st.`;
       await autopilotRepository.addEvent(dbName, {
         marketplace_id: marketplaceId, kind: 'budget_cap_reached',
-        detail: { ...pace, floor: true, message: msg }, message: msg,
+        detail: { ...pace, floor: !asks, asks, action: 'floor', message: msg }, message: msg,
       });
-      if (live && firstThisMonth) {
+      if (asks) await this.askByEmail(userId, marketplaceId, pace, cap, money, 'floor', changes.length, minBudget);
+      if (act && firstThisMonth) {
         await queueAutopilotNotice(userId, {
           logAs: 'Autopilot monthly budget reached',
           subject: 'Your monthly ad budget is used up',
@@ -412,7 +443,7 @@ export const budgetPacerService = {
           ],
         }, `autopilot-budget-floor-${userId}-${marketplaceId}-${pace.month}`);
       }
-      logger.info(`budget-pacer: ${live ? 'live' : 'practice'} floor userId=${userId} mkt=${marketplaceId} spent=${pace.spent}/${cap} changes=${changes.length}`);
+      logger.info(`budget-pacer: ${act ? 'live' : asks ? 'asking' : 'practice'} floor userId=${userId} mkt=${marketplaceId} spent=${pace.spent}/${cap} changes=${changes.length}`);
       return 'cap reached (minimum budgets)';
     }
 
@@ -434,7 +465,7 @@ export const budgetPacerService = {
       return Math.abs(b - now) / now * 100 >= MIN_CHANGE_PCT;
     });
     let sent = 0;
-    if (live && changes.length) {
+    if (act && changes.length) {
       sent = await this.send(dbName, marketplaceId, changes.map(([id, b]) => ({
         id, adType: snaps.get(id)?.ad_type ?? null, budget: b,
         before: { budget: snaps.get(id)?.budget ?? null, state: snaps.get(id)?.state ?? null },
@@ -444,13 +475,43 @@ export const budgetPacerService = {
     const pacing = action === 'tight'
       ? `${Math.round(pace.spentPct)}% of the budget is spent, so the rest is shared evenly over the days left and the AI is not raising bids until the 1st.`
       : pace.status === 'ahead' ? 'Spending is ahead of plan, so today is tighter.' : 'On track.';
-    const msg = `${practice}Spent ${money(pace.spent)} of ${money(cap)} this month. ${pacing} Today's budget is ${money(pace.allowedToday)}, shared across ${budgets.size} campaign(s)${changes.length ? ` (${live ? sent : changes.length} budget(s) changed)` : ''}.`;
+    const msg = `${asks && changes.length ? prefix : practice}Spent ${money(pace.spent)} of ${money(cap)} this month. ${pacing} Today's budget is ${money(pace.allowedToday)}, shared across ${budgets.size} campaign(s)${changes.length ? ` (${act ? sent : changes.length} budget(s) ${asks ? 'to change' : 'changed'})` : ''}.`;
     await autopilotRepository.addEvent(dbName, {
       marketplace_id: marketplaceId, kind: 'budget_paced',
-      detail: { ...pace, changed: live ? sent : changes.length, message: msg }, message: msg,
+      detail: { ...pace, changed: act ? sent : changes.length, asks: asks && changes.length > 0, action: 'pace', message: msg }, message: msg,
     });
-    logger.info(`budget-pacer: ${live ? 'live' : 'practice'} userId=${userId} mkt=${marketplaceId} spent=${pace.spent}/${cap} today=${pace.allowedToday} changes=${changes.length}`);
+    logger.info(`budget-pacer: ${act ? 'live' : asks ? 'asking' : 'practice'} userId=${userId} mkt=${marketplaceId} spent=${pace.spent}/${cap} today=${pace.allowedToday} changes=${changes.length}`);
     return 'paced';
+  },
+
+  /** The seller's OK in "Ask me first": runs today's pacing once, changes included. */
+  async approve(userId: string, dbName: string, marketplaceId: string): Promise<{ result: string; status: PacerStatus }> {
+    const result = await this.run(userId, dbName, marketplaceId, new Date(), { approved: true });
+    return { result, status: await this.status(dbName, marketplaceId) };
+  },
+
+  /**
+   * "Ask me first" at the cap: one email a month asking the seller to approve on the Autopilot
+   * page (the job id keeps it to one per month). Best-effort.
+   */
+  async askByEmail(
+    userId: string, marketplaceId: string, pace: MonthPace, cap: number, money: (n: number) => string,
+    action: 'floor' | 'pause', campaigns: number, minBudget: number,
+  ): Promise<void> {
+    const what = action === 'pause'
+      ? `pause the ${campaigns} campaign(s) it manages until the 1st`
+      : `set the ${campaigns} campaign(s) it manages to the minimum budget of ${money(minBudget)} a day until the 1st`;
+    await queueAutopilotNotice(userId, {
+      logAs: 'Autopilot monthly budget, approval needed',
+      subject: 'Your monthly ad budget is used up: approve the next step',
+      heading: 'Your monthly ad budget is used up',
+      paragraphs: [
+        `Autopilot's campaigns have spent ${money(pace.spent)} of your ${money(cap)} monthly budget.`,
+        `You chose "Ask me first", so Autopilot has not changed anything. To stay within the budget it would ${what}.`,
+        'Approve it on the Autopilot page, or raise the monthly budget there to keep spending.',
+      ],
+    }, `autopilot-budget-ask-${userId}-${marketplaceId}-${pace.month}`).catch((err: unknown) =>
+      logger.warn(`budget-pacer: ask email failed userId=${userId} mkt=${marketplaceId}: ${err instanceof Error ? err.message : String(err)}`));
   },
 
   /**

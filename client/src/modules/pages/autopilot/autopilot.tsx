@@ -22,6 +22,7 @@ import PlanTabs from "./lib/plan-tabs";
 import PlanReviewModal from "./lib/plan-review-modal";
 import HarvestingSetupModal from "../keyword-management/keyword-targeting/lib/harvesting-setup-modal";
 import StockRuleModal from "../inventory-guard/lib/stock-rule-modal";
+import StockRulesTab from "./lib/stock-rules-tab";
 import { useStockRuleLists } from "../inventory-guard/lib/use-stock-rule-lists";
 import DaypartingPanel, { type DaypartingStatus } from "./lib/dayparting-panel";
 import DaypartingSettingsModal from "./lib/dayparting-settings-modal";
@@ -93,6 +94,8 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   // The three setup dialogs, opened from the cards rather than navigated to.
   const [harvestOpen, setHarvestOpen] = useState(false);
   const [stockOpen, setStockOpen] = useState(false);
+  // Bumped after a stock rule is saved, so View plans' Stock rules tab reloads.
+  const [stockRefresh, setStockRefresh] = useState(0);
   const [dpOpen, setDpOpen] = useState(false);
   // Day-parting status. Null for an account not on the hourly data feed (Amazon Marketing
   // Stream) — every day-parting element on this page is hidden then.
@@ -498,6 +501,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
                       onApply={applyPlan}
                       applyingId={applyingId}
                       onAddStock={() => setStockOpen(true)}
+                      stockRules={<StockRulesTab marketplaceId={selectedMarketplace} onAdd={() => setStockOpen(true)} refreshKey={stockRefresh} />}
                       dayparting={dpStatus ? (
                         <DaypartingPanel
                           marketplaceId={selectedMarketplace}
@@ -563,7 +567,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
         <StockRuleModal
           show={stockOpen}
           onHide={() => setStockOpen(false)}
-          onSuccess={() => { setStockOpen(false); refreshAll(); }}
+          onSuccess={() => { setStockOpen(false); setStockRefresh((n) => n + 1); refreshAll(); }}
           rule={null}
           campaignList={stockLists.campaignList}
           advertisedAsinList={stockLists.asinList}
