@@ -10,6 +10,12 @@ interface TokenEntry {
 
 // cached per clientId
 const tokenCache = new Map<string, TokenEntry>();
+/**
+ * Refreshes in flight per cache key. Requests sent together (the queue loop sends a profile's
+ * whole window at once) share ONE refresh instead of each calling LWA: 120 parallel report
+ * requests made 120 refreshes (probe on account 192, Nov 2026).
+ */
+const refreshing = new Map<string, Promise<string>>();
 
 export async function getLwaToken(
   clientId: string,
@@ -22,7 +28,15 @@ export async function getLwaToken(
   if (cached && cached.expiresAt - Date.now() > 5 * 60 * 1000) {
     return cached.token;
   }
+  const inFlight = refreshing.get(cacheKey);
+  if (inFlight) return inFlight;
+  const run = refreshLwaToken(cacheKey, clientId, clientSecret, refreshToken)
+    .finally(() => refreshing.delete(cacheKey));
+  refreshing.set(cacheKey, run);
+  return run;
+}
 
+async function refreshLwaToken(cacheKey: string, clientId: string, clientSecret: string, refreshToken: string): Promise<string> {
   const resp = await axios.post<{ access_token: string; expires_in: number }>(
     LWA_URL,
     new URLSearchParams({

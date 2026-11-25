@@ -71,7 +71,7 @@ describe('requests fill each profile window, together', () => {
     m(requestEvent).mockImplementation(async (ctx: { requested: number }) => { ctx.requested++; return 'requested'; });
 
     const s = shared();
-    const pending = await visitUser({ id: 1, db_name: 'db' }, s);
+    const { pending } = await visitUser({ id: 1, db_name: 'db' }, s);
 
     // p1 had 3 of 5 in flight: 2 more; p2 was full: none asked for.
     const advCalls = m(q.getPhase1Events).mock.calls.filter((c) => c[1] === ADVERTISING_REPORT);
@@ -121,6 +121,16 @@ describe('due reports are checked together, only ready ones downloaded', () => {
     expect(m(q.setEventPending).mock.calls[0]![1]).toBe(2);
     expect(m(downloadEvent).mock.calls.map((c) => (c[3] as EventRow).id)).toEqual([1, 3]);
     expect(s.stats.checked).toBe(3);
+  });
+
+  it('saves at most DOWNLOADS_PER_VISIT ready reports and asks to come back soon', async () => {
+    m(q.getDueInFlightEvents).mockImplementation(async (_c: unknown, type: string) =>
+      (type === ADVERTISING_REPORT ? [1, 2, 3, 4].map((i) => ev(i, 'p1', `r${i}`)) : []));
+    m(getAdvReportStatus).mockResolvedValue({ status: 'COMPLETED' });
+    m(downloadEvent).mockResolvedValue('next');
+    const r = await visitUser({ id: 1, db_name: 'db' }, shared({ downloadsPerVisit: 2 }));
+    expect(downloadEvent).toHaveBeenCalledTimes(2);
+    expect(r.moreReady).toBe(true);
   });
 
   it('a failed status check is handed to the handler, never dropped', async () => {

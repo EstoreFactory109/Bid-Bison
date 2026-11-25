@@ -51,11 +51,25 @@ export interface LoopConfig {
   spPerVisit: number;
   /** Status checks per visit (Ads and SP each). */
   checksPerVisit: number;
+  /**
+   * Ready Ads reports downloaded and saved per visit; the rest wait for the next visit (they
+   * stay due). Saves run one at a time, so this keeps a visit short and the user's next
+   * requests from waiting behind a long run of saves.
+   */
+  downloadsPerVisit: number;
   refreshMs: number;
   /** How long a slot sleeps at most when no user is due. */
   idleMs: number;
   /** Stuck IN_PROGRESS reset, per user, at most this often. */
   watchdogMs: number;
+  /** Only these users (PIPELINE_USER_IDS, comma-separated); null = everyone. For a pilot or a local test. */
+  onlyUserIds: Set<number> | null;
+}
+
+/** "192, 593" -> {192, 593}; unset or empty -> null (everyone). */
+export function userIdList(raw: string | undefined): Set<number> | null {
+  const ids = String(raw ?? '').split(',').map((v) => Number(v.trim())).filter((n) => Number.isInteger(n) && n > 0);
+  return ids.length ? new Set(ids) : null;
 }
 
 export function loopConfig(env: Record<string, string | undefined> = process.env): LoopConfig {
@@ -67,9 +81,11 @@ export function loopConfig(env: Record<string, string | undefined> = process.env
     maxAmazonCalls:        num(env.MAX_PARALLEL_AMAZON_CALLS, 200),
     spPerVisit:            num(env.MAX_SP_EVENTS_PER_USER_REQUESTER, 10),
     checksPerVisit:        num(env.CHECKS_PER_VISIT, 100),
+    downloadsPerVisit:     num(env.DOWNLOADS_PER_VISIT, 20),
     refreshMs:             num(env.QUEUE_REFRESH_SECONDS, 60) * 1000,
     idleMs:                num(env.QUEUE_IDLE_SECONDS, 5) * 1000,
     watchdogMs:            num(env.STUCK_CHECK_MINUTES, 10) * 60_000,
+    onlyUserIds:           userIdList(env.PIPELINE_USER_IDS),
   };
 }
 
@@ -85,8 +101,14 @@ interface Shared {
   stats: Stats;
 }
 
-/** One visit of one user. Returns what is still pending (0 = done for now). */
-export async function visitUser(user: QueueUser, s: Shared): Promise<number> {
+/** What one visit left: pending events (0 = nothing left) and whether ready reports were left for a quick return. */
+export interface VisitResult { pending: number; moreReady: boolean }
+
+/** How soon a user comes back when ready reports were left over by the download cap. */
+export const MORE_READY_RETURN_MS = 5_000;
+
+/** One visit of one user. */
+export async function visitUser(user: QueueUser, s: Shared): Promise<VisitResult> {
   const conn = await connectUserDb(
     user.hostname || process.env.DB_HOST || '',
     user.username || process.env.DB_USER || '',
@@ -101,19 +123,19 @@ export async function visitUser(user: QueueUser, s: Shared): Promise<number> {
       if (reset > 0) logger.warn('Reset stuck events', { userId: user.id, action: 'watchdog', count: reset });
     }
 
-    await downloadDue(conn, user.id, s);
+    const moreReady = await downloadDue(conn, user.id, s);
     await requestNew(conn, user.id, s);
 
     const pending = await getPendingCount(conn);
     await updateMasterPendingReports(getMasterPool(), user.id, pending);
-    return pending;
+    return { pending, moreReady };
   } finally {
     await closeQuietly(conn);
   }
 }
 
-/** Step 1: check the due reports and download the ready ones. */
-async function downloadDue(conn: mysql.Connection, userId: number, s: Shared): Promise<void> {
+/** Step 1: check the due reports and download the ready ones. True when ready ones were left for the next visit. */
+async function downloadDue(conn: mysql.Connection, userId: number, s: Shared): Promise<boolean> {
   const afterEvents: AfterEvents = [];
 
   // SP: one at a time, as the cron does (the SP limiter paces getReport / getReportDocument).
@@ -127,6 +149,7 @@ async function downloadDue(conn: mysql.Connection, userId: number, s: Shared): P
   // Ads: ask Amazon about every due report at once (HTTP only), then download and save the
   // ready ones one at a time through the cron's own handler.
   const advDue = await getDueInFlightEvents(conn, ADVERTISING_REPORT, s.cfg.checksPerVisit);
+  let leftOver = false;
   if (advDue.length) {
     const creds = new Map<string, Awaited<ReturnType<typeof getAdvCredentials>>>();
     for (const e of advDue) {
@@ -149,13 +172,15 @@ async function downloadDue(conn: mysql.Connection, userId: number, s: Shared): P
       // Ready, failed on Amazon, or the peek itself failed: the handler decides and records it.
       else ready.push(advDue[i]!);
     }
-    for (const event of ready) {
+    leftOver = ready.length > s.cfg.downloadsPerVisit;
+    for (const event of ready.slice(0, s.cfg.downloadsPerVisit)) {
       await s.amazon.run(() => downloadEvent(conn, userId, ADVERTISING_REPORT, event, afterEvents));
       s.stats.downloaded++;
     }
   }
 
   await runAfterEvents(afterEvents, userId);
+  return leftOver;
 }
 
 /** Step 2: request new reports, filling each profile's window. */
@@ -223,7 +248,7 @@ export function startQueueLoop(cfg: LoopConfig = loopConfig()): QueueLoopHandle 
   const refresh = async (): Promise<void> => {
     try {
       const users = await getUsersWithPendingReports(getMasterPool());
-      queue.refresh(users, Date.now());
+      queue.refresh(cfg.onlyUserIds ? users.filter((u) => cfg.onlyUserIds!.has(u.id)) : users, Date.now());
     } catch (err) {
       logger.error('Queue refresh failed', { error: String(err) });
     }
@@ -247,9 +272,9 @@ export function startQueueLoop(cfg: LoopConfig = loopConfig()): QueueLoopHandle 
       }
       const started = Date.now();
       try {
-        const pending = await visitUser(user, shared);
+        const { pending, moreReady } = await visitUser(user, shared);
         shared.stats.visits++;
-        queue.release(user.id, Date.now() + CHECK_MIN_SECONDS * 1000, pending === 0);
+        queue.release(user.id, Date.now() + (moreReady ? MORE_READY_RETURN_MS : CHECK_MIN_SECONDS * 1000), pending === 0);
         const took = Date.now() - started;
         if (took > 5 * 60_000) logger.warn('Slow queue visit', { userId: user.id, slot, ms: took });
       } catch (err) {
