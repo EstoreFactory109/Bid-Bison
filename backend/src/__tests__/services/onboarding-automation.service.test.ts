@@ -61,7 +61,7 @@ beforeEach(() => {
   vi.mocked(getTenantPool).mockReturnValue({
     query: vi.fn(async (sql: string) => {
       queries.push(sql.replace(/\s+/g, ' ').trim());
-      if (/SELECT id FROM master_rule_data/i.test(sql)) return [[], null];
+      if (/^\s*SELECT[\s\S]*FROM (master_rule_data|rule_management)/i.test(sql)) return [[], null];
       return [{ insertId: 777 }, null];
     }),
   } as never);
@@ -162,7 +162,7 @@ describe('auto, the stock rule', () => {
   it('is not created unless asked for', async () => {
     const r = await onboardingAutomationService.apply(USER, autoInput());
     expect(r.stock_rule_id).toBeNull();
-    expect(queries).toEqual([]);
+    expect(queries.some((q) => /^(INSERT|UPDATE)/i.test(q))).toBe(false);
   });
 
   it('creates a master and its products sub-rule', async () => {
@@ -174,20 +174,69 @@ describe('auto, the stock rule', () => {
     expect(queries.some((q) => /INSERT INTO rule_management/i.test(q))).toBe(true);
   });
 
-  it('reuses the existing rule rather than creating a second one', async () => {
-    // Answering the prompt twice must not leave two rules pausing the same products on
-    // different thresholds.
+  /** A tenant holding these stock rules (one 'products' sub-rule each, all products). */
+  const withRules = (rules: Array<{ id: number; name: string; rule_status: string; pause: number; resume: number }>) => {
+    const calls: Array<{ sql: string; args: unknown[] }> = [];
     vi.mocked(getTenantPool).mockReturnValue({
-      query: vi.fn(async (sql: string) => {
-        queries.push(sql);
-        if (/SELECT id FROM master_rule_data/i.test(sql)) return [[{ id: 55 }], null];
+      query: vi.fn(async (sql: string, args: unknown[] = []) => {
+        const q = sql.replace(/\s+/g, ' ').trim();
+        queries.push(q);
+        calls.push({ sql: q, args });
+        if (/^SELECT[\s\S]*FROM master_rule_data/i.test(q)) return [rules.map(({ id, name, rule_status }) => ({ id, name, rule_status })), null];
+        if (/^SELECT[\s\S]*FROM rule_management/i.test(q)) {
+          return [rules.map((r) => ({
+            master_rule_id: r.id, rule_type: 'products', campaign_list: '{}', asin_included: '[]', filtered_by: '{}',
+            criteria: JSON.stringify([{ attribute: 'days_of_stock', operator: '<', value: r.pause }]),
+            negative_criteria: JSON.stringify([{ attribute: 'days_of_stock', operator: '>=', value: r.resume }]),
+          })), null];
+        }
         return [{ insertId: 999 }, null];
       }),
     } as never);
+    return calls;
+  };
 
-    const r = await onboardingAutomationService.apply(USER, autoInput({ stock_rules_enabled: true }));
+  it('updates its own rule in place rather than creating a second one (levels typed again are kept)', async () => {
+    // Answering the prompt twice must not leave two rules pausing the same products on
+    // different thresholds, and must not ignore the new levels either (THI THU HA CAN).
+    const calls = withRules([{ id: 55, name: 'Stock guard (by Bid Bison AI)', rule_status: 'ACTIVE', pause: 14, resume: 17 }]);
+
+    const r = await onboardingAutomationService.apply(USER, autoInput({
+      stock_rules_enabled: true, stock_pause_below_days: 7, stock_resume_at_days: 10,
+    }));
     expect(r.stock_rule_id).toBe(55);
     expect(queries.some((q) => /INSERT INTO/i.test(q))).toBe(false);
+    const upd = calls.find((c) => /^UPDATE rule_management SET criteria/i.test(c.sql))!;
+    expect(JSON.parse(String(upd.args[0]))).toEqual([{ attribute: 'days_of_stock', operator: '<', value: 7 }]);
+    expect(JSON.parse(String(upd.args[1]))).toEqual([{ attribute: 'days_of_stock', operator: '>=', value: 10 }]);
+    expect(upd.args[3]).toBe(55);
+  });
+
+  it('switching stock rules off turns off only its own rule', async () => {
+    const calls = withRules([
+      { id: 55, name: 'Stock guard (by Bid Bison AI)', rule_status: 'ACTIVE', pause: 14, resume: 17 },
+      { id: 60, name: 'My rule', rule_status: 'ACTIVE', pause: 5, resume: 10 },
+    ]);
+    await onboardingAutomationService.apply(USER, autoInput({ stock_rules_enabled: false }));
+    const off = calls.filter((c) => /^UPDATE master_rule_data SET rule_status = 'INACTIVE'/i.test(c.sql));
+    expect(off.map((c) => c.args[1])).toEqual([55]);
+  });
+
+  it("uses the seller's own rule for every product and says so, instead of adding one beside it", async () => {
+    withRules([{ id: 60, name: 'My rule', rule_status: 'ACTIVE', pause: 5, resume: 10 }]);
+    const r = await onboardingAutomationService.apply(USER, autoInput({ stock_rules_enabled: true }));
+    expect(r.stock_rule_id).toBe(60);
+    expect(queries.some((q) => /^(INSERT|UPDATE)/i.test(q))).toBe(false);
+    expect(r.warnings.join(' ')).toMatch(/My rule/);
+  });
+
+  it('refuses a back-on level at or under the pause level', async () => {
+    withRules([]);
+    const r = await onboardingAutomationService.apply(USER, autoInput({
+      stock_rules_enabled: true, stock_pause_below_days: 10, stock_resume_at_days: 10,
+    }));
+    expect(r.stock_rule_id).toBeNull();
+    expect(queries.some((q) => /^INSERT/i.test(q))).toBe(false);
   });
 
   it('keeps bid automation when the stock rule fails, and says so', async () => {

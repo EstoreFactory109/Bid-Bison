@@ -55,6 +55,12 @@ const SettingsSchema = z.object({
   dayparting_enabled:  z.boolean().optional(),
   dayparting_min_mult: z.number().min(0.1).max(1).optional(),
   dayparting_max_mult: z.number().min(1).max(3).optional(),
+  // "Let the AI set them": the floor and ceiling are worked out again from the account.
+  ai_bid_limits:       z.boolean().optional(),
+  // Autopilot's stock rule, edited with the rest in Change settings. Left out = untouched.
+  stock_rules_enabled:    z.boolean().optional(),
+  stock_pause_below_days: z.number().min(1).max(365).nullable().optional(),
+  stock_resume_at_days:   z.number().min(1).max(365).nullable().optional(),
 });
 
 const MarketplaceBodySchema = MarketplaceParamSchema;

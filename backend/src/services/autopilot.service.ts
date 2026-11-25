@@ -614,6 +614,8 @@ export const autopilotService = {
     userId: string,
     marketplaceId: string,
     input: Partial<AutopilotSettings>,
+    /** `aiBidLimits`: "Let the AI set them" in Change settings, the floor and ceiling are worked out again. */
+    opts: { aiBidLimits?: boolean } = {},
   ): Promise<AutopilotSettings> {
     const { dbName } = await requireDb(userId);
     const existing = await autopilotRepository.getSettings(dbName, marketplaceId);
@@ -631,8 +633,8 @@ export const autopilotService = {
       // blank, which meant a missing bid ceiling was silently replaced by a house figure
       // instead of being reported — and Autopilot then planned against a number nobody
       // had chosen. Null flows through to validateSettings below, which says so plainly.
-      bid_floor:       input.bid_floor       ?? existing?.bid_floor       ?? null,
-      bid_ceiling:     input.bid_ceiling     ?? existing?.bid_ceiling     ?? null,
+      bid_floor:       opts.aiBidLimits ? null : input.bid_floor   ?? existing?.bid_floor   ?? null,
+      bid_ceiling:     opts.aiBidLimits ? null : input.bid_ceiling ?? existing?.bid_ceiling ?? null,
     };
     const nextMode = input.mode ?? existing?.mode ?? 'off';
 

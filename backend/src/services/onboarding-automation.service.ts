@@ -27,13 +27,13 @@ import { userRepository } from '../repositories/user.repository.js';
 import { autopilotService, defaultBidLimits, normalizeAsins } from './autopilot.service.js';
 import { validateSettings } from '../utils/autopilot-guard.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
-import { STOCK_RULE_NAME, STOCK_RULE_NAMES, nameInClause } from '../constants/automation-rule-names.js';
+import { STOCK_RULE_NAME, STOCK_RULE_NAMES } from '../constants/automation-rule-names.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { DEFAULT_STOCK_BID_BANDS, DEFAULT_STOCK_PAUSE_DAYS, DEFAULT_STOCK_RESUME_DAYS, summarizeStockRule } from '../utils/stock-rule.util.js';
 import { logger } from '../utils/logger.js';
 import { INTERNAL_USER_TYPES, USER_TYPE } from '../constants/user-types.js';
-import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
+import type { ResultSetHeader } from 'mysql2/promise';
 
 /**
  * Bump this when the disclaimer wording changes. Consent is consent to the text that was on
@@ -200,20 +200,21 @@ export const onboardingAutomationService = {
     });
 
     let stockRuleId: number | null = null;
-    if (input.stock_rules_enabled) {
-      try {
-        stockRuleId = await createStockRule(dbName, marketplaceId, {
-          pauseBelowDays: input.stock_pause_below_days ?? DEFAULT_STOCK_PAUSE_DAYS,
-          // Left out = the default; an explicit null = "as soon as it clears the pause level".
-          resumeAtDays:   input.stock_resume_at_days === undefined ? DEFAULT_STOCK_RESUME_DAYS : input.stock_resume_at_days,
-        });
-      } catch (err) {
-        // Not fatal. The seller said yes to three things; failing all of them because one
-        // table misbehaved would be a worse answer than delivering two and saying so.
-        const message = err instanceof Error ? err.message : String(err);
-        logger.warn(`onboarding-automation: stock rule failed userId=${userId} mkt=${marketplaceId}: ${message}`);
-        warnings.push('Bid automation is on, but the stock rule could not be created. You can add it from Automation → Stock Rules.');
-      }
+    try {
+      const synced = await this.syncStockRule(dbName, marketplaceId, {
+        enabled: input.stock_rules_enabled === true,
+        pauseBelowDays: input.stock_pause_below_days ?? DEFAULT_STOCK_PAUSE_DAYS,
+        // Left out = the default; an explicit null = "as soon as it clears the pause level".
+        resumeAtDays:   input.stock_resume_at_days === undefined ? DEFAULT_STOCK_RESUME_DAYS : input.stock_resume_at_days,
+      });
+      stockRuleId = synced.id;
+      if (synced.warning) warnings.push(synced.warning);
+    } catch (err) {
+      // Not fatal. The seller said yes to three things; failing all of them because one
+      // table misbehaved would be a worse answer than delivering two and saying so.
+      const message = err instanceof Error ? err.message : String(err);
+      logger.warn(`onboarding-automation: stock rule failed userId=${userId} mkt=${marketplaceId}: ${message}`);
+      if (input.stock_rules_enabled) warnings.push('Bid automation is on, but the stock rule could not be saved. You can add it from Automation → Stock Rules.');
     }
 
     await userRepository.setAutomationChoice(userId, 'auto', { version: AUTOMATION_CONSENT_VERSION });
@@ -226,7 +227,114 @@ export const onboardingAutomationService = {
 
     return { choice: 'auto', autopilot_configured: true, stock_rule_id: stockRuleId, warnings };
   },
+
+  /**
+   * The stock rule Autopilot's settings show: its own ("Stock guard (by Bid Bison AI)"),
+   * else a switched-on rule the seller made for every product (which covers the same ground,
+   * so Autopilot never adds its own beside it). Null when there is neither.
+   */
+  async stockRule(dbName: string, marketplaceId: string): Promise<AutopilotStockRule | null> {
+    const rules = await advertisingRepository.listStockRulesWithSubs(dbName, marketplaceId);
+    const own = ownStockRule(rules);
+    if (own && own.rule_status === 'ACTIVE') return own;
+    return sellerAllProductsRule(rules) ?? own;
+  },
+
+  /**
+   * Makes Autopilot's stock rule match the seller's answer (setup and Change settings):
+   *   - on, own rule exists: its pause / back-on levels are updated IN PLACE (same sub-rule, so
+   *     the guard keeps its paused ads) and it is switched on. Setup used to return the existing
+   *     rule untouched, so levels typed a second time were silently ignored (THI THU HA CAN).
+   *   - on, no own rule: created, unless a switched-on rule of the seller's covers every product.
+   *   - off: Autopilot's own rule is switched off. A seller's own rule is never touched.
+   */
+  async syncStockRule(
+    dbName: string, marketplaceId: string,
+    opts: { enabled: boolean; pauseBelowDays: number; resumeAtDays: number | null },
+  ): Promise<{ id: number | null; warning?: string }> {
+    if (opts.enabled) {
+      if (!(opts.pauseBelowDays > 0)) throw new Error('The days of stock to pause at must be more than 0.');
+      if (opts.resumeAtDays != null && opts.resumeAtDays <= opts.pauseBelowDays) {
+        throw new Error('Ads must come back at more days of stock than they pause at.');
+      }
+    }
+    const pool = getTenantPool(dbName);
+    const rules = await advertisingRepository.listStockRulesWithSubs(dbName, marketplaceId);
+    const own = ownStockRule(rules);
+    if (!opts.enabled) {
+      if (own && own.rule_status === 'ACTIVE') {
+        await pool.query(`UPDATE master_rule_data SET rule_status = 'INACTIVE', updated_at = ? WHERE id = ?`, [nowSec(), own.id]);
+      }
+      return { id: null };
+    }
+    if (!own || own.rule_status !== 'ACTIVE') {
+      const seller = sellerAllProductsRule(rules);
+      if (seller) {
+        return {
+          id: seller.id,
+          warning: `Your stock rule "${seller.name}" already covers every product, so Autopilot uses it. Change its levels on the Stock Rules page.`,
+        };
+      }
+    }
+    if (!own) return { id: await createStockRule(dbName, marketplaceId, opts) };
+
+    const ts = nowSec();
+    const { criteria, negative } = stockLevelCriteria(opts.pauseBelowDays, opts.resumeAtDays);
+    await pool.query(
+      `UPDATE rule_management SET criteria = ?, negative_criteria = ?, rule_status = 'ACTIVE', updated_at = ?
+        WHERE master_rule_id = ? AND rule_type = 'products'`,
+      [JSON.stringify(criteria), JSON.stringify(negative), ts, own.id],
+    );
+    await pool.query(`UPDATE master_rule_data SET rule_status = 'ACTIVE', updated_at = ? WHERE id = ?`, [ts, own.id]);
+    return { id: own.id };
+  },
 };
+
+export interface AutopilotStockRule {
+  id: number;
+  name: string;
+  /** Autopilot's own rule (true), or a rule the seller made for every product (false). */
+  owned: boolean;
+  rule_status: string;
+  pause_below_days: number | null;
+  resume_at_days: number | null;
+}
+
+type StockRuleRow = Awaited<ReturnType<typeof advertisingRepository.listStockRulesWithSubs>>[number];
+
+/** Pause below / back on at, as the guard and the Stock Rules page read them. */
+function stockLevelCriteria(pauseBelowDays: number, resumeAtDays: number | null) {
+  return {
+    criteria: [{ attribute: 'days_of_stock', operator: '<', value: pauseBelowDays }],
+    // Empty rather than a guessed figure: the Stock Rules page treats no resume criterion as
+    // "ads come back as soon as stock is no longer below the pause level".
+    negative: resumeAtDays == null ? [] : [{ attribute: 'days_of_stock', operator: '>=', value: resumeAtDays }],
+  };
+}
+
+/** Autopilot's own stock rule on this marketplace (current or legacy name), on or off. */
+function ownStockRule(rules: StockRuleRow[]): AutopilotStockRule | null {
+  const rule = rules.find((r) => STOCK_RULE_NAMES.includes(String(r.name ?? '')));
+  return rule ? toStockRule(rule, true) : null;
+}
+
+/**
+ * A switched-on stock rule the seller made for every product. A switched-off one protects
+ * nothing, so the seller who asked Autopilot for stock rules would be left with none.
+ */
+function sellerAllProductsRule(rules: StockRuleRow[]): AutopilotStockRule | null {
+  const rule = rules.find((r) => !STOCK_RULE_NAMES.includes(String(r.name ?? '')) && r.rule_status === 'ACTIVE'
+    && summarizeStockRule(r.subs as Record<string, unknown>[]).scope === 'all');
+  return rule ? toStockRule(rule, false) : null;
+}
+
+function toStockRule(r: StockRuleRow, owned: boolean): AutopilotStockRule {
+  const sum = summarizeStockRule(r.subs as Record<string, unknown>[]);
+  return {
+    id: Number(r.id), name: String(r.name ?? ''), owned, rule_status: String(r.rule_status ?? ''),
+    pause_below_days: sum.pause_below_days, resume_at_days: sum.resume_at_days,
+  };
+}
 
 /**
  * Creates the inventory master rule, shaped exactly like the one the Stock Rules page
@@ -241,27 +349,9 @@ async function createStockRule(
   marketplaceId: string,
   opts: { pauseBelowDays: number; resumeAtDays: number | null },
 ): Promise<number> {
+  // Called by syncStockRule only, after it found no rule of Autopilot's and no switched-on
+  // rule of the seller's for every product (That Mouse had two identical stock rules, both on).
   const pool = getTenantPool(dbName);
-
-  // One per marketplace. Re-running onboarding, or answering the prompt twice, must not
-  // leave an account with two rules pausing the same products on different thresholds.
-  const names = nameInClause(STOCK_RULE_NAMES);
-  const [existing] = await pool.query<RowDataPacket[]>(
-    `SELECT id FROM master_rule_data
-      WHERE rule_type = 'inventory' AND marketplace_id = ? AND ${names.sql} AND deleted_at IS NULL
-      LIMIT 1`,
-    [marketplaceId, ...names.params],
-  );
-  const found = (existing as RowDataPacket[])[0];
-  if (found) return Number(found['id']);
-  // Nor beside a rule the seller made on the Stock Rules page for every product: both would
-  // pause the same ads (That Mouse had two identical stock rules, both on).
-  const sameScope = (await advertisingRepository.listStockRulesWithSubs(dbName, marketplaceId).catch(() => []))
-    // Only one that is on: a switched-off rule protects nothing, and the seller who asked
-    // Autopilot for stock rules would be left with none.
-    .find((r) => r.rule_status === 'ACTIVE' && summarizeStockRule(r.subs as Record<string, unknown>[]).scope === 'all');
-  if (sameScope) return sameScope.id;
-
   const ts = nowSec();
   const [master] = await pool.query<ResultSetHeader>(
     // No advertising_type column on master_rule_data — see the note in autopilot.service.
@@ -273,13 +363,7 @@ async function createStockRule(
   );
   const masterId = master.insertId;
 
-  const criteria = [{ attribute: 'days_of_stock', operator: '<', value: opts.pauseBelowDays }];
-  // Empty rather than a guessed figure: the Stock Rules page treats no resume criterion as
-  // "ads come back as soon as stock is no longer below the pause level", which is the
-  // behaviour a seller who did not fill the optional field expects.
-  const negative = opts.resumeAtDays == null
-    ? []
-    : [{ attribute: 'days_of_stock', operator: '>=', value: opts.resumeAtDays }];
+  const { criteria, negative } = stockLevelCriteria(opts.pauseBelowDays, opts.resumeAtDays);
 
   await pool.query(
     `INSERT INTO rule_management

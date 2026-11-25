@@ -1,4 +1,4 @@
-import { Button, Modal, Popconfirm, Select, Spin, Tabs } from "antd";
+import { Button, Popconfirm, Select, Spin, Tabs } from "antd";
 import React, { useContext, useEffect, useState } from "react";
 import { httpClient } from "../../../core/api/httpClient";
 import { isDemoMode } from "../../../core/demo/demo-mode";
@@ -12,7 +12,6 @@ import {
   GetMarketplaceList,
 } from "../../../config";
 import AutomationStatus from "./lib/automation-status";
-import StartWizard, { MODE_LABEL } from "./lib/start-wizard";
 import StatusBanner from "./lib/status-banner";
 import KpiStrip from "./lib/kpi-strip";
 import OutcomeCards from "./lib/outcomes";
@@ -28,7 +27,7 @@ import DaypartingPanel, { type DaypartingStatus } from "./lib/dayparting-panel";
 import DaypartingSettingsModal from "./lib/dayparting-settings-modal";
 import CheckReportCard from "../../../component/ai-activity/check-report-card";
 import AiTimeline from "../../../component/ai-activity/ai-timeline";
-import AutopilotSetupModal from "./lib/setup-modal";
+import AutopilotSetupModal, { MODE_LABEL } from "./lib/setup-modal";
 
 /**
  * Autopilot — one page for the whole of the automatic side.
@@ -72,7 +71,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
   // does not refetch and switching marketplace does.
   const [plansFetched, setPlansFetched] = useState(false);
   const [activeTab, setActiveTab] = useState("timeline");
-  // "Change settings" opens the same three questions the seller answered to start.
+  // "Change settings" opens the setup dialog again, filled with the saved settings.
   const [wizardOpen, setWizardOpen] = useState(false);
   // The step-by-step setup dialog. Opened by the button below, or straight away when the
   // seller arrives from the "your data has arrived" email (/automation/autopilot?setup=1).
@@ -534,24 +533,14 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
         onDone={() => { setSetupOpen(false); refreshAll(); }}
       />
 
-      <Modal
+      <AutopilotSetupModal
         open={wizardOpen}
-        onCancel={() => setWizardOpen(false)}
-        footer={null}
-        width={760}
-        destroyOnHidden
-        title="Change Autopilot settings"
-      >
-        <div className="pt-4">
-          <StartWizard
-            marketplaceId={selectedMarketplace}
-            settings={settings}
-            currencySign={currencySign}
-            onCancel={() => setWizardOpen(false)}
-            onSaved={(next: any) => { setWizardOpen(false); setSettings(next); refreshAll(); }}
-          />
-        </div>
-      </Modal>
+        marketplaceId={selectedMarketplace}
+        currencySign={currencySign}
+        settings={settings}
+        onClose={() => setWizardOpen(false)}
+        onDone={(next: any) => { setWizardOpen(false); if (next) setSettings(next); refreshAll(); }}
+      />
 
       <HarvestingSetupModal
         open={harvestOpen}
