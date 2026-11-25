@@ -6,6 +6,7 @@ import mysql from 'mysql2/promise';
 import { runReportRequester }  from './crons/reportRequester';
 import { runReportDownloader } from './crons/reportDownloader';
 import { runImageSyncer }      from './crons/imageSyncer';
+import { startQueueLoop, QueueLoopHandle } from './crons/queueLoop';
 import { getMasterPool, closeMasterPool } from './db/masterDb';
 import { connectUserDb }       from './db/userDb';
 import {
@@ -27,6 +28,13 @@ const IMAGE_SYNCER_SCHEDULE = process.env.IMAGE_SYNCER_CRON_SCHEDULE ?? '0 */4 *
 // A run that is still going after CRON_HUNG_EXIT_MINUTES is treated as a real hang: the
 // process exits, Docker restarts it (restart: unless-stopped) and startup recovery resets
 // events left IN_PROGRESS. Before, one await that never settled skipped its cron for good.
+/**
+ * `loop` = the queue loop (crons/queueLoop.ts) requests and downloads reports all the time;
+ * anything else = the Requester / Downloader crons. The image syncer is a cron either way.
+ */
+const PIPELINE_MODE = (process.env.PIPELINE_MODE ?? 'cron').trim().toLowerCase() === 'loop' ? 'loop' : 'cron';
+let queueLoop: QueueLoopHandle | null = null;
+
 const MAX_RUN_MS = (Number(process.env.CRON_MAX_RUN_MINUTES) || 60) * 60_000;
 const HUNG_EXIT_MS = (Number(process.env.CRON_HUNG_EXIT_MINUTES) || 360) * 60_000;
 
@@ -86,6 +94,9 @@ async function shutdown(signal: string): Promise<void> {
 
   // Wait up to 60s for running cycles to finish
   const deadline = Date.now() + 60_000;
+  // The queue loop stops taking users and lets the visits in flight finish (bounded below).
+  const loopStopped = queueLoop ? queueLoop.stop() : Promise.resolve();
+  await Promise.race([loopStopped, new Promise(r => setTimeout(r, 60_000))]);
   while (anyRunning() && Date.now() < deadline) {
     await new Promise(r => setTimeout(r, 1000));
   }
@@ -160,6 +171,7 @@ async function recoverStuckEvents(): Promise<void> {
 }
 
 logger.info('ts-pipeline starting', {
+  mode:                PIPELINE_MODE,
   requesterSchedule:   REQUESTER_SCHEDULE,
   downloaderSchedule:  DOWNLOADER_SCHEDULE,
   imageSyncerSchedule: IMAGE_SYNCER_SCHEDULE,
@@ -168,8 +180,12 @@ logger.info('ts-pipeline starting', {
 recoverStuckEvents().catch(err =>
   logger.warn('Startup recovery error', { error: String(err) }),
 ).then(() => {
-  scheduleGuarded(REQUESTER_SCHEDULE,    jobs[0]!);
-  scheduleGuarded(DOWNLOADER_SCHEDULE,   jobs[1]!);
+  if (PIPELINE_MODE === 'loop') {
+    queueLoop = startQueueLoop();
+  } else {
+    scheduleGuarded(REQUESTER_SCHEDULE,    jobs[0]!);
+    scheduleGuarded(DOWNLOADER_SCHEDULE,   jobs[1]!);
+  }
   scheduleGuarded(IMAGE_SYNCER_SCHEDULE, jobs[2]!);
-  logger.info('All crons scheduled — pipeline running');
+  logger.info('All crons scheduled — pipeline running', { mode: PIPELINE_MODE });
 });

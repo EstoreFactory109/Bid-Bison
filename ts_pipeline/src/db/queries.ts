@@ -192,7 +192,9 @@ export async function saveReportId(
   eventId: number,
   details: ParsedEventDetails,
 ): Promise<void> {
-  // status stays 1 (already set by seeder) — only update event_details with the new report_id
+  // status stays 1 (already set by seeder) — only update event_details with the new report_id.
+  // requested_at times the status checks of the queue loop (getDueInFlightEvents).
+  details.requested_at = Math.floor(Date.now() / 1000);
   await conn.execute(
     'UPDATE system_event_processes SET event_details = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ?',
     [JSON.stringify(details), eventId],
@@ -378,6 +380,60 @@ export async function saveSpReportAccess(
     if (isUnknownColumn(err)) return false;
     throw err;
   }
+}
+
+// ─── Queue loop (PIPELINE_MODE=loop) ─────────────────────────────────────────
+
+/**
+ * Reports Amazon is building for this seller (requested, not downloaded yet), per Ads
+ * profile: the queue loop keeps each profile's count under its window.
+ */
+export async function countInFlightByProfile(conn: mysql.Connection, eventType: string): Promise<Map<string, number>> {
+  const [rows] = await conn.execute<mysql.RowDataPacket[]>(`
+    SELECT profile_id, COUNT(*) AS n
+      FROM system_event_processes
+     WHERE event_status IN ('PENDING', 'IN_PROGRESS')
+       AND event_type = ?
+       AND status = 1
+       AND retry_count < 3
+       AND profile_id IS NOT NULL
+       AND ${HAS_REPORT_ID_SQL}
+     GROUP BY profile_id`, [eventType]);
+  return new Map(rows.map((r) => [String(r['profile_id']), Number(r['n']) || 0]));
+}
+
+/**
+ * Requested reports whose next status check is due: a report is checked again after half its
+ * age since it was requested, between CHECK_MIN_SECONDS and CHECK_MAX_SECONDS (a report just
+ * requested is looked at after a minute, one that has been building for an hour every ten).
+ * `requested_at` (event_details) is set by the requester; a report from before it has none
+ * and uses the time of its last check. Least recently checked first, like getPhase2Events.
+ */
+export const CHECK_MIN_SECONDS = 60;
+export const CHECK_MAX_SECONDS = 600;
+
+export async function getDueInFlightEvents(
+  conn: mysql.Connection,
+  eventType: string,
+  limit: number,
+  profileId?: string,
+): Promise<EventRow[]> {
+  const safeLimit = Math.max(1, Math.floor(Number(limit)));
+  const profCond = profileId ? ` AND profile_id = ${conn.escape(profileId)}` : '';
+  const since = `COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.requested_at')) AS UNSIGNED), updated_at)`;
+  const [rows] = await conn.execute<mysql.RowDataPacket[]>(`
+    SELECT id, event_date, event_name, event_type, event_details,
+           retry_count, marketplace, marketplace_id, profile_id, status
+      FROM system_event_processes
+     WHERE event_status = 'PENDING'
+       AND event_type   = ?
+       AND status       = 1
+       AND retry_count  < 3
+       AND ${HAS_REPORT_ID_SQL}${profCond}
+       AND updated_at <= UNIX_TIMESTAMP() - LEAST(${CHECK_MAX_SECONDS}, GREATEST(${CHECK_MIN_SECONDS}, (UNIX_TIMESTAMP() - ${since}) DIV 2))
+     ORDER BY priority ASC, updated_at ASC, id ASC
+     LIMIT ${safeLimit}`, [eventType]);
+  return rows as EventRow[];
 }
 
 export async function getPendingCount(conn: mysql.Connection): Promise<number> {
