@@ -699,6 +699,8 @@ All queues share one IORedis connection. Deterministic job IDs (`makeDailyJobId`
 - **Unsubscribe:** HMAC-signed token → `GET /api/v1/unsubscribe?token=` sets `users.email_subscribed = 0`
 - **Click tracking:** HMAC-signed token wraps CTA links → `GET /api/v1/email-track/click?token=` records to `email_click_events`, updates `users.first_click_at`/`sample_data_clicked_at`, redirects to destination
 
+**Weekly report emails off (Manage Users -> Actions -> Stop weekly email):** `POST /admin/users/:id/weekly-email { enabled }` sets `users.weekly_report_subscribed` (default 1, the same switch as the seller's email preferences). At 0 the weekly-performance job (and the AI weekly summary sent with it) and the lifecycle weekly report are skipped; other emails are not affected. The menu item reads "Turn weekly email back on" while it is off.
+
 **Data-readiness emails (to the user):**
 1. `data-arrived` — first analysis ready. Fired by `first-analysis-email.service.ts` once the CORE report events settle, or after a 24h max wait.
 2. `integration-complete` — "we have finished integrating everything". Fired by `integration-complete-email.service.ts` only for accounts that were STILL fetching when `data-arrived` went out (a big account's history lands over several days).

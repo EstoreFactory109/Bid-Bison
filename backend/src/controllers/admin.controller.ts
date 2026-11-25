@@ -474,6 +474,27 @@ export class AdminController {
     }
   }
 
+  // POST /api/v1/admin/users/:id/weekly-email  { enabled: boolean }
+  // Manage Users -> Stop weekly email: the seller's weekly reports (sales, spend, the AI
+  // summary, the lifecycle weekly report) stop or start again. Same switch as the seller's own
+  // email preferences (users.weekly_report_subscribed).
+  async setWeeklyEmail(req: Request, res: Response): Promise<void> {
+    const id = String(req.params["id"]);
+    const enabled = (req.body as { enabled?: unknown })?.enabled;
+    if (typeof enabled !== "boolean") {
+      res.status(400).json({ success: false, message: "enabled (boolean) is required" });
+      return;
+    }
+    try {
+      await userRepository.setWeeklyReportSubscribed(id, enabled ? 1 : 0);
+      void invalidateAdminUsersList();
+      res.json({ status: true, message: enabled ? "Weekly email turned back on." : "Weekly email stopped for this account." });
+    } catch (err) {
+      logger.error("admin: setWeeklyEmail failed", { userId: id, enabled, error: String(err) }, req.correlationId);
+      res.status(500).json({ success: false, message: clientErrorMessage(err, "Failed to update the weekly email") });
+    }
+  }
+
   // POST /api/v1/admin/users/:id/cancel-subscription  { when: 'period_end' | 'now' }
   async cancelUserSubscription(req: Request, res: Response): Promise<void> {
     const id = String(req.params["id"]);
