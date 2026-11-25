@@ -26,6 +26,9 @@ const src = (p: string) => readFileSync(join(here, '../../', p), 'utf8');
 const FILES = [
   'services/autopilot.service.ts',
   'services/onboarding-automation.service.ts',
+  // Its rule reads too: get-rule named `last_run_at` on rule_management (a master_rule_data
+  // column) from Sep to Nov 2026, and every rule's edit form opened blank.
+  'repositories/advertising.repository.ts',
 ];
 
 const TABLES: Record<string, Set<string>> = {
@@ -57,6 +60,16 @@ function updateColumns(sql: string, table: string): string[][] {
   return out;
 }
 
+/** Plain column names from `SELECT a, b, c FROM <table>` (no aliases, expressions or `*`). */
+function selectColumns(sql: string, table: string): string[][] {
+  const re = new RegExp(`SELECT\\s+([a-z_,\\s]+?)\\s+FROM ${table}\\b`, 'gi');
+  const out: string[][] = [];
+  for (const m of sql.matchAll(re)) {
+    out.push((m[1] ?? '').split(',').map((c) => c.trim()).filter((c) => /^[a-z_]+$/.test(c)));
+  }
+  return out;
+}
+
 describe('raw rule SQL only names columns that exist', () => {
   for (const file of FILES) {
     const sql = src(file);
@@ -67,6 +80,13 @@ describe('raw rule SQL only names columns that exist', () => {
 
       for (const [i, cols] of inserts.entries()) {
         it(`${file}: INSERT #${i + 1} into ${table}`, () => {
+          const unknown = cols.filter((c) => !columns.has(c));
+          expect(unknown, `columns not on ${table}`).toEqual([]);
+        });
+      }
+
+      for (const [i, cols] of selectColumns(sql, table).entries()) {
+        it(`${file}: SELECT #${i + 1} from ${table}`, () => {
           const unknown = cols.filter((c) => !columns.has(c));
           expect(unknown, `columns not on ${table}`).toEqual([]);
         });
