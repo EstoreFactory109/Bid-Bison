@@ -294,7 +294,7 @@ describe('build, whose work it counts', () => {
     // else creates a rule by that name.
     vi.mocked(autopilotRepository.listOwnMasterIds).mockResolvedValue(new Set<number>());
     vi.mocked(autopilotRepository.getAutomationSummary).mockResolvedValue({
-      harvest: null, stock: { id: 77, status: 'ACTIVE', pauseBelowDays: 14, resumeAtDays: 21 },
+      harvest: null, stock: { id: 77, status: 'ACTIVE', pauseBelowDays: 14, resumeAtDays: 21, name: 'Stock guard (by Bid Bison AI)', owned: true },
       strategies: { active: 0 },
     } as never);
 

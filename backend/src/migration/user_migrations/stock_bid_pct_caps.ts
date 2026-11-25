@@ -46,6 +46,13 @@ export const stockBidPctCaps = mysqlTable(
     days_of_cover:  float('days_of_cover'),
     locked_at:      bigint('locked_at', { mode: 'number' }).notNull(),
     updated_at:     bigint('updated_at', { mode: 'number' }).notNull(),
+    /**
+     * Set when the product left its percent band: the row caps nothing any more, but keeps
+     * `base_bid`, so entering a band again takes the percent of the bid before the first cut,
+     * not of the already lowered bid (cover hovering on a band edge used to step the bid down
+     * on every re-entry). Removed STOCK_PCT_BASE_KEEP_DAYS after it was lifted.
+     */
+    lifted_at:      bigint('lifted_at', { mode: 'number' }),
   },
   (table) => [
     uniqueIndex('udx_stock_bid_pct_caps_rule_asin_kw').on(table.marketplace_id, table.rule_id, table.asin, table.keyword_id),

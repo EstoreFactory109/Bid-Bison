@@ -130,7 +130,8 @@ export const aiWeeklyDigestService = {
     const automationEarly = await autopilotRepository.getAutomationSummary(dbName, marketplaceId).catch(() => null);
     // The stock rule predates any plan — it is written at onboarding — so it is not in
     // applied_master_ids. It is still ours: nothing else creates a rule by that name.
-    if (automationEarly?.stock?.id) owned.add(automationEarly.stock.id);
+    // Only Autopilot's own stock rule is its work; a seller's rule shown on the card is theirs.
+    if (automationEarly?.stock?.id && automationEarly.stock.owned) owned.add(automationEarly.stock.id);
 
     const features = await Promise.all(
       (['bid', 'harvesting', 'stock'] as const).map(async (feature) => {

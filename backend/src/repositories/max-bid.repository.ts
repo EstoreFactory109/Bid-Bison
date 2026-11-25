@@ -254,6 +254,42 @@ export const maxBidRepository = {
  * thousand impressions. For callers that compute bids and record them (rules, day-parting,
  * manual edits), so what they record is what was sent. Fails open (no max) on a lookup error.
  */
+/**
+ * "Keep winners" (account_max_bids.keep_winners): a bid that is ALREADY above the account max
+ * may stay there or come down (the daily step of 10% towards the max), never go up. So for those
+ * keywords the account cap is the higher of the max and the bid they have now
+ * (all_targeting_list). Without this, both caps below clamped them straight to the max: the
+ * 10% step never happened and a kept winner was cut the first time anything sent its bid
+ * (review, Nov 2026). Empty when keep_winners is off or nothing is above; fails open to empty
+ * (the plain max, the safe side).
+ */
+async function keptAboveMax(dbName: string, marketplaceId: string, m: MaxBids): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (!m.keep_winners) return out;
+  const maxes = MAX_BID_AD_TYPES.map((t) => m[t]).filter((v): v is number => v != null && v > 0);
+  if (!maxes.length) return out;
+  try {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT keyword_id, keyword_bid, campaign_type FROM all_targeting_list
+        WHERE marketplace_id = ? AND keyword_bid > ? AND keyword_id IS NOT NULL AND keyword_id <> ''`,
+      [marketplaceId, Math.min(...maxes)],
+    );
+    for (const r of rows) {
+      const t = maxBidAdType(r['campaign_type'] as string | null);
+      const bid = Number(r['keyword_bid']);
+      const max = t ? m[t] : null;
+      if (max != null && bid > max) out.set(String(r['keyword_id']), bid);
+    }
+  } catch (err) {
+    logger.warn(`max-bid: kept bids above the max unreadable db=${dbName} mkt=${marketplaceId}: ${String(err)}`);
+  }
+  return out;
+}
+
+/** The account cap for one keyword: the max, or its kept bid above it (keptAboveMax). */
+const accountCapFor = (max: number | null, kept: Map<string, number>, keywordId?: string | null): number | null =>
+  max == null ? null : Math.max(max, (keywordId ? kept.get(String(keywordId)) : undefined) ?? max);
+
 export async function maxBidResolver(
   dbName: string, marketplaceId: string,
 ): Promise<(adType: string | null | undefined, campaignId?: string | null, adGroupId?: string | null, keywordId?: string | null) => number | null> {
@@ -269,11 +305,12 @@ export async function maxBidResolver(
     const m = await maxBidRepository.get(dbName, marketplaceId);
     if (!hasAnyMax(m)) return (adType, _c, adGroupId, keywordId) => withStock(maxBidAdType(adType), null, adGroupId, keywordId);
     const vcpm = m.SB != null || m.SD != null ? await maxBidRepository.vcpmCampaignIds(dbName, marketplaceId) : new Set<string>();
+    const kept = await keptAboveMax(dbName, marketplaceId, m);
     return (adType, campaignId, adGroupId, keywordId) => {
       const t = maxBidAdType(adType);
       if (!t) return null;
       if (t !== 'SP' && campaignId && vcpm.has(String(campaignId))) return null;
-      return withStock(t, m[t], adGroupId, keywordId);
+      return withStock(t, accountCapFor(m[t], kept, keywordId), adGroupId, keywordId);
     };
   } catch (err) {
     logger.warn(`max-bid: lookup failed db=${dbName} mkt=${marketplaceId}: ${String(err)}`);
@@ -340,8 +377,11 @@ export async function capBidsForAmazon<T>(
 ): Promise<T[]> {
   if (!items.length) return items;
   let max: number | null;
+  let kept = new Map<string, number>();
   try {
-    max = (await maxBidRepository.get(dbName, marketplaceId))[adType];
+    const m = await maxBidRepository.get(dbName, marketplaceId);
+    max = m[adType];
+    kept = await keptAboveMax(dbName, marketplaceId, m);
   } catch (err) {
     logger.warn(`max-bid: lookup failed db=${dbName} mkt=${marketplaceId}, bids sent unchecked: ${String(err)}`);
     max = null;
@@ -401,7 +441,7 @@ export async function capBidsForAmazon<T>(
   const out = items.map((i) => {
     const b = opts.bidOf(i);
     if (b == null) return i;
-    const acct = max != null && !skip(i) ? max : null;
+    const acct = max != null && !skip(i) ? accountCapFor(max, kept, idOf(i)) : null;
     const s = stockCapOf(i);
     const cap = acct == null ? s : s == null ? acct : Math.min(acct, s);
     if (cap == null || Number(b) <= cap + 1e-9) return i;

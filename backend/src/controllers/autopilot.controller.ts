@@ -131,6 +131,11 @@ export const autopilotController = {
   async approveBudget(req: Request, res: Response): Promise<void> {
     try {
       const marketplaceId = requireMarketplace(req);
+      // Same gates as the daily pacer job: the platform switch, then a paused subscription.
+      if (!(await resolvePlatformEnabled(req.user!.id))) {
+        res.status(409).json({ success: false, message: 'Autopilot is switched off for now, so nothing was changed.' });
+        return;
+      }
       if (await subscriptionPauseGate.shouldSkip(req.user!.id, 'autopilot')) {
         res.status(409).json({ success: false, message: 'Your subscription is paused, so Autopilot changes nothing until it resumes.' });
         return;
@@ -206,8 +211,8 @@ export const autopilotController = {
       const warnings: string[] = [];
       let stockRule;
       if (stockOn !== undefined) {
-        const { dbName } = await autopilotService.resolveDb(req.user!.id);
         try {
+          const { dbName } = await autopilotService.resolveDb(req.user!.id);
           const synced = await onboardingAutomationService.syncStockRule(dbName, marketplaceId, {
             enabled: stockOn, pauseBelowDays: Number(pauseDays ?? 0), resumeAtDays: resumeDays ?? null,
           });
@@ -217,7 +222,9 @@ export const autopilotController = {
           logger.warn(`autopilot-controller: stock rule save failed userId=${req.user!.id}: ${message}`);
           warnings.push(`Settings saved, but the stock rule was not: ${message}`);
         }
-        stockRule = await onboardingAutomationService.stockRule(dbName, marketplaceId).catch(() => undefined);
+        stockRule = await autopilotService.resolveDb(req.user!.id)
+          .then(({ dbName }) => onboardingAutomationService.stockRule(dbName, marketplaceId))
+          .catch(() => undefined);
       }
       // Carries platform_enabled for the same reason getSettings does, and because the UI
       // replaces its state from this response: without it the "not available yet" notice

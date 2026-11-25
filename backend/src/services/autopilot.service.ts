@@ -38,7 +38,7 @@ import { lifecycleActivationService } from './lifecycle-activation.service.js';
 import { daypartingAutopilotService } from './dayparting-autopilot.service.js';
 import {
   BREAKER_GRACE_AFTER_RESUME_DAYS, BREAKER_MIN_CAMPAIGN_AGE_DAYS, autopilotAdminStatus, breakerLevel, nextSafety,
-  safetyClearsAt, safetyMarkOf, type BreakerVerdict, type SafetyStep,
+  safetyClearsAt, safetyMarkOf, isBreakerPause, type BreakerVerdict, type SafetyStep,
 } from '../utils/autopilot-guard.util.js';
 import { queueAutopilotNotice } from '../queues/email-sequence.queue.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
@@ -1909,7 +1909,16 @@ export const autopilotService = {
       }
       return 'off';
     }
-    if (s.paused_at != null && safetyMarkOf(s).state !== 'paused') return 'seller_pause';
+    // Paused by a person (not by the breaker): the safety check stays out of it, so it can
+    // neither take over the pause nor resume it later (review, Nov 2026: a seller pause during
+    // "raises stopped" was escalated, renamed a breaker pause and then resumed on its own).
+    if (s.paused_at != null && (!isBreakerPause(s.paused_reason ?? null) || safetyMarkOf(s).state !== 'paused')) {
+      if (!isBreakerPause(s.paused_reason ?? null) && s.safety_state) {
+        await autopilotRepository.setSafety(dbName, marketplaceId, { state: null, since: null, clearSince: null }, null)
+          .catch((err: Error) => logger.warn(`autopilot: safety state not cleared (seller pause) userId=${userId}: ${err.message}`));
+      }
+      return 'seller_pause';
+    }
     const now = nowSec();
     const w = await this.breakerWindows(dbName, marketplaceId, now);
     return this.applySafety(userId, dbName, marketplaceId, s, w, now);

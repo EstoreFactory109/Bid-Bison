@@ -539,7 +539,8 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
         currencySign={currencySign}
         settings={settings}
         onClose={() => setWizardOpen(false)}
-        onDone={(next: any) => { setWizardOpen(false); if (next) setSettings(next); refreshAll(); }}
+        // The save answers without `stock_rule` when the stock step was left alone: keep the one we had.
+        onDone={(next: any) => { setWizardOpen(false); if (next) setSettings((prev: any) => ({ ...next, stock_rule: next.stock_rule ?? prev?.stock_rule })); refreshAll(); }}
       />
 
       <HarvestingSetupModal

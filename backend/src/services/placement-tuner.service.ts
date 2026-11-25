@@ -18,6 +18,8 @@ import type { AiCheck } from './ai-check.service.js';
 import { campaignIdsOf, placementRepository } from '../repositories/placement.repository.js';
 import { maxBidRepository } from '../repositories/max-bid.repository.js';
 import { PLACEMENT_PREDICATE } from '../utils/placement-cpc.util.js';
+import { autopilotRepository } from '../repositories/autopilot.repository.js';
+import { getTenantPool } from '../lib/tenant-db.js';
 import { MIN_DAYS_BETWEEN, PLACEMENT_WINDOW_DAYS, decideTopOfSearch, type TunerDecision } from '../utils/placement-tuner.util.js';
 import { AI_DATA_LAG_DAYS } from '../utils/ai-check.util.js';
 import { parseStrategyAdType } from '../utils/ad-type.util.js';
@@ -83,6 +85,9 @@ async function runTuner(job: TunerJob, check: AiCheck, masters: Array<Record<str
     maxBidRepository.getLimits(job.dbName, job.marketplaceId).catch(() => null),
   ]);
   const cur = currencySymbolFor(job.marketplaceId);
+  // The safety check or the monthly budget stopped AI raises: a bigger Top of Search boost is
+  // more spend too, so only lowering runs (review, Nov 2026). Fails open like the bid raises.
+  const raisesStopped = await autopilotRepository.raisesStopped(getTenantPool(job.dbName), job.marketplaceId).catch(() => false);
 
   const planned: Array<{ campaignId: string; masterId: number; d: TunerDecision }> = [];
   for (const id of ids) {
@@ -97,6 +102,7 @@ async function runTuner(job: TunerJob, check: AiCheck, masters: Array<Record<str
       accountMaxPct: limits?.max_placement_pct ?? null,
       cur,
     });
+    if (raisesStopped && d.action === 'raise') continue;
     if (d.action !== 'none' && d.to != null && d.from != null) planned.push({ campaignId: id, masterId: owner.get(id)!, d });
   }
   logger.info(`placement-tuner: ${planned.length} of ${ids.length} campaigns to change (window ${start}..${end}, live=${job.live}) userId=${job.userId} marketplace=${job.marketplaceId}`);

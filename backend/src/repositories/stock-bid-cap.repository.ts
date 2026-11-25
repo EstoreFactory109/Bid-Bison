@@ -70,6 +70,9 @@ async function ensureTable(dbName: string): Promise<void> {
 }
 
 const roundBid = (n: number): number => Math.round(n * 10000) / 10000;
+
+/** How long a lifted percent lock keeps its base bid for a re-entry. */
+export const STOCK_PCT_BASE_KEEP_DAYS = 30;
 const noTable = (err: { code?: string }): readonly [RowDataPacket[], null] => {
   if (err?.code === 'ER_NO_SUCH_TABLE') return [[] as RowDataPacket[], null] as const;
   throw err;
@@ -146,7 +149,7 @@ export const stockBidCapRepository = {
     ).catch(noTable);
     const [pctRows] = await getTenantPool(dbName).query<RowDataPacket[]>(
       `SELECT keyword_id, asin, max_bid, bid_pct, days_of_cover, rule_id FROM stock_bid_pct_caps
-        WHERE marketplace_id = ? AND updated_at >= UNIX_TIMESTAMP() - ?`,
+        WHERE marketplace_id = ? AND updated_at >= UNIX_TIMESTAMP() - ? AND lifted_at IS NULL`,
       [marketplaceId, fresh],
     ).catch(noTable);
     const caps: StockCaps = { byGroup: new Map(), byKeyword: new Map() };
@@ -184,7 +187,20 @@ export const stockBidCapRepository = {
     const pool = getTenantPool(dbName);
     const now = Math.floor(Date.now() / 1000);
     await deleteJudged(dbName, 'stock_bid_caps', marketplaceId, ruleId, judgedAsins);
-    await deleteJudged(dbName, 'stock_bid_pct_caps', marketplaceId, ruleId, judgedAsins);
+    // Percent locks are lifted, not deleted: their base bid is kept for a later re-entry
+    // (lifted_at). The rows re-written below are switched back on.
+    for (let i = 0; i < judgedAsins.length; i += 500) {
+      const part = judgedAsins.slice(i, i + 500);
+      await pool.query(
+        `UPDATE stock_bid_pct_caps SET lifted_at = ?
+          WHERE marketplace_id = ? AND rule_id = ? AND lifted_at IS NULL AND asin IN (${part.map(() => '?').join(',')})`,
+        [now, marketplaceId, ruleId, ...part],
+      );
+    }
+    await pool.query(
+      `DELETE FROM stock_bid_pct_caps WHERE marketplace_id = ? AND rule_id = ? AND lifted_at IS NOT NULL AND lifted_at < ?`,
+      [marketplaceId, ruleId, now - STOCK_PCT_BASE_KEEP_DAYS * 86_400],
+    );
     for (let i = 0; i < rows.length; i += 400) {
       const part = rows.slice(i, i + 400);
       await pool.query(
@@ -203,7 +219,8 @@ export const stockBidCapRepository = {
          VALUES ${part.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?,?)').join(',')}
          ON DUPLICATE KEY UPDATE band_min_days = VALUES(band_min_days), bid_pct = VALUES(bid_pct), base_bid = VALUES(base_bid),
                                  max_bid = VALUES(max_bid), days_of_cover = VALUES(days_of_cover), campaign_id = VALUES(campaign_id),
-                                 ad_group_id = VALUES(ad_group_id), locked_at = VALUES(locked_at), updated_at = VALUES(updated_at)`,
+                                 ad_group_id = VALUES(ad_group_id), locked_at = VALUES(locked_at), updated_at = VALUES(updated_at),
+                                 lifted_at = NULL`,
         part.flatMap((r) => [marketplaceId, ruleId, r.asin, r.campaign_id, r.ad_group_id, r.keyword_id,
           r.band_min_days, r.bid_pct, r.base_bid, r.max_bid, cover(r.days_of_cover), r.locked_at, now]),
       );
@@ -212,9 +229,9 @@ export const stockBidCapRepository = {
   },
 
   /**
-   * The percent locks one rule holds for these products, fresh or not (a lock outlives a few
-   * missed runs, so the base bid is never lost): `${asin}|${keyword_id}` -> lock. Empty when
-   * the table does not exist yet.
+   * The percent locks one rule holds for these products, fresh or not and lifted or not (a lock
+   * outlives a few missed runs and a spell out of the band, so the base bid is never lost):
+   * `${asin}|${keyword_id}` -> lock. Empty when the table does not exist yet.
    */
   async pctLocks(dbName: string, marketplaceId: string, ruleId: number, asins: string[]): Promise<Map<string, PctLock>> {
     const out = new Map<string, PctLock>();
@@ -269,7 +286,7 @@ export const stockBidCapRepository = {
          FROM (SELECT marketplace_id, rule_id, asin, MAX(campaign_id) AS campaign_id, ad_group_id, MIN(max_bid) AS max_bid,
                       MAX(bid_pct) AS bid_pct, MAX(days_of_cover) AS days_of_cover, COUNT(*) AS keywords
                  FROM stock_bid_pct_caps
-                WHERE marketplace_id = ? AND updated_at >= UNIX_TIMESTAMP() - ?
+                WHERE marketplace_id = ? AND updated_at >= UNIX_TIMESTAMP() - ? AND lifted_at IS NULL
                 GROUP BY marketplace_id, rule_id, asin, ad_group_id) g
         ORDER BY g.rule_id, g.asin`,
       [marketplaceId, fresh],

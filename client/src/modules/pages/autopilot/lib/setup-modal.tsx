@@ -115,6 +115,10 @@ interface StockRuleInfo {
   resume_at_days: number | null;
 }
 
+/** The stock answers, compared to tell whether Change settings should rewrite the rule. */
+const stockKey = (v: AutomationFormValue): string =>
+  JSON.stringify([v.stock_rules_enabled, v.stock_pause_below_days, v.stock_resume_at_days]);
+
 /** The saved settings as the form's value, for Change settings. */
 function valueFromSettings(st: any): AutomationFormValue {
   const d = emptyAutomationValue();
@@ -170,6 +174,10 @@ export default function AutopilotSetupModal({
   const [decimals, setDecimals] = useState(2);
   const [breakEven, setBreakEven] = useState<number | null>(null);
   const [push, setPush] = useState<string>("balanced");
+  // Change settings: the stock answers as opened, so the rule is only rewritten when the seller
+  // changed them (a "bids only" rule has no pause level; saving the form's default over it
+  // would start pausing products).
+  const [stockAtOpen, setStockAtOpen] = useState("");
   const [saving, setSaving] = useState(false);
 
   const set = <K extends keyof AutomationFormValue>(k: K, val: AutomationFormValue[K]) => setV((p) => ({ ...p, [k]: val }));
@@ -188,6 +196,7 @@ export default function AutopilotSetupModal({
       setScope(next.included_asins.length ? "some" : "all");
       setBreakEven(settings?.break_even_acos ?? null);
       setPush(settings?.aggressiveness ?? "balanced");
+      setStockAtOpen(stockKey(next));
     } else {
       setV(emptyAutomationValue());
       setOwnLimits(false);
@@ -250,10 +259,13 @@ export default function AutopilotSetupModal({
     return null;
   };
   const problem = problemFor(step);
+  // Change settings can jump between steps, so a save checks every step, not only this one.
+  const saveProblem = editing ? (([0, 1, 2, 3] as StepKey[]).map(problemFor).find(Boolean) ?? null) : problem;
+  const stockChanged = stockKey(v) !== stockAtOpen;
 
   /** Change settings: the same answers, saved over the current settings. */
   const saveChanges = async () => {
-    if (!marketplaceId || problem) return;
+    if (!marketplaceId || saveProblem) return;
     setSaving(true);
     const res = await httpClient.put<any>("autopilot/settings", {
       marketplace_id: marketplaceId,
@@ -271,7 +283,7 @@ export default function AutopilotSetupModal({
       negation_enabled: v.negation_enabled,
       negation_min_clicks_no_sale: v.negation_min_clicks_no_sale,
       negation_match_type: v.negation_match_type,
-      ...(stockEditable ? {
+      ...(stockEditable && stockChanged ? {
         stock_rules_enabled: v.stock_rules_enabled,
         stock_pause_below_days: v.stock_pause_below_days,
         stock_resume_at_days: v.stock_resume_at_days,
@@ -548,13 +560,13 @@ export default function AutopilotSetupModal({
       title={<span className="d-flex align-items-center gap-2">{editing ? "Change Autopilot settings" : "Set up AI Autopilot"} <BetaBadge /></span>}
       footer={
         <div className="d-flex align-items-center justify-content-between gap-3">
-          <span className="text-warning fs-7 text-start">{problem}</span>
+          <span className="text-warning fs-7 text-start">{step === 3 ? saveProblem : problem}</span>
           <div className="d-flex gap-2">
             {step > 0 && <Button onClick={() => setStep((step - 1) as StepKey)} disabled={saving}>Back</Button>}
             {step < 3 ? (
               <Button type="primary" disabled={!!problem} onClick={() => setStep((step + 1) as StepKey)}>Next</Button>
             ) : (
-              <Button type="primary" loading={saving} disabled={!!problem || !marketplaceId} onClick={editing ? saveChanges : start}>
+              <Button type="primary" loading={saving} disabled={!!(step === 3 ? saveProblem : problem) || !marketplaceId} onClick={editing ? saveChanges : start}>
                 {editing ? "Save changes" : "Start Autopilot"}
               </Button>
             )}

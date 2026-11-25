@@ -94,6 +94,27 @@ describe('monthly budget in "Ask me first"', () => {
     expect(lastEvent().detail['asks']).toBe(true);
   });
 
+  it('does not ask again once nothing is left to change (already on the minimum budget)', async () => {
+    const send = setup('suggest', 300, false);
+    (changeEventRepository.campaigns as ReturnType<typeof vi.fn>).mockResolvedValue(new Map([
+      ['c1', { state: 'ENABLED', budget: 1, ad_type: 'SP', name: 'One' }],
+      ['c2', { state: 'ENABLED', budget: 1, ad_type: 'SP', name: 'Two' }],
+    ]));
+    await budgetPacerService.run('9', 'db', 'A1F83G8C2ARO7P', TODAY);
+    expect(send).not.toHaveBeenCalled();
+    expect(lastEvent().detail['asks']).toBe(false);
+    expect(queueAutopilotNotice).not.toHaveBeenCalled();
+  });
+
+  it('a safety-check pause keeps the cap instead of handing every budget back', async () => {
+    const send = setup('auto', 300, true);
+    repo['getSettings']!.mockResolvedValue({ monthly_budget_cap: 300, mode: 'auto', paused_at: 1, paused_reason: 'Circuit breaker: spend doubled', pause_at_cap: true, budget_raises_month: null });
+    const restore = vi.spyOn(budgetPacerService, 'restore').mockResolvedValue(undefined as never);
+    await budgetPacerService.run('9', 'db', 'A1F83G8C2ARO7P', TODAY);
+    expect(restore).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it('"Do it for me" acts on its own as before', async () => {
     const send = setup('auto', 300, true);
     await budgetPacerService.run('9', 'db', 'A1F83G8C2ARO7P', TODAY);

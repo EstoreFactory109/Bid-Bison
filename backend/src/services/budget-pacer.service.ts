@@ -46,6 +46,7 @@ import { ymd } from '../utils/time.util.js';
 import { round2 } from '../utils/number.util.js';
 import { NEWEST_REPORT_DAY_SQL } from '../utils/report-day-sql.util.js';
 import { queueAutopilotNotice } from '../queues/email-sequence.queue.js';
+import { isBreakerPause } from '../utils/autopilot-guard.util.js';
 
 /** Held back from the cap: reports arrive about a day late, so today's spend is unseen. */
 export const SAFETY_BUFFER_PCT = 5;
@@ -314,7 +315,10 @@ export const budgetPacerService = {
     const act = live && !asks;
     const prefix = asks ? 'Waiting for your OK (Ask me first), nothing was changed yet: ' : practice;
 
-    const capActive = settings?.monthly_budget_cap != null && settings.mode !== 'off' && settings.paused_at == null;
+    // A safety-check (breaker) pause keeps the cap: handing every budget back then would loosen
+    // spending exactly when it is running away (review, Nov 2026). A seller's own pause does not.
+    const capActive = settings?.monthly_budget_cap != null && settings.mode !== 'off'
+      && (settings.paused_at == null || isBreakerPause(settings.paused_reason ?? null));
 
     // ── cap gone (or Autopilot off/paused): give everything back ──────────────
     if (!capActive) {
@@ -383,16 +387,19 @@ export const budgetPacerService = {
         : `${practice}You have spent ${money(pace.spent)} of your ${money(cap)} monthly budget, so Autopilot paused ${act ? paused : toPause.length} campaign(s) until the 1st.`;
       await autopilotRepository.addEvent(dbName, {
         marketplace_id: marketplaceId, kind: 'budget_cap_reached',
-        detail: { ...pace, asks, action: 'pause', message: msg }, message: msg,
+        // Nothing left to pause (already approved, or all paused) = nothing to ask.
+        detail: { ...pace, asks: asks && toPause.length > 0, action: 'pause', message: msg }, message: msg,
       });
-      if (asks) await this.askByEmail(userId, marketplaceId, pace, cap, money, 'pause', toPause.length, 0);
+      if (asks && toPause.length) await this.askByEmail(userId, marketplaceId, pace, cap, money, 'pause', toPause.length, 0);
       return 'cap reached';
     }
 
     // Money is available again this month (the seller raised the cap), or the seller switched
     // the pause off: lift this month's pauses first.
     const pausedThisMonth = state.filter((s) => s.paused_by_pacer && s.paused_month === pace.month);
-    if (pausedThisMonth.length) {
+    // "Ask me first" moving from paused to the minimum budget: switching them back on must wait
+    // for the same OK as the minimum budget, or they would spend past the cap meanwhile.
+    if (pausedThisMonth.length && !(asks && action === 'floor')) {
       if (live) await this.restore(dbName, marketplaceId, pausedThisMonth, 'unpause');
       await autopilotRepository.addEvent(dbName, {
         marketplace_id: marketplaceId, kind: 'budget_restored',
@@ -428,9 +435,9 @@ export const budgetPacerService = {
         : `${practice}You have spent ${money(pace.spent)} of your ${money(cap)} monthly budget, so Autopilot set ${act ? sent : changes.length} campaign budget(s) to the minimum of ${money(minBudget)} a day until the 1st.`;
       await autopilotRepository.addEvent(dbName, {
         marketplace_id: marketplaceId, kind: 'budget_cap_reached',
-        detail: { ...pace, floor: !asks, asks, action: 'floor', message: msg }, message: msg,
+        detail: { ...pace, floor: !asks, asks: asks && changes.length > 0, action: 'floor', message: msg }, message: msg,
       });
-      if (asks) await this.askByEmail(userId, marketplaceId, pace, cap, money, 'floor', changes.length, minBudget);
+      if (asks && changes.length) await this.askByEmail(userId, marketplaceId, pace, cap, money, 'floor', changes.length, minBudget);
       if (act && firstThisMonth) {
         await queueAutopilotNotice(userId, {
           logAs: 'Autopilot monthly budget reached',

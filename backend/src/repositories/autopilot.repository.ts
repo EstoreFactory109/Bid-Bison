@@ -18,9 +18,10 @@
 import { getTenantPool } from '../lib/tenant-db.js';
 import {
   HARVEST_RULE_NAMES,
-  STOCK_RULE_NAMES,
   nameInClause,
 } from '../constants/automation-rule-names.js';
+import { advertisingRepository } from './advertising.repository.js';
+import { autopilotStockRule } from '../utils/stock-rule.util.js';
 import { logger } from '../utils/logger.js';
 import type { Pool, RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type {
@@ -424,7 +425,9 @@ export const autopilotRepository = {
     // `pauseBelowDays` / `resumeAtDays` so the card can state the rule in the seller's own
     // numbers rather than just "set up" — the thresholds ARE the rule, and a card that will
     // not say them is asking the seller to go and look somewhere else to trust it.
-    stock:   { id: number; status: string; pauseBelowDays: number | null; resumeAtDays: number | null } | null;
+    // `name` / `owned`: a rule the seller made on the Stock Rules page for every product counts
+    // too (autopilotStockRule), named on the card; it used to show nothing.
+    stock:   { id: number; status: string; pauseBelowDays: number | null; resumeAtDays: number | null; name: string; owned: boolean } | null;
     strategies: { active: number };
   }> {
     const pool = getTenantPool(dbName);
@@ -441,41 +444,15 @@ export const autopilotRepository = {
     };
 
     const harvestMaster = await named('search_term', HARVEST_RULE_NAMES);
-    const stockMaster   = await named('inventory',  STOCK_RULE_NAMES);
 
-    /**
-     * The two days-of-cover figures, read back out of the sub-rule's criteria JSON.
-     *
-     * Stored as the rule engine's generic `[{attribute, operator, value}]` rather than as
-     * columns, so they are picked out by attribute. A rule with no resume criterion is
-     * normal — the Stock Rules page treats that as "ads come back as soon as stock is no
-     * longer below the pause level" — so null there is a value, not a failure.
-     */
-    let stock = null as Awaited<ReturnType<typeof this.getAutomationSummary>>['stock'];
-    if (stockMaster) {
-      const [subRows] = await pool.query<RowDataPacket[]>(
-        `SELECT criteria, negative_criteria FROM rule_management
-          WHERE master_rule_id = ? AND rule_type = 'products' LIMIT 1`,
-        [stockMaster.id],
-      ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
-
-      const daysIn = (raw: unknown): number | null => {
-        try {
-          const list = JSON.parse(String(raw ?? '[]'));
-          if (!Array.isArray(list)) return null;
-          const hit = list.find((c) => String(c?.attribute ?? '') === 'days_of_stock');
-          const v = Number(hit?.value);
-          return Number.isFinite(v) ? v : null;
-        } catch { return null; }
-      };
-
-      const sub = (subRows as RowDataPacket[])[0];
-      stock = {
-        ...stockMaster,
-        pauseBelowDays: daysIn(sub?.['criteria']),
-        resumeAtDays:   daysIn(sub?.['negative_criteria']),
-      };
-    }
+    const picked = autopilotStockRule(await advertisingRepository.listStockRulesWithSubs(dbName, marketplaceId).catch((err: unknown) => {
+      logger.warn(`autopilot-repo: stock rules unreadable db=${dbName}: ${err instanceof Error ? err.message : String(err)}`);
+      return [];
+    }));
+    const stock = picked ? {
+      id: picked.id, status: picked.rule_status, name: picked.name, owned: picked.owned,
+      pauseBelowDays: picked.pause_below_days, resumeAtDays: picked.resume_at_days,
+    } : null;
 
     let harvest = null as Awaited<ReturnType<typeof this.getAutomationSummary>>['harvest'];
     if (harvestMaster) {

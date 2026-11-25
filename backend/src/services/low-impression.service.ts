@@ -75,13 +75,15 @@ async function runRaises(job: LowImpressionJob, check: AiCheck, masters: Array<R
         AND UPPER(COALESCE(ad_keyword_status, '')) = 'ENABLED' AND UPPER(COALESCE(campaign_status, '')) = 'ENABLED'
         AND keyword_id IS NOT NULL AND keyword_id <> ''`,
     [job.marketplaceId, campaignIds]);
-  const rows: Row[] = kwRows.map((r) => ({
+  const listed: Row[] = kwRows.map((r) => ({
     id: String(r['keyword_id']), campaignId: String(r['campaign_id']), adGroupId: r['ad_group_id'] ? String(r['ad_group_id']) : null,
     bid: Number(r['keyword_bid']) || 0, targetingType: r['targeting_type'] ? String(r['targeting_type']) : null,
     label: String(r['label'] ?? ''), match: r['match_type'] ? String(r['match_type']) : null,
     campaignName: r['campaign_name'] ? String(r['campaign_name']) : null,
     createdAt: Number(r['created_at']) || null,
-  })).filter((r) => !check.locked.has(r.id) && !check.touched.has(r.id)
+  }));
+  const rows: Row[] = [...listed, ...await quietKeywords(pool, job.marketplaceId, listed, today)]
+    .filter((r) => !check.locked.has(r.id) && !check.touched.has(r.id)
     && !(check.holdoutPct > 0 && !check.holdoutExcluded.has(r.id) && inHoldout(job.marketplaceId, r.id, check.holdoutPct)));
   if (!rows.length) return;
   const ids = rows.map((r) => r.id);
@@ -113,7 +115,7 @@ async function runRaises(job: LowImpressionJob, check: AiCheck, masters: Array<R
       [job.marketplaceId, shiftYmdUtc(end, -(BUDGET_CHECK_DAYS - 1)), end, [...new Set(candidates.map((r) => r.campaignId))]],
     ).then(([r]) => r),
     pool.query<RowDataPacket[]>(
-      `SELECT entity_id, COUNT(*) AS n FROM change_events
+      `SELECT entity_id, COUNT(*) AS n, MAX(created_at) AS last_at FROM change_events
         WHERE marketplace_id = ? AND field = 'bid' AND source_name = ? AND status <> 'undone' AND created_at >= ? AND entity_id IN (?)
         GROUP BY entity_id`,
       [job.marketplaceId, LOW_IMPRESSION_SOURCE_NAME, since - LOW_IMPRESSION_RAISE_LOOKBACK_DAYS * 86_400, candIds],
@@ -132,6 +134,9 @@ async function runRaises(job: LowImpressionJob, check: AiCheck, masters: Array<R
     budgetDays.set(id, [...(budgetDays.get(id) ?? []), { cost: Number(r['cost']) || 0, budget: r['budget'] == null ? null : Number(r['budget']) }]);
   }
   const prior = new Map(priorRows.map((r) => [String(r['entity_id']), Number(r['n']) || 0]));
+  // One raise per impressions window: the window still holds the days before the last raise, so
+  // without a gap the 3 raises stacked within a week (+73%) before any settled data (review, Nov 2026).
+  const lastRaise = new Map(priorRows.map((r) => [String(r['entity_id']), Number(r['last_at']) || 0]));
   const human = new Set(humanRows.map((r) => String(r['entity_id'])));
   const maxOf = await maxBidResolver(job.dbName, job.marketplaceId);
   const { decimals } = getBidLimits(job.marketplaceId);
@@ -141,6 +146,9 @@ async function runRaises(job: LowImpressionJob, check: AiCheck, masters: Array<R
   let noTraffic = 0;
   for (const r of candidates) {
     if (human.has(r.id)) continue;
+    if (since - (lastRaise.get(r.id) ?? 0) < LOW_IMPRESSION_WINDOW_DAYS * 86_400) continue;
+    // Another AI change on it is still being measured (e.g. a cut at the last check): leave it.
+    if (check.prior.get(r.id)?.verdict === 'measuring') continue;
     const masterId = owner.get(r.campaignId)!;
     const caps = [ceilings.get(masterId) ?? null, maxOf('SP', r.campaignId, r.adGroupId, r.id)]
       .filter((v): v is number => v != null && v > 0);
@@ -279,4 +287,55 @@ async function strategyCeilings(pool: ReturnType<typeof getTenantPool>, masters:
     logger.warn(`low-impression: strategy ceilings unreadable: ${err instanceof Error ? err.message : String(err)}`);
   }
   return out;
+}
+
+/**
+ * Enabled SP keywords that all_targeting_list does not hold. That list is built from the
+ * targeting report and drops rows over 30 days old, so a keyword with no impressions for a
+ * month (the very keyword this raise is for) was never seen (review, Nov 2026). They come from
+ * the complete keyword mirror (advertising_keyword_targeting, bid-sync), in campaigns that have
+ * an enabled listed keyword. The mirror is replaced on every sync, so its created_at is not the
+ * keyword's age: the age is the earliest of an add in History or a report row in the last 90
+ * days. A keyword with neither cannot be shown to be 14+ days old and is left out.
+ */
+async function quietKeywords(pool: ReturnType<typeof getTenantPool>, marketplaceId: string, listed: Row[], today: string): Promise<Row[]> {
+  const known = new Set(listed.map((r) => r.id));
+  const campaigns = new Map(listed.map((r) => [r.campaignId, r.campaignName]));
+  if (!campaigns.size) return [];
+  try {
+    const [mirror] = await pool.query<RowDataPacket[]>(
+      `SELECT keyword_id, campaign_id, ad_group_id, bid, keyword_text, match_type FROM advertising_keyword_targeting
+        WHERE marketplace_id = ? AND advertising_type = 'SPONSORED_PRODUCTS' AND campaign_id IN (?)
+          AND UPPER(COALESCE(state, '')) = 'ENABLED' AND bid > 0 AND keyword_id IS NOT NULL AND keyword_id <> ''`,
+      [marketplaceId, [...campaigns.keys()]]);
+    const extra = mirror.filter((r) => !known.has(String(r['keyword_id'])));
+    if (!extra.length) return [];
+    const ids = extra.map((r) => String(r['keyword_id']));
+    const firstSeen = new Map<string, number>();
+    const seen = (id: string, at: number): void => {
+      if (at > 0 && (!firstSeen.has(id) || at < firstSeen.get(id)!)) firstSeen.set(id, at);
+    };
+    for (const part of chunk(ids, 1000)) {
+      const [added] = await pool.query<RowDataPacket[]>(
+        `SELECT entity_id AS id, MIN(created_at) AS at FROM change_events WHERE entity_type = 'keyword' AND entity_id IN (?) AND marketplace_id = ? GROUP BY entity_id`,
+        [part, marketplaceId]);
+      for (const r of added) seen(String(r['id']), Number(r['at']) || 0);
+      const [reported] = await pool.query<RowDataPacket[]>(
+        `SELECT keyword_id AS id, UNIX_TIMESTAMP(MIN(report_date)) AS at FROM sp_targeting_report
+          WHERE marketplace_id = ? AND report_date >= ? AND keyword_id IN (?) GROUP BY keyword_id`,
+        [marketplaceId, shiftYmdUtc(today, -90), part]);
+      for (const r of reported) seen(String(r['id']), Number(r['at']) || 0);
+    }
+    return extra.filter((r) => firstSeen.has(String(r['keyword_id']))).map((r) => ({
+      id: String(r['keyword_id']), campaignId: String(r['campaign_id']), adGroupId: r['ad_group_id'] ? String(r['ad_group_id']) : null,
+      bid: Number(r['bid']) || 0, targetingType: null,
+      label: String(r['keyword_text'] ?? ''), match: r['match_type'] ? String(r['match_type']) : null,
+      campaignName: campaigns.get(String(r['campaign_id'])) ?? null,
+      createdAt: firstSeen.get(String(r['keyword_id'])) ?? null,
+    }));
+  } catch (err) {
+    // Without them the raise still covers every listed keyword, as before.
+    logger.warn(`low-impression: keyword mirror unreadable marketplace=${marketplaceId}: ${err instanceof Error ? err.message : String(err)}`);
+    return [];
+  }
 }

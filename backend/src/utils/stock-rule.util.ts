@@ -10,6 +10,8 @@
  * no level for this rule".
  */
 
+import { STOCK_RULE_NAMES } from '../constants/automation-rule-names.js';
+
 type Row = Record<string, unknown>;
 
 function parseOnce<T>(raw: unknown, fallback: T): T {
@@ -258,7 +260,8 @@ export function lockPctCap(
   limits: { minBid: number | null; decimals: number },
   now: number,
 ): PctLock | null {
-  if (prev && prev.band_min_days === band.min_days && prev.bid_pct === band.bid_pct && prev.max_bid > 0) return prev;
+  const same = (a: number, b: number): boolean => Math.abs(Number(a) - Number(b)) < 0.005;
+  if (prev && same(prev.band_min_days, band.min_days) && same(prev.bid_pct, band.bid_pct) && prev.max_bid > 0) return prev;
   const base = prev && prev.base_bid > 0 ? prev.base_bid : Number(currentBid);
   if (currentBid == null && !(prev && prev.base_bid > 0)) return null;
   if (!Number.isFinite(base) || base <= 0) return null;
@@ -273,4 +276,57 @@ export function sameScopeRules<T extends { id: number; scope: string }>(rules: T
   const out = new Map<number, T[]>();
   for (const r of rules) out.set(r.id, rules.filter((o) => o.id !== r.id && o.scope === r.scope));
   return out;
+}
+
+// ─── the stock rule Autopilot counts ─────────────────────────────────────────
+
+/**
+ * The stock rule Autopilot shows and works with: its own ("Stock guard (by Bid Bison AI)"),
+ * else a switched-on rule the seller made for every product on the Stock Rules page (it covers
+ * the same ground, so Autopilot never adds its own beside it). Used by Change settings, the
+ * "What's running" card and the weekly AI summary, so all three name the same rule.
+ */
+export interface AutopilotStockRule {
+  id: number;
+  name: string;
+  /** Autopilot's own rule (true), or a rule the seller made for every product (false). */
+  owned: boolean;
+  rule_status: string;
+  pause_below_days: number | null;
+  resume_at_days: number | null;
+}
+
+/** One stock master with its sub-rules, as advertisingRepository.listStockRulesWithSubs reads them. */
+export interface StockRuleWithSubs { id: number; name: string; rule_status: string; subs: Row[] }
+
+const isOwnStockRule = (r: StockRuleWithSubs): boolean => STOCK_RULE_NAMES.includes(String(r.name ?? ''));
+
+function toAutopilotStockRule(r: StockRuleWithSubs, owned: boolean): AutopilotStockRule {
+  const sum = summarizeStockRule(r.subs);
+  return {
+    id: Number(r.id), name: String(r.name ?? ''), owned, rule_status: String(r.rule_status ?? ''),
+    pause_below_days: sum.pause_below_days, resume_at_days: sum.resume_at_days,
+  };
+}
+
+/** Autopilot's own stock rule (current or legacy name), on or off. */
+export function ownStockRule(rules: StockRuleWithSubs[]): AutopilotStockRule | null {
+  const rule = rules.find(isOwnStockRule);
+  return rule ? toAutopilotStockRule(rule, true) : null;
+}
+
+/**
+ * A switched-on stock rule the seller made for every product. A switched-off one protects
+ * nothing, so the seller who asked Autopilot for stock rules would be left with none.
+ */
+export function sellerAllProductsStockRule(rules: StockRuleWithSubs[]): AutopilotStockRule | null {
+  const rule = rules.find((r) => !isOwnStockRule(r) && r.rule_status === 'ACTIVE' && summarizeStockRule(r.subs).scope === 'all');
+  return rule ? toAutopilotStockRule(rule, false) : null;
+}
+
+/** Own rule when on, else the seller's all-products rule, else the own rule (off), else null. */
+export function autopilotStockRule(rules: StockRuleWithSubs[]): AutopilotStockRule | null {
+  const own = ownStockRule(rules);
+  if (own && own.rule_status === 'ACTIVE') return own;
+  return sellerAllProductsStockRule(rules) ?? own;
 }

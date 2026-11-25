@@ -95,6 +95,12 @@ describe('a rule moves a bid only the way it says (directionGuard)', () => {
 describe('cautious cuts', () => {
   const cut = { currentBid: 1, proposedBid: 0.85, clicks: 40, orders: 3 };
 
+  it('still cuts a selling keyword over target when the window CPC is above the bid (review, Nov 2026)', () => {
+    // bid 0.50, CPC 0.70 (placement boost / recent cut), ACoS 40 vs target 30: used to send nothing.
+    const r = cautiousCut({ currentBid: 0.5, proposedBid: 0.45, clicks: 40, orders: 3, cpc: 0.7, acos: 40, targetAcos: 30 });
+    expect(r.bid).toBeLessThan(0.5);
+  });
+
   it('cuts a keyword with no orders by at most 40%, 25% in the AI\'s first weeks', () => {
     expect(cautiousCut({ ...cut, orders: 0, clicks: 12, proposedBid: 0.02 })).toEqual({ bid: 0.6, note: 'step_capped' });
     expect(cautiousCut({ ...cut, orders: 0, clicks: 12, proposedBid: 0.02, early: true })).toEqual({ bid: 0.75, note: 'step_capped' });

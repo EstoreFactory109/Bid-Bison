@@ -264,7 +264,10 @@ export function cautiousCut(i: CutInput): CutDecision {
   const target = i.targetAcos ?? null;
   const step = cutStepPct(i.acos ?? 0, target);
   if (step <= 0) return { bid: i.currentBid, note: 'near_target' };
-  const ideal = idealCutBid(i.cpc ?? 0, i.acos ?? 0, target);
+  // From the lower of the window's CPC and today's bid: a CPC above the bid (a recent cut, or
+  // placement boosts) put the ideal above the bid and the keyword was never cut (review, Nov 2026).
+  const base = i.cpc != null && i.cpc > 0 ? Math.min(i.cpc, i.currentBid) : i.currentBid;
+  const ideal = idealCutBid(base, i.acos ?? 0, target);
   const low = lowest(step);
   // Towards the bid that would put the keyword on target, never further than one step.
   const want = ideal != null ? Math.max(ceilTo(ideal, d), i.floor ?? 0) : i.proposedBid;

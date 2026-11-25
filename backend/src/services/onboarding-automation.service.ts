@@ -27,10 +27,13 @@ import { userRepository } from '../repositories/user.repository.js';
 import { autopilotService, defaultBidLimits, normalizeAsins } from './autopilot.service.js';
 import { validateSettings } from '../utils/autopilot-guard.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
-import { STOCK_RULE_NAME, STOCK_RULE_NAMES } from '../constants/automation-rule-names.js';
+import { STOCK_RULE_NAME } from '../constants/automation-rule-names.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
-import { DEFAULT_STOCK_BID_BANDS, DEFAULT_STOCK_PAUSE_DAYS, DEFAULT_STOCK_RESUME_DAYS, summarizeStockRule } from '../utils/stock-rule.util.js';
+import {
+  DEFAULT_STOCK_BID_BANDS, DEFAULT_STOCK_PAUSE_DAYS, DEFAULT_STOCK_RESUME_DAYS,
+  autopilotStockRule, ownStockRule, sellerAllProductsStockRule, type AutopilotStockRule,
+} from '../utils/stock-rule.util.js';
 import { logger } from '../utils/logger.js';
 import { INTERNAL_USER_TYPES, USER_TYPE } from '../constants/user-types.js';
 import type { ResultSetHeader } from 'mysql2/promise';
@@ -234,10 +237,7 @@ export const onboardingAutomationService = {
    * so Autopilot never adds its own beside it). Null when there is neither.
    */
   async stockRule(dbName: string, marketplaceId: string): Promise<AutopilotStockRule | null> {
-    const rules = await advertisingRepository.listStockRulesWithSubs(dbName, marketplaceId);
-    const own = ownStockRule(rules);
-    if (own && own.rule_status === 'ACTIVE') return own;
-    return sellerAllProductsRule(rules) ?? own;
+    return autopilotStockRule(await advertisingRepository.listStockRulesWithSubs(dbName, marketplaceId));
   },
 
   /**
@@ -268,7 +268,7 @@ export const onboardingAutomationService = {
       return { id: null };
     }
     if (!own || own.rule_status !== 'ACTIVE') {
-      const seller = sellerAllProductsRule(rules);
+      const seller = sellerAllProductsStockRule(rules);
       if (seller) {
         return {
           id: seller.id,
@@ -290,17 +290,7 @@ export const onboardingAutomationService = {
   },
 };
 
-export interface AutopilotStockRule {
-  id: number;
-  name: string;
-  /** Autopilot's own rule (true), or a rule the seller made for every product (false). */
-  owned: boolean;
-  rule_status: string;
-  pause_below_days: number | null;
-  resume_at_days: number | null;
-}
-
-type StockRuleRow = Awaited<ReturnType<typeof advertisingRepository.listStockRulesWithSubs>>[number];
+export type { AutopilotStockRule };
 
 /** Pause below / back on at, as the guard and the Stock Rules page read them. */
 function stockLevelCriteria(pauseBelowDays: number, resumeAtDays: number | null) {
@@ -309,30 +299,6 @@ function stockLevelCriteria(pauseBelowDays: number, resumeAtDays: number | null)
     // Empty rather than a guessed figure: the Stock Rules page treats no resume criterion as
     // "ads come back as soon as stock is no longer below the pause level".
     negative: resumeAtDays == null ? [] : [{ attribute: 'days_of_stock', operator: '>=', value: resumeAtDays }],
-  };
-}
-
-/** Autopilot's own stock rule on this marketplace (current or legacy name), on or off. */
-function ownStockRule(rules: StockRuleRow[]): AutopilotStockRule | null {
-  const rule = rules.find((r) => STOCK_RULE_NAMES.includes(String(r.name ?? '')));
-  return rule ? toStockRule(rule, true) : null;
-}
-
-/**
- * A switched-on stock rule the seller made for every product. A switched-off one protects
- * nothing, so the seller who asked Autopilot for stock rules would be left with none.
- */
-function sellerAllProductsRule(rules: StockRuleRow[]): AutopilotStockRule | null {
-  const rule = rules.find((r) => !STOCK_RULE_NAMES.includes(String(r.name ?? '')) && r.rule_status === 'ACTIVE'
-    && summarizeStockRule(r.subs as Record<string, unknown>[]).scope === 'all');
-  return rule ? toStockRule(rule, false) : null;
-}
-
-function toStockRule(r: StockRuleRow, owned: boolean): AutopilotStockRule {
-  const sum = summarizeStockRule(r.subs as Record<string, unknown>[]);
-  return {
-    id: Number(r.id), name: String(r.name ?? ''), owned, rule_status: String(r.rule_status ?? ''),
-    pause_below_days: sum.pause_below_days, resume_at_days: sum.resume_at_days,
   };
 }
 
