@@ -570,9 +570,10 @@ const ManageUser = () => {
   // its Stripe trial, so nothing is ever charged.
   const canConvert = (u: any) => !u?.managed_plan_at && (!hasLivePlan(u) || u?.stripe_status === "trialing");
 
-  const SetManagedPlan = async (id: number, enabled: boolean) => {
-    message.loading(enabled ? "Converting to Pro plan…" : "Removing Pro plan…", 0);
-    const response = await MakeApiCall(`admin/users/${id}/managed-plan`, "post", { enabled }, true);
+  /** One account action from the menu: POST, then reload the list. */
+  const RunUserAction = async (path: string, body: Record<string, unknown>, loadingText: string) => {
+    message.loading(loadingText, 0);
+    const response = await MakeApiCall(path, "post", body, true);
     message.destroy();
     if (response?.status) {
       setLoading(true);
@@ -582,6 +583,14 @@ const ManageUser = () => {
       DisplayNotification("error", "Error", response?.message);
     }
   };
+
+  const SetManagedPlan = (id: number, enabled: boolean) =>
+    RunUserAction(`admin/users/${id}/managed-plan`, { enabled }, enabled ? "Converting to Pro plan…" : "Removing Pro plan…");
+
+  // The weekly report emails (sales, spend, the AI summary). On by default.
+  const weeklyEmailOn = (u: any) => u?.weekly_report_subscribed !== 0;
+  const SetWeeklyEmail = (id: number, enabled: boolean) =>
+    RunUserAction(`admin/users/${id}/weekly-email`, { enabled }, enabled ? "Turning weekly email on…" : "Stopping weekly email…");
 
   const DeleteUser = async (id: number) => {
     const response = await MakeApiCall(`user/${id}`, "delete", null, true);
@@ -1779,6 +1788,30 @@ const ManageUser = () => {
                                             >
                                               <button type="button" className="plan-filter-option">
                                                 <i className="ki-outline ki-crown fs-4 text-warning me-2" /> Convert to Pro plan
+                                              </button>
+                                            </Popconfirm>
+                                          )}
+                                          {(d?.user_type === 3 || d?.user_type === 4) && (
+                                            <Popconfirm
+                                              title={weeklyEmailOn(d) ? "Stop weekly email" : "Turn weekly email back on"}
+                                              description={
+                                                <div style={{ maxWidth: 300 }}>
+                                                  {weeklyEmailOn(d)
+                                                    ? "This account stops getting the weekly report emails (sales, spend and the AI summary). Other emails are not affected."
+                                                    : "This account gets the weekly report emails again from next week."}
+                                                </div>
+                                              }
+                                              onConfirm={() => {
+                                                setOpenActionMenu(null);
+                                                SetWeeklyEmail(d?.id, !weeklyEmailOn(d));
+                                              }}
+                                              onCancel={() => setOpenActionMenu(null)}
+                                              okText={weeklyEmailOn(d) ? "Stop" : "Turn on"}
+                                              cancelText="Cancel"
+                                            >
+                                              <button type="button" className="plan-filter-option">
+                                                <i className={`ki-outline ki-sms fs-4 me-2 ${weeklyEmailOn(d) ? "text-gray-600" : "text-success"}`} />
+                                                {weeklyEmailOn(d) ? "Stop weekly email" : "Turn weekly email back on"}
                                               </button>
                                             </Popconfirm>
                                           )}

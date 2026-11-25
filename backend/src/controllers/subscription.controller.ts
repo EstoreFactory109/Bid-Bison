@@ -6,6 +6,7 @@ import { users } from '../db/schema.js';
 import { eq } from 'drizzle-orm';
 import { logger } from '../utils/logger.js';
 import { parseUserId } from '../lib/user-id.js';
+import { normalizeOfferCode, publicOffer, resolveOffer } from '../lib/stripe-offers.js';
 import type {
   CreateCheckoutSessionRequest,
   CreateBillingPortalRequest,
@@ -63,6 +64,20 @@ export const subscriptionController = {
     }
   },
 
+  /**
+   * Public, display-only: is this link offer (`?offer=BISON50`) live, and what does
+   * it give? Lets the plan cards show the discounted monthly price. Applying it is
+   * decided again at checkout, so this answer grants nothing by itself.
+   */
+  async getOffer(req: Request, res: Response): Promise<void> {
+    try {
+      const offer = await resolveOffer(req.query['code']);
+      res.json({ data: publicOffer(offer) });
+    } catch (err) {
+      serviceError(res, err);
+    }
+  },
+
   async createCheckout(req: Request, res: Response): Promise<void> {
     try {
       const userId = req.user!.id;
@@ -94,6 +109,7 @@ export const subscriptionController = {
         body.price_id,
         body.success_url,
         body.cancel_url,
+        normalizeOfferCode(body.offer_code),
       );
       res.json({ data: result });
     } catch (err) {
@@ -383,7 +399,9 @@ export const subscriptionController = {
       }
       const rows = await db.select({ name: users.name }).from(users).where(eq(users.id, id)).limit(1);
       const name = rows[0]?.name ?? email;
-      const result = await subscriptionService.selectPlan(userId, email, name, priceId, successUrl, cancelUrl);
+      const result = await subscriptionService.selectPlan(
+        userId, email, name, priceId, successUrl, cancelUrl, normalizeOfferCode(body.offer_code),
+      );
       // Top-level checkout_url — the client redirects to body.checkout_url
       res.json({
         status: true,

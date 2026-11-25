@@ -1,4 +1,5 @@
 import { stripeClient } from '../lib/stripe.client.js';
+import { resolveOffer } from '../lib/stripe-offers.js';
 import {
   getEnvPlanByPriceId,
   getEnvPlanByKey,
@@ -249,6 +250,8 @@ async function createCheckoutSession(
   priceId: string,
   successUrl: string,
   cancelUrl: string,
+  /** Offer code from a marketing link (`?offer=BISON50`); monthly prices only. */
+  offerCode?: string | null,
 ): Promise<CheckoutSessionResult> {
   // Only the four env-defined packages are purchasable
   const envPlan = getEnvPlanByPriceId(priceId);
@@ -311,14 +314,40 @@ async function createCheckoutSession(
   //         which locks the account until a card is added.
   const collectCard = await appSettingsRepository.getStripeCollectCard();
 
-  const session = await stripeClient.createCheckoutSession({
+  // A link offer (lib/stripe-offers.ts) discounts MONTHLY prices only. A yearly
+  // price, or a code that is unknown or expired, is full price: never an error, so a
+  // stale link cannot block the purchase.
+  let promotionCodeId: string | undefined;
+  if (offerCode) {
+    const offer = envPlan.interval === 'month' ? await resolveOffer(offerCode) : null;
+    promotionCodeId = offer?.promotionCodeId;
+    logger.info(
+      `[checkout] user=${userId} offer=${String(offerCode).slice(0, 32)} interval=${envPlan.interval} ` +
+        `applied=${promotionCodeId ? 'yes' : 'no'}`,
+    );
+  }
+
+  const sessionParams = {
     customerId: stripeCustomerId,
     priceId,
     successUrl,
     cancelUrl,
     trialPeriodDays: effectiveTrialDays(collectCard, envPlan.trialPeriodDays),
     collectCard,
-  });
+  };
+  let session;
+  try {
+    session = await stripeClient.createCheckoutSession({ ...sessionParams, promotionCodeId });
+  } catch (err) {
+    // Stripe refuses the code here when the customer does not qualify (the offer is
+    // for first-time customers only). Full price instead: an offer never blocks a purchase.
+    if (!promotionCodeId || (err as { type?: string }).type !== 'StripeInvalidRequestError') throw err;
+    logger.warn(
+      `[checkout] user=${userId} offer=${String(offerCode).slice(0, 32)} refused by Stripe, ` +
+        `continuing at full price: ${(err as Error).message}`,
+    );
+    session = await stripeClient.createCheckoutSession(sessionParams);
+  }
 
   return { url: session.url ?? '', session_id: session.id };
 }
@@ -2112,8 +2141,9 @@ async function selectPlan(
   priceId: string,
   successUrl: string,
   cancelUrl: string,
+  offerCode?: string | null,
 ): Promise<CheckoutSessionResult> {
-  return createCheckoutSession(userId, email, name, priceId, successUrl, cancelUrl);
+  return createCheckoutSession(userId, email, name, priceId, successUrl, cancelUrl, offerCode);
 }
 
 // ── Check plan ID ─────────────────────────────────────────────────────────────

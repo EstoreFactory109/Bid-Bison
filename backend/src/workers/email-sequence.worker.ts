@@ -448,6 +448,12 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
         logger.info(`email-worker: skipping weekly-performance for userId=${userId} (unsubscribed)`);
         return;
       }
+      // The weekly report's own switch (Manage Users -> Stop weekly email, or the seller's
+      // email preferences). Covers the AI summary sent with it too.
+      if (user.weekly_report_subscribed === 0) {
+        logger.info(`email-worker: skipping weekly-performance for userId=${userId} (weekly email off)`);
+        return;
+      }
 
       // Lifecycle flow 5 replaces this report for the accounts it covers (those
       // that reached card_added); everyone else keeps getting this one.

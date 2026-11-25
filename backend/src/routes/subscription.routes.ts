@@ -13,6 +13,10 @@ const router = Router();
 // GET /api/v1/subscription/plans
 router.get('/subscription/plans', subscriptionController.getPlans);
 
+// GET /api/v1/subscription/offer?code=BISON50
+// Display-only check of a link offer; the discount is applied (or not) at checkout.
+router.get('/subscription/offer', subscriptionController.getOffer);
+
 // NOTE: the Stripe webhook (POST /api/v1/subscription/webhook and the
 // /stripe/webhook alias) is registered directly in app/app.ts BEFORE the
 // global express.json() middleware — signature verification needs the raw body.

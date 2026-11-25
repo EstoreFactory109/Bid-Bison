@@ -64,6 +64,10 @@ function isPlanKey(value: string | null): value is PlanKey {
 export function capturePlanFromUrl(): PlanKey | null {
   if (typeof window === "undefined") return null;
 
+  // An offer code rides on the same links and pages; it is captured on its own,
+  // whether or not a valid package came with it.
+  captureOfferFromUrl();
+
   let raw: string | null = null;
   let rawInterval: string | null = null;
   try {
@@ -127,14 +131,73 @@ export function clearPendingPlan(): void {
 }
 
 /**
- * Append the pending selection to an in-app path, so moving between the signup
- * and sign-in pages doesn't drop it.
+ * Append the pending selection (package and offer) to an in-app path, so moving
+ * between the signup and sign-in pages doesn't drop it.
  */
 export function withPendingPlan(path: string): string {
+  const parts: string[] = [];
   const plan = peekPendingPlan();
-  if (!plan) return path;
+  if (plan) {
+    parts.push(`${PLAN_QUERY_PARAM}=${plan}`);
+    if (peekPendingInterval() === "year") parts.push(`${INTERVAL_QUERY_PARAM}=year`);
+  }
+  const offer = peekPendingOffer();
+  if (offer) parts.push(`${OFFER_QUERY_PARAM}=${encodeURIComponent(offer)}`);
+  if (!parts.length) return path;
   const separator = path.includes("?") ? "&" : "?";
-  const interval =
-    peekPendingInterval() === "year" ? `&${INTERVAL_QUERY_PARAM}=year` : "";
-  return `${path}${separator}${PLAN_QUERY_PARAM}=${plan}${interval}`;
+  return `${path}${separator}${parts.join("&")}`;
+}
+
+// ── Link offer (`?offer=BISON50`) ────────────────────────────────────────────
+//
+// A discount code carried in on a marketing link. Captured independently of
+// `?plan=` (an offer link without a package still works when the user picks one).
+// The server decides whether it applies (allowlisted code, monthly price, new
+// Checkout only), so the client only stores and forwards it.
+//
+// Unlike the package, it is NOT consumed when a checkout starts: someone who
+// backs out of Stripe and picks again should still get the price they were
+// promised. It is cleared once a checkout succeeds.
+
+const PENDING_OFFER_KEY = "pending_offer_code";
+
+/** Query-string parameter carrying the offer code. */
+export const OFFER_QUERY_PARAM = "offer";
+
+function normalizeOffer(raw: string | null): string | null {
+  if (!raw) return null;
+  const code = raw.trim().toUpperCase();
+  return code && code.length <= 32 && /^[A-Z0-9_-]+$/.test(code) ? code : null;
+}
+
+/**
+ * Read `?offer=` from the current URL, store it, and strip it from the address bar.
+ * Malformed values are ignored. Returns the stored code or null.
+ */
+export function captureOfferFromUrl(): string | null {
+  if (typeof window === "undefined") return null;
+  let code: string | null = null;
+  try {
+    code = normalizeOffer(new URLSearchParams(window.location.search).get(OFFER_QUERY_PARAM));
+  } catch {
+    return null;
+  }
+  if (!code) return null;
+  safeSession.set(PENDING_OFFER_KEY, code);
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.delete(OFFER_QUERY_PARAM);
+    window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+  } catch {
+    // Cosmetic only: the code is already stored.
+  }
+  return code;
+}
+
+export function peekPendingOffer(): string | null {
+  return normalizeOffer(safeSession.get(PENDING_OFFER_KEY));
+}
+
+export function clearPendingOffer(): void {
+  safeSession.remove(PENDING_OFFER_KEY);
 }

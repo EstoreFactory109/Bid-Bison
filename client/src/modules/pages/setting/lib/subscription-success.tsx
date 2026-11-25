@@ -4,6 +4,7 @@ import { GlobalContext } from "../../../../commonContext";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { safeJsonParse } from "../../../../config";
 import { trackCheckout } from "../../../../core/tracking/track";
+import { clearPendingOffer } from "../../../../core/auth/planSelection";
 
 const SubscriptionSuccess = () => {
   const navigate = useNavigate();
@@ -40,6 +41,8 @@ const SubscriptionSuccess = () => {
         const ok = Boolean(res?.status && res?.data?.data?.verified);
         setVerified(ok);
         if (!ok) { navigate("/subscription-plan", { replace: true }); return; }
+        // A link offer has done its job once a checkout is confirmed.
+        clearPendingOffer();
 
         // GA4 / Google Ads / Meta purchase. Has its own once-only key, and only fires
         // when the backend counts this checkout (not an active subscriber's card swap).

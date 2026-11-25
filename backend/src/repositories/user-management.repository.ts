@@ -10,6 +10,16 @@ const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
 
 function clampPage(p: number): number { return Math.max(1, p); }
+
+/**
+ * Not a client of a live agency: the same mapping the agency row's expand reads
+ * (getSellerIdsForAgency), counted only while that agency exists, so a client of a deleted
+ * agency stays visible.
+ */
+const NOT_AGENCY_CLIENT = sql`${users.id} NOT IN (
+  SELECT m.seller_id FROM agency_seller_mapping m
+    JOIN users a ON a.id = m.agency_id AND a.deleted_at IS NULL AND a.user_type = ${USER_TYPE.ROLE_USER}
+   WHERE m.seller_id IS NOT NULL AND m.seller_id <> 0)`;
 function clampSize(s: number): number { return Math.min(Math.max(1, s), MAX_PAGE_SIZE); }
 
 export interface CreateUserData {
@@ -69,6 +79,7 @@ const listColumns = {
   products_count:              users.products_count,
   sales_snapshot_at:           users.sales_snapshot_at,
   managed_plan_at:             users.managed_plan_at,
+  weekly_report_subscribed:    users.weekly_report_subscribed,
   autopilot_status:            users.autopilot_status,
   autopilot_on_at:             users.autopilot_on_at,
   user_status:                 users.user_status,
@@ -121,6 +132,11 @@ export const userManagementRepository = {
     createdTo?: number;
     /** Acquisition source (users.acq_source). 'unknown' = signed up before tracking existed. */
     source?: string;
+    /**
+     * Leave out clients of a live agency: they are listed under their agency's row (the
+     * expand shows `getSellerIdsForAgency`), and listing them at the top too showed them twice.
+     */
+    hideAgencyClients?: boolean;
   }): Promise<{ data: User[]; total: number }> {
     const page   = clampPage(opts.page ?? 1);
     const size   = clampSize(opts.pageSize ?? DEFAULT_PAGE_SIZE);
@@ -166,6 +182,7 @@ export const userManagementRepository = {
     if (opts.source) {
       conditions.push(opts.source === 'unknown' ? isNull(users.acq_source) : eq(users.acq_source, opts.source));
     }
+    if (opts.hideAgencyClients) conditions.push(NOT_AGENCY_CLIENT);
     const where = and(...conditions);
 
     // Build a single order expression; default to newest-first

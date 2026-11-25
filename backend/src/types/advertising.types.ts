@@ -779,6 +779,8 @@ export interface CreateCheckoutSessionRequest {
   price_id: string;
   success_url: string;
   cancel_url: string;
+  /** Offer code from a marketing link (`?offer=BISON50`), monthly prices only. */
+  offer_code?: string | null;
 }
 
 export interface CreateBillingPortalRequest {
@@ -1856,6 +1858,7 @@ export interface SelectPlanRequest {
   trial_days?: number;
   success_url?: string;
   cancel_url?: string;
+  offer_code?: string | null;
 }
 
 // AI recommendations
