@@ -61,6 +61,7 @@ const SETTINGS = {
   plan_weekday_label: "Monday",
   included_asins: [],
   monthly_budget_cap: 6000,
+  stock_rule: { id: 402, name: "Stock guard (by Bid Bison AI)", owned: true, rule_status: "ACTIVE", pause_below_days: 7, resume_at_days: 10 },
 };
 
 const AUTOMATION = {

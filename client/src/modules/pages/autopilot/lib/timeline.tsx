@@ -22,6 +22,13 @@ const ICON: Record<string, string> = {
   outside_changes: "👁️",
   // Winning search terms that sold only in automatic campaigns, so had nowhere to be added.
   harvest_no_destination: "🌱",
+  // Autopilot's exact-match harvest campaign per parent product (created / suggested).
+  harvest_campaign_created: "🌾",
+  harvest_campaign_suggested: "💡",
+  // The safety check stopped AI bid raises (spend spike or 90% of the monthly budget), and ended.
+  safety_raises_stopped: "🛡️", safety_cleared: "✅",
+  // Campaigns left to a Rule Book bid rule the seller switched on (one strategy per lever).
+  left_out_rule_book: "📘",
 };
 
 const timeOf = (unix: number): string =>

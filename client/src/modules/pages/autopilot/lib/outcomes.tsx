@@ -30,8 +30,11 @@ interface Outcomes {
 
 const Card = ({ emoji, title, value, text, empty }: { emoji: string; title: string; value: string; text: string; empty?: boolean }) => (
   <div className={`rounded border px-4 py-4 flex-grow-1 ${empty ? "border-dashed border-gray-300" : "border-gray-300"}`} style={{ minWidth: 220, flexBasis: 220 }}>
-    <div className="fs-1 mb-1" aria-hidden>{emoji}</div>
-    <div className="text-muted fs-7">{title}</div>
+    {/* Emoji and title on one line, so the four cards line up. */}
+    <div className="d-flex align-items-center gap-2 mb-2" style={{ minHeight: 32 }}>
+      <span className="fs-3 lh-1 flex-shrink-0" aria-hidden>{emoji}</span>
+      <span className="text-muted fs-7 fw-semibold lh-sm">{title}</span>
+    </div>
     <div className={`fs-2 fw-bold ${empty ? "text-muted" : "text-success"}`}>{value}</div>
     <div className="text-gray-700 fs-7 mt-1">{text}</div>
   </div>

@@ -33,6 +33,7 @@ import {
   sendWeeklyReportEmail,
   sendAiWeeklySummaryEmail,
   sendAlertEmail,
+  sendAutopilotNoticeEmail,
   sendOtpReminderEmail,
   sendNextStepAdminNotification,
   sendCardNotConnectedNotification,
@@ -447,6 +448,12 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
         logger.info(`email-worker: skipping weekly-performance for userId=${userId} (unsubscribed)`);
         return;
       }
+      // The weekly report's own switch (Manage Users -> Stop weekly email, or the seller's
+      // email preferences). Covers the AI summary sent with it too.
+      if (user.weekly_report_subscribed === 0) {
+        logger.info(`email-worker: skipping weekly-performance for userId=${userId} (weekly email off)`);
+        return;
+      }
 
       // Lifecycle flow 5 replaces this report for the accounts it covers (those
       // that reached card_added); everyone else keeps getting this one.
@@ -539,6 +546,20 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
         return;
       }
       await sendAlertEmail(email, name, alertType ?? 'Alert', alertMessage ?? '', userId);
+      break;
+    }
+
+    case 'autopilot-notice': {
+      const user = await userRepository.findById(userId);
+      if (!user?.email || !job.data.autopilotNotice) {
+        logger.info(`email-worker: skipping autopilot-notice for userId=${userId} (no address or notice)`);
+        return;
+      }
+      if (user.email_subscribed === 0) {
+        logger.info(`email-worker: skipping autopilot-notice for userId=${userId} (unsubscribed)`);
+        return;
+      }
+      await sendAutopilotNoticeEmail(user.email, user.name ?? '', job.data.autopilotNotice, userId);
       break;
     }
 

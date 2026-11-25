@@ -1685,10 +1685,17 @@ export const advertisingRepository = {
               budget_rule_type, budget_date_range, budget_recommended_events, recurrence,
               performance_metric, increase_by_percentage, increased_budget_amount,
               rule_status, marketplace_id, marketplace_name,
-              next_execution_time, previous_execution_time, last_run_at, created_at, updated_at
-       FROM rule_management WHERE master_rule_id = ? AND deleted_at IS NULL`,
+              next_execution_time, previous_execution_time, created_at, updated_at
+       FROM rule_management WHERE master_rule_id = ? AND deleted_at IS NULL ORDER BY id ASC`,
       [id],
-    ).catch(() => [[] as RowDataPacket[], null]);
+    // No silent empty list: `last_run_at` (a master_rule_data column, never on rule_management)
+    // made this fail on every tenant from 15 Sep to 25 Nov 2026, and the swallowed error read as
+    // "no sub-rules", so every rule's edit form opened blank (Jack's stock rule showed the
+    // 14 / 17 placeholders instead of its 5 / 10). Saving such a form could wipe the rule.
+    ).catch((err: unknown) => {
+      logger.error(`advertising-repository: sub-rules of rule ${id} could not be read: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error('The rule could not be read. Please try again.');
+    });
 
     return { master, subRules: subRows as RowDataPacket[] };
   },
@@ -1861,6 +1868,15 @@ export const advertisingRepository = {
     await pool.query(
       `UPDATE rule_management SET campaign_list = ?, updated_at = UNIX_TIMESTAMP() WHERE master_rule_id = ? AND deleted_at IS NULL`,
       [campaignListJson, masterId],
+    );
+  },
+
+  /** One sub-rule's campaigns (the form's `filtered_by` pick and the stored list), e.g. after a campaign is taken out of it. */
+  async updateSubRuleCampaigns(dbName: string, subRuleId: number, filteredByJson: string, campaignListJson: string): Promise<void> {
+    const pool = getTenantPool(dbName);
+    await pool.query(
+      `UPDATE rule_management SET filtered_by = ?, campaign_list = ?, updated_at = UNIX_TIMESTAMP() WHERE id = ? AND deleted_at IS NULL`,
+      [filteredByJson, campaignListJson, subRuleId],
     );
   },
 

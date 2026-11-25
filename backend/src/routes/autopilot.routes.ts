@@ -42,6 +42,8 @@ const SettingsSchema = z.object({
   included_asins:      z.array(z.string().max(20)).max(500).optional(),
   // Money per calendar month, or null to remove the cap.
   monthly_budget_cap:  z.number().positive().max(100_000_000).nullable().optional(),
+  // At the cap: pause the managed campaigns (true) or drop them to the minimum budget (false).
+  pause_at_cap:        z.boolean().optional(),
   harvesting_enabled:  z.boolean().optional(),
   // The thresholds, not just the on/off. Until these were accepted here, onboarding was the
   // only way to set them and the settings screen silently dropped any change to them.
@@ -53,6 +55,12 @@ const SettingsSchema = z.object({
   dayparting_enabled:  z.boolean().optional(),
   dayparting_min_mult: z.number().min(0.1).max(1).optional(),
   dayparting_max_mult: z.number().min(1).max(3).optional(),
+  // "Let the AI set them": the floor and ceiling are worked out again from the account.
+  ai_bid_limits:       z.boolean().optional(),
+  // Autopilot's stock rule, edited with the rest in Change settings. Left out = untouched.
+  stock_rules_enabled:    z.boolean().optional(),
+  stock_pause_below_days: z.number().min(1).max(365).nullable().optional(),
+  stock_resume_at_days:   z.number().min(1).max(365).nullable().optional(),
 });
 
 const MarketplaceBodySchema = MarketplaceParamSchema;
@@ -73,6 +81,9 @@ router.get('/autopilot/kpis', authMiddleware, (req, res) => autopilotController.
 router.get('/autopilot/outcomes', authMiddleware, (req, res) => autopilotController.outcomes(req, res));
 router.get('/autopilot/timeline', authMiddleware, (req, res) => autopilotController.timeline(req, res));
 router.get('/autopilot/budget', authMiddleware, (req, res) => autopilotController.budget(req, res));
+router.post('/autopilot/budget/approve', authMiddleware, validate({ body: MarketplaceBodySchema }), (req, res) =>
+  autopilotController.approveBudget(req, res),
+);
 
 // Before '/autopilot/plans/:id' so "automation" is never read as a plan id.
 router.get(

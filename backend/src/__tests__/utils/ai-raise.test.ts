@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CUT_MAX_STEP_PCT, RAISE_MAX_STEP_PCT, ROLLBACK_PREFIX, cautiousCut, cautiousRaise, changeText, directionGuard, rollbackBid, rollbackText,
+  CUT_MIN_STEP_PCT, RAISE_MAX_STEP_PCT, ROLLBACK_PREFIX, cautiousCut, cautiousRaise, changeText, directionGuard, rollbackBid, rollbackText,
+  cutStepPct, idealCutBid, raiseStepPct, rollbackLimit, wasteMinClicks,
   type PriorBidChange,
 } from '../../utils/ai-raise.util.js';
 import { headlineFor } from '../../utils/ai-check.util.js';
@@ -17,9 +18,15 @@ describe('cautious raises', () => {
     expect(cautiousRaise({ ...base, proposedBid: 0.8, clicks: 0, orders: 0 })).toEqual({ bid: 0.8, note: null });
   });
 
-  it('needs clicks and orders', () => {
-    expect(cautiousRaise({ ...base, clicks: 10 })).toEqual({ bid: 1, note: 'not_enough_evidence' });
-    expect(cautiousRaise({ ...base, orders: 1 })).toEqual({ bid: 1, note: 'not_enough_evidence' });
+  it('needs 20 clicks and 2 orders, or 10 clicks and 1 order well under target', () => {
+    // ACoS 25 of a 30 target is not "well under" (0.7 x target = 21).
+    expect(cautiousRaise({ ...base, acos: 25, clicks: 10 })).toEqual({ bid: 1, note: 'not_enough_evidence' });
+    expect(cautiousRaise({ ...base, acos: 25, orders: 1 })).toEqual({ bid: 1, note: 'not_enough_evidence' });
+    // ACoS 20 of a 30 target is: 10 clicks and 1 order are enough (small accounts, ad expert).
+    expect(cautiousRaise({ ...base, clicks: 10, orders: 1 }).note).toBeNull();
+    expect(cautiousRaise({ ...base, clicks: 9, orders: 1 }).note).toBe('not_enough_evidence');
+    // Without a target the easy rule never applies.
+    expect(cautiousRaise({ ...base, clicks: 10, orders: 1, targetAcos: null }).note).toBe('not_enough_evidence');
   });
 
   it('does not raise above the target ACoS', () => {
@@ -34,10 +41,15 @@ describe('cautious raises', () => {
     expect(cautiousRaise({ ...base, prior: prior({ verdict: 'flat', direction: 'lower' }) }).note).toBeNull();
   });
 
-  it(`moves at most ${RAISE_MAX_STEP_PCT}% a step`, () => {
-    expect(cautiousRaise({ ...base, proposedBid: 2 })).toEqual({ bid: 1.15, note: 'step_capped' });
+  it(`steps 10% close to target, up to ${RAISE_MAX_STEP_PCT}% far under it`, () => {
+    expect(raiseStepPct(27, 30)).toBe(10);
+    expect(raiseStepPct(15, 30)).toBe(25);
+    expect(raiseStepPct(21, 30)).toBe(18);
+    expect(raiseStepPct(20, null)).toBe(10);
+    expect(cautiousRaise({ ...base, acos: 27, proposedBid: 2 })).toEqual({ bid: 1.1, note: 'step_capped' });
+    expect(cautiousRaise({ ...base, acos: 15, proposedBid: 2 })).toEqual({ bid: 1.25, note: 'step_capped' });
     expect(cautiousRaise({ ...base, currentBid: 0.02, proposedBid: 0.1 })).toEqual({ bid: 0.02, note: 'step_capped' });
-    expect(cautiousRaise({ ...base, currentBid: 100, proposedBid: 200, decimals: 0 })).toEqual({ bid: 115, note: 'step_capped' });
+    expect(cautiousRaise({ ...base, acos: 27, currentBid: 100, proposedBid: 200, decimals: 0 })).toEqual({ bid: 110, note: 'step_capped' });
   });
 });
 
@@ -83,15 +95,25 @@ describe('a rule moves a bid only the way it says (directionGuard)', () => {
 describe('cautious cuts', () => {
   const cut = { currentBid: 1, proposedBid: 0.85, clicks: 40, orders: 3 };
 
-  it('leaves cuts on keywords with no orders exactly as the rule asked', () => {
-    expect(cautiousCut({ ...cut, orders: 0, clicks: 12, proposedBid: 0.5 })).toEqual({ bid: 0.5, note: null });
+  it('still cuts a selling keyword over target when the window CPC is above the bid (review, Nov 2026)', () => {
+    // bid 0.50, CPC 0.70 (placement boost / recent cut), ACoS 40 vs target 30: used to send nothing.
+    const r = cautiousCut({ currentBid: 0.5, proposedBid: 0.45, clicks: 40, orders: 3, cpc: 0.7, acos: 40, targetAcos: 30 });
+    expect(r.bid).toBeLessThan(0.5);
+  });
+
+  it('cuts a keyword with no orders by at most 40%, 25% in the AI\'s first weeks', () => {
+    expect(cautiousCut({ ...cut, orders: 0, clicks: 12, proposedBid: 0.02 })).toEqual({ bid: 0.6, note: 'step_capped' });
+    expect(cautiousCut({ ...cut, orders: 0, clicks: 12, proposedBid: 0.02, early: true })).toEqual({ bid: 0.75, note: 'step_capped' });
+    expect(cautiousCut({ ...cut, orders: 0, clicks: 12, proposedBid: 0.8 })).toEqual({ bid: 0.8, note: null });
+    // never below the floor
+    expect(cautiousCut({ ...cut, orders: 0, currentBid: 0.12, proposedBid: 0.02, floor: 0.1 }).bid).toBe(0.1);
   });
 
   it('never touches a raise', () => {
     expect(cautiousCut({ ...cut, proposedBid: 1.2, clicks: 1 })).toEqual({ bid: 1.2, note: null });
   });
 
-  it('limits a cut on a keyword that sells to ' + CUT_MAX_STEP_PCT + '%', () => {
+  it('limits a cut on a keyword that sells to ' + CUT_MIN_STEP_PCT + '% without a target', () => {
     expect(cautiousCut(cut)).toEqual({ bid: 0.9, note: 'step_capped' });
     expect(cautiousCut({ ...cut, proposedBid: 0.92 })).toEqual({ bid: 0.92, note: null });
     // never more than the cap, after rounding
@@ -111,6 +133,44 @@ describe('cautious cuts', () => {
 
   it('keeps a tiny bid where a 10% step rounds to nothing', () => {
     expect(cautiousCut({ ...cut, currentBid: 0.05, proposedBid: 0.02 })).toEqual({ bid: 0.05, note: 'step_capped' });
+  });
+
+  it('moves towards the bid that puts the keyword on target, 5% to 25% a step by the gap', () => {
+    expect(idealCutBid(0.8, 60, 30)).toBeCloseTo(0.4);
+    expect(idealCutBid(0.8, 25, 30)).toBeNull();
+    expect(cutStepPct(60, 30)).toBe(25);
+    expect(cutStepPct(45, 30)).toBe(15);
+    // 1.1 to 1.25 x target: a 5% step; under 1.1 x: no cut (ad expert).
+    expect(cutStepPct(33, 30)).toBe(5);
+    expect(cutStepPct(32, 30)).toBe(0);
+    expect(cautiousCut({ ...cut, acos: 32, cpc: 0.8, targetAcos: 30 })).toEqual({ bid: 1, note: 'near_target' });
+    // Twice the target: a 25% step (the rule only asked for 15%).
+    expect(cautiousCut({ ...cut, acos: 60, cpc: 0.8, targetAcos: 30 })).toEqual({ bid: 0.75, note: 'step_capped' });
+    // Just over target: a 5% step at most.
+    expect(cautiousCut({ ...cut, acos: 33, cpc: 0.8, targetAcos: 30 })).toEqual({ bid: 0.95, note: 'step_capped' });
+    // The ideal bid within one step is sent as it is.
+    expect(cautiousCut({ ...cut, acos: 33, cpc: 1, currentBid: 0.95, targetAcos: 30 })).toEqual({ bid: 0.91, note: 'step_capped' });
+  });
+});
+
+describe('after a rollback', () => {
+  it('blocks the same move for 30 days, then allows half a step until day 60', () => {
+    expect(rollbackLimit({ undid: 'raise', daysAgo: 5 }, 'raise')).toBe('blocked');
+    expect(rollbackLimit({ undid: 'raise', daysAgo: 45 }, 'raise')).toBe('half');
+    expect(rollbackLimit({ undid: 'raise', daysAgo: 61 }, 'raise')).toBeNull();
+    expect(rollbackLimit({ undid: 'raise', daysAgo: 5 }, 'lower')).toBeNull();
+    expect(cautiousRaise({ ...base, rollback: 'blocked' })).toEqual({ bid: 1, note: 'rolled_back_recently' });
+    expect(cautiousRaise({ ...base, acos: 27, proposedBid: 2, rollback: 'half' }).bid).toBe(1.05);
+    expect(cautiousCut({ currentBid: 1, proposedBid: 0.85, clicks: 40, orders: 3, rollback: 'blocked' })).toEqual({ bid: 1, note: 'rolled_back_recently' });
+  });
+});
+
+describe('waste needs clicks in line with the account\'s conversion rate', () => {
+  it('1.5 / conversion rate, never under 10', () => {
+    expect(wasteMinClicks(0.1)).toBe(15);
+    expect(wasteMinClicks(0.25)).toBe(10);
+    expect(wasteMinClicks(0.03)).toBe(50);
+    expect(wasteMinClicks(null)).toBe(10);
   });
 });
 
@@ -139,7 +199,11 @@ describe('the change line says what was really sent', () => {
   });
   it('names the smaller step when it was made smaller', () => {
     const t = changeText('DECREASE 25%', '$', 1, 0.9, true);
-    expect(t).toBe("Bid DECREASE 10% (smaller step than the rule's 25%, to be safe): $1 → $0.9");
+    expect(t).toBe('Bid DECREASE 10% (a smaller step than the rule asked for, to be safe): $1 → $0.9');
     expect(t).not.toMatch(/—/);
+  });
+  it('says so when the AI went further than the rule, towards the target', () => {
+    expect(changeText('DECREASE 15%', '$', 1, 0.75, true, 0.85))
+      .toBe("Bid DECREASE 25% (instead of the rule's 15%, towards the bid that puts it on your target ACoS): $1 → $0.75");
   });
 });

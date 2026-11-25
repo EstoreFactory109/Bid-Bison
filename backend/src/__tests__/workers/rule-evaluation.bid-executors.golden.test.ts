@@ -49,6 +49,7 @@ interface Scenario {
   maxBid?: number | null;
   learned?: Record<string, number>;
   placements?: Map<string, { top: number; rest: number; product: number }>;
+  placementSpend?: Map<string, Partial<Record<'top' | 'rest' | 'product' | 'off', number>>>;
   prior?: Row[];
   windows?: Row[];
   manual?: Row[];
@@ -93,6 +94,8 @@ const query = async (sql: string, p: unknown[] = []): Promise<unknown> => {
     }], []];
   }
   if (s.startsWith("SELECT id FROM master_rule_data WHERE marketplace_id = ? AND rule_mode = 'AI_STRATEGY'")) return [[{ id: 1 }], []];
+  // The AI started on this account months ago: past its learning period.
+  if (s.startsWith('SELECT MIN(created_at) AS at FROM ai_check_runs')) return [[{ at: Math.floor(NOW.getTime() / 1000) - 90 * 86_400 }], []];
   if (s.includes('FROM rule_management WHERE')) return [scn.subs, []];
   if (s.includes(`FROM ${REPORT_TABLE[scn.adType]}`)) return [scn.rows.map((k) => reportRow(scn.adType, k)), []];
   if (s.startsWith('SELECT keyword_id, MAX(keyword_bid) AS bid FROM all_targeting_list')) {
@@ -106,6 +109,7 @@ const query = async (sql: string, p: unknown[] = []): Promise<unknown> => {
   if (s.includes(' AS s, SUM(')) return [[{ s: 1000, o: 20 }], []];
   return [[], []];
 };
+vi.mock('../../repositories/user.repository.js', () => ({ userRepository: { findById: async () => ({ created_at: 1_700_000_000 }) } }));
 vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: () => ({ query: (s: string, p?: unknown[]) => query(s, p) }) }));
 vi.mock('../../services/user-db-migration.service.js', () => ({
   aiCheckSchemaService: { ensureForTenant: async () => undefined },
@@ -136,7 +140,15 @@ vi.mock('../../repositories/max-bid.repository.js', () => ({
   },
   learnedMinBids: async () => scn.learned ?? {},
 }));
-vi.mock('../../repositories/placement.repository.js', () => ({ placementRepository: { placementsOf: async () => scn.placements ?? new Map() } }));
+vi.mock('../../repositories/placement.repository.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../repositories/placement.repository.js')>()),
+  placementRepository: {
+    placementsOf: async () => scn.placements ?? new Map(),
+    spendByPlacement: async () => scn.placementSpend ?? new Map(),
+    // The AI's Top of Search tuning (services/placement-tuner.service.ts) finds nothing to change here.
+    campaignMeta: async () => new Map(), statsByPlacement: async () => new Map(), lastTopChanges: async () => new Map(),
+  },
+}));
 vi.mock('../../repositories/sd-bid-control.repository.js', () => ({
   sdBidControlRepository: {
     controlledAdGroups: async () => scn.controlled ?? new Map(),
@@ -167,7 +179,7 @@ function aiRows(adType: AdType): K[] {
     { id: 'raiseweak', bid: 1, clicks: 10, spend: 1, sales: 20, orders: 2 },
     { id: 'cut', bid: 1, clicks: 50, spend: 30, sales: 50, orders: 3 },
     { id: 'nosale', bid: 1, clicks: 30, spend: 20 },
-    { id: 'waste', bid: 2.24, clicks: 6, spend: 19.05 },
+    { id: 'waste', bid: 2.24, clicks: 12, spend: 19.05 },
     { id: 'young', bid: 1, clicks: 2, spend: 3 },
     { id: 'rb', bid: 1.2, clicks: 25, spend: 10, sales: 40, orders: 2 },
     { id: 'meas', bid: 0.9, clicks: 40, spend: 10, sales: 100, orders: 5 },

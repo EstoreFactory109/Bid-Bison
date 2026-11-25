@@ -18,9 +18,10 @@
 import { getTenantPool } from '../lib/tenant-db.js';
 import {
   HARVEST_RULE_NAMES,
-  STOCK_RULE_NAMES,
   nameInClause,
 } from '../constants/automation-rule-names.js';
+import { advertisingRepository } from './advertising.repository.js';
+import { autopilotStockRule } from '../utils/stock-rule.util.js';
 import { logger } from '../utils/logger.js';
 import type { Pool, RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type {
@@ -30,11 +31,19 @@ import type {
   PlanStatus,
   PlanSource,
   PlanTrigger,
+  SafetyDetail,
 } from '../types/autopilot.types.js';
+import { raisesStoppedFrom, type SafetyMark } from '../utils/autopilot-guard.util.js';
 import { nowSec } from '../utils/time.util.js';
 import { negateLogSql } from '../utils/harvest-log.util.js';
 import { chunk } from '../utils/number.util.js';
 import { emptyHarvestDestinationIndex, type HarvestDestinationIndex } from '../utils/harvest-destination.util.js';
+import {
+  HARVEST_KEYWORD_AD_GROUP,
+  HARVEST_TARGET_AD_GROUP,
+  harvestCampaignName,
+  type HarvestCampaignRef,
+} from '../utils/harvest-campaign.util.js';
 import { unixSecondsSql } from '../utils/sql-time.util.js';
 
 /**
@@ -93,6 +102,16 @@ function safeJsonArray(raw: unknown): string[] {
   }
 }
 
+function parseSafetyDetail(raw: unknown): SafetyDetail | null {
+  if (raw == null || raw === '') return null;
+  try {
+    const v = JSON.parse(String(raw)) as SafetyDetail;
+    return v && typeof v === 'object' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 function toSettings(row: RowDataPacket): AutopilotSettings {
   return {
     id:                  Number(row['id']),
@@ -121,6 +140,12 @@ function toSettings(row: RowDataPacket): AutopilotSettings {
     paused_reason:       row['paused_reason'] == null ? null : String(row['paused_reason']),
     included_asins:      safeJsonArray(row['included_asins']).map((a) => a.toUpperCase()),
     monthly_budget_cap:  row['monthly_budget_cap'] == null ? null : Number(row['monthly_budget_cap']),
+    pause_at_cap:        Number(row['pause_at_cap'] ?? 0) === 1,
+    budget_raises_month: row['budget_raises_month'] == null ? null : String(row['budget_raises_month']),
+    safety_state:        row['safety_state'] === 'raises_stopped' || row['safety_state'] === 'paused' ? row['safety_state'] : null,
+    safety_since:        row['safety_since'] == null ? null : Number(row['safety_since']),
+    safety_clear_since:  row['safety_clear_since'] == null ? null : Number(row['safety_clear_since']),
+    safety_detail:       parseSafetyDetail(row['safety_detail']),
     created_at:          row['created_at'] == null ? null : Number(row['created_at']),
   };
 }
@@ -233,6 +258,7 @@ export interface SettingsPatch {
   dayparting_max_mult?: number;
   included_asins?:      string[];
   monthly_budget_cap?:  number | null;
+  pause_at_cap?:        boolean;
 }
 
 export interface NewPlanRow {
@@ -335,6 +361,7 @@ export const autopilotRepository = {
     if (patch.dayparting_max_mult !== undefined) cols['dayparting_max_mult'] = patch.dayparting_max_mult;
     if (patch.included_asins      !== undefined) cols['included_asins']      = JSON.stringify(patch.included_asins);
     if (patch.monthly_budget_cap  !== undefined) cols['monthly_budget_cap']  = patch.monthly_budget_cap;
+    if (patch.pause_at_cap        !== undefined) cols['pause_at_cap']        = patch.pause_at_cap ? 1 : 0;
 
     const names  = Object.keys(cols);
     const insertCols = ['marketplace_id', ...names, 'created_at', 'updated_at'];
@@ -398,7 +425,9 @@ export const autopilotRepository = {
     // `pauseBelowDays` / `resumeAtDays` so the card can state the rule in the seller's own
     // numbers rather than just "set up" — the thresholds ARE the rule, and a card that will
     // not say them is asking the seller to go and look somewhere else to trust it.
-    stock:   { id: number; status: string; pauseBelowDays: number | null; resumeAtDays: number | null } | null;
+    // `name` / `owned`: a rule the seller made on the Stock Rules page for every product counts
+    // too (autopilotStockRule), named on the card; it used to show nothing.
+    stock:   { id: number; status: string; pauseBelowDays: number | null; resumeAtDays: number | null; name: string; owned: boolean } | null;
     strategies: { active: number };
   }> {
     const pool = getTenantPool(dbName);
@@ -415,41 +444,15 @@ export const autopilotRepository = {
     };
 
     const harvestMaster = await named('search_term', HARVEST_RULE_NAMES);
-    const stockMaster   = await named('inventory',  STOCK_RULE_NAMES);
 
-    /**
-     * The two days-of-cover figures, read back out of the sub-rule's criteria JSON.
-     *
-     * Stored as the rule engine's generic `[{attribute, operator, value}]` rather than as
-     * columns, so they are picked out by attribute. A rule with no resume criterion is
-     * normal — the Stock Rules page treats that as "ads come back as soon as stock is no
-     * longer below the pause level" — so null there is a value, not a failure.
-     */
-    let stock = null as Awaited<ReturnType<typeof this.getAutomationSummary>>['stock'];
-    if (stockMaster) {
-      const [subRows] = await pool.query<RowDataPacket[]>(
-        `SELECT criteria, negative_criteria FROM rule_management
-          WHERE master_rule_id = ? AND rule_type = 'products' LIMIT 1`,
-        [stockMaster.id],
-      ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
-
-      const daysIn = (raw: unknown): number | null => {
-        try {
-          const list = JSON.parse(String(raw ?? '[]'));
-          if (!Array.isArray(list)) return null;
-          const hit = list.find((c) => String(c?.attribute ?? '') === 'days_of_stock');
-          const v = Number(hit?.value);
-          return Number.isFinite(v) ? v : null;
-        } catch { return null; }
-      };
-
-      const sub = (subRows as RowDataPacket[])[0];
-      stock = {
-        ...stockMaster,
-        pauseBelowDays: daysIn(sub?.['criteria']),
-        resumeAtDays:   daysIn(sub?.['negative_criteria']),
-      };
-    }
+    const picked = autopilotStockRule(await advertisingRepository.listStockRulesWithSubs(dbName, marketplaceId).catch((err: unknown) => {
+      logger.warn(`autopilot-repo: stock rules unreadable db=${dbName}: ${err instanceof Error ? err.message : String(err)}`);
+      return [];
+    }));
+    const stock = picked ? {
+      id: picked.id, status: picked.rule_status, name: picked.name, owned: picked.owned,
+      pauseBelowDays: picked.pause_below_days, resumeAtDays: picked.resume_at_days,
+    } : null;
 
     let harvest = null as Awaited<ReturnType<typeof this.getAutomationSummary>>['harvest'];
     if (harvestMaster) {
@@ -507,6 +510,51 @@ export const autopilotRepository = {
       `UPDATE autopilot_settings SET paused_at = NULL, paused_reason = NULL, updated_at = ? WHERE marketplace_id = ?`,
       [nowSec(), marketplaceId],
     );
+  },
+
+  /**
+   * Stores the spend safety check's state (null state clears it). Throws: the caller decides
+   * whether a failed write may be ignored.
+   */
+  async setSafety(dbName: string, marketplaceId: string, mark: SafetyMark, detail?: SafetyDetail | null): Promise<void> {
+    await getTenantPool(dbName).query(
+      `UPDATE autopilot_settings
+          SET safety_state = ?, safety_since = ?, safety_clear_since = ?,
+              safety_detail = ${detail === undefined ? 'safety_detail' : '?'}, updated_at = ?
+        WHERE marketplace_id = ?`,
+      [
+        mark.state, mark.state ? mark.since : null, mark.state ? mark.clearSince : null,
+        ...(detail === undefined ? [] : [mark.state && detail ? JSON.stringify(detail) : null]),
+        nowSec(), marketplaceId,
+      ],
+    );
+  },
+
+  /** The month (YYYY-MM) AI raises stop for the monthly budget, or null. Throws. */
+  async setBudgetRaisesMonth(dbName: string, marketplaceId: string, month: string | null): Promise<void> {
+    await getTenantPool(dbName).query(
+      `UPDATE autopilot_settings SET budget_raises_month = ?, updated_at = ? WHERE marketplace_id = ?`,
+      [month, nowSec(), marketplaceId],
+    );
+  },
+
+  /**
+   * Whether AI bid raises are stopped for this marketplace (spend safety check, or the monthly
+   * budget at 90%+). Read by the rule engine with its own pool. Fails open: false on any error
+   * (a tenant not migrated yet, a passing DB error), so a read problem never freezes bids.
+   */
+  async raisesStopped(pool: Pool, marketplaceId: string, now = nowSec()): Promise<boolean> {
+    try {
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT mode, safety_state, budget_raises_month FROM autopilot_settings WHERE marketplace_id = ? LIMIT 1`,
+        [marketplaceId],
+      );
+      const r = (rows as RowDataPacket[])[0];
+      return raisesStoppedFrom(r ? { mode: r['mode'], safety_state: r['safety_state'], budget_raises_month: r['budget_raises_month'] } : null, now);
+    } catch (err) {
+      logger.debug(`autopilot-repo: raises-stopped flag not read for ${marketplaceId}: ${(err as Error).message}`);
+      return false;
+    }
   },
 
   async insertPlan(dbName: string, row: NewPlanRow): Promise<number> {
@@ -934,6 +982,139 @@ export const autopilotRepository = {
       });
     }
     return index;
+  },
+
+  /**
+   * Autopilot's harvest campaigns (one per parent ASIN) with the campaign's synced state.
+   * Throws when the table cannot be read: a run that cannot tell whether a campaign exists
+   * must not create a second one (the caller then falls back to today's behaviour).
+   */
+  async loadHarvestCampaigns(pool: Pool, marketplaceId: string): Promise<Map<string, HarvestCampaignRef>> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT h.parent_asin, h.campaign_id, h.campaign_name, h.keyword_ad_group_id, h.target_ad_group_id,
+              h.advertised_asins,
+              (SELECT MAX(UPPER(c.state)) FROM all_campaign_list c
+                WHERE c.marketplace_id = h.marketplace_id AND c.campaign_id = h.campaign_id) AS state
+         FROM autopilot_harvest_campaigns h
+        WHERE h.marketplace_id = ?`,
+      [marketplaceId],
+    );
+    const out = new Map<string, HarvestCampaignRef>();
+    for (const r of rows as RowDataPacket[]) {
+      const parent = String(r['parent_asin'] ?? '').toUpperCase();
+      if (!parent || !r['campaign_id']) continue;
+      out.set(parent, {
+        parentAsin: parent,
+        campaignId: String(r['campaign_id']),
+        campaignName: String(r['campaign_name'] ?? harvestCampaignName(parent)),
+        keywordAdGroupId: r['keyword_ad_group_id'] ? String(r['keyword_ad_group_id']) : null,
+        targetAdGroupId: r['target_ad_group_id'] ? String(r['target_ad_group_id']) : null,
+        asins: safeJsonArray(r['advertised_asins']).map((a) => a.toUpperCase()),
+        state: r['state'] == null ? null : String(r['state']),
+      });
+    }
+    return out;
+  },
+
+  /**
+   * Harvest campaigns found by their NAME in the synced lists, for parents whose table row was
+   * never written (the create succeeded but the save did not). Amazon refuses a second
+   * campaign of the same name, so this keeps a later run from failing on it for ever.
+   */
+  async findHarvestCampaignsByName(pool: Pool, marketplaceId: string, parents: string[]): Promise<Map<string, HarvestCampaignRef>> {
+    const out = new Map<string, HarvestCampaignRef>();
+    if (!parents.length) return out;
+    const nameOf = new Map(parents.map((p) => [harvestCampaignName(p), p.toUpperCase()]));
+    const camps = await readIn(pool,
+      `SELECT campaign_id, MAX(campaign_name) AS name, MAX(UPPER(state)) AS state FROM all_campaign_list
+        WHERE marketplace_id = ? AND ad_type = 'SPONSORED_PRODUCTS' AND campaign_name IN (%IN%)
+        GROUP BY campaign_id`, marketplaceId, [...nameOf.keys()]);
+    if (!camps.length) return out;
+    const groups = await readIn(pool,
+      `SELECT campaign_id, ad_group_id, MAX(ad_group_name) AS name FROM advertising_campaign_ad_groups
+        WHERE marketplace_id = ? AND campaign_id IN (%IN%) AND COALESCE(UPPER(ad_group_state), '') <> 'ARCHIVED'
+        GROUP BY campaign_id, ad_group_id`, marketplaceId, camps.map((c) => String(c['campaign_id'])));
+    for (const c of camps) {
+      const parent = nameOf.get(String(c['name']));
+      if (!parent || String(c['state']) === 'ARCHIVED') continue;
+      const cid = String(c['campaign_id']);
+      const groupNamed = (n: string): string | null => {
+        const g = groups.find((x) => String(x['campaign_id']) === cid && String(x['name']) === n);
+        return g ? String(g['ad_group_id']) : null;
+      };
+      out.set(parent, {
+        parentAsin: parent, campaignId: cid, campaignName: String(c['name']),
+        keywordAdGroupId: groupNamed(HARVEST_KEYWORD_AD_GROUP), targetAdGroupId: groupNamed(HARVEST_TARGET_AD_GROUP),
+        asins: [], state: c['state'] == null ? null : String(c['state']),
+      });
+    }
+    return out;
+  },
+
+  /** Saves (or replaces) the harvest campaign of a parent ASIN. Throws on failure. */
+  async saveHarvestCampaign(pool: Pool, marketplaceId: string, c: HarvestCampaignRef & { dailyBudget: number | null }): Promise<void> {
+    const now = nowSec();
+    await pool.query(
+      `INSERT INTO autopilot_harvest_campaigns
+         (marketplace_id, parent_asin, campaign_id, campaign_name, keyword_ad_group_id, target_ad_group_id,
+          advertised_asins, daily_budget, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         campaign_id = VALUES(campaign_id), campaign_name = VALUES(campaign_name),
+         keyword_ad_group_id = VALUES(keyword_ad_group_id), target_ad_group_id = VALUES(target_ad_group_id),
+         advertised_asins = VALUES(advertised_asins),
+         daily_budget = COALESCE(VALUES(daily_budget), daily_budget), updated_at = VALUES(updated_at)`,
+      [marketplaceId, c.parentAsin.toUpperCase(), c.campaignId, c.campaignName.slice(0, 255), c.keywordAdGroupId,
+        c.targetAdGroupId, JSON.stringify([...new Set(c.asins.map((a) => a.toUpperCase()))]), c.dailyBudget, now, now],
+    );
+  },
+
+  /**
+   * Parent ASIN per child ASIN (upper case), from the listings, then the Sales and Traffic
+   * report. A child with no known parent is left out (the caller uses the child itself).
+   * Never throws.
+   */
+  async loadParentAsins(pool: Pool, marketplaceId: string, asins: string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const wanted = [...new Set(asins.map((a) => a.toUpperCase()).filter(Boolean))];
+    if (!wanted.length) return out;
+    const rows = await readIn(pool,
+      `SELECT 1 AS src, UPPER(asin1) AS child, MAX(UPPER(NULLIF(TRIM(parent_asin), ''))) AS parent FROM product_report_data
+        WHERE marketplace_id = ? AND UPPER(asin1) IN (%IN%) GROUP BY UPPER(asin1)
+       UNION ALL
+       SELECT 2 AS src, UPPER(child_asin) AS child, MAX(UPPER(NULLIF(TRIM(parent_asin), ''))) AS parent FROM fba_sales_and_traffic_report
+        WHERE marketplace_id = ? AND UPPER(child_asin) IN (%IN%) GROUP BY UPPER(child_asin)`,
+      marketplaceId, wanted, 2);
+    for (const r of [...rows].sort((a, b) => Number(a['src']) - Number(b['src']))) {
+      const child = String(r['child'] ?? '');
+      const parent = r['parent'] == null ? '' : String(r['parent']);
+      // The listings first; a parent equal to the child says nothing new.
+      if (child && parent && parent !== child && !out.has(child)) out.set(child, parent);
+    }
+    return out;
+  },
+
+  /**
+   * The ASINs each ad group advertises with their last 30 days of ad sales (SP advertised-product
+   * report), for "which child sold". Never throws.
+   */
+  async soldAsinsByAdGroup(pool: Pool, marketplaceId: string, adGroupIds: string[]): Promise<Map<string, Array<{ asin: string; sales: number }>>> {
+    const out = new Map<string, Array<{ asin: string; sales: number }>>();
+    const ids = [...new Set(adGroupIds.filter(Boolean).map(String))];
+    if (!ids.length) return out;
+    const rows = await readIn(pool,
+      `SELECT ad_group_id, UPPER(advertised_asin) AS asin, COALESCE(SUM(sales14d), 0) AS sales
+         FROM sp_advertised_product_report
+        WHERE marketplace_id = ? AND ad_group_id IN (%IN%) AND NULLIF(advertised_asin, '') IS NOT NULL
+          AND report_date >= DATE_SUB(UTC_DATE(), INTERVAL 30 DAY)
+        GROUP BY ad_group_id, UPPER(advertised_asin)`, marketplaceId, ids);
+    for (const r of rows) {
+      const ag = String(r['ad_group_id']);
+      const list = out.get(ag) ?? [];
+      list.push({ asin: String(r['asin']), sales: Number(r['sales']) || 0 });
+      out.set(ag, list);
+    }
+    return out;
   },
 
   /** Campaign ids every ACTIVE Autopilot strategy covers — the campaigns it manages. */

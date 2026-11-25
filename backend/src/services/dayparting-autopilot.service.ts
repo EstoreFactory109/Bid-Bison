@@ -14,7 +14,7 @@
  *              created and switched ON → 'applied'
  *   discard / revert / pause / switch-off → autopilot schedules deleted, bids restored
  */
-import { BREAKER_GRACE_AFTER_RESUME_DAYS, BREAKER_MIN_CAMPAIGN_AGE_DAYS } from '../utils/autopilot-guard.util.js';
+import { BREAKER_GRACE_AFTER_RESUME_DAYS, BREAKER_MIN_CAMPAIGN_AGE_DAYS, breakerLevel } from '../utils/autopilot-guard.util.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
@@ -26,7 +26,7 @@ import { isUserAllowedNow } from '../utils/autopilot-access.util.js';
 import { isAmsAllowedForUser } from '../config/ams.config.js';
 import { TIMEZONE_BY_MARKETPLACE } from '../utils/marketplace.data.js';
 import {
-  applyPreset, buildCampaignProfile, clampAndRound, fallbackDaypartingPreset, gridToConfiguration,
+  applyPreset, buildCampaignProfile, clampAndRound, DAYPARTING_MAX_BOOST, fallbackDaypartingPreset, gridToConfiguration,
   hourOfDayEfficiency, isNeutral, limitChurn, profileEvidence, type CampaignProfile, type HourlyPoint,
 } from '../utils/dayparting-profile.util.js';
 import {
@@ -39,13 +39,14 @@ import { requireTenantDbName as requireDb } from '../repositories/tenant-lookup.
 export const REQUIRED_DATA_DAYS = 14;
 export const LOOKBACK_DAYS = 28;
 export const MIN_REPLAN_SECONDS = 6 * 86_400;
-const SPEND_SPIKE_PCT = 50;
 
 type Trigger = 'weekly' | 'manual' | 'enabled';
 
 /**
- * Same rule as the strategy planner's breaker: last 7 days vs the 7 before, both spend up
- * >50% AND ACoS worse. Computed from the stream data the plan is built on.
+ * Same rule as the strategy planner's breaker (utils/autopilot-guard.util.ts breakerLevel): last
+ * 7 days vs the 7 before, spend up, ACoS worse and above the target. Computed from the stream
+ * data the plan is built on. Only the severe level (spend up 100%+) pauses here; the milder one
+ * stops the AI's bid raises, which the daily safety check sets from the report data.
  */
 const pointMs = (p: HourlyPoint): number =>
   Date.parse(p.timeWindowStart.includes('T') ? p.timeWindowStart : `${p.timeWindowStart.replace(' ', 'T')}Z`);
@@ -62,24 +63,19 @@ export function establishedPoints(byCampaign: Iterable<HourlyPoint[]>, nowMs: nu
   return out;
 }
 
-export function daypartingBreaker(points: HourlyPoint[], nowMs: number): { trip: boolean; reason: string } {
+export function daypartingBreaker(points: HourlyPoint[], nowMs: number, targetAcos?: number | null): { trip: boolean; reason: string } {
   const sum = (from: number, to: number) => {
     let cost = 0; let sales = 0;
     for (const p of points) {
       const t = pointMs(p);
       if (t >= from && t < to) { cost += p.cost; sales += p.sales; }
     }
-    return { cost, acos: sales > 0 ? (cost / sales) * 100 : Infinity };
+    return { spend: cost, acos: sales > 0 ? (cost / sales) * 100 : Infinity };
   };
   const day = 86_400_000;
-  const recent = sum(nowMs - 7 * day, nowMs);
-  const prior = sum(nowMs - 14 * day, nowMs - 7 * day);
-  if (prior.cost <= 0) return { trip: false, reason: 'no prior spend to compare' };
-  const spendPct = ((recent.cost - prior.cost) / prior.cost) * 100;
-  if (spendPct > SPEND_SPIKE_PCT && recent.acos > prior.acos) {
-    return { trip: true, reason: `Spend rose ${spendPct.toFixed(1)}% while ACoS worsened.` };
-  }
-  return { trip: false, reason: 'within tolerance' };
+  const v = breakerLevel(sum(nowMs - 7 * day, nowMs), sum(nowMs - 14 * day, nowMs - 7 * day), targetAcos);
+  if (v.level !== 'pause') return { trip: false, reason: v.level === 'raises' ? `below the pause level: ${v.reason}` : v.reason };
+  return { trip: true, reason: `Spend rose ${(v.spendChangePct ?? 0).toFixed(1)}% while ACoS worsened${targetAcos ? ` above the ${targetAcos}% target` : ''}.` };
 }
 
 /** The grid each campaign is currently running under the latest applied plan. */
@@ -201,7 +197,7 @@ export const daypartingAutopilotService = {
     for (const ch of choices) {
       const p = profiles.get(ch.campaignId)!;
       const previous = prev.get(ch.campaignId) ?? null;
-      let grid = clampAndRound(applyPreset(p.rawGrid, ch.preset), settings.dayparting_min_mult, settings.dayparting_max_mult);
+      let grid = clampAndRound(applyPreset(p.rawGrid, ch.preset), settings.dayparting_min_mult, Math.min(settings.dayparting_max_mult, DAYPARTING_MAX_BOOST));
       grid = limitChurn(grid, previous);
       if (isNeutral(grid)) continue;
       planCampaigns.push({
@@ -227,7 +223,7 @@ export const daypartingAutopilotService = {
     if (!planCampaigns.length) return { planId, status: 'pending', campaigns: 0, rejections };
 
     if (settings.mode === 'auto') {
-      const breaker = daypartingBreaker(establishedPoints(hourly.values(), Date.now()), Date.now());
+      const breaker = daypartingBreaker(establishedPoints(hourly.values(), Date.now()), Date.now(), settings.target_acos);
       // Not right after the seller resumed Autopilot (same grace as the strategy planner).
       const resumed = breaker.trip
         ? await autopilotRepository.lastEventOfKind(dbName, marketplaceId, ['resumed']).catch(() => null)

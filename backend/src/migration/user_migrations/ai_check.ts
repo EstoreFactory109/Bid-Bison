@@ -49,6 +49,9 @@ export const aiCheckRuns = mysqlTable(
     held:           int('held').notNull().default(0),
     /** Keywords with spend and no sale yet that no rule could act on: the reason is in bid_decisions. */
     watching:       int('watching').notNull().default(0),
+    /** SP campaigns whose Top of Search boost the AI raised / lowered (services/placement-tuner.service.ts). */
+    placement_raised:  int('placement_raised').notNull().default(0),
+    placement_lowered: int('placement_lowered').notNull().default(0),
     /** Earlier changes whose result came in during this check. */
     judged_worked:  int('judged_worked').notNull().default(0),
     judged_flat:    int('judged_flat').notNull().default(0),
@@ -139,5 +142,38 @@ export const bidOutcomes = mysqlTable(
   },
   (table) => [
     uniqueIndex('uniq-bid_outcomes-change').on(table.marketplace_id, table.entity_id, table.changed_on),
+  ],
+);
+
+/**
+ * Per-marketplace switches for the AI's bid engine that are not Autopilot settings (AI
+ * strategies run without Autopilot too). `holdout_off` = 1: the seller turned the comparison
+ * group off, so every keyword may be changed and the impact shows "not measured".
+ */
+export const aiSettings = mysqlTable(
+  'ai_settings',
+  {
+    marketplace_id: varchar('marketplace_id', { length: 50 }).primaryKey(),
+    holdout_off:    int('holdout_off').default(0).notNull(),
+    updated_at:     bigint('updated_at', { mode: 'number' }),
+  },
+);
+
+/**
+ * Keywords / targets the seller locked: no AI strategy or Autopilot bid rule changes them, ever,
+ * until unlocked (ad expert, Nov 2026). One row per locked keyword.
+ */
+export const aiKeywordLocks = mysqlTable(
+  'ai_keyword_locks',
+  {
+    id:             int('id').primaryKey().autoincrement(),
+    marketplace_id: varchar('marketplace_id', { length: 50 }).notNull(),
+    entity_id:      varchar('entity_id', { length: 64 }).notNull(),
+    ad_type:        varchar('ad_type', { length: 4 }),
+    locked_by:      int('locked_by'),
+    created_at:     bigint('created_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    uniqueIndex('uniq-ai_keyword_locks-entity').on(table.marketplace_id, table.entity_id),
   ],
 );

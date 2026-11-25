@@ -79,6 +79,7 @@ const listColumns = {
   products_count:              users.products_count,
   sales_snapshot_at:           users.sales_snapshot_at,
   managed_plan_at:             users.managed_plan_at,
+  weekly_report_subscribed:    users.weekly_report_subscribed,
   autopilot_status:            users.autopilot_status,
   autopilot_on_at:             users.autopilot_on_at,
   user_status:                 users.user_status,

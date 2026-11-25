@@ -30,7 +30,7 @@ import type {
   BudgetRecommendedEventsRequest,
 } from '../types/advertising.types.js';
 import { clientErrorMessage } from '../utils/client-error.util.js';
-import { sendStrategyConflict } from './rule-preset.controller.js';
+import { idList, sendStrategyConflict } from './rule-preset.controller.js';
 import { reportDataRangeService } from '../services/report-data-range.service.js';
 
 /**
@@ -394,12 +394,15 @@ export const advertisingController = {
         res.status(400).json({ success: false, message: 'name, marketplace_id and rule_type are required' });
         return;
       }
-      const data = await advertisingService.createRule(req.user!.id, body);
+      const data = await advertisingService.createRule(req.user!.id, body, {
+        take_over_campaign_ids: idList((req.body as { take_over_campaign_ids?: unknown }).take_over_campaign_ids),
+      });
       logger.info(`createRule: applied for user ${req.user!.id}`, {
         rule_id: data.id, name: body.name, rule_type: body.rule_type, marketplace_id: body.marketplace_id,
       });
       res.status(201).json({ success: true, message: 'Rule created successfully.', data });
     } catch (err) {
+      if (sendStrategyConflict(err, res)) return;
       const msg = clientErrorMessage(err, 'Something went wrong');
       const b = req.body as Partial<MasterRuleInput>;
       logger.error(`createRule: failed for user ${req.user!.id}`, {
@@ -414,10 +417,13 @@ export const advertisingController = {
     try {
       const ruleId = Number(req.params['id']);
       if (!ruleId) { res.status(400).json({ success: false, message: 'Rule id is required' }); return; }
-      const data = await advertisingService.updateRule(req.user!.id, ruleId, req.body as Partial<MasterRuleInput>);
+      const data = await advertisingService.updateRule(req.user!.id, ruleId, req.body as Partial<MasterRuleInput>, {
+        take_over_campaign_ids: idList((req.body as { take_over_campaign_ids?: unknown }).take_over_campaign_ids),
+      });
       logger.info(`updateRule: applied for user ${req.user!.id}`, { rule_id: ruleId });
       res.status(200).json({ success: true, message: 'Rule updated successfully.', data });
     } catch (err) {
+      if (sendStrategyConflict(err, res)) return;
       const msg = clientErrorMessage(err, 'Something went wrong');
       const status = err instanceof RuleConflictError ? 409 : msg.includes('not found') ? 404 : 500;
       logger.error(`updateRule: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });
@@ -451,7 +457,7 @@ export const advertisingController = {
         return;
       }
       const data = await advertisingService.addCampaignsToRule(req.user!.id, ruleId, campaigns, {
-        take_over_campaign_ids: Array.isArray(take_over_campaign_ids) ? take_over_campaign_ids.map(String) : undefined,
+        take_over_campaign_ids: idList(take_over_campaign_ids),
       });
       logger.info(`addCampaignsToRule: applied for user ${req.user!.id}`, {
         rule_id: ruleId, campaigns_added: Object.keys(campaigns).length,
@@ -469,15 +475,18 @@ export const advertisingController = {
   async updateRuleStatus(req: Request, res: Response): Promise<void> {
     try {
       const ruleId = Number(req.params['id']);
-      const { rule_status } = req.body as { rule_status?: string };
+      const { rule_status, take_over_campaign_ids } = req.body as { rule_status?: string; take_over_campaign_ids?: unknown };
       if (!ruleId || !rule_status) {
         res.status(400).json({ success: false, message: 'Rule id and rule_status are required' });
         return;
       }
-      const data = await advertisingService.updateRuleStatus(req.user!.id, ruleId, rule_status);
+      const data = await advertisingService.updateRuleStatus(req.user!.id, ruleId, rule_status, {
+        take_over_campaign_ids: idList(take_over_campaign_ids),
+      });
       logger.info(`updateRuleStatus: applied for user ${req.user!.id}`, { rule_id: ruleId, rule_status });
       res.status(200).json({ success: true, message: data.message, data });
     } catch (err) {
+      if (sendStrategyConflict(err, res)) return;
       const msg = clientErrorMessage(err, 'Something went wrong');
       const status = msg.includes('not found') ? 404 : 500;
       logger.error(`updateRuleStatus: failed for user ${req.user!.id}`, { rule_id: Number(req.params['id']), error: msg });

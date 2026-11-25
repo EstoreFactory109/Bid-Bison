@@ -45,10 +45,140 @@ export const BREAKER_MIN_CAMPAIGN_AGE_DAYS = 14;
 /** After the seller resumes Autopilot, the breaker still checks but does not pause, this long. */
 export const BREAKER_GRACE_AFTER_RESUME_DAYS = 7;
 /**
- * A circuit-breaker pause is looked at again once a day after this many days, and lifted by
- * itself when the last 7 days no longer trip the breaker. A seller's own pause never is.
+ * Spend safety check (ad expert review, Nov 2026). Last 7 days against the 7 before, over
+ * established campaigns only (breakerKpis):
+ *  - spend up more than BREAKER_SPEND_PCT, ACoS worse AND above the target: AI bid raises stop
+ *    for the account and marketplace (cuts, negatives and everything else carry on);
+ *  - spend up BREAKER_SEVERE_SPEND_PCT or more with the same ACoS conditions: Autopilot pauses.
+ * The target condition keeps a seasonal spike (Prime Day) that still meets the goal from tripping it.
  */
-export const BREAKER_AUTO_RESUME_AFTER_DAYS = 1;
+export const BREAKER_SPEND_PCT = 50;
+export const BREAKER_SEVERE_SPEND_PCT = 100;
+/** A raises stop or a breaker pause lasts at least this long from the moment it started... */
+export const SAFETY_MIN_DAYS = 7;
+/** ...and until the numbers have been back within limits this long (checked once a day). */
+export const SAFETY_CLEAR_DAYS = 3;
+/** The daily tick wanders by its jitter: a check this much early still counts as a full day. */
+const SAFETY_SLACK_SECONDS = 6 * 3600;
+
+export type SafetyLevel = 'none' | 'raises' | 'pause';
+export type SafetyState = 'raises_stopped' | 'paused';
+
+export interface BreakerVerdict {
+  level: SafetyLevel;
+  /** Kept for the callers that only ask "did it trip": level !== 'none'. */
+  trip: boolean;
+  reason: string;
+  spendChangePct: number | null;
+}
+
+/**
+ * The breaker's verdict on two 7-day windows. Pure, for the tests. ACoS values are percent.
+ * `targetAcos` null/0 = not known: the target condition is then left out (the old rule).
+ */
+export function breakerLevel(
+  recent: { spend: number; acos: number },
+  prior: { spend: number; acos: number },
+  targetAcos?: number | null,
+): BreakerVerdict {
+  if (!(prior.spend > 0)) return { level: 'none', trip: false, reason: 'no prior spend to compare', spendChangePct: null };
+  const spendChangePct = ((recent.spend - prior.spend) / prior.spend) * 100;
+  const acosWorsened = recent.acos > prior.acos;
+  const aboveTarget = !(targetAcos != null && targetAcos > 0) || recent.acos > targetAcos;
+  if (spendChangePct > BREAKER_SPEND_PCT && acosWorsened && aboveTarget) {
+    const target = targetAcos != null && targetAcos > 0 ? `, above the ${targetAcos}% target` : '';
+    const level: SafetyLevel = spendChangePct >= BREAKER_SEVERE_SPEND_PCT ? 'pause' : 'raises';
+    return {
+      level, trip: true, spendChangePct,
+      reason: `Spend rose ${spendChangePct.toFixed(1)}% (${prior.spend.toFixed(2)} → ${recent.spend.toFixed(2)}) ` +
+              `while ACoS worsened ${prior.acos.toFixed(1)}% → ${recent.acos.toFixed(1)}%${target}.`,
+    };
+  }
+  return { level: 'none', trip: false, reason: 'within tolerance', spendChangePct };
+}
+
+/** Where the safety check stands for one marketplace. `clearSince` = first check that found it clear. */
+export interface SafetyMark {
+  state: SafetyState | null;
+  since: number | null;
+  clearSince: number | null;
+}
+
+export type SafetyStep =
+  | 'none'         // nothing on, nothing to start
+  | 'stop_raises'  // starts the raises stop
+  | 'pause'        // starts a breaker pause
+  | 'escalate'     // raises stop becomes a pause
+  | 'hold'         // still tripping, stays on
+  | 'clearing'     // clear, but not long enough yet
+  | 'clear';       // ends (raises back on, or Autopilot resumes)
+
+/**
+ * The safety check's state machine, run once a day (and on plan days). Pure, for the tests.
+ * `inGrace`: the seller resumed Autopilot in the last BREAKER_GRACE_AFTER_RESUME_DAYS, so
+ * nothing new starts (an existing state still runs its course).
+ */
+export function nextSafety(cur: SafetyMark, level: SafetyLevel, now: number, inGrace = false): { mark: SafetyMark; step: SafetyStep } {
+  if (!cur.state) {
+    if (level === 'none' || inGrace) return { mark: { state: null, since: null, clearSince: null }, step: 'none' };
+    return level === 'pause'
+      ? { mark: { state: 'paused', since: now, clearSince: null }, step: 'pause' }
+      : { mark: { state: 'raises_stopped', since: now, clearSince: null }, step: 'stop_raises' };
+  }
+  const since = cur.since ?? now;
+  if (cur.state === 'raises_stopped' && level === 'pause' && !inGrace) {
+    return { mark: { state: 'paused', since: now, clearSince: null }, step: 'escalate' };
+  }
+  if (level !== 'none') return { mark: { state: cur.state, since, clearSince: null }, step: 'hold' };
+  const clearSince = cur.clearSince ?? now;
+  const mark = { state: cur.state, since, clearSince };
+  if (now >= safetyClearsAt(mark, now)) return { mark: { state: null, since: null, clearSince: null }, step: 'clear' };
+  return { mark, step: 'clearing' };
+}
+
+/**
+ * The earliest the state can end: SAFETY_MIN_DAYS after it started, and SAFETY_CLEAR_DAYS after
+ * the numbers came back within limits (from `now` when they still trip). Pure.
+ */
+export function safetyClearsAt(mark: SafetyMark, now: number): number {
+  const day = 86_400;
+  const since = mark.since ?? now;
+  const clear = mark.clearSince ?? now;
+  return Math.max(since + SAFETY_MIN_DAYS * day, clear + SAFETY_CLEAR_DAYS * day) - SAFETY_SLACK_SECONDS;
+}
+
+/**
+ * The safety mark stored for a marketplace. A breaker pause from before the mark existed (or
+ * from the day-parting breaker) counts as a pause since `paused_at`. Pure.
+ */
+export function safetyMarkOf(s: {
+  safety_state?: string | null; safety_since?: number | null; safety_clear_since?: number | null;
+  paused_at?: number | null; paused_reason?: string | null;
+}): SafetyMark {
+  const state = s.safety_state === 'raises_stopped' || s.safety_state === 'paused' ? s.safety_state : null;
+  if (state) return { state, since: s.safety_since ?? null, clearSince: s.safety_clear_since ?? null };
+  if (s.paused_at != null && isBreakerPause(s.paused_reason)) return { state: 'paused', since: s.paused_at, clearSince: null };
+  return { state: null, since: null, clearSince: null };
+}
+
+/** YYYY-MM in UTC (the pacer's calendar). Pure. */
+export function monthKeyOf(unixSeconds: number): string {
+  return new Date(unixSeconds * 1000).toISOString().slice(0, 7);
+}
+
+/**
+ * Whether AI bid raises are stopped for a marketplace right now: the spend safety check, or
+ * the monthly budget at 90%+ (this month only). Pure; the rule engine reads it through
+ * autopilotRepository.raisesStopped.
+ */
+export function raisesStoppedFrom(
+  s: { mode?: string | null; safety_state?: string | null; budget_raises_month?: string | null } | null | undefined,
+  now: number,
+): boolean {
+  if (!s || s.mode === 'off' || s.mode == null) return false;
+  if (s.safety_state === 'raises_stopped' || s.safety_state === 'paused') return true;
+  return !!s.budget_raises_month && s.budget_raises_month === monthKeyOf(now);
+}
 
 /** True for a pause the circuit breaker made (strategy or day-parting), not the seller. Pure, for the tests. */
 export function isBreakerPause(reason: string | null | undefined): boolean {
@@ -331,6 +461,7 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
   const byId = new Map(ctx.campaigns.map((c) => [c.campaignId, c]));
   const excluded = new Set(ctx.excludedCampaignIds);
   const manuallyManaged = new Set(ctx.manuallyManagedCampaignIds ?? []);
+  const ruleManaged = new Set(ctx.ruleManagedCampaignIds ?? []);
   const churnWindowSec = (ctx.churnWindowDays ?? DEFAULT_CHURN_WINDOW_DAYS) * SECONDS_PER_DAY;
 
   const seen = new Set<string>();
@@ -355,6 +486,17 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
         code: 'CAMPAIGN_MANUALLY_MANAGED',
         campaignId: a.campaignId,
         detail: 'Campaign already has a strategy you applied yourself; Autopilot left it alone.',
+      });
+      continue;
+    }
+
+    // One strategy per lever: a Rule Book bid rule the seller switched on sets this campaign's
+    // bids. Autopilot does not override it, and does not take the campaign out of the rule.
+    if (ruleManaged.has(a.campaignId)) {
+      rejections.push({
+        code: 'CAMPAIGN_RULE_MANAGED',
+        campaignId: a.campaignId,
+        detail: 'A Rule Book bid rule you switched on sets this campaign\'s bids; Autopilot left it alone.',
       });
       continue;
     }
@@ -481,6 +623,7 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
       if (seen.has(c.campaignId)) continue;
       if (excluded.has(c.campaignId)) continue;
       if (manuallyManaged.has(c.campaignId)) continue;
+      if (ruleManaged.has(c.campaignId)) continue;
       if (c.state !== 'ENABLED') continue;
 
       const key = c.fallbackPresetKey;

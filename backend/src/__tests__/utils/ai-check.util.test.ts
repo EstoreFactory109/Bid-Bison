@@ -12,7 +12,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CHECK_EVERY_DAYS,
-  KEEP_MAX_DAYS,
+  KEEP_MAX_DAYS, LOW_TRAFFIC_RELEASE_DAYS,
   aiScheduleOf,
   checkLine,
   resultsLine,
@@ -41,10 +41,12 @@ describe('judgeChange, maturity', () => {
     expect(j.reason).toContain('8 of 20 clicks');
   });
 
-  it('gives up waiting after 14 days of too little traffic instead of freezing the keyword', () => {
-    const j = judgeChange({ direction: 'lower', daysSince: KEEP_MAX_DAYS, before: w(), after: w({ clicks: 8 }), targetAcos: 30 });
+  it('gives up waiting after 21 days of too little traffic instead of freezing the keyword', () => {
+    // Still measuring at 14 days (was the give-up point before the ad expert's advice).
+    expect(judgeChange({ direction: 'lower', daysSince: KEEP_MAX_DAYS, before: w(), after: w({ clicks: 8 }), targetAcos: 30 }).verdict).toBe('measuring');
+    const j = judgeChange({ direction: 'lower', daysSince: LOW_TRAFFIC_RELEASE_DAYS, before: w(), after: w({ clicks: 8 }), targetAcos: 30 });
     expect(j.verdict).toBe('flat');
-    expect(planFor(j, KEEP_MAX_DAYS).action).toBe('free');
+    expect(planFor(j, LOW_TRAFFIC_RELEASE_DAYS).action).toBe('free');
   });
 });
 

@@ -37,12 +37,14 @@ import { automationChangeSummary } from '../migration/user_migrations/automation
 import { changeEvents } from '../migration/user_migrations/change_events.js';
 import { accountMaxBids } from '../migration/user_migrations/account_max_bids.js';
 import { stockBidCaps } from '../migration/user_migrations/stock_bid_caps.js';
+import { stockBidPctCaps } from '../migration/user_migrations/stock_bid_pct_caps.js';
 import { allCampaignList } from '../migration/user_migrations/all_campaign_list.js';
 import { advertisingCampaignAdGroups } from '../migration/user_migrations/advertising_campaign_ad_groups.js';
 import { allTargetingList } from '../migration/user_migrations/advertising/all_targeting_list.js';
 import { autopilotEvents } from '../migration/user_migrations/autopilot_events.js';
-import { aiCheckRuns, bidDecisions, bidOutcomes } from '../migration/user_migrations/ai_check.js';
+import { aiCheckRuns, aiKeywordLocks, aiSettings, bidDecisions, bidOutcomes } from '../migration/user_migrations/ai_check.js';
 import { autopilotBudgetState } from '../migration/user_migrations/autopilot_budget_state.js';
+import { autopilotHarvestCampaigns } from '../migration/user_migrations/autopilot_harvest_campaigns.js';
 import { backfillChangeEventsFromLogs } from './change-event.service.js';
 import { dayPartingHistoryLogs } from '../migration/user_migrations/day_parting_history_logs.js';
 import { userRepository } from '../repositories/user.repository.js';
@@ -864,11 +866,16 @@ export const autopilotSchemaBackfillService = {
       await applyTable(connection, changeEvents as unknown as DrizzleTable);
       await applyTable(connection, accountMaxBids as unknown as DrizzleTable);
       await applyTable(connection, stockBidCaps as unknown as DrizzleTable);
+      await applyTable(connection, stockBidPctCaps as unknown as DrizzleTable);
       await applyTable(connection, autopilotEvents as unknown as DrizzleTable);
       await applyTable(connection, autopilotBudgetState as unknown as DrizzleTable);
+      // Autopilot's harvest campaigns (parent ASIN -> campaign), read by keyword harvesting.
+      await applyTable(connection, autopilotHarvestCampaigns as unknown as DrizzleTable);
       await applyTable(connection, aiCheckRuns as unknown as DrizzleTable);
       await applyTable(connection, bidDecisions as unknown as DrizzleTable);
       await applyTable(connection, bidOutcomes as unknown as DrizzleTable);
+      await applyTable(connection, aiSettings as unknown as DrizzleTable);
+      await applyTable(connection, aiKeywordLocks as unknown as DrizzleTable);
       // Best-effort: History starting empty is a cosmetic loss, never a reason to fail the
       // backfill that the Autopilot endpoints depend on.
       await backfillChangeEventsFromLogs(connection).catch((err: Error) =>
@@ -969,6 +976,8 @@ export const aiCheckSchemaService = {
       await applyTable(connection, aiCheckRuns as unknown as DrizzleTable);
       await applyTable(connection, bidDecisions as unknown as DrizzleTable);
       await applyTable(connection, bidOutcomes as unknown as DrizzleTable);
+      await applyTable(connection, aiSettings as unknown as DrizzleTable);
+      await applyTable(connection, aiKeywordLocks as unknown as DrizzleTable);
     } finally {
       await releaseOnMainDb(connection, mainDb, 'aiCheckSchema');
     }
@@ -988,6 +997,8 @@ export const maxBidSchemaService = {
       await applyTable(connection, accountMaxBids as unknown as DrizzleTable);
       // stock_bid_caps (a stock rule's max bid by days of stock), read beside the max bid.
       await applyTable(connection, stockBidCaps as unknown as DrizzleTable);
+      // stock_bid_pct_caps (percent bands, locked per keyword), read beside it.
+      await applyTable(connection, stockBidPctCaps as unknown as DrizzleTable);
       await applyTable(connection, allCampaignList as unknown as DrizzleTable);
       // all_targeting_list.bid_synced_at (outside-change detection, bid-sync).
       await applyTable(connection, allTargetingList as unknown as DrizzleTable);

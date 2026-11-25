@@ -2067,6 +2067,40 @@ export class AmazonAdvertisingClient {
     });
   }
 
+  /**
+   * Amazon's suggested bids for keywords that already exist in an SP ad group (v4 theme-based
+   * bid recommendations, BIDS_FOR_EXISTING_AD_GROUP). Verified live on account 192 (Nov 2026):
+   * three `suggestedBid` values per expression, low to high, in the marketplace currency.
+   * Answers 422 when the ad group has no products. Returns the highest suggestion per
+   * "<MATCH>|<keyword text lower case>".
+   */
+  async getExistingKeywordBidTops(
+    campaignId: string, adGroupId: string,
+    keywords: Array<{ keyword: string; matchType: string }>,
+  ): Promise<Map<string, number>> {
+    const media = 'application/vnd.spthemebasedbidrecommendation.v4+json';
+    const out = new Map<string, number>();
+    for (let i = 0; i < keywords.length; i += 100) {
+      const part = keywords.slice(i, i + 100);
+      const res = await this.post<{ bidRecommendations?: Array<{ bidRecommendationsForTargetingExpressions?: Array<{
+        targetingExpression?: { type?: string; value?: string }; bidValues?: Array<{ suggestedBid?: number }>;
+      }> }> }>('/sp/targets/bid/recommendations', {
+        campaignId: String(campaignId), adGroupId: String(adGroupId), recommendationType: 'BIDS_FOR_EXISTING_AD_GROUP',
+        targetingExpressions: part.map((k) => ({ type: `KEYWORD_${k.matchType.toUpperCase()}_MATCH`, value: k.keyword })),
+      }, media, media);
+      for (const theme of res?.bidRecommendations ?? []) {
+        for (const r of theme.bidRecommendationsForTargetingExpressions ?? []) {
+          const m = /^KEYWORD_(EXACT|PHRASE|BROAD)_MATCH$/.exec(String(r.targetingExpression?.type ?? ''));
+          const top = Math.max(0, ...(r.bidValues ?? []).map((v) => Number(v.suggestedBid) || 0));
+          if (!m || !(top > 0)) continue;
+          const key = `${m[1]}|${String(r.targetingExpression?.value ?? '').toLowerCase()}`;
+          out.set(key, Math.max(out.get(key) ?? 0, top));
+        }
+      }
+    }
+    return out;
+  }
+
   async getKeywordBidSuggestions(
     adGroupId: string,
     keywords: Array<{ keyword: string; matchType: string }>,

@@ -117,7 +117,9 @@ export function cantUndoReason(row: ChangeEventRow, latestId: number | undefined
     return 'Turn schedules on or off on the Day Parting page.';
   }
   if (row.field === 'campaign_removed') {
-    return 'Putting the campaign back would give it two strategies again. Add it on the AI Strategies page if you want it there instead.';
+    return row.entity_type === 'rule'
+      ? 'Putting the campaign back would give it two things setting its bids again. Add it to the rule on the Rule Book page if you want the rule to set its bids instead.'
+      : 'Putting the campaign back would give it two strategies again. Add it on the AI Strategies page if you want it there instead.';
   }
   if (row.entity_type === 'strategy' && !getPresetByName(row.old_value)) {
     return "We can't tell which strategy it was before, so switch it on the AI Strategies page.";

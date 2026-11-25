@@ -37,8 +37,24 @@ export const RAISE_MIN_SALES_GAIN = 0.05;
 export const RAISE_ACOS_TOLERANCE = 1.10;
 /** A raised bid "failed" when ACoS ran past this multiple of the target. */
 export const RAISE_ACOS_FAIL = 1.25;
-/** Changes older than this are never considered again. */
-export const LOOKBACK_DAYS = 21;
+/**
+ * A change on a keyword with too little traffic to judge is given up on (counted `flat`, "too
+ * few clicks") after this many days, so a keyword is never frozen (ad expert, Nov 2026: 14 was
+ * too short for low-traffic keywords).
+ */
+export const LOW_TRAFFIC_RELEASE_DAYS = 21;
+/** Changes older than this are never considered again (must cover LOW_TRAFFIC_RELEASE_DAYS). */
+export const LOOKBACK_DAYS = 28;
+
+/**
+ * Days at the end of the report window an AI strategy leaves out, per ad type: their sales are
+ * still landing (SP reports settle in about 3 days; SB uses a 14-day attribution). Cutting on
+ * them cut keywords that were in fact working (ad expert, Nov 2026). The window keeps its length,
+ * shifted back; a change's measuring days are counted against the same end, so "7 days of
+ * results" means 7 days of settled results. SD lags like SB (ad expert, Nov 2026). Only cut
+ * tiers use the lagged window: raise tiers read the latest days (the worker's `aiRaiseTier`).
+ */
+export const AI_DATA_LAG_DAYS: Readonly<Record<'SP' | 'SB' | 'SD', number>> = { SP: 3, SB: 7, SD: 7 };
 
 export interface WindowStats {
   /** Calendar days the window covers. */
@@ -109,6 +125,9 @@ export function acosOf(w: Pick<WindowStats, 'spend' | 'sales'>): number | null {
   return w.sales > 0 ? round1((w.spend / w.sales) * 100) : null;
 }
 
+/** ACoS this many times the target or more is "badly unprofitable" for judging a cut. */
+export const BADLY_UNPROFITABLE_RATIO = 2;
+
 const perDay = (w: WindowStats): number => (w.days > 0 ? w.sales / w.days : 0);
 
 const pct = (v: number | null): string => (v === null ? 'no sales' : `${v}%`);
@@ -122,7 +141,7 @@ export function judgeChange(i: JudgeInput): Judgement {
   const base = { acosBefore, acosAfter, salesPerDayBefore: spdBefore, salesPerDayAfter: spdAfter };
 
   const lowTraffic = i.after.clicks < MATURE_MIN_CLICKS;
-  if (i.daysSince < MATURE_MIN_DAYS || (lowTraffic && i.daysSince < KEEP_MAX_DAYS)) {
+  if (i.daysSince < MATURE_MIN_DAYS || (lowTraffic && i.daysSince < LOW_TRAFFIC_RELEASE_DAYS)) {
     return {
       verdict: 'measuring',
       reason: `Measuring the last change: ${Math.max(0, i.daysSince)} of ${MATURE_MIN_DAYS} days and ` +
@@ -153,6 +172,12 @@ export function judgeChange(i: JudgeInput): Judgement {
     const acosBetter = acosAfter !== null && (acosBefore === null || acosAfter < acosBefore * ar);
     if (acosBetter && !salesDropped && !lostAllOrders) {
       return { verdict: 'worked', reason: `Lowering the bid worked: ACoS ${pct(acosBefore)} → ${pct(acosAfter)} and sales held${peerNote}.`, ...base };
+    }
+    // A badly unprofitable keyword (ACoS at BADLY_UNPROFITABLE_RATIO x target or more) brought to
+    // target: worked, even if sales fell more than 10% (ad expert, Nov 2026).
+    if (target !== null && acosBefore !== null && acosAfter !== null &&
+        acosBefore >= target * BADLY_UNPROFITABLE_RATIO && acosAfter <= target) {
+      return { verdict: 'worked', reason: `Lowering the bid brought a badly unprofitable keyword to target: ACoS ${pct(acosBefore)} → ${pct(acosAfter)}.`, ...base };
     }
     // A keyword that sold nothing before: the cut was about wasted spend, so less spend IS the result.
     const spendPerDay = (w: WindowStats): number => (w.days > 0 ? w.spend / w.days : 0);
@@ -277,10 +302,18 @@ export interface CheckCounts {
   manual_cap?: number;
   /** Keywords with no orders cut for spending more than an order may cost (counted in `lowered` too). */
   waste_cut?: number;
+  /** Keywords a person changed in the last MANUAL_CHANGE_HOLD_DAYS, left alone (utils/ai-raise.util.ts). */
+  manual_protected?: number;
   /** Changes held back, each with a reason row in the report. */
   held?: number;
   /** Spend and no sale yet, not acted on; each with a reason row in the report. */
   watching?: number;
+  /** SP campaigns whose Top of Search boost the AI raised / lowered this check (placement tuner). */
+  placement_raised?: number;
+  placement_lowered?: number;
+  /** Learning period (watch-only) end, unix seconds, while it lasts; and changes it held back. */
+  watch_until?: number | null;
+  watch_held?: number;
   judged_worked: number;
   judged_flat: number;
   judged_worse: number;
@@ -292,8 +325,21 @@ const plural = (n: number, one: string, many = `${one}s`): string => `${n.toLoca
  * The one-sentence summary of a check. Built only from the counts, so it cannot claim more
  * than happened. A check that changed nothing says why — that is the sentence sellers trust.
  */
+/** "Top of Search boost raised on 2 campaigns, lowered on 1", or null when the AI moved none. */
+export function placementLine(c: Pick<CheckCounts, 'placement_raised' | 'placement_lowered'>): string | null {
+  const up = c.placement_raised ?? 0, down = c.placement_lowered ?? 0;
+  if (!up && !down) return null;
+  const bits: string[] = [];
+  if (up) bits.push(`raised on ${plural(up, 'campaign')}`);
+  if (down) bits.push(`lowered on ${plural(down, 'campaign')}`);
+  return `Top of Search boost ${bits.join(', ')} (bids in ${up + down === 1 ? 'that campaign wait' : 'those campaigns wait'} for the next check)`;
+}
+
 export function headlineFor(c: CheckCounts): string {
-  if (c.seen === 0) return 'AI checked your strategies; there were no active keywords to look at yet.';
+  const placements = placementLine(c);
+  if (c.seen === 0) {
+    return placements ? `AI checked your strategies: ${placements}.` : 'AI checked your strategies; there were no active keywords to look at yet.';
+  }
   const changed = c.raised + c.lowered;
   const parts: string[] = [];
   if (c.left_alone > 0) parts.push(`${c.left_alone.toLocaleString('en-US')} already fine and left alone`);
@@ -303,13 +349,20 @@ export function headlineFor(c: CheckCounts): string {
   }
   if ((c.waste_cut ?? 0) > 0) parts.push(`${plural(c.waste_cut!, 'keyword')} with no sale cut for spending more than an order may cost`);
   if ((c.manual_cap ?? 0) > 0) parts.push(`${plural(c.manual_cap!, 'raise')} stopped at your own lower bid`);
+  if ((c.manual_protected ?? 0) > 0) parts.push(`${plural(c.manual_protected!, 'keyword')} left alone because you changed ${c.manual_protected === 1 ? 'its bid' : 'their bids'} in the last 14 days`);
   if ((c.watching ?? 0) > 0) parts.push(`${c.watching!.toLocaleString('en-US')} with spend and no sale yet, watched (the report says why each was left)`);
   if ((c.raise_held ?? 0) > 0) parts.push(`${plural(c.raise_held!, 'raise')} held back until there is more evidence`);
   if ((c.cut_held ?? 0) > 0) parts.push(`${plural(c.cut_held!, 'cut')} held back because the keyword still sells`);
   if (c.kept > 0) parts.push(`${c.kept.toLocaleString('en-US')} kept because the last change worked`);
   if (c.measuring > 0) parts.push(`${c.measuring.toLocaleString('en-US')} still being measured`);
   if ((c.holdout ?? 0) > 0) parts.push(`${c.holdout!.toLocaleString('en-US')} held back unchanged as a comparison group`);
+  if (placements) parts.push(placements);
   let line = `AI checked ${plural(c.seen, 'keyword')}: ${parts.join('; ')}.`;
+  if (c.watch_until) {
+    const until = new Date(c.watch_until * 1000).toISOString().slice(0, 10);
+    line = `Learning period until ${until}: the AI is watching first and only cuts keywords losing money badly` +
+      `${(c.watch_held ?? 0) > 0 ? `; ${plural(c.watch_held!, 'change')} it would have made ${c.watch_held === 1 ? 'is' : 'are'} listed under Held back` : ''}. ${line}`;
+  }
   const judged = c.judged_worked + c.judged_flat + c.judged_worse;
   if (judged > 0) {
     line += ` Of ${plural(judged, 'earlier change')} with results in, ${c.judged_worked} worked.`;

@@ -53,7 +53,7 @@ const FIELD_NAME: Record<CampaignOver["field"], string> = {
 };
 
 interface Status {
-  limits: Record<AdType, number | null> & { lower_existing: boolean };
+  limits: Record<AdType, number | null> & { lower_existing: boolean; keep_winners?: boolean };
   other_limits?: { max_placement_pct: number | null; max_daily_budget: Record<AdType, number | null> } | null;
   campaigns_over?: CampaignOver[];
   outside?: { count: number; latest_at: number | null; by_field: Record<string, number> } | null;
@@ -62,6 +62,8 @@ interface Status {
   over_total: number;
   over_by_type: Record<AdType, number>;
   rows: OverRow[];
+  /** Keywords above the max kept there because they sell at or under target (keep_winners). */
+  winners_kept?: number;
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -74,8 +76,8 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
   const [campaignsOpen, setCampaignsOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [lowering, setLowering] = useState(false);
-  const [form, setForm] = useState<Record<AdType, number | null> & { lower_existing: boolean; placement: number | null; budget: Record<AdType, number | null> }>({
-    SP: null, SB: null, SD: null, lower_existing: true, placement: null, budget: { SP: null, SB: null, SD: null },
+  const [form, setForm] = useState<Record<AdType, number | null> & { lower_existing: boolean; keep_winners: boolean; placement: number | null; budget: Record<AdType, number | null> }>({
+    SP: null, SB: null, SD: null, lower_existing: true, keep_winners: false, placement: null, budget: { SP: null, SB: null, SD: null },
   });
 
   const load = useCallback(async () => {
@@ -113,6 +115,7 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
     setForm({
       SP: status.limits.SP, SB: status.limits.SB, SD: status.limits.SD,
       lower_existing: hasAnyLimit ? status.limits.lower_existing : true,
+      keep_winners: Boolean(status.limits.keep_winners),
       placement: placementLimit, budget: { ...budgetLimits },
     });
     setEditOpen(true);
@@ -124,6 +127,7 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
       marketplace_id: marketplaceId,
       sp: form.SP, sb: form.SB, sd: form.SD,
       lower_existing: form.lower_existing,
+      keep_winners: form.lower_existing && form.keep_winners,
       max_placement_pct: form.placement,
       budget_sp: form.budget.SP, budget_sb: form.budget.SB, budget_sd: form.budget.SD,
     }, true);
@@ -199,6 +203,16 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
             ? "Bid Bison brings these back down after the next sync."
             : "Set in the Amazon console or by another tool. Turn on \"bring values above the limits back down\" to have Bid Bison fix them after every sync."}
           action={<Button size="small" onClick={() => setCampaignsOpen(true)}>See them</Button>}
+        />
+      )}
+
+      {(status.winners_kept ?? 0) > 0 && (
+        <Alert
+          className="mt-3"
+          type="info"
+          showIcon
+          message={`${plural(status.winners_kept ?? 0, "keyword")} above your max bid ${status.winners_kept === 1 ? "is" : "are"} kept there because ${status.winners_kept === 1 ? "it sells" : "they sell"} at or under your target ACoS`}
+          description="Bid Bison will not raise them further. If one stops selling at target, it comes down 10% a day towards your max."
         />
       )}
 
@@ -292,6 +306,15 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
             after every sync (this catches changes made in the Amazon console or by another tool).
           </span>
         </div>
+        {form.lower_existing && (
+          <div className="d-flex align-items-start gap-3 mt-3">
+            <Switch checked={form.keep_winners} onChange={(v) => setForm({ ...form, keep_winners: v })} />
+            <span className="fs-7">
+              Keep keywords that sell at or under your target ACoS above the max bid. They are never
+              raised further, and come down 10% a day towards the max if they stop selling at target.
+            </span>
+          </div>
+        )}
       </Modal>
 
       <Modal

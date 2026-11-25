@@ -77,7 +77,7 @@ const PlannerCell = ({ v }: { v: string }) =>
   );
 
 /** A tab with nothing to plan — said in words, not as an empty table. */
-const NothingPlanned = ({
+export const NothingPlanned = ({
   title, body, action,
 }: {
   title: string;
@@ -104,6 +104,7 @@ const PlanTabs = ({
   applyingId,
   onAddStock,
   dayparting,
+  stockRules,
 }: {
   /** Controlled by the page, so a card above can open its own feature's plans. */
   feature: string;
@@ -119,6 +120,8 @@ const PlanTabs = ({
   onAddStock: () => void;
   /** The day-parting plans panel. Absent for accounts without the hourly data feed. */
   dayparting?: React.ReactNode;
+  /** The account's stock rules (stock-rules-tab.tsx); absent = the fixed explanation. */
+  stockRules?: React.ReactNode;
 }) => {
   const staged = plans.filter((p) => p?.status === "staged");
 
@@ -312,7 +315,8 @@ const PlanTabs = ({
           {
             key: "stock",
             label: "Stock rules",
-            children: (
+            // The account's stock rules as they run (stock-rules-tab.tsx); the page passes it in.
+            children: stockRules ?? (
               <NothingPlanned
                 title="Stock rules are not re-planned each week"
                 body="A stock rule is one threshold, pause ads below this many days of cover, bring them back above that. It does not change with performance, so there is nothing for the planner to decide. Set it once and it runs."

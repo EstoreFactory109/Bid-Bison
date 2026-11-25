@@ -1,6 +1,7 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
-import type { Placements } from '../utils/placement-cpc.util.js';
+import { placementGroupOfLabel, type PlacementGroup, type PlacementSpend, type Placements } from '../utils/placement-cpc.util.js';
+import type { PlacementStats } from '../utils/placement-tuner.util.js';
 
 /**
  * What the Placement page and the rule engine need to know about a campaign's placement
@@ -39,6 +40,83 @@ export const placementRepository = {
         top: Number(r['top_of_search_placement'] ?? 0), rest: Number(r['rest_of_search_placement'] ?? 0), product: Number(r['product_pages_placement'] ?? 0),
       });
     }
+    return out;
+  },
+
+  /**
+   * Clicks, spend, sales and orders per campaign and placement group (Top of search, Rest of
+   * search, Product pages, Off Amazon) from the SP placement report over [start, end]. Sales and
+   * orders are the 14-day figures, as the AI's bid rules read them. Empty campaigns list = all.
+   */
+  async statsByPlacement(
+    dbName: string, marketplaceId: string, start: string, end: string, campaignIds: string[] = [],
+  ): Promise<Map<string, Partial<Record<PlacementGroup, PlacementStats>>>> {
+    const ids = [...new Set(campaignIds.filter(Boolean))];
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT campaign_id, placement_classification, IFNULL(SUM(clicks), 0) AS clicks, IFNULL(SUM(cost), 0) AS spend,
+              IFNULL(SUM(sales14d), 0) AS sales, IFNULL(SUM(purchases14d), 0) AS orders
+         FROM sp_campaign_placement_report
+        WHERE marketplace_id = ? AND report_date BETWEEN ? AND ?${ids.length ? ' AND campaign_id IN (?)' : ''}
+        GROUP BY campaign_id, placement_classification`,
+      ids.length ? [marketplaceId, start, end, ids] : [marketplaceId, start, end],
+    );
+    const out = new Map<string, Partial<Record<PlacementGroup, PlacementStats>>>();
+    for (const r of rows as RowDataPacket[]) {
+      const g = placementGroupOfLabel(r['placement_classification']);
+      const id = String(r['campaign_id'] ?? '');
+      if (!g || !id) continue;
+      const byGroup = out.get(id) ?? {};
+      const t = byGroup[g] ?? { clicks: 0, spend: 0, sales: 0, orders: 0 };
+      t.clicks += Number(r['clicks']) || 0; t.spend += Number(r['spend']) || 0;
+      t.sales += Number(r['sales']) || 0; t.orders += Number(r['orders']) || 0;
+      byGroup[g] = t;
+      out.set(id, byGroup);
+    }
+    return out;
+  },
+
+  /** Spend per placement group per campaign (for the AI's bid hold, placementHoldPct). */
+  async spendByPlacement(dbName: string, marketplaceId: string, start: string, end: string): Promise<Map<string, PlacementSpend>> {
+    const out = new Map<string, PlacementSpend>();
+    for (const [id, byGroup] of await this.statsByPlacement(dbName, marketplaceId, start, end)) {
+      const spend: PlacementSpend = {};
+      for (const [g, t] of Object.entries(byGroup) as Array<[PlacementGroup, PlacementStats]>) spend[g] = t.spend;
+      out.set(id, spend);
+    }
+    return out;
+  },
+
+  /** Name, state and type of each campaign (all_campaign_list, as the daily sync keeps it). */
+  async campaignMeta(dbName: string, marketplaceId: string, campaignIds: string[]): Promise<Map<string, { name: string | null; state: string; adType: string }>> {
+    const out = new Map<string, { name: string | null; state: string; adType: string }>();
+    const ids = [...new Set(campaignIds.filter(Boolean))];
+    if (!ids.length) return out;
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT campaign_id, campaign_name, state, ad_type FROM all_campaign_list WHERE marketplace_id = ? AND campaign_id IN (?)`,
+      [marketplaceId, ids],
+    );
+    for (const r of rows as RowDataPacket[]) {
+      out.set(String(r['campaign_id']), {
+        name: r['campaign_name'] != null ? String(r['campaign_name']) : null,
+        state: String(r['state'] ?? '').toUpperCase(), adType: String(r['ad_type'] ?? ''),
+      });
+    }
+    return out;
+  },
+
+  /** Unix seconds of the newest Top of Search change per campaign since `sinceSec` (History, any source). */
+  async lastTopChanges(dbName: string, marketplaceId: string, campaignIds: string[], sinceSec: number): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    const ids = [...new Set(campaignIds.filter(Boolean))];
+    if (!ids.length) return out;
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT entity_id, MAX(created_at) AS at FROM change_events
+        WHERE marketplace_id = ? AND entity_type = 'campaign' AND field = 'placement_top'
+          AND entity_id IN (?) AND created_at >= ?
+        GROUP BY entity_id`,
+      [marketplaceId, ids, sinceSec],
+    );
+    for (const r of rows as RowDataPacket[]) out.set(String(r['entity_id']), Number(r['at']) || 0);
     return out;
   },
 

@@ -17,6 +17,8 @@ import { appSettingsRepository } from '../repositories/app-settings.repository.j
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { jitterDay } from '../services/scheduler.service.js';
 import { logger } from '../utils/logger.js';
+import { subscriptionPauseGate } from '../services/subscription-pause-gate.service.js';
+import { onboardingAutomationService } from '../services/onboarding-automation.service.js';
 import type { AutopilotSettings, PlanStatus } from '../types/autopilot.types.js';
 import { clientErrorMessage } from '../utils/client-error.util.js';
 
@@ -124,17 +126,47 @@ export const autopilotController = {
     await pageRead(req, res, 'budget', (_u, db, m) => budgetPacerService.status(db, m));
   },
 
+  // POST /api/v1/autopilot/budget/approve { marketplace_id } — "Ask me first": the seller's OK
+  // for today's monthly-budget step (pace, minimum budgets or pause). Runs it once, now.
+  async approveBudget(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = requireMarketplace(req);
+      // Same gates as the daily pacer job: the platform switch, then a paused subscription.
+      if (!(await resolvePlatformEnabled(req.user!.id))) {
+        res.status(409).json({ success: false, message: 'Autopilot is switched off for now, so nothing was changed.' });
+        return;
+      }
+      if (await subscriptionPauseGate.shouldSkip(req.user!.id, 'autopilot')) {
+        res.status(409).json({ success: false, message: 'Your subscription is paused, so Autopilot changes nothing until it resumes.' });
+        return;
+      }
+      const { dbName } = await autopilotService.resolveDb(req.user!.id);
+      const data = await budgetPacerService.approve(req.user!.id, dbName, marketplaceId);
+      res.status(200).json({ success: true, message: 'Done.', data });
+    } catch (err) {
+      fail(res, err, 'approveBudget', req.correlationId);
+    }
+  },
+
   // GET /api/v1/autopilot/settings?marketplace_id=
   async getSettings(req: Request, res: Response): Promise<void> {
     try {
       const marketplaceId = requireMarketplace(req);
-      const [data, platformEnabled, harvestRule] = await Promise.all([
+      const [data, platformEnabled, harvestRule, stockRule] = await Promise.all([
         autopilotService.getSettings(req.user!.id, marketplaceId),
         resolvePlatformEnabled(req.user!.id),
         // Null until the first plan is staged. The Keyword Harvesting page uses this to
         // tell a seller whether automatic harvesting is actually running yet, rather than
         // leaving them to guess from an empty rule list.
         autopilotService.getHarvestRule(req.user!.id, marketplaceId).catch(() => null),
+        // The stock rule "Change settings" shows and edits (Autopilot's own, else the seller's
+        // rule for every product). Undefined = could not be read: the dialog then leaves it alone.
+        autopilotService.resolveDb(req.user!.id)
+          .then(({ dbName }) => onboardingAutomationService.stockRule(dbName, marketplaceId))
+          .catch((err: unknown) => {
+            logger.warn(`autopilot-controller: stock rule read failed userId=${req.user!.id}: ${err instanceof Error ? err.message : String(err)}`);
+            return undefined;
+          }),
       ]);
       // `platform_enabled` rides along so the UI can say so plainly. Without it a seller
       // during beta would switch Autopilot on, see it reported as on, and watch nothing
@@ -150,8 +182,8 @@ export const autopilotController = {
         // the server knows the table. Sent on the unconfigured branch too — that is exactly
         // when the seller is typing the two figures for the first time.
         data: data
-          ? { ...data, platform_enabled: platformEnabled, harvest_rule: harvestRule, ...bidLimitFields(marketplaceId), ...planDayFields(req.user!.id, marketplaceId) }
-          : { platform_enabled: platformEnabled, harvest_rule: harvestRule, ...bidLimitFields(marketplaceId), ...planDayFields(req.user!.id, marketplaceId) },
+          ? { ...data, platform_enabled: platformEnabled, harvest_rule: harvestRule, stock_rule: stockRule, ...bidLimitFields(marketplaceId), ...planDayFields(req.user!.id, marketplaceId) }
+          : { platform_enabled: platformEnabled, harvest_rule: harvestRule, stock_rule: stockRule, ...bidLimitFields(marketplaceId), ...planDayFields(req.user!.id, marketplaceId) },
       });
     } catch (err) {
       fail(res, err, 'getSettings', req.correlationId);
@@ -162,19 +194,48 @@ export const autopilotController = {
   async saveSettings(req: Request, res: Response): Promise<void> {
     try {
       const marketplaceId = requireMarketplace(req);
-      const body = req.body as Partial<AutopilotSettings>;
+      // Not settings columns: "Let the AI set them" for the bid limits, and the stock rule
+      // (Change settings edits it with the rest, like the setup dialog does).
+      const {
+        ai_bid_limits: aiBidLimits, stock_rules_enabled: stockOn, stock_pause_below_days: pauseDays,
+        stock_resume_at_days: resumeDays, ...body
+      } = req.body as Partial<AutopilotSettings> & {
+        ai_bid_limits?: boolean; stock_rules_enabled?: boolean;
+        stock_pause_below_days?: number | null; stock_resume_at_days?: number | null;
+      };
       const [data, platformEnabled] = await Promise.all([
-        autopilotService.saveSettings(req.user!.id, marketplaceId, body),
+        autopilotService.saveSettings(req.user!.id, marketplaceId, body, { aiBidLimits: aiBidLimits === true }),
         resolvePlatformEnabled(req.user!.id),
       ]);
       logger.info(`autopilot: settings saved userId=${req.user!.id} mkt=${marketplaceId} mode=${data.mode}`);
+      const warnings: string[] = [];
+      let stockRule;
+      if (stockOn !== undefined) {
+        try {
+          const { dbName } = await autopilotService.resolveDb(req.user!.id);
+          const synced = await onboardingAutomationService.syncStockRule(dbName, marketplaceId, {
+            enabled: stockOn, pauseBelowDays: Number(pauseDays ?? 0), resumeAtDays: resumeDays ?? null,
+          });
+          if (synced.warning) warnings.push(synced.warning);
+        } catch (err) {
+          const message = clientErrorMessage(err, 'The stock rule could not be saved.');
+          logger.warn(`autopilot-controller: stock rule save failed userId=${req.user!.id}: ${message}`);
+          warnings.push(`Settings saved, but the stock rule was not: ${message}`);
+        }
+        stockRule = await autopilotService.resolveDb(req.user!.id)
+          .then(({ dbName }) => onboardingAutomationService.stockRule(dbName, marketplaceId))
+          .catch(() => undefined);
+      }
       // Carries platform_enabled for the same reason getSettings does, and because the UI
       // replaces its state from this response: without it the "not available yet" notice
       // would disappear the moment the seller pressed Save, while still being true.
       res.status(200).json({
         success: true,
         message: 'Autopilot settings saved.',
-        data: { ...data, platform_enabled: platformEnabled, ...bidLimitFields(marketplaceId), ...planDayFields(req.user!.id, marketplaceId) },
+        data: {
+          ...data, platform_enabled: platformEnabled, ...bidLimitFields(marketplaceId), ...planDayFields(req.user!.id, marketplaceId),
+          ...(stockRule !== undefined ? { stock_rule: stockRule } : {}), warnings,
+        },
       });
     } catch (err) {
       fail(res, err, 'saveSettings', req.correlationId);

@@ -35,6 +35,9 @@ export const accountMaxBids = mysqlTable(
     max_placement_pct: float('max_placement_pct'),
     max_daily_budget:  float('max_daily_budget'),
     lower_existing: tinyint('lower_existing').default(0),
+    // 1 = with lower_existing, a keyword above the max that sells at or under its target ACoS
+    // keeps its bid (ad expert, Nov 2026); unprofitable ones come down 10% a day towards the max.
+    keep_winners:   tinyint('keep_winners').default(0),
     updated_by:     bigint('updated_by', { mode: 'number' }),
     updated_at:     bigint('updated_at', { mode: 'number' }),
   },

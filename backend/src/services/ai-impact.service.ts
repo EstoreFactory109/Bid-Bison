@@ -47,6 +47,8 @@ export interface Impact {
   /** holdout = the fixed comparison group; untouched = other keywords the AI left alone (weaker); none = nothing to compare yet. */
   comparison: 'holdout' | 'untouched' | 'none';
   holdout_pct: number;
+  /** The seller switched the comparison group off: the AI's effect is not measured on this account. */
+  not_measured?: boolean;
   lowered: DirectionImpact | null;
   raised: DirectionImpact | null;
   note: string;
@@ -170,6 +172,11 @@ async function loadHoldoutDecisions(pool: Pool, marketplaceId: string, adType: A
 }
 
 export const aiImpactService = {
+  /** Drops the cached measurement (the comparison group was switched on or off). */
+  forget(dbName: string, marketplaceId: string): void {
+    cache.delete(`${dbName}|${marketplaceId}`);
+  },
+
   async impact(dbName: string, marketplaceId: string, opts: { fresh?: boolean } = {}): Promise<Impact> {
     const key = `${dbName}|${marketplaceId}`;
     const hit = cache.get(key);
@@ -181,6 +188,18 @@ export const aiImpactService = {
       window_days: IMPACT_WINDOW_DAYS, data_through: null, comparison: 'none', holdout_pct: pct,
       lowered: null, raised: null, note: 'No AI bid change has 14 full days of results yet.',
     };
+
+    const [cfg] = await pool.query<RowDataPacket[]>(
+      'SELECT holdout_off FROM ai_settings WHERE marketplace_id = ?', [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
+    if (Number(cfg[0]?.['holdout_off']) === 1) {
+      const off: Impact = {
+        ...result, holdout_pct: 0, not_measured: true,
+        note: 'Not measured: the comparison group is switched off for this account. See the before and after figures instead.',
+      };
+      cache.set(key, { at: Date.now(), value: off });
+      return off;
+    }
 
     try {
       const [masters] = await pool.query<RowDataPacket[]>(

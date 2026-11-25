@@ -129,6 +129,41 @@ export const AI_ENGINE_CHANGELOG: readonly EngineChange[] = [
     title: 'Sponsored Brands guards match Display',
     description: 'Sponsored Brands bids are decided from the minimum when below it (a cut can no longer raise a bid), campaigns billed per thousand impressions are left alone, and brand theme targets are no longer counted in checks.',
   },
+  {
+    date: '2026-11-24',
+    title: 'Ad expert review: gentler cuts, easier raises, settled data',
+    description: 'Cuts on keywords with no sale move at most 40% a check (25% in the first 3 weeks of the AI on an account), and only after 1.5 / conversion rate clicks (at least 10). Keywords that sell move towards the bid that puts them on target, 10% to 25% a check by how far over target they are. Raises also allowed at 10 clicks and 1 order when ACoS is at most 0.7 x target, 10% to 25% a step by how far under target. After a rollback the same move is blocked for 30 days, then half a step until day 60. Any bid change a person made in the last 14 days is left alone. The last 3 days (SP) or 7 days (SB) are left out of the window the AI reads; low-traffic changes are judged after 21 days instead of 14. Default bid ceiling from order value x target ACoS x conversion rate. Day-parting boosts stop at 70% of the budget and never go above +30%.',
+  },
+  {
+    date: '2026-11-24',
+    title: 'AI tunes the Top of Search boost',
+    description: 'On SP campaigns of AI strategies and Autopilot, the AI moves the Top of Search placement boost 10 points a check: up when Top of Search ACoS is 25% or more below Rest of Search, down when 25% or more above (or no sale after spending 1.25 x what Rest of Search pays per order). Needs 30 Top of Search and 10 Rest of Search clicks over 14 settled days, at most one change per campaign every 14 days, 0% to 100% and never above the account placement limit. Bids in a campaign whose boost moved wait for the next check. The bid hold for placements now allows for the highest boost only when Top of Search takes more than half the spend, otherwise for the boost of the placement that takes the most (none when that is off Amazon).',
+  },
+  {
+    date: '2026-11-24',
+    title: 'Harvest campaigns and slower blocking',
+    description: 'Autopilot blocks a search term with no order only after 2 / the account conversion rate clicks (at least the old minimum). With AUTOPILOT_HARVEST_CAMPAIGNS on, winners from automatic campaigns go to one exact-match harvest campaign per parent product (created on Do it for me, suggested on Ask me first; budget = the terms 30-day spend / 30 x 1.5, at least 10, held at the account max) and are blocked as negative exact in the automatic ad group they came from.',
+  },
+  {
+    date: '2026-11-24',
+    title: 'Safety check stops raises before pausing, monthly budget at 90%',
+    description: 'The spend safety check now also needs ACoS above the target. Spend up over 50% (ACoS worse and above target) stops every AI bid raise on the account and marketplace instead of pausing Autopilot; cuts, negatives and the rest carry on. Spend up 100% or more still pauses. Either ends only after at least 7 days and 3 days in a row back within limits, with an email when it starts and when it ends. Once 90% of the monthly budget is spent the AI stops raising bids until the 1st; at the cap, campaigns go to the minimum daily budget, or pause if the seller chose that.',
+  },
+  {
+    date: '2026-11-24',
+    title: 'Stock rules: bids as a % of the bid, resume on received stock',
+    description: 'A stock rule band can cap each keyword at a % of its bid, taken once when the product enters the band and kept until it leaves (another % band starts from the bid before the first cut). New stock rules and the stock rule Autopilot creates: 75% of the bid under 30 days of cover, 50% under 14, pause under 7, ads back at 10. Units Amazon is receiving can delay a pause but never switch ads back on: resuming reads fulfillable stock only. Saved rules are unchanged.',
+  },
+  {
+    date: '2026-11-24',
+    title: 'One strategy per lever: AI strategies and Rule Book bid rules',
+    description: 'A switched-on Rule Book bid rule and an AI bid strategy no longer set bids on the same campaign: saving or switching on either one over the other is refused until the seller picks which controls the bids, and the campaign is taken out of the other one (History records it). Autopilot leaves campaigns in a seller Rule Book bid rule alone, when planning and again when a plan is switched on. Search term, budget and stock rules still run alongside.',
+  },
+  {
+    date: '2026-11-24',
+    title: 'Ad expert round 2: learning period, low impressions, comparison group, locks',
+    description: 'No cut on a keyword that sells under 1.1 x target, a 5% step between 1.1 and 1.25 x. Raise tiers read the latest days, cut tiers keep the lag; Sponsored Display lag 7 days. A cut that brings a keyword at 2 x target or more to target counts as worked. Comparison group 5% (3% at 10,000+ keywords), the top 10% spenders never in it, a new group every 90 days, and the seller can switch it off. Keywords the seller locks are never changed. Learning period when the AI starts: 14 days for a new signup, 7 for an existing account; only keywords losing money badly are cut (at most 25%), the rest is reported as what the AI would have done. Keywords live 14+ days with under 100 impressions in 14 days, in campaigns not running out of budget, are raised 20% a check up to the strategy ceiling and the account max; after 3 raises with still no traffic they are left. Optional: keywords above the account max that sell at or under target keep their bid, unprofitable ones come down 10% a day.',
+  },
 ];
 
 /** The entries dated inside [from, to] (YYYY-MM-DD, inclusive), oldest first. */
