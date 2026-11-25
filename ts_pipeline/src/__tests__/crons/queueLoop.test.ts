@@ -11,7 +11,7 @@ vi.mock('../../db/userDb', () => ({ connectUserDb: vi.fn() }));
 vi.mock('../../db/queries', () => ({
   getUsersWithPendingReports: vi.fn(), updateMasterPendingReports: vi.fn(), resetStuckEvents: vi.fn(),
   getPhase1Events: vi.fn(), getDistinctPendingProfiles: vi.fn(), countInFlightByProfile: vi.fn(),
-  getDueInFlightEvents: vi.fn(), getPendingCount: vi.fn(), getAdvCredentials: vi.fn(), setEventPending: vi.fn(),
+  getDueInFlightEvents: vi.fn(), getPendingCount: vi.fn(), getWorkableCount: vi.fn(), getAdvCredentials: vi.fn(), setEventPending: vi.fn(),
   CHECK_MIN_SECONDS: 60,
 }));
 vi.mock('../../api/advApi', () => ({ getAdvReportStatus: vi.fn() }));
@@ -43,7 +43,7 @@ const ev = (id: number, profile: string, reportId?: string): EventRow => ({
 function shared(over: Partial<ReturnType<typeof loopConfig>> = {}) {
   return {
     cfg: { ...loopConfig({}), advWindow: 5, ...over },
-    amazon: new Semaphore(50), backoff: new ProfileBackoff(), lastWatchdog: new Map<number, number>(),
+    amazon: new Semaphore(50), backoff: new ProfileBackoff(), lastWatchdog: new Map<number, number>(), lastPending: new Map<number, number>(),
     stats: { visits: 0, requested: 0, checked: 0, downloaded: 0, throttled: 0, failedVisits: 0 },
   };
 }
@@ -54,6 +54,7 @@ beforeEach(() => {
   m(q.resetStuckEvents).mockResolvedValue(0);
   m(q.getDueInFlightEvents).mockResolvedValue([]);
   m(q.getPendingCount).mockResolvedValue(3);
+  m(q.getWorkableCount).mockResolvedValue(3);
   m(q.getDistinctPendingProfiles).mockResolvedValue([]);
   m(q.countInFlightByProfile).mockResolvedValue(new Map());
   m(q.getPhase1Events).mockResolvedValue([]);
@@ -133,12 +134,23 @@ describe('due reports are checked together, only ready ones downloaded', () => {
     expect(r.moreReady).toBe(true);
   });
 
-  it('a failed status check is handed to the handler, never dropped', async () => {
+  it('a failed status check keeps the report pending for a later visit, never failed (review, Nov 2026)', async () => {
     m(q.getDueInFlightEvents).mockImplementation(async (_c: unknown, type: string) =>
       (type === ADVERTISING_REPORT ? [ev(1, 'p1', 'r1')] : []));
-    m(getAdvReportStatus).mockRejectedValue(new Error('socket hang up'));
+    m(getAdvReportStatus).mockRejectedValue(new Error('429 Too Many Requests'));
     m(downloadEvent).mockResolvedValue('next');
     await visitUser({ id: 1, db_name: 'db' }, shared());
-    expect(downloadEvent).toHaveBeenCalledTimes(1);
+    expect(downloadEvent).not.toHaveBeenCalled();
+    expect(q.setEventPending).toHaveBeenCalledWith(expect.anything(), 1);
+  });
+
+  it('writes the master pending count only when it moves, and reports workable events', async () => {
+    const s = shared();
+    m(q.getWorkableCount).mockResolvedValue(0);
+    const r1 = await visitUser({ id: 1, db_name: 'db' }, s);
+    const r2 = await visitUser({ id: 1, db_name: 'db' }, s);
+    expect(q.updateMasterPendingReports).toHaveBeenCalledTimes(1);
+    expect(r1).toMatchObject({ pending: 3, workable: 0 });
+    expect(r2.workable).toBe(0);
   });
 });

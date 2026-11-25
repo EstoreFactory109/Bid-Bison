@@ -95,9 +95,13 @@ export async function getDistinctPendingProfiles(
        AND event_type   = ?
        AND status       = 1
        AND retry_count  < 3
-       AND profile_id IS NOT NULL`,
+       AND profile_id IS NOT NULL
+       AND profile_id <> ''`,
     [eventType],
   );
+  // An empty profile_id used to come back here, and getPhase1Events('') then matched every
+  // profile's events, so they were requested twice (review, Nov 2026). Events with no profile
+  // stay unrequested, as they always were.
   return rows.map(r => String(r.profile_id));
 }
 
@@ -420,7 +424,9 @@ export async function getDueInFlightEvents(
 ): Promise<EventRow[]> {
   const safeLimit = Math.max(1, Math.floor(Number(limit)));
   const profCond = profileId ? ` AND profile_id = ${conn.escape(profileId)}` : '';
-  const since = `COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.requested_at')) AS UNSIGNED), updated_at)`;
+  // SIGNED: requested_at is the pipeline's clock and UNIX_TIMESTAMP() the database's; with the
+  // pipeline a few seconds ahead an UNSIGNED subtraction went out of range and failed the visit.
+  const since = `COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.requested_at')) AS SIGNED), CAST(updated_at AS SIGNED))`;
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(`
     SELECT id, event_date, event_name, event_type, event_details,
            retry_count, marketplace, marketplace_id, profile_id, status
@@ -430,10 +436,22 @@ export async function getDueInFlightEvents(
        AND status       = 1
        AND retry_count  < 3
        AND ${HAS_REPORT_ID_SQL}${profCond}
-       AND updated_at <= UNIX_TIMESTAMP() - LEAST(${CHECK_MAX_SECONDS}, GREATEST(${CHECK_MIN_SECONDS}, (UNIX_TIMESTAMP() - ${since}) DIV 2))
+       AND updated_at <= UNIX_TIMESTAMP() - LEAST(${CHECK_MAX_SECONDS}, GREATEST(${CHECK_MIN_SECONDS}, (CAST(UNIX_TIMESTAMP() AS SIGNED) - ${since}) DIV 2))
      ORDER BY priority ASC, updated_at ASC, id ASC
      LIMIT ${safeLimit}`, [eventType]);
   return rows as EventRow[];
+}
+
+/**
+ * Events the pipeline can still work on (pending or in progress, switched on, retries left).
+ * The queue loop drops a user when this is 0; getPendingCount also counts events nothing will
+ * ever pick up, which kept such a user being visited every minute.
+ */
+export async function getWorkableCount(conn: mysql.Connection): Promise<number> {
+  const [rows] = await conn.execute<mysql.RowDataPacket[]>(
+    "SELECT COUNT(*) AS cnt FROM system_event_processes WHERE event_status IN ('PENDING', 'IN_PROGRESS') AND status = 1 AND retry_count < 3",
+  );
+  return rows.length ? Number((rows[0] as { cnt: number }).cnt) : 0;
 }
 
 export async function getPendingCount(conn: mysql.Connection): Promise<number> {

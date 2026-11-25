@@ -21,7 +21,7 @@ import { getMasterPool } from '../db/masterDb';
 import {
   getUsersWithPendingReports, updateMasterPendingReports, resetStuckEvents,
   getPhase1Events, getDistinctPendingProfiles, countInFlightByProfile, getDueInFlightEvents,
-  getPendingCount, getAdvCredentials, setEventPending, CHECK_MIN_SECONDS,
+  getPendingCount, getWorkableCount, getAdvCredentials, setEventPending, CHECK_MIN_SECONDS,
 } from '../db/queries';
 import { getAdvReportStatus } from '../api/advApi';
 import { SP_REPORT, ADVERTISING_REPORT, EventRow, ParsedEventDetails } from '../types';
@@ -98,14 +98,26 @@ interface Shared {
   amazon: Semaphore;
   backoff: ProfileBackoff;
   lastWatchdog: Map<number, number>;
+  /** The pending count last written to the master row, so it is written only when it moves. */
+  lastPending: Map<number, number>;
   stats: Stats;
 }
 
-/** What one visit left: pending events (0 = nothing left) and whether ready reports were left for a quick return. */
-export interface VisitResult { pending: number; moreReady: boolean }
+/**
+ * What one visit left: pending events (0 = nothing left), events still workable (0 with
+ * pending > 0 = only events nothing will pick up: back in IDLE_RECHECK_MS, not every minute),
+ * and whether ready reports were left for a quick return.
+ */
+export interface VisitResult { pending: number; workable: number; moreReady: boolean }
+
+/** A user with pending events of which none is workable is looked at again after this. */
+export const IDLE_RECHECK_MS = 10 * 60_000;
 
 /** How soon a user comes back when ready reports were left over by the download cap. */
 export const MORE_READY_RETURN_MS = 5_000;
+/** Same limits as cron mode's hang guard (index.ts). */
+const MAX_VISIT_MS = (Number(process.env.CRON_MAX_RUN_MINUTES) || 60) * 60_000;
+const HUNG_EXIT_MS = (Number(process.env.CRON_HUNG_EXIT_MINUTES) || 360) * 60_000;
 
 /** One visit of one user. */
 export async function visitUser(user: QueueUser, s: Shared): Promise<VisitResult> {
@@ -127,8 +139,13 @@ export async function visitUser(user: QueueUser, s: Shared): Promise<VisitResult
     await requestNew(conn, user.id, s);
 
     const pending = await getPendingCount(conn);
-    await updateMasterPendingReports(getMasterPool(), user.id, pending);
-    return { pending, moreReady };
+    const workable = pending > 0 ? await getWorkableCount(conn) : 0;
+    // Written when it moves, not every visit (a visit is every minute; the cron wrote every 5).
+    if (s.lastPending.get(user.id) !== pending) {
+      await updateMasterPendingReports(getMasterPool(), user.id, pending);
+      s.lastPending.set(user.id, pending);
+    }
+    return { pending, workable, moreReady };
   } finally {
     await closeQuietly(conn);
   }
@@ -160,8 +177,15 @@ async function downloadDue(conn: mysql.Connection, userId: number, s: Shared): P
       const c = creds.get(`${e.marketplace_id}|${e.profile_id ?? ''}`);
       const details = JSON.parse(e.event_details || '{}') as ParsedEventDetails;
       if (!c || !details.report_id) return 'handle' as const;
-      const st = await getAdvReportStatus(c, details.report_id);
-      return st.status === 'PENDING' || st.status === 'PROCESSING' ? 'building' as const : 'handle' as const;
+      try {
+        const st = await getAdvReportStatus(c, details.report_id);
+        return st.status === 'PENDING' || st.status === 'PROCESSING' ? 'building' as const : 'handle' as const;
+      } catch (err) {
+        // The CHECK failed (a 429 on the status call, a timeout), not the report: it is looked at
+        // again on a later visit. Handing it to the downloader failed reports still building.
+        logger.warn('Ads report status check failed, checked again later', { userId, eventId: e.id, error: String(err) });
+        return 'building' as const;
+      }
     }));
     s.stats.checked += advDue.length;
     const ready: EventRow[] = [];
@@ -208,7 +232,9 @@ async function requestNew(conn: mysql.Connection, userId: number, s: Shared): Pr
   if (!profiles.length) return;
   const inFlight = await countInFlightByProfile(conn, ADVERTISING_REPORT);
   const now = Date.now();
-  await Promise.all(profiles.map(async (profileId) => {
+  // allSettled: one profile's error must not end the visit (and close the connection) while the
+  // other profiles' requests are still using it.
+  const results = await Promise.allSettled(profiles.map(async (profileId) => {
     if (s.backoff.waiting(profileId, now)) return;
     const room = s.cfg.advWindow - (inFlight.get(profileId) ?? 0);
     if (room <= 0) return;
@@ -225,6 +251,8 @@ async function requestNew(conn: mysql.Connection, userId: number, s: Shared): Pr
       s.backoff.ok(profileId);
     }
   }));
+  const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failed) throw failed.reason;
 }
 
 export interface QueueLoopHandle {
@@ -236,8 +264,10 @@ export function startQueueLoop(cfg: LoopConfig = loopConfig()): QueueLoopHandle 
   const queue = new UserQueue();
   const shared: Shared = {
     cfg, amazon: new Semaphore(cfg.maxAmazonCalls), backoff: new ProfileBackoff(),
-    lastWatchdog: new Map(), stats: newStats(),
+    lastWatchdog: new Map(), lastPending: new Map(), stats: newStats(),
   };
+  // When each busy slot took its user, for the hang guard below.
+  const busySince = new Map<number, { userId: number; at: number }>();
   let stopping = false;
   let wake: () => void = () => undefined;
   const nap = (ms: number) => new Promise<void>((resolve) => {
@@ -271,21 +301,37 @@ export function startQueueLoop(cfg: LoopConfig = loopConfig()): QueueLoopHandle 
         continue;
       }
       const started = Date.now();
+      busySince.set(slot, { userId: user.id, at: started });
       try {
-        const { pending, moreReady } = await visitUser(user, shared);
+        const { pending, workable, moreReady } = await visitUser(user, shared);
         shared.stats.visits++;
-        queue.release(user.id, Date.now() + (moreReady ? MORE_READY_RETURN_MS : CHECK_MIN_SECONDS * 1000), pending === 0);
+        const next = moreReady ? MORE_READY_RETURN_MS : workable > 0 ? CHECK_MIN_SECONDS * 1000 : IDLE_RECHECK_MS;
+        queue.release(user.id, Date.now() + next, pending === 0);
         const took = Date.now() - started;
         if (took > 5 * 60_000) logger.warn('Slow queue visit', { userId: user.id, slot, ms: took });
       } catch (err) {
         shared.stats.failedVisits++;
         logger.error('Queue visit failed', { userId: user.id, slot, error: String(err) });
         queue.release(user.id, Date.now() + CHECK_MIN_SECONDS * 1000);
+      } finally {
+        busySince.delete(slot);
       }
     }
   });
 
   const statsTimer = setInterval(() => {
+    // Hang guard, as in cron mode (CRON_MAX_RUN_MINUTES / CRON_HUNG_EXIT_MINUTES): a visit whose
+    // await never settles holds its slot for ever and that user is never visited again. Logged
+    // while it lasts; past the exit limit the process exits so Docker restarts it.
+    const now = Date.now();
+    for (const [slot, b] of busySince) {
+      const ms = now - b.at;
+      if (ms >= HUNG_EXIT_MS) {
+        logger.error('Queue visit hung, exiting so the container restarts', { slot, userId: b.userId, ms });
+        process.exit(1);
+      }
+      if (ms >= MAX_VISIT_MS) logger.warn('Queue visit running long, possibly hung', { slot, userId: b.userId, ms });
+    }
     const st = shared.stats;
     logger.info('Queue loop', {
       action: 'queue_stats', users: queue.size, busy: queue.busyCount, amazonInFlight: shared.amazon.inUse,
