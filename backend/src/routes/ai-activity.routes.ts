@@ -19,6 +19,9 @@ router.get('/ai-activity/impact', authMiddleware, (req, res) => aiActivityContro
 router.get('/ai-activity/scoreboard', authMiddleware, (req, res) => aiActivityController.scoreboard(req, res));
 router.get('/ai-activity/checks', authMiddleware, (req, res) => aiActivityController.checks(req, res));
 router.get('/ai-activity/checks/:id', authMiddleware, (req, res) => aiActivityController.check(req, res));
+router.get('/ai-activity/settings', authMiddleware, (req, res) => aiActivityController.settings(req, res));
+router.put('/ai-activity/settings', authMiddleware, (req, res) => aiActivityController.saveSettings(req, res));
+router.put('/ai-activity/locks', authMiddleware, (req, res) => aiActivityController.setLocks(req, res));
 router.post('/ai-activity/check-now', authMiddleware, (req, res) => aiActivityController.checkNow(req, res));
 
 export default router;

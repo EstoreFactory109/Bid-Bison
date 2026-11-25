@@ -32,6 +32,9 @@ export type EmailJobData = {
     | 'trial-ending'
     // One-shot, to a seller on a trial, after the AI's first finished check.
     | 'ai-first-check'
+    // Autopilot told the seller something it did by itself: the spend safety check started or
+    // ended, or the monthly budget ran out (autopilot.service applySafety, budget-pacer).
+    | 'autopilot-notice'
     // Sent to the user once the whole onboarding backfill has landed — the
     // follow-up to data-arrived for accounts too large to finish in one pass.
     | 'integration-complete'
@@ -57,7 +60,18 @@ export type EmailJobData = {
   hasPaymentMethod?: boolean;
   /** ai-first-check: counts from that first check, as the email states them. */
   aiCheck?: { seen: number; left_alone: number; adjusted: number; measuring: number };
+  /** autopilot-notice: the words of the email, written by the service that acted. */
+  autopilotNotice?: AutopilotNotice;
 };
+
+/** One Autopilot email to the seller: plain sentences, rendered by sendAutopilotNoticeEmail. */
+export interface AutopilotNotice {
+  /** Admin Email Logs name. */
+  logAs: string;
+  subject: string;
+  heading: string;
+  paragraphs: string[];
+}
 
 export const emailSequenceQueue = trackQueue(new Queue<EmailJobData>(EMAIL_SEQUENCE_QUEUE, {
   connection: redisConnection,
@@ -68,6 +82,18 @@ export const emailSequenceQueue = trackQueue(new Queue<EmailJobData>(EMAIL_SEQUE
     backoff: { type: 'exponential', delay: 60_000 },
   },
 }));
+
+/**
+ * Queue an Autopilot email to a seller (the worker reads their address and honours an
+ * unsubscribe, like alert emails). `jobId` makes a repeat call a no-op. Best-effort: never throws.
+ */
+export async function queueAutopilotNotice(userId: string, notice: AutopilotNotice, jobId: string): Promise<void> {
+  try {
+    await emailSequenceQueue.add('autopilot-notice', { type: 'autopilot-notice', userId, email: '', name: '', autopilotNotice: notice }, { jobId });
+  } catch (err) {
+    logger.warn(`queueAutopilotNotice: failed to enqueue for userId=${userId}: ${(err as Error).message}`);
+  }
+}
 
 /**
  * Queue an alert email for a user. Call this from any worker/service when

@@ -1,4 +1,4 @@
-import { Button, Checkbox, InputNumber, Modal, Radio, Select, Steps, Switch } from "antd";
+import { Button, Checkbox, Collapse, InputNumber, Modal, Radio, Select, Steps, Switch } from "antd";
 import ProductMultiSelect from "../../../../component/product-multi-select";
 import { useEffect, useMemo, useState } from "react";
 import { httpClient } from "../../../../core/api/httpClient";
@@ -25,9 +25,40 @@ import { useStockRuleLists } from "../../inventory-guard/lib/use-stock-rule-list
  *
  * Saved in one call (POST onboarding/automation), so a seller who stops half-way has
  * changed nothing.
+ *
+ * "Change settings" opens the same dialog with `settings` (Autopilot already on): every step
+ * is filled with what is saved, the beta terms are not asked again, and it saves through
+ * PUT autopilot/settings (stock levels included). It used to be a shorter three-question form
+ * without the stock and keyword steps.
  */
 
 type StepKey = 0 | 1 | 2 | 3;
+
+/** The words for Autopilot's modes, the same everywhere a seller sees them. */
+export const MODE_LABEL: Record<string, string> = {
+  suggest: "Ask me first",
+  auto: "Do it for me",
+  off: "Off",
+};
+
+/**
+ * "Pause campaigns when the monthly cap is reached". Off by default: at the cap the campaigns
+ * then run on Amazon's minimum daily budget until the 1st instead of stopping.
+ */
+export function PauseAtCapChoice({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <div className="mt-2" style={{ maxWidth: 360 }}>
+      <Checkbox checked={checked} onChange={(e) => onChange(e.target.checked)}>
+        Pause campaigns when the monthly cap is reached
+      </Checkbox>
+      <div className="text-muted fs-8 mt-1">
+        {checked
+          ? "At the cap, Autopilot's campaigns stop until the 1st."
+          : "At the cap, Autopilot's campaigns keep running on the smallest daily budget Amazon allows until the 1st, and we email you."}
+      </div>
+    </div>
+  );
+}
 
 const STEP_ITEMS = [
   { title: "Bid strategy" },
@@ -74,25 +105,79 @@ const Toggle = ({ checked, onChange, title, hint }: { checked: boolean; onChange
   </div>
 );
 
+/** The stock rule GET autopilot/settings carries (Autopilot's own, else the seller's for every product). */
+interface StockRuleInfo {
+  id: number;
+  name: string;
+  owned: boolean;
+  rule_status: string;
+  pause_below_days: number | null;
+  resume_at_days: number | null;
+}
+
+/** The stock answers, compared to tell whether Change settings should rewrite the rule. */
+const stockKey = (v: AutomationFormValue): string =>
+  JSON.stringify([v.stock_rules_enabled, v.stock_pause_below_days, v.stock_resume_at_days]);
+
+/** The saved settings as the form's value, for Change settings. */
+function valueFromSettings(st: any): AutomationFormValue {
+  const d = emptyAutomationValue();
+  const rule: StockRuleInfo | null | undefined = st?.stock_rule;
+  const ownOn = !!rule && rule.owned && rule.rule_status === "ACTIVE";
+  return {
+    ...d,
+    mode: st?.mode === "auto" ? "auto" : "suggest",
+    accepted_beta_terms: true,
+    target_acos: st?.target_acos ?? null,
+    bid_floor: st?.bid_floor ?? null,
+    bid_ceiling: st?.bid_ceiling ?? null,
+    monthly_budget_cap: st?.monthly_budget_cap ?? null,
+    included_asins: Array.isArray(st?.included_asins) ? st.included_asins : [],
+    harvesting_enabled: st?.harvesting_enabled ?? d.harvesting_enabled,
+    harvest_min_clicks: st?.harvest_min_clicks ?? d.harvest_min_clicks,
+    harvest_max_acos_multiple: st?.harvest_max_acos_multiple ?? d.harvest_max_acos_multiple,
+    negation_enabled: st?.negation_enabled ?? d.negation_enabled,
+    negation_min_clicks_no_sale: st?.negation_min_clicks_no_sale ?? d.negation_min_clicks_no_sale,
+    negation_match_type: st?.negation_match_type ?? d.negation_match_type,
+    stock_rules_enabled: ownOn,
+    // A rule switched off keeps its levels, so switching it back on shows them.
+    stock_pause_below_days: rule?.owned ? rule.pause_below_days ?? d.stock_pause_below_days : d.stock_pause_below_days,
+    stock_resume_at_days: rule?.owned ? rule.resume_at_days : d.stock_resume_at_days,
+  };
+}
+
 export default function AutopilotSetupModal({
-  open, marketplaceId, currencySign, onClose, onDone,
+  open, marketplaceId, currencySign, onClose, onDone, settings,
 }: {
   open: boolean;
   marketplaceId: string | null;
   currencySign: string;
   /** Closed without finishing. */
   onClose: () => void;
-  /** Autopilot was switched on. */
-  onDone: () => void;
+  /** Autopilot was switched on, or (Change settings) the settings were saved: the saved settings. */
+  onDone: (saved?: any) => void;
+  /** Change settings: the saved settings (Autopilot already on). Left out = first set-up. */
+  settings?: any;
 }) {
+  const editing = settings?.mode === "suggest" || settings?.mode === "auto";
+  // Undefined = the stock rule could not be read; a seller's own rule is changed on its page.
+  const stockRule: StockRuleInfo | null | undefined = editing ? settings?.stock_rule : null;
+  const stockEditable = !editing || (stockRule !== undefined && (stockRule == null || stockRule.owned));
   const [step, setStep] = useState<StepKey>(0);
   const [v, setV] = useState<AutomationFormValue>(emptyAutomationValue());
   const [ownLimits, setOwnLimits] = useState(false);
   const [capOn, setCapOn] = useState(true);
+  const [pauseAtCap, setPauseAtCap] = useState(false);
   const [suggestedCap, setSuggestedCap] = useState<number | null>(null);
   const [scope, setScope] = useState<"all" | "some">("all");
   const [minBid, setMinBid] = useState<number | null>(null);
   const [decimals, setDecimals] = useState(2);
+  const [breakEven, setBreakEven] = useState<number | null>(null);
+  const [push, setPush] = useState<string>("balanced");
+  // Change settings: the stock answers as opened, so the rule is only rewritten when the seller
+  // changed them (a "bids only" rule has no pause level; saving the form's default over it
+  // would start pausing products).
+  const [stockAtOpen, setStockAtOpen] = useState("");
   const [saving, setSaving] = useState(false);
 
   const set = <K extends keyof AutomationFormValue>(k: K, val: AutomationFormValue[K]) => setV((p) => ({ ...p, [k]: val }));
@@ -101,10 +186,26 @@ export default function AutopilotSetupModal({
   useEffect(() => {
     if (!open || !marketplaceId) return;
     setStep(0);
-    setV(emptyAutomationValue());
-    setOwnLimits(false);
-    setCapOn(true);
-    setScope("all");
+    if (editing) {
+      const next = valueFromSettings(settings);
+      setV(next);
+      // The limits in use now, shown as they are: picking "Let the AI set them" works them out again.
+      setOwnLimits(next.bid_floor != null && next.bid_ceiling != null);
+      setCapOn(next.monthly_budget_cap != null);
+      setPauseAtCap(settings?.pause_at_cap === true);
+      setScope(next.included_asins.length ? "some" : "all");
+      setBreakEven(settings?.break_even_acos ?? null);
+      setPush(settings?.aggressiveness ?? "balanced");
+      setStockAtOpen(stockKey(next));
+    } else {
+      setV(emptyAutomationValue());
+      setOwnLimits(false);
+      setCapOn(true);
+      setPauseAtCap(false);
+      setScope("all");
+      setBreakEven(null);
+      setPush("balanced");
+    }
     let live = true;
     (async () => {
       const [s, k] = await Promise.all([
@@ -145,16 +246,59 @@ export default function AutopilotSetupModal({
       }
       if (capOn && !(v.monthly_budget_cap && v.monthly_budget_cap > 0)) return "Type your monthly budget, or switch it off.";
     }
-    if (s === 1 && v.stock_rules_enabled && !(v.stock_pause_below_days && v.stock_pause_below_days > 0)) {
-      return "Type how many days of stock should pause the ads.";
+    if (s === 1 && stockEditable && v.stock_rules_enabled) {
+      if (!(v.stock_pause_below_days && v.stock_pause_below_days > 0)) return "Type how many days of stock should pause the ads.";
+      if (v.stock_resume_at_days != null && v.stock_resume_at_days <= v.stock_pause_below_days) {
+        return "Ads must come back at more days of stock than they pause at.";
+      }
     }
     if (s === 3) {
       if (scope === "some" && !v.included_asins.length) return "Pick at least one product, or choose \"All my products\".";
-      if (!v.accepted_beta_terms) return "Tick the box to accept the beta terms.";
+      if (!editing && !v.accepted_beta_terms) return "Tick the box to accept the beta terms.";
     }
     return null;
   };
   const problem = problemFor(step);
+  // Change settings can jump between steps, so a save checks every step, not only this one.
+  const saveProblem = editing ? (([0, 1, 2, 3] as StepKey[]).map(problemFor).find(Boolean) ?? null) : problem;
+  const stockChanged = stockKey(v) !== stockAtOpen;
+
+  /** Change settings: the same answers, saved over the current settings. */
+  const saveChanges = async () => {
+    if (!marketplaceId || saveProblem) return;
+    setSaving(true);
+    const res = await httpClient.put<any>("autopilot/settings", {
+      marketplace_id: marketplaceId,
+      mode: v.mode,
+      target_acos: v.target_acos,
+      ...(ownLimits ? { bid_floor: v.bid_floor, bid_ceiling: v.bid_ceiling } : { ai_bid_limits: true }),
+      break_even_acos: breakEven,
+      aggressiveness: push,
+      monthly_budget_cap: capOn ? v.monthly_budget_cap : null,
+      pause_at_cap: capOn ? pauseAtCap : false,
+      included_asins: scope === "some" ? v.included_asins : [],
+      harvesting_enabled: v.harvesting_enabled,
+      harvest_min_clicks: v.harvest_min_clicks,
+      harvest_max_acos_multiple: v.harvest_max_acos_multiple,
+      negation_enabled: v.negation_enabled,
+      negation_min_clicks_no_sale: v.negation_min_clicks_no_sale,
+      negation_match_type: v.negation_match_type,
+      ...(stockEditable && stockChanged ? {
+        stock_rules_enabled: v.stock_rules_enabled,
+        stock_pause_below_days: v.stock_pause_below_days,
+        stock_resume_at_days: v.stock_resume_at_days,
+      } : {}),
+    }, true);
+    setSaving(false);
+    if (!res.status) {
+      DisplayNotification("error", "Could not save", (res as any)?.message || "Please try again.");
+      return;
+    }
+    const saved = (res.data as any)?.data ?? null;
+    for (const w of (saved?.warnings ?? [])) DisplayNotification("warning", "Heads up", w);
+    DisplayNotification("success", "Saved", "Your changes are saved.");
+    onDone(saved);
+  };
 
   const start = async () => {
     if (!marketplaceId || problem) return;
@@ -166,8 +310,11 @@ export default function AutopilotSetupModal({
       bid_floor: ownLimits ? v.bid_floor : null,
       bid_ceiling: ownLimits ? v.bid_ceiling : null,
       monthly_budget_cap: capOn ? v.monthly_budget_cap : null,
+      pause_at_cap: capOn ? pauseAtCap : false,
       included_asins: scope === "some" ? v.included_asins : [],
       stock_resume_at_days: v.stock_rules_enabled ? v.stock_resume_at_days : null,
+      break_even_acos: breakEven,
+      aggressiveness: push,
     }, true);
     setSaving(false);
     if (!res.status) {
@@ -239,19 +386,56 @@ export default function AutopilotSetupModal({
                 <span className="text-muted fs-7">No limit</span>
               )}
             </div>
+            {capOn && <PauseAtCapChoice checked={pauseAtCap} onChange={setPauseAtCap} />}
           </Field>
+
+          <Collapse
+            ghost
+            items={[{
+              key: "adv",
+              label: <span className="text-muted">Advanced (optional, we pick good values for you)</span>,
+              children: (
+                <div className="d-flex flex-wrap gap-5">
+                  <div>
+                    <div className="fw-semibold mb-1">Break-even ACoS</div>
+                    <InputNumber min={1} max={300} suffix="%" placeholder="Not set" value={breakEven}
+                      onChange={(x) => setBreakEven(x == null ? null : Number(x))} style={{ width: 150 }} />
+                  </div>
+                  <div>
+                    <div className="fw-semibold mb-1">How hard should it push?</div>
+                    <Select value={push} onChange={setPush} style={{ width: 170 }} options={[
+                      { value: "conservative", label: "Gently" },
+                      { value: "balanced", label: "Normal" },
+                      { value: "aggressive", label: "Hard" },
+                    ]} />
+                  </div>
+                </div>
+              ),
+            }]}
+          />
         </>
       );
     }
 
     if (step === 1) {
+      if (!stockEditable) {
+        return (
+          <div className="alert alert-light-primary py-3 px-4 fs-7 mb-0">
+            {stockRule
+              ? <>Your stock rule <b>"{stockRule.name}"</b> already covers every product, so Autopilot uses it
+                  {stockRule.pause_below_days != null && <> (pause below {stockRule.pause_below_days} days of stock{stockRule.resume_at_days != null && `, back on at ${stockRule.resume_at_days}`})</>}.
+                  Change it on the <a href="/automation/stock-rules">Stock Rules page</a>.</>
+              : "Your stock rule could not be read just now, so it is left as it is. You can change it on the Stock Rules page."}
+          </div>
+        );
+      }
       return (
         <>
           <Toggle
             checked={v.stock_rules_enabled}
             onChange={(x) => set("stock_rules_enabled", x)}
             title="Pause ads for products running low"
-            hint="Stops paying for clicks on a product that is about to sell out, and brings the ads back once it is restocked."
+            hint="Stops paying for clicks on a product that is about to sell out, and brings the ads back once it is restocked. Before that, bids are lowered: to 75% under 30 days of stock, 50% under 14."
           />
           {v.stock_rules_enabled && (
             <div className="d-flex flex-wrap gap-5 ms-sm-12">
@@ -348,19 +532,21 @@ export default function AutopilotSetupModal({
         </Field>
 
         <div className="rounded bg-light px-4 py-3 mb-5 fs-7 text-gray-800">
-          <div className="fw-bold mb-1">You are switching on</div>
+          <div className="fw-bold mb-1">{editing ? "Your settings" : "You are switching on"}</div>
           <div>Bids toward <b>{v.target_acos}% ACoS</b>, {ownLimits ? <>between <b>{currencySign}{v.bid_floor}</b> and <b>{currencySign}{v.bid_ceiling}</b></> : "within limits the AI sets"}
             {capOn && v.monthly_budget_cap ? <>, up to <b>{currencySign}{Number(v.monthly_budget_cap).toLocaleString()}</b> a month</> : ", no monthly limit"}.</div>
-          <div>Stock rules: <b>{v.stock_rules_enabled ? `pause below ${v.stock_pause_below_days} days of stock` : "off"}</b>.</div>
+          <div>Stock rules: <b>{!stockEditable ? (stockRule ? `your rule "${stockRule.name}"` : "unchanged") : v.stock_rules_enabled ? `pause below ${v.stock_pause_below_days} days of stock${v.stock_resume_at_days != null ? `, back on at ${v.stock_resume_at_days}` : ""}` : "off"}</b>.</div>
           <div>Keywords: <b>{[v.harvesting_enabled && "add winners", v.negation_enabled && "block non-sellers"].filter(Boolean).join(" and ") || "off"}</b>.</div>
         </div>
 
-        <div className="alert alert-warning py-3 px-4 mb-0">
-          <div className="fs-7 mb-2">{AUTOMATION_DISCLAIMER}</div>
-          <Checkbox checked={v.accepted_beta_terms} onChange={(e) => set("accepted_beta_terms", e.target.checked)}>
-            <span className="fs-7 fw-bold">I understand these features are in beta and act on my live campaigns.</span>
-          </Checkbox>
-        </div>
+        {!editing && (
+          <div className="alert alert-warning py-3 px-4 mb-0">
+            <div className="fs-7 mb-2">{AUTOMATION_DISCLAIMER}</div>
+            <Checkbox checked={v.accepted_beta_terms} onChange={(e) => set("accepted_beta_terms", e.target.checked)}>
+              <span className="fs-7 fw-bold">I understand these features are in beta and act on my live campaigns.</span>
+            </Checkbox>
+          </div>
+        )}
       </>
     );
   })();
@@ -371,22 +557,28 @@ export default function AutopilotSetupModal({
       onCancel={onClose}
       maskClosable={false}
       width={760}
-      title={<span className="d-flex align-items-center gap-2">Set up AI Autopilot <BetaBadge /></span>}
+      title={<span className="d-flex align-items-center gap-2">{editing ? "Change Autopilot settings" : "Set up AI Autopilot"} <BetaBadge /></span>}
       footer={
         <div className="d-flex align-items-center justify-content-between gap-3">
-          <span className="text-warning fs-7 text-start">{problem}</span>
+          <span className="text-warning fs-7 text-start">{step === 3 ? saveProblem : problem}</span>
           <div className="d-flex gap-2">
             {step > 0 && <Button onClick={() => setStep((step - 1) as StepKey)} disabled={saving}>Back</Button>}
             {step < 3 ? (
               <Button type="primary" disabled={!!problem} onClick={() => setStep((step + 1) as StepKey)}>Next</Button>
             ) : (
-              <Button type="primary" loading={saving} disabled={!!problem || !marketplaceId} onClick={start}>Start Autopilot</Button>
+              <Button type="primary" loading={saving} disabled={!!(step === 3 ? saveProblem : problem) || !marketplaceId} onClick={editing ? saveChanges : start}>
+                {editing ? "Save changes" : "Start Autopilot"}
+              </Button>
             )}
           </div>
         </div>
       }
     >
-      <Steps current={step} size="small" items={STEP_ITEMS} className="mb-7 mt-2" />
+      <Steps
+        current={step} size="small" items={STEP_ITEMS} className="mb-7 mt-2"
+        // Changing one thing should not mean walking through every step: a saved setup can jump.
+        onChange={editing ? (n) => setStep(n as StepKey) : undefined}
+      />
       {body}
     </Modal>
   );

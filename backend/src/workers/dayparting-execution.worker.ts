@@ -440,8 +440,9 @@ async function applyTargetBids(
  * Once this share of a campaign's daily budget is gone, boosts stop for the rest of the day:
  * a raised bid buys fewer clicks with what is left, and the campaign runs dry sooner. Pacing
  * only ever holds a multiplier at 1.0 — it never pushes a bid below what the schedule says.
+ * 70, was 80 (ad expert, Nov 2026).
  */
-export const PACING_HOLD_PCT = 80;
+export const PACING_HOLD_PCT = 70;
 
 /**
  * Today's budget usage (percent) from Marketing Stream, or null when there is no reading from

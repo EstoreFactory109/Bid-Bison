@@ -23,18 +23,32 @@ import { DisplayNotification } from "../../../../config";
  * the master is what keeps the two lists apart.
  */
 
+/**
+ * Defaults for a NEW rule only (an edited rule shows what it has saved), the same as the
+ * server's DEFAULT_STOCK_* in utils/stock-rule.util.ts: bids to 75% under 30 days of stock,
+ * 50% under 14, pause under 7, ads back at 10.
+ */
 /** Days of cover below which ads come down. */
-const DEFAULT_PAUSE_DAYS = "14";
+const DEFAULT_PAUSE_DAYS = "7";
 /** Days of cover at which they go back on. Above the pause level, so a product hovering on the line does not flip. */
-const DEFAULT_RESUME_DAYS = "17";
+const DEFAULT_RESUME_DAYS = "10";
 
 const num = (v: unknown): number | null => {
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
 };
 
-/** One "max bid by days of stock" band as typed: from (days, included), to (days, excluded; empty = no end), max bid. */
-type BandInput = { min: string; max: string; bid: string };
+/**
+ * One "max bid by days of stock" band as typed: from (days, included), to (days, excluded;
+ * empty = no end), and the limit: a max bid amount, or a % of each keyword's bid (locked when
+ * the product enters the band).
+ */
+type BandInput = { min: string; max: string; kind: "amount" | "pct"; bid: string };
+
+const DEFAULT_BANDS: BandInput[] = [
+  { min: "0", max: "14", kind: "pct", bid: "50" },
+  { min: "14", max: "30", kind: "pct", bid: "75" },
+];
 
 /**
  * Why the bands cannot be saved, or null. The server checks the same (and Amazon's minimum
@@ -50,7 +64,9 @@ export function bandsProblem(bands: BandInput[]): string | null {
     if (min === null || min < 0) return `Max bid band ${n}: enter the days of stock it starts at.`;
     if (b.max !== "" && max === null) return `Max bid band ${n}: the end must be a number.`;
     if (max !== null && max <= min) return `Max bid band ${n}: it must end above ${min} days.`;
-    if (bid === null || bid <= 0) return `Max bid band ${n}: enter the max bid.`;
+    if (b.kind === "pct") {
+      if (bid === null || bid < 1 || bid > 100) return `Max bid band ${n}: the % of the bid must be between 1 and 100.`;
+    } else if (bid === null || bid <= 0) return `Max bid band ${n}: enter the max bid.`;
     rows.push({ min, max });
   }
   const sorted = [...rows].sort((a, b) => a.min - b.min);
@@ -108,7 +124,7 @@ const StockRuleModal = ({
       setCampaignIds([]);
       setAsins([]);
       setScope("all");
-      setBands([]);
+      setBands(DEFAULT_BANDS);
       setAction("pause");
       return;
     }
@@ -145,11 +161,15 @@ const StockRuleModal = ({
       try { return JSON.parse(sub?.filtered_by || "{}"); } catch { return {}; }
     })();
     const storedBands = Array.isArray(fb?.max_bid_bands) ? fb.max_bid_bands : [];
-    setBands(storedBands.map((b: any) => ({
-      min: b?.min_days == null ? "" : String(b.min_days),
-      max: b?.max_days == null ? "" : String(b.max_days),
-      bid: b?.max_bid == null ? "" : String(b.max_bid),
-    })));
+    setBands(storedBands.map((b: any): BandInput => {
+      const pct = b?.bid_pct != null && b?.bid_pct !== "";
+      return {
+        min: b?.min_days == null ? "" : String(b.min_days),
+        max: b?.max_days == null ? "" : String(b.max_days),
+        kind: pct ? "pct" : "amount",
+        bid: pct ? String(b.bid_pct) : b?.max_bid == null ? "" : String(b.max_bid),
+      };
+    }));
 
     const storedAsins = parse(sub?.asin_included);
     setScope(storedCampaigns.length || storedAsins.length ? "some" : "all");
@@ -255,7 +275,7 @@ const StockRuleModal = ({
                 max_bid_bands: bands.map((b) => ({
                   min_days: Number(b.min),
                   max_days: b.max === "" ? null : Number(b.max),
-                  max_bid: Number(b.bid),
+                  ...(b.kind === "pct" ? { bid_pct: Number(b.bid) } : { max_bid: Number(b.bid) }),
                 })),
               }
             : [],
@@ -402,30 +422,40 @@ const StockRuleModal = ({
           </label>
           <div className="text-muted fs-8 mb-3">
             While a product's days of stock are in a band, every keyword and target in the ad groups
-            advertising it is held at or under that bid, whoever sets it, and bids already above it
-            are lowered. When stock moves out of every band the limit lifts (bids are not raised
-            back). Example: 5 to 10 days at most 0.13, 10 days and more at most 0.18.
+            advertising it is held at or under the band's limit, whoever sets the bid, and bids
+            already above it are lowered. The limit is a max bid, or a % of each bid: the % is
+            taken once, when the product enters the band, and kept until it leaves (moving to
+            another % band takes it from the bid before the first cut). When stock moves out of
+            every band the limit lifts (bids are not raised back). Example: 14 to 30 days 75% of
+            the bid, 0 to 14 days 50%.
           </div>
-          {bands.map((b, i) => (
-            <div className="d-flex flex-wrap align-items-center gap-2 mb-2" key={i}>
-              <span className="fs-7">From</span>
-              <Input style={{ width: 90 }} suffix="days" value={b.min} placeholder="5"
-                onChange={onNumberChange((v) => setBands(bands.map((x, j) => (j === i ? { ...x, min: v } : x))))} />
-              <span className="fs-7">to</span>
-              <Input style={{ width: 110 }} suffix="days" value={b.max} placeholder="no end"
-                onChange={onNumberChange((v) => setBands(bands.map((x, j) => (j === i ? { ...x, max: v } : x))))} />
-              <span className="fs-7">max bid</span>
-              <Input style={{ width: 100 }} value={b.bid} placeholder="0.13"
-                onChange={onNumberChange((v) => setBands(bands.map((x, j) => (j === i ? { ...x, bid: v } : x))))} />
-              <button type="button" className="btn btn-sm btn-light-danger" onClick={() => setBands(bands.filter((_, j) => j !== i))}>
-                Remove
-              </button>
-            </div>
-          ))}
+          {bands.map((b, i) => {
+            const update = (patch: Partial<BandInput>) => setBands(bands.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+            return (
+              <div className="d-flex flex-wrap align-items-center gap-2 mb-2" key={i}>
+                <span className="fs-7">From</span>
+                <Input style={{ width: 90 }} suffix="days" value={b.min} placeholder="5"
+                  onChange={onNumberChange((v) => update({ min: v }))} />
+                <span className="fs-7">to</span>
+                <Input style={{ width: 110 }} suffix="days" value={b.max} placeholder="no end"
+                  onChange={onNumberChange((v) => update({ max: v }))} />
+                <Select style={{ width: 150 }} value={b.kind}
+                  options={[{ value: "pct", label: "% of current bid" }, { value: "amount", label: "Max bid amount" }]}
+                  onChange={(kind) => update({ kind, bid: "" })}
+                  getPopupContainer={() => document.getElementById("stock-rule-modal-body") as HTMLElement} />
+                <Input style={{ width: 100 }} value={b.bid} placeholder={b.kind === "pct" ? "75" : "0.13"}
+                  suffix={b.kind === "pct" ? "%" : undefined}
+                  onChange={onNumberChange((v) => update({ bid: v }))} />
+                <button type="button" className="btn btn-sm btn-light-danger" onClick={() => setBands(bands.filter((_, j) => j !== i))}>
+                  Remove
+                </button>
+              </div>
+            );
+          })}
           {bandsProblem(bands) && <div className="text-warning fs-8 mb-2">{bandsProblem(bands)}</div>}
           {bands.length < 6 && (
             <button type="button" className="btn btn-sm btn-light-primary"
-              onClick={() => setBands([...bands, { min: action === "cap" ? (bands.length ? "" : "0") : pauseDays || "", max: "", bid: "" }])}>
+              onClick={() => setBands([...bands, { min: action === "cap" ? (bands.length ? "" : "0") : pauseDays || "", max: "", kind: "pct", bid: "" }])}>
               Add a band
             </button>
           )}

@@ -28,7 +28,7 @@ import {
   getPreferredMarketplaceId,
 } from "../../../config";
 import { DEMO_MARKETPLACE } from "../autopilot/lib/demo";
-import { dayHeading, describe, effectLine, VERDICT_LOOK, type ChangeKind, type HistoryItem } from "./lib/describe";
+import { dayHeading, describe, effectLine, VERDICT_LOOK, verdictKey, type ChangeKind, type HistoryItem } from "./lib/describe";
 import UndoModal from "./lib/undo-modal";
 import AccountActivity, { type ActivityItem } from "./lib/account-activity";
 
@@ -394,7 +394,8 @@ export default function History() {
 function EffectLine({ item, currency }: { item: HistoryItem; currency: string }) {
   const text = effectLine(item.effect, currency);
   if (!text) return null;
-  const v = item.effect?.verdict && !item.effect.too_soon ? VERDICT_LOOK[item.effect.verdict] : null;
+  const vk = item.effect && !item.effect.too_soon ? verdictKey(item.effect) : null;
+  const v = vk ? VERDICT_LOOK[vk] : null;
   return (
     <div className="fs-7 mt-1 text-gray-700 d-flex flex-wrap gap-2 align-items-center">
       <span>📊 {text}</span>

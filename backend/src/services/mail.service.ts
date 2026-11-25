@@ -1774,6 +1774,44 @@ export async function sendAlertEmail(
   }
 }
 
+// ─── Autopilot notice (safety check, monthly budget) ─────────────────────────
+
+/**
+ * Something Autopilot did by itself that the seller should hear about: the spend safety check
+ * started or ended, or the monthly budget ran out. Plain sentences in, escaped here.
+ */
+export async function sendAutopilotNoticeEmail(
+  email: string,
+  name: string,
+  notice: { logAs: string; subject: string; heading: string; paragraphs: string[] },
+  userId: string | number,
+): Promise<void> {
+  const firstName = name.split(' ')[0] ?? name;
+  const paras = notice.paragraphs
+    .map((p) => `<p style="margin:0 0 16px;font-size:15px;color:#475569;line-height:1.7;">${escapeHtml(p)}</p>`)
+    .join('');
+  const body = `
+    <h1 style="margin:0 0 16px;font-size:22px;font-weight:700;color:#0F1923;">${escapeHtml(notice.heading)}</h1>
+    <p style="margin:0 0 16px;font-size:15px;color:#475569;line-height:1.7;">Hi ${escapeHtml(firstName)},</p>
+    ${paras}
+    <div style="height:12px;"></div>
+    ${ctaButton('Open Autopilot &#8594;', `${appBaseUrl()}/automation/autopilot`)}`;
+  try {
+    const info = await send({
+      from:    `"Bid Bison" <${fromEmail}>`,
+      to:      email,
+      logAs:   notice.logAs,
+      subject: notice.subject,
+      html:    sequenceBase(notice.heading, body, unsubscribeUrl(userId)),
+      listUnsubUrl: unsubscribeUrl(userId),
+    });
+    console.log(`[mail] autopilot-notice "${notice.logAs}" sent to ${email} - ${info.messageId}`);
+  } catch (err) {
+    console.error(`[mail] autopilot-notice failed for ${email}:`, err);
+    throw err;
+  }
+}
+
 // ─── OTP reminder (sent to unverified users 24 h after signup) ───────────────
 
 export async function sendOtpReminderEmail(email: string, name: string, userId?: string | number): Promise<void> {
@@ -2876,6 +2914,8 @@ export async function sendAiWeeklySummaryEmail(
     blocked_terms: Array<{ term: string; spend: number; clicks: number }>;
     products_paused: number;
     products_resumed: number;
+    /** Optional: digests built before harvest campaigns existed have none. */
+    harvest_campaigns?: Array<{ name: string; budget: number; keywords: number }>;
     sales_growth: { this_week: number; last_week: number; pct: number } | null;
     acos: { this_week: number | null; last_week: number | null } | null;
   },
@@ -2917,6 +2957,15 @@ export async function sendAiWeeklySummaryEmail(
     if (digest.products_paused > 0) bits.push(`${num(digest.products_paused)} paused on low stock`);
     if (digest.products_resumed > 0) bits.push(`${num(digest.products_resumed)} back on after restock`);
     lines.push(line('&#128230;', `<strong>Stock guard:</strong> ${bits.join(', ')}.`));
+  }
+  const harvestCampaigns = digest.harvest_campaigns ?? [];
+  if (harvestCampaigns.length) {
+    const shown = harvestCampaigns.slice(0, 3)
+      .map((c) => `&ldquo;${escapeHtml(c.name)}&rdquo; (${money(c.budget)}/day)`).join(', ');
+    const more = harvestCampaigns.length > 3 ? ` and ${num(harvestCampaigns.length - 3)} more` : '';
+    lines.push(line('&#127793;',
+      `<strong>${num(harvestCampaigns.length)} harvest campaign${harvestCampaigns.length === 1 ? '' : 's'} created</strong>` +
+      ` for search terms that sold in automatic campaigns: ${shown}${more}.`));
   }
 
   // The headline figure, and the one most worth getting right. Shown only when there is a

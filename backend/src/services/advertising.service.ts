@@ -93,6 +93,7 @@ import { changeEventRepository } from '../repositories/change-event.repository.j
 import { lwaRefresh } from '../utils/lwa-refresh.util.js';
 import { round2 as r2 } from '../utils/number.util.js';
 import { requireTenantDbName } from '../repositories/tenant-lookup.repository.js';
+import { BID_SETTING_ACTIONS } from '../utils/bid-lever.util.js';
 
 async function requireDb(userId: string): Promise<{ dbName: string }> {
   return { dbName: await requireTenantDbName(userId) };
@@ -493,6 +494,22 @@ export function toStringArray(val: unknown): string[] {
 // truncated. Custom rules are a single master (unlike AI-strategy presets, which chunk into
 // multiple strategies), so the user must split into multiple rules.
 const MAX_CAMPAIGN_LIST_BYTES = 60_000; // margin under the 65535 column limit
+/**
+ * One strategy per lever: a switched-on Rule Book BID rule may not set bids on a campaign a
+ * switched-on AI strategy runs (409 StrategyConflictError, or the campaigns are taken out of
+ * the strategy for `takeOver`). See settleRuleBookBidOverlaps. Imported lazily, like the
+ * other rule-preset calls in this file.
+ */
+async function settleRuleBookBidLever(
+  dbName: string,
+  rule: { id?: number; name: string; marketplace_id: string; rule_type?: unknown; rule_status?: unknown; rule_mode?: unknown; subs: Array<Record<string, unknown>> },
+  takeOver: string[] | undefined,
+  onlyCampaignIds?: string[],
+): Promise<void> {
+  const { settleRuleBookBidOverlaps } = await import('./rule-preset.service.js');
+  await settleRuleBookBidOverlaps(dbName, rule, takeOver, onlyCampaignIds);
+}
+
 function assertCampaignListSize(map: Record<string, string>): string {
   const json = JSON.stringify(map ?? {});
   // Measure BYTES, not UTF-16 chars — the TEXT column limit is bytes, and multi-byte campaign
@@ -527,10 +544,7 @@ function buildRuleDescription(body: Partial<MasterRuleInput>): string | undefine
 // (which the worker would otherwise skip or misroute).
 // Exported so agency-broadcast.service.ts can pre-filter a multi-ad-type broadcast's sub_rules
 // down to only the ones valid for each ad type, using the exact same compatibility rule.
-export const SBSD_ALLOWED_ACTIONS = new Set([
-  'decrease_bids_percent', 'decrease_bids_value', 'increase_bids_percent', 'increase_bids_value',
-  'set_bids', 'INCREASE', 'DECREASE', 'SET_TO', 'do_nothing',
-]);
+export const SBSD_ALLOWED_ACTIONS = new Set([...BID_SETTING_ACTIONS, 'do_nothing']);
 function assertAdTypeSupported(body: Partial<MasterRuleInput>): void {
   const at = body.advertising_type;
   if (!at || at === 'SPONSORED_PRODUCTS') return;
@@ -803,6 +817,7 @@ function matchTypeLabel(v: unknown): string {
 async function recordPlacementChanges(
   dbName: string, marketplaceId: string, campaignId: string,
   sent: Array<{ predicate: string; percentage: number }>, source: ChangeSource,
+  by: { sourceId?: number | null; sourceName?: string | null } = {},
 ): Promise<void> {
   const { placementField } = await import('../utils/outside-change.util.js');
   const pool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
@@ -822,6 +837,7 @@ async function recordPlacementChanges(
       marketplace_id: marketplaceId, ad_type: changeAdTypeOf(before?.['ad_type'] as string | undefined), entity_type: 'campaign', entity_id: campaignId,
       entity_label: (before?.['campaign_name'] as string | undefined) ?? null, campaign_id: campaignId, campaign_name: (before?.['campaign_name'] as string | undefined) ?? null,
       field, old_value: known ? Number(before?.[column[field]!] ?? 0) : null, new_value: Number(p.percentage), source,
+      ...(by.sourceId != null ? { source_id: by.sourceId } : {}), ...(by.sourceName ? { source_name: by.sourceName } : {}),
     });
     await pool.query(`UPDATE all_campaign_list SET ${column[field]} = ? WHERE campaign_id = ? AND marketplace_id = ?`, [Number(p.percentage), campaignId, marketplaceId]).catch(() => undefined);
   }
@@ -1820,10 +1836,15 @@ export const advertisingService = {
     };
   },
 
-  async createRule(userId: string, body: MasterRuleInput) {
+  async createRule(userId: string, body: MasterRuleInput, opts: { take_over_campaign_ids?: string[] } = {}) {
     const { dbName } = await requireDb(userId);
     assertAdTypeSupported(body);
     await assertNoSameScopeStockRule(dbName, body, null);
+    await settleRuleBookBidLever(dbName, {
+      name: body.name, marketplace_id: body.marketplace_id, rule_type: body.rule_type,
+      rule_status: body.rule_status ?? 'ACTIVE', rule_mode: body.rule_mode,
+      subs: (body.sub_rules ?? []) as unknown as Array<Record<string, unknown>>,
+    }, opts.take_over_campaign_ids);
     const masterId = await advertisingRepository.createMasterRule(dbName, {
       name:                  body.name,
       description:           buildRuleDescription(body),
@@ -1850,16 +1871,27 @@ export const advertisingService = {
     return { id: masterId, message: 'Rule created successfully.' };
   },
 
-  async updateRule(userId: string, ruleId: number, body: Partial<MasterRuleInput>) {
+  async updateRule(userId: string, ruleId: number, body: Partial<MasterRuleInput>, opts: { take_over_campaign_ids?: string[] } = {}) {
     const { dbName } = await requireDb(userId);
-    const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
+    const { master, subRules } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
     if (!master) throw new Error('Rule not found');
     assertAdTypeSupported(body);
+    const m = master as Record<string, unknown>;
     await assertNoSameScopeStockRule(dbName, {
       ...body,
-      rule_type: body.rule_type ?? (master as Record<string, unknown>)['rule_type'] as MasterRuleInput['rule_type'],
-      marketplace_id: body.marketplace_id ?? String((master as Record<string, unknown>)['marketplace_id'] ?? ''),
+      rule_type: body.rule_type ?? m['rule_type'] as MasterRuleInput['rule_type'],
+      marketplace_id: body.marketplace_id ?? String(m['marketplace_id'] ?? ''),
     }, ruleId);
+    // Checked as the rule will be after this save.
+    await settleRuleBookBidLever(dbName, {
+      id: ruleId,
+      name: body.name ?? String(m['name'] ?? ''),
+      marketplace_id: body.marketplace_id ?? String(m['marketplace_id'] ?? ''),
+      rule_type: body.rule_type ?? m['rule_type'],
+      rule_status: body.rule_status ?? m['rule_status'],
+      rule_mode: body.rule_mode ?? m['rule_mode'],
+      subs: (body.sub_rules?.length ? body.sub_rules : subRules) as unknown as Array<Record<string, unknown>>,
+    }, opts.take_over_campaign_ids);
 
     await advertisingRepository.updateMasterRule(dbName, ruleId, {
       name:               body.name,
@@ -1910,7 +1942,7 @@ export const advertisingService = {
 
   async addCampaignsToRule(userId: string, ruleId: number, campaigns: Record<string, string>, opts: { take_over_campaign_ids?: string[] } = {}) {
     const { dbName } = await requireDb(userId);
-    const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
+    const { master, subRules } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
     if (!master) throw new Error('Rule not found');
     // A switched-on AI strategy: a campaign another strategy runs is refused (409 with the
     // conflicts) unless the seller chose to move it here.
@@ -1919,6 +1951,15 @@ export const advertisingService = {
       const { settleStrategyOverlaps } = await import('./rule-preset.service.js');
       await settleStrategyOverlaps(dbName, String(m['marketplace_id'] ?? ''), Object.keys(campaigns),
         opts.take_over_campaign_ids, String(m['name'] ?? ''), ruleId);
+    } else {
+      // A switched-on Rule Book bid rule: the added campaigns, as each sub-rule will read them
+      // (the stored list written below), must not be in a switched-on AI strategy.
+      const nextList = JSON.stringify({ ...safeJsonParse<Record<string, string>>(m['campaign_list'], {}), ...campaigns });
+      await settleRuleBookBidLever(dbName, {
+        id: ruleId, name: String(m['name'] ?? ''), marketplace_id: String(m['marketplace_id'] ?? ''),
+        rule_type: m['rule_type'], rule_status: m['rule_status'], rule_mode: m['rule_mode'],
+        subs: (subRules as Array<Record<string, unknown>>).map((sr) => ({ ...sr, campaign_list: nextList })),
+      }, opts.take_over_campaign_ids, Object.keys(campaigns));
     }
 
     const existing: Record<string, string> = {};
@@ -1947,10 +1988,18 @@ export const advertisingService = {
     return { message: 'Rule deleted successfully.' };
   },
 
-  async updateRuleStatus(userId: string, ruleId: number, status: string) {
+  async updateRuleStatus(userId: string, ruleId: number, status: string, opts: { take_over_campaign_ids?: string[] } = {}) {
     const { dbName } = await requireDb(userId);
-    const { master } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
+    const { master, subRules } = await advertisingRepository.getMasterRuleById(dbName, ruleId);
     if (!master) throw new Error('Rule not found');
+    if (status === 'ACTIVE') {
+      const m = master as Record<string, unknown>;
+      await settleRuleBookBidLever(dbName, {
+        id: ruleId, name: String(m['name'] ?? ''), marketplace_id: String(m['marketplace_id'] ?? ''),
+        rule_type: m['rule_type'], rule_status: 'ACTIVE', rule_mode: m['rule_mode'],
+        subs: subRules as Array<Record<string, unknown>>,
+      }, opts.take_over_campaign_ids);
+    }
     await advertisingRepository.updateRuleStatus(dbName, ruleId, status);
     // Lifecycle emails: automation may have completed "card on file + automation on".
     void lifecycleActivationService.activationChanged(userId);
@@ -2410,6 +2459,9 @@ export const advertisingService = {
     // Every SB ad we successfully create, so the campaign's creative can be persisted
     // once at the end rather than with a write per ad group.
     const createdSbAds: SbAdRecord[] = [];
+    // Amazon's id of each ad group, in the order of ad_groups_data (null = refused), for callers
+    // that add to them afterwards (Autopilot's harvest campaigns).
+    const adGroupIds: Array<string | null> = [];
     if (!isDryRun && campaignId && adGroupsData.length) {
       for (const ag of adGroupsData) {
         const agName0 = String(ag['name'] ?? 'Ad Group 1');
@@ -2465,6 +2517,7 @@ export const advertisingService = {
           agEvent.error  = err instanceof Error ? err.message : 'Amazon API error';
         }
         history.actions.push(agEvent);
+        adGroupIds.push(adGroupId ?? null);
 
         // ── Sub-entities (only if ad group was created successfully) ──────────
         if (adGroupId) {
@@ -2770,7 +2823,7 @@ export const advertisingService = {
     const summary = formatMutationSummary(finalizeMutationHistory(history));
     // A new campaign: the "products with no campaign" popup must not keep naming its products.
     if (campaignId && !isDryRun) unadvertisedProductsService.forget(dbName, marketplaceId);
-    return { ...summary, campaign_id: campaignId ?? null, ...(notes.length ? { notes: [...new Set(notes)] } : {}) } as unknown as MutationResult;
+    return { ...summary, campaign_id: campaignId ?? null, ad_group_ids: adGroupIds, ...(notes.length ? { notes: [...new Set(notes)] } : {}) } as unknown as MutationResult;
   },
 
   // ── Sponsored Brands creative ──────────────────────────────────────────────
@@ -3271,7 +3324,8 @@ export const advertisingService = {
   async bulkUpdateCampaignPlacements(
     userId: string,
     body: { marketplace_id: string; updates: Array<{ campaign_id: string; placement: string; percentage: number }> },
-    opts: { source?: ChangeSource } = {},
+    /** `sourceId` / `sourceName`: the rule behind an automated change (History), e.g. the AI's placement tuning. */
+    opts: { source?: ChangeSource; sourceId?: number | null; sourceName?: string | null } = {},
   ): Promise<MutationResult & { held_count?: number }> {
     const { dbName } = await requireDb(userId);
     const { placementToSend, PLACEMENT_PREDICATE } = await import('../utils/placement-cpc.util.js');
@@ -3311,7 +3365,7 @@ export const advertisingService = {
         const event = createAuditEvent('placement', campaignId, 'UPDATE_PLACEMENT', null, { placements: sent }, 'live');
         if (accepted.has(campaignId)) {
           event.status = 'applied';
-          await recordPlacementChanges(dbName, body.marketplace_id, campaignId, sent, opts.source ?? 'you');
+          await recordPlacementChanges(dbName, body.marketplace_id, campaignId, sent, opts.source ?? 'you', { sourceId: opts.sourceId, sourceName: opts.sourceName });
         } else {
           event.status = 'failed';
           event.error = reason ?? 'Amazon did not confirm the change.';
@@ -3840,7 +3894,7 @@ export const advertisingService = {
     return formatMutationSummary(finalizeMutationHistory(history)) as unknown as MutationResult;
   },
 
-  async updateKeywordBids(userId: string, body: KeywordBidUpdateRequest, opts: { source?: ChangeSource; sourceName?: (keywordId: string) => string | null } = {}): Promise<MutationResult> {
+  async updateKeywordBids(userId: string, body: KeywordBidUpdateRequest, opts: { source?: ChangeSource; sourceName?: (keywordId: string) => string | null; sourceId?: (keywordId: string) => number | null } = {}): Promise<MutationResult> {
     const { dbName } = await requireDb(userId);
     const isDryRun = body.dry_run === true || body.dry_run === 'true' || body.dry_run === '1';
     const mode = isDryRun ? 'dry_run' : 'live';
@@ -3866,7 +3920,7 @@ export const advertisingService = {
         const bidDecimals = getBidLimits(body.marketplace_id).decimals;
         body = { ...body, updates: body.updates.map(u => {
           const b = before.get(String(u.keyword_id));
-          const held = capBid(Number(u.bid), maxOf(u.campaign_type ?? b?.ad_type, b?.campaign_id, b?.ad_group_id), bidDecimals);
+          const held = capBid(Number(u.bid), maxOf(u.campaign_type ?? b?.ad_type, b?.campaign_id, b?.ad_group_id, String(u.keyword_id)), bidDecimals);
           if (held === Number(u.bid)) return u;
           cappedIds.add(String(u.keyword_id));
           return { ...u, bid: held };
@@ -3970,6 +4024,7 @@ export const advertisingService = {
               ad_group_id: b?.ad_group_id ?? null, ad_group_name: b?.ad_group_name ?? null,
               field: 'bid', old_value: b?.bid ?? null, new_value: u.bid, source: opts.source ?? 'you',
               source_name: opts.sourceName?.(String(u.keyword_id)) ?? null,
+              source_id: opts.sourceId?.(String(u.keyword_id)) ?? null,
             };
           }));
 

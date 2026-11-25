@@ -26,6 +26,7 @@ function fakePool(opts: {
       if (opts.failOn && sql.includes(opts.failOn)) throw new Error('db down');
       if (sql.includes('FROM master_rule_data')) return [[{ id: 5 }], null];
       if (sql.includes('INSERT INTO ai_check_runs')) return [{ insertId: 7, affectedRows: 1 }, null];
+      if (sql.includes('MIN(created_at) AS at FROM ai_check_runs')) return [[{ at: Math.floor(Date.now() / 1000) - 90 * 86_400 }], null];
       if (sql.includes('FROM adv_applied_rule_logs')) return [opts.changes ?? [], null];
       if (sql.includes('FROM sp_targeting_report')) return [opts.windows ?? [], null];
       if (sql.includes('INSERT IGNORE INTO bid_outcomes')) return [{ affectedRows: 1 }, null];

@@ -10,6 +10,8 @@
  * no level for this rule".
  */
 
+import { STOCK_RULE_NAMES } from '../constants/automation-rule-names.js';
+
 type Row = Record<string, unknown>;
 
 function parseOnce<T>(raw: unknown, fallback: T): T {
@@ -81,15 +83,37 @@ export function summarizeStockRule(subs: Row[]): StockRuleSummary {
 // a stock rule does not otherwise use (a new column would be missing on tenants until their
 // backfill ran, and the rule SELECT failing takes every rule down).
 
+// A band caps either at an AMOUNT (`max_bid`) or at a PERCENT of each keyword's bid
+// (`bid_pct`, ad expert review, Nov 2026: "under 30 days of cover, 75% of the bid"). A percent
+// band's amount is worked out once per keyword when its product enters the band and then LOCKED
+// (stock_bid_pct_caps, `lockPctCap`): recomputing it every check from a bid the cap itself had
+// lowered would step the bid down day after day.
+
 export interface StockBidBand {
   min_days: number;
   /** Excluded upper end; null = no upper end. */
   max_days: number | null;
-  max_bid: number;
+  /** Amount band: bids at or under this, in the marketplace's currency. */
+  max_bid?: number;
+  /** Percent band: each keyword's bid at or under this share (1 to 100) of its bid on entry. */
+  bid_pct?: number;
 }
 
 /** At most this many bands per rule. */
 export const MAX_STOCK_BID_BANDS = 6;
+
+/**
+ * Defaults for a NEW stock rule (the Stock Rules form and Autopilot's own stock rule; saved
+ * rules keep what they have): under 30 days of cover 75% of the bid, under 14 days 50%, under 7
+ * days pause, ads back on at 10 days. The 0 to 14 band also covers the two days a pause waits
+ * and the days after a resume below 14.
+ */
+export const DEFAULT_STOCK_PAUSE_DAYS = 7;
+export const DEFAULT_STOCK_RESUME_DAYS = 10;
+export const DEFAULT_STOCK_BID_BANDS: StockBidBand[] = [
+  { min_days: 0, max_days: 14, bid_pct: 50 },
+  { min_days: 14, max_days: 30, bid_pct: 75 },
+];
 
 const finite = (v: unknown): number | null => {
   if (v === null || v === undefined || v === '') return null;
@@ -97,9 +121,15 @@ const finite = (v: unknown): number | null => {
   return Number.isFinite(n) ? n : null;
 };
 
+const given = (v: unknown): boolean => v !== null && v !== undefined && v !== '';
+
+/** True for a band that caps at a percent of the bid. */
+export const isPctBand = (b: StockBidBand): b is StockBidBand & { bid_pct: number } => b.bid_pct != null;
+
 /**
  * The bands of a stock sub-rule (or of its `filtered_by` value), sorted by min_days. Rows that
- * cannot be read are dropped, never guessed: a band the guard cannot read caps nothing.
+ * cannot be read are dropped, never guessed: a band the guard cannot read caps nothing. A row
+ * with both an amount and a percent cannot be read either (the save check refuses it).
  */
 export function parseStockBidBands(raw: unknown): StockBidBand[] {
   const obj = parseOnce<unknown>(raw, null);
@@ -118,8 +148,16 @@ export function parseStockBidBands(raw: unknown): StockBidBand[] {
     const min = finite(row['min_days']);
     const max = finite(row['max_days']);
     const bid = finite(row['max_bid']);
-    if (min === null || min < 0 || bid === null || bid <= 0) continue;
+    const pct = finite(row['bid_pct']);
+    if (min === null || min < 0) continue;
     if (max !== null && max <= min) continue;
+    if (given(row['max_bid']) && given(row['bid_pct'])) continue;
+    if (pct !== null) {
+      if (pct < 1 || pct > 100) continue;
+      out.push({ min_days: min, max_days: max, bid_pct: Math.round(pct * 100) / 100 });
+      continue;
+    }
+    if (bid === null || bid <= 0) continue;
     out.push({ min_days: min, max_days: max, max_bid: Math.round(bid * 10000) / 10000 });
   }
   return out.sort((a, b) => a.min_days - b.min_days);
@@ -127,7 +165,8 @@ export function parseStockBidBands(raw: unknown): StockBidBand[] {
 
 /**
  * Why a list of bands cannot be saved, in words for the seller; null when it can. Checks every
- * row (no silent drops on save), the marketplace minimum bid, and that no two bands overlap.
+ * row (no silent drops on save), that each is an amount OR a percent (1 to 100), the marketplace
+ * minimum bid for amounts, and that no two bands overlap.
  */
 export function stockBidBandsProblem(raw: unknown, minBid: number | null): string | null {
   const list = parseOnce<unknown>(raw, []);
@@ -141,10 +180,17 @@ export function stockBidBandsProblem(raw: unknown, minBid: number | null): strin
     const min = finite(row['min_days']);
     const max = finite(row['max_days']);
     const bid = finite(row['max_bid']);
+    const pct = finite(row['bid_pct']);
     if (min === null || min < 0) return `Max bid band ${n}: enter the days of stock it starts at (0 or more).`;
-    if (row['max_days'] !== null && row['max_days'] !== undefined && row['max_days'] !== '' && max === null) return `Max bid band ${n}: the days of stock it ends at must be a number.`;
+    if (given(row['max_days']) && max === null) return `Max bid band ${n}: the days of stock it ends at must be a number.`;
     if (max !== null && max <= min) return `Max bid band ${n}: it must end above ${min} days.`;
-    if (bid === null || bid <= 0) return `Max bid band ${n}: enter the max bid.`;
+    if (given(row['max_bid']) && given(row['bid_pct'])) return `Max bid band ${n}: use a max bid or a % of the bid, not both.`;
+    if (given(row['bid_pct'])) {
+      if (pct === null || pct < 1 || pct > 100) return `Max bid band ${n}: the % of the bid must be between 1 and 100.`;
+      bands.push({ min_days: min, max_days: max, bid_pct: pct });
+      continue;
+    }
+    if (bid === null || bid <= 0) return `Max bid band ${n}: enter the max bid or a % of the bid.`;
     if (minBid != null && bid < minBid) return `Max bid band ${n}: the max bid must be at least ${minBid}, Amazon's minimum here.`;
     bands.push({ min_days: min, max_days: max, max_bid: bid });
   }
@@ -172,10 +218,57 @@ export function bandFor(bands: StockBidBand[], daysOfCover: number | null): Stoc
   return bands.find((b) => d >= b.min_days && (b.max_days === null || d < b.max_days)) ?? null;
 }
 
-/** The reason shown in History and the log for a bid held or lowered by a band. */
-export function stockCapText(daysOfCover: number | null, maxBid: number, cur: string): string {
+/** A band's limit in words: "£0.13" or "75% of the bid". */
+export function bandLimitText(b: StockBidBand, cur: string): string {
+  return isPctBand(b) ? `${b.bid_pct}% of the bid` : `${cur}${b.max_bid}`;
+}
+
+/**
+ * The reason shown in History and the log for a bid held or lowered by a band. `bidPct` set =
+ * the cap came from a percent band ("max £0.10, 50% of the bid").
+ */
+export function stockCapText(daysOfCover: number | null, maxBid: number, cur: string, bidPct?: number | null): string {
   const days = daysOfCover === null ? 'unlimited cover' : `${Math.round(daysOfCover * 10) / 10} days of cover`;
-  return `stock rule: ${days}, max ${cur}${maxBid}`;
+  return `stock rule: ${days}, max ${cur}${maxBid}${bidPct != null ? `, ${bidPct}% of the bid` : ''}`;
+}
+
+/** One keyword's locked percent cap (a row of stock_bid_pct_caps). */
+export interface PctLock {
+  /** The band it was locked in, told apart by where it starts and its percent. */
+  band_min_days: number;
+  bid_pct: number;
+  /** The bid the percent is taken of. */
+  base_bid: number;
+  max_bid: number;
+  /** Unix seconds. */
+  locked_at: number;
+}
+
+/**
+ * A keyword's cap in a percent band, LOCKED once: the same band (same start, same percent) keeps
+ * the amount it was given on entry, so the cap does not step the bid down a little more every
+ * check. Entering another percent band locks a new amount from the SAME base, the bid as it
+ * stood before the first percent band capped it (75% then 50% of the original bid, not 50% of
+ * the already lowered one). With no earlier lock (first band, or coming from an amount band or
+ * from no band) the base is the keyword's bid now. Never under Amazon's minimum. Null when the
+ * keyword has no usable bid to take a percent of.
+ */
+export function lockPctCap(
+  prev: PctLock | null | undefined,
+  band: StockBidBand & { bid_pct: number },
+  currentBid: number | null | undefined,
+  limits: { minBid: number | null; decimals: number },
+  now: number,
+): PctLock | null {
+  const same = (a: number, b: number): boolean => Math.abs(Number(a) - Number(b)) < 0.005;
+  if (prev && same(prev.band_min_days, band.min_days) && same(prev.bid_pct, band.bid_pct) && prev.max_bid > 0) return prev;
+  const base = prev && prev.base_bid > 0 ? prev.base_bid : Number(currentBid);
+  if (currentBid == null && !(prev && prev.base_bid > 0)) return null;
+  if (!Number.isFinite(base) || base <= 0) return null;
+  const f = 10 ** limits.decimals;
+  const raw = Math.floor(base * (band.bid_pct / 100) * f + 1e-6) / f;
+  const max = limits.minBid != null && raw < limits.minBid ? limits.minBid : raw;
+  return { band_min_days: band.min_days, bid_pct: band.bid_pct, base_bid: base, max_bid: max, locked_at: now };
 }
 
 /** For each rule id, the other rules watching exactly the same products. */
@@ -183,4 +276,57 @@ export function sameScopeRules<T extends { id: number; scope: string }>(rules: T
   const out = new Map<number, T[]>();
   for (const r of rules) out.set(r.id, rules.filter((o) => o.id !== r.id && o.scope === r.scope));
   return out;
+}
+
+// ─── the stock rule Autopilot counts ─────────────────────────────────────────
+
+/**
+ * The stock rule Autopilot shows and works with: its own ("Stock guard (by Bid Bison AI)"),
+ * else a switched-on rule the seller made for every product on the Stock Rules page (it covers
+ * the same ground, so Autopilot never adds its own beside it). Used by Change settings, the
+ * "What's running" card and the weekly AI summary, so all three name the same rule.
+ */
+export interface AutopilotStockRule {
+  id: number;
+  name: string;
+  /** Autopilot's own rule (true), or a rule the seller made for every product (false). */
+  owned: boolean;
+  rule_status: string;
+  pause_below_days: number | null;
+  resume_at_days: number | null;
+}
+
+/** One stock master with its sub-rules, as advertisingRepository.listStockRulesWithSubs reads them. */
+export interface StockRuleWithSubs { id: number; name: string; rule_status: string; subs: Row[] }
+
+const isOwnStockRule = (r: StockRuleWithSubs): boolean => STOCK_RULE_NAMES.includes(String(r.name ?? ''));
+
+function toAutopilotStockRule(r: StockRuleWithSubs, owned: boolean): AutopilotStockRule {
+  const sum = summarizeStockRule(r.subs);
+  return {
+    id: Number(r.id), name: String(r.name ?? ''), owned, rule_status: String(r.rule_status ?? ''),
+    pause_below_days: sum.pause_below_days, resume_at_days: sum.resume_at_days,
+  };
+}
+
+/** Autopilot's own stock rule (current or legacy name), on or off. */
+export function ownStockRule(rules: StockRuleWithSubs[]): AutopilotStockRule | null {
+  const rule = rules.find(isOwnStockRule);
+  return rule ? toAutopilotStockRule(rule, true) : null;
+}
+
+/**
+ * A switched-on stock rule the seller made for every product. A switched-off one protects
+ * nothing, so the seller who asked Autopilot for stock rules would be left with none.
+ */
+export function sellerAllProductsStockRule(rules: StockRuleWithSubs[]): AutopilotStockRule | null {
+  const rule = rules.find((r) => !isOwnStockRule(r) && r.rule_status === 'ACTIVE' && summarizeStockRule(r.subs).scope === 'all');
+  return rule ? toAutopilotStockRule(rule, false) : null;
+}
+
+/** Own rule when on, else the seller's all-products rule, else the own rule (off), else null. */
+export function autopilotStockRule(rules: StockRuleWithSubs[]): AutopilotStockRule | null {
+  const own = ownStockRule(rules);
+  if (own && own.rule_status === 'ACTIVE') return own;
+  return sellerAllProductsStockRule(rules) ?? own;
 }

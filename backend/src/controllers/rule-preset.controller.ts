@@ -18,7 +18,8 @@ export function sendStrategyConflict(err: unknown, res: Response): boolean {
   return true;
 }
 
-const idList = (v: unknown): string[] | undefined =>
+/** `take_over_campaign_ids` (and similar id lists) from a request body; anything else is undefined. */
+export const idList = (v: unknown): string[] | undefined =>
   Array.isArray(v) ? v.map(String).filter(Boolean) : undefined;
 
 export const rulePresetController = {

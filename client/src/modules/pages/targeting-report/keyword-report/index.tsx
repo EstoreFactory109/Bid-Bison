@@ -32,7 +32,7 @@ import AmazonSetBid, { isAmazonSetBid } from "../../../../component/amazon-set-b
 import TableSkeleton from "../../../../component/table-skeleton";
 import { clearCacheByPrefix, } from "../../../../utils/api-cache";
 import { formatTargetingText } from "../../../../utils/targeting-text";
-import AiBadge, { useAiBadges } from "../../../../component/ai-activity/ai-badge";
+import AiBadge, { AiLockToggle, adTypeShort, useAiEntities } from "../../../../component/ai-activity/ai-badge";
 import { useReportList } from "../../../../core/report/useReportList";
 
 const Keyword = () => {
@@ -93,10 +93,11 @@ const Keyword = () => {
     scrollOnPage: true,
     onData: (data) => set_sum_of_all_data(data?.keyword_sum_data ?? {}),
   });
-  const aiBadges = useAiBadges(
+  const aiEntities = useAiEntities(
     selected_marketplace,
     (list as any[]).map((r) => String(r?.keyword_id ?? "")).filter(Boolean),
   );
+  const aiBadges = aiEntities.badges;
 
   /**
    * After a save, shows what Amazon accepted in the rows themselves (the bid actually sent,
@@ -250,7 +251,15 @@ const Keyword = () => {
         const label = formatTargetingText(text || record?.targeting);
         return label ? (
           <div className="d-flex flex-column align-items-start">
-            <span className="fw-bold" title={text || record?.targeting}>{label}</span>
+            <span className="fw-bold" title={text || record?.targeting}>
+              {label}
+              {record?.keyword_id ? (
+                <AiLockToggle
+                  locked={aiEntities.locked.has(String(record.keyword_id))}
+                  onChange={(v) => aiEntities.setLocked(String(record.keyword_id), v, adTypeShort(record?.campaign_type))}
+                />
+              ) : null}
+            </span>
             <AiBadge info={aiBadges[String(record?.keyword_id ?? "")]} />
           </div>
         ) : (

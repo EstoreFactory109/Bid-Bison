@@ -29,37 +29,40 @@ import { changeEventService, adTypeOf as changeAdTypeOf, type ChangeEventInput }
 import { AmazonAdvertisingClient }      from '../lib/amazon-advertising.client.js';
 import { QUEUE_NAMES }                  from '../lib/queue.js';
 import { evaluateRule, computeNewBid, computeNewBudget, computeNewPortfolioBudget } from '../utils/rule-engine.util.js';
-import { PAUSE_STREAK_DAYS, STOCK_STALE_DAYS, computeDaysOfStock, decideGuardAction, demandSample, guardDataNotes, guardRunSummary, type DailyUnitsRow } from '../utils/inventory-guard.util.js';
+import { PAUSE_STREAK_DAYS, STOCK_STALE_DAYS, computeDaysOfStock, coverWithReceiving, decideGuardAction, demandSample, guardDataNotes, guardRunSummary, guardSignals, type DailyUnitsRow } from '../utils/inventory-guard.util.js';
 import { isRuleDueToday, nextDueDate } from '../utils/rule-schedule.util.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { atLeastFloor } from '../utils/max-bid.util.js';
-import { holdoutPct, inHoldout } from '../utils/ai-holdout.util.js';
-import { allowedCostPerOrder, applyManualCeiling, cautiousCut, cautiousRaise, changeText, directionGuard, heldText, isNoConvertTier, manualCapRestore, manualCapText, manualRestoreText, rollbackBid, rollbackText, tierMinClicks, wasteStep, wasteVerdict } from '../utils/ai-raise.util.js';
+import { inHoldout } from '../utils/ai-holdout.util.js';
+import { userRepository } from '../repositories/user.repository.js';
+import { RAISES_STOPPED_TEXT, isSevereBleeder, watchOnlyCut, watchText, allowedCostPerOrder, applyManualCeiling, cautiousCut, cautiousRaise, changeText, directionGuard, heldText, isNoConvertTier, manualCapRestore, manualCapText, manualRestoreText, raiseBrokeCeiling, rollbackBid, rollbackLimit, rollbackText, tierMinClicks, wasteMinClicks, wasteStep, wasteVerdict } from '../utils/ai-raise.util.js';
 import { capBid } from '../utils/max-bid.util.js';
 import { learnedMinBids, maxBidResolver } from '../repositories/max-bid.repository.js';
 import { sdBidControlRepository } from '../repositories/sd-bid-control.repository.js';
 import { flagFromRefusals } from '../services/sd-bid-control.service.js';
 import { placementRepository } from '../repositories/placement.repository.js';
-import { holdForPlacements, type Placements } from '../utils/placement-cpc.util.js';
+import { holdForPlacements, type PlacementSpend, type Placements } from '../utils/placement-cpc.util.js';
+import { placementTunerService, placementWindow } from '../services/placement-tuner.service.js';
+import { lowImpressionService } from '../services/low-impression.service.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger }                       from '../utils/logger.js';
 import { loadDailyUnitsByAsin, loadFirstSeenDates, loadOutOfStockDates, loadStockByAsin } from '../repositories/inventory.repository.js';
-import { stockBidCapRepository, type StockCapRow } from '../repositories/stock-bid-cap.repository.js';
-import { bandFor, parseStockBidBands } from '../utils/stock-rule.util.js';
+import { bandFor, bandLimitText, parseStockBidBands } from '../utils/stock-rule.util.js';
 import { dataFetchGate }                from '../services/data-fetch-gate.service.js';
 import { subscriptionPauseGate }        from '../services/subscription-pause-gate.service.js';
 import {
-  AD_TYPE_KEY, AiCheck, aiCheckStore, aiHoldSet, aiManualCaps, aiOrderValues, aiSeen, currentAiScope, lastScheduledCheckAt, orderValueFor, targetAcosOf,
+  AD_TYPE_KEY, AiCheck, aiCheckStore, aiPlacementHold, aiHoldSet, aiManualCaps, aiOrderValues, aiRaisesStopped, aiRollbacks, aiSeen, currentAiScope, lastScheduledCheckAt, orderValueFor, targetAcosOf,
   type NoteInfo,
 } from '../services/ai-check.service.js';
-import { aiCheckDueToday, aiScheduleOf } from '../utils/ai-check.util.js';
+import { AI_DATA_LAG_DAYS, aiCheckDueToday, aiScheduleOf } from '../utils/ai-check.util.js';
 import { maybeQueueFirstCheckEmail } from '../services/ai-check-email.service.js';
 import { aiCheckSchemaService } from '../services/user-db-migration.service.js';
 import type { RuleEvaluationJobData }   from '../types/advertising.types.js';
 import { dateValueToYmd as toYmd, shiftYmdUtc as shiftYmdDays, todayYmd as today } from '../utils/time.util.js';
 import { chunk as chunked } from '../utils/number.util.js';
+import { FORM_BID_ACTIONS, formCampaignMap } from '../utils/bid-lever.util.js';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -239,9 +242,21 @@ async function entitiesToSkip(
   if (ai) {
     // The seller's own lower bids first: aiHoldSet frees an AI raise that went above one.
     await aiManualCaps(pool, ai, scopeIds);
-    if (opts.bids) await aiOrderValues(pool, ai, scopeIds);
+    if (opts.bids) await Promise.all([aiOrderValues(pool, ai, scopeIds), aiRollbacks(pool, ai, scopeIds), aiRaisesStopped(pool, ai)]);
   }
   if (ai) for (const id of await aiHoldSet(pool, ai, scopeIds)) skip.add(id);
+  // Keywords the seller locked are never changed by the AI (bids or on/off).
+  if (ai) for (const id of ai.check.locked) skip.add(id);
+  // A keyword a person changed in the last 14 days is theirs: the AI leaves it alone, raises and
+  // cuts alike. Except an AI raise that went above the seller's own lower bid: the executor takes
+  // that back to their bid (manualCapRestore).
+  if (ai && opts.bids) {
+    for (const id of ai.check.manualChanged) {
+      if (raiseBrokeCeiling(ai.check.prior.get(id), ai.check.manualCaps.get(id))) continue;
+      skip.add(id);
+      ai.check.manualProtected.add(id);
+    }
+  }
   // A comparison-group keyword already held back by an earlier tier of this check is not
   // looked at again today, like a keyword that was changed (utils/ai-holdout.util.ts).
   if (ai && opts.bids) for (const id of ai.check.holdout) skip.add(id);
@@ -268,6 +283,8 @@ function aiRollback(entityId: string, currentBid: number, decimals: number): { b
   }
   const back = rollbackBid(prior, currentBid, decimals);
   if (back == null) return null;
+  // Taking back a cut is a raise: held while the safety check has raises stopped.
+  if (back > currentBid && ai.check.raisesStopped) return null;
   const held = applyManualCeiling(currentBid, back, cap);
   if (held.held) ai.check.manualHeld.add(entityId);
   if (held.bid === currentBid) return null;
@@ -288,10 +305,21 @@ type AiInfo = NoteInfo & { cur: string };
  * `note` is added to that line. A change held back entirely is noted for the report.
  * Manual Rule Book rules pass through untouched.
  */
+/** The account's signup time (unix seconds), for the learning period. Unreadable = unknown. */
+async function accountCreatedAt(userId: string | number): Promise<number | null> {
+  try {
+    const u = await userRepository.findById(userId);
+    return Number(u?.created_at) || null;
+  } catch {
+    return null;
+  }
+}
+
 function aiAdjust(
   entityId: string, ruleType: string, currentBid: number, proposedBid: number,
-  m: { clicks: number; orders: number; acos: number }, decimals: number, info?: AiInfo,
-): { bid: number; adjusted: boolean; note?: string } {
+  m: { clicks: number; orders: number; acos: number; cpc?: number; spend?: number }, decimals: number,
+  info?: AiInfo & { adGroupId?: string | null }, floor?: number,
+): { bid: number; adjusted: boolean; note?: string; proposed?: number } {
   const ai = currentAiScope();
   if (!ai) return { bid: proposedBid, adjusted: false };
   // A waste-only cut (spend with no sale, the strategy's own no-sale tier did not match) is a
@@ -302,10 +330,33 @@ function aiAdjust(
   const noteHeld = (reason: string | null) => {
     if (reason && info) ai.check.note(ai, entityId, 'held', reason, { ...info, oldBid: currentBid, newBid: proposedBid, metrics: m });
   };
+  // Learning period: only severe bleeders are cut (at most 25%); everything else is reported
+  // as what the AI would have done, never sent.
+  const watchUntil = ai.check.watchUntil;
+  if (watchUntil && guarded !== currentBid) {
+    const severe = guarded < currentBid && isSevereBleeder({
+      clicks: m.clicks, orders: m.orders, acos: m.acos, targetAcos: ai.targetAcos,
+      spend: m.spend ?? (m.cpc ?? 0) * m.clicks,
+      allowedCpo: allowedCostPerOrder(orderValueFor(ai, info?.adGroupId, info?.campaignId), ai.targetAcos),
+    });
+    if (!severe) {
+      ai.check.watchHeld.add(entityId);
+      noteHeld(watchText(guarded > currentBid ? 'raise' : 'lower', info?.cur ?? '', currentBid, guarded, watchUntil));
+      return { bid: currentBid, adjusted: false };
+    }
+    const bid = watchOnlyCut(currentBid, guarded, decimals, floor ?? 0);
+    return { bid, adjusted: bid !== guarded, proposed: guarded };
+  }
   if (guarded > currentBid) {
+    // Autopilot's safety check (spend spike or monthly budget at 90%+) stops every AI raise.
+    if (ai.check.raisesStopped) {
+      ai.check.raiseHeld.set(entityId, 'safety_check');
+      noteHeld(RAISES_STOPPED_TEXT);
+      return { bid: currentBid, adjusted: false };
+    }
     const r = cautiousRaise({
       currentBid, proposedBid: guarded, clicks: m.clicks, orders: m.orders, acos: m.acos,
-      targetAcos: ai.targetAcos, prior, decimals,
+      targetAcos: ai.targetAcos, prior, decimals, rollback: rollbackLimit(ai.check.rollbacks.get(entityId), 'raise'),
     });
     if (r.note) ai.check.raiseHeld.set(entityId, r.note);
     if (r.bid === currentBid) { noteHeld(heldText(r.note, m, ai.targetAcos)); return { bid: currentBid, adjusted: false }; }
@@ -320,10 +371,14 @@ function aiAdjust(
     return { bid: r.bid, adjusted: r.note === 'step_capped' };
   }
   if (guarded < currentBid) {
-    const r = cautiousCut({ currentBid, proposedBid: guarded, clicks: m.clicks, orders: m.orders, prior, decimals });
+    const r = cautiousCut({
+      currentBid, proposedBid: guarded, clicks: m.clicks, orders: m.orders, prior, decimals,
+      acos: m.acos, cpc: m.cpc, targetAcos: ai.targetAcos, floor, early: ai.check.early,
+      rollback: rollbackLimit(ai.check.rollbacks.get(entityId), 'lower'),
+    });
     if (r.note) ai.check.cutHeld.set(entityId, r.note);
     if (r.bid === currentBid) noteHeld(heldText(r.note, m, ai.targetAcos));
-    return { bid: r.bid, adjusted: r.note === 'step_capped' };
+    return { bid: r.bid, adjusted: r.note === 'step_capped', proposed: guarded };
   }
   return { bid: guarded, adjusted: false };
 }
@@ -340,6 +395,7 @@ function aiWaste(entityId: string, criteria: unknown, m: { clicks: number; spend
   const v = wasteVerdict({
     clicks: m.clicks, spend: m.spend, orders: m.orders, cur: info.cur, minClicks: tierMinClicks(criteria),
     allowedCpo: allowedCostPerOrder(orderValueFor(ai, info.adGroupId, info.campaignId), ai.targetAcos),
+    wasteClicks: wasteMinClicks(ai.cvr),
   });
   if (!v) return null;
   if (v.act) { ai.check.wasteFlagged.add(entityId); return v.reason; }
@@ -350,10 +406,10 @@ function aiWaste(entityId: string, criteria: unknown, m: { clicks: number; spend
 /** The log / History line of an executor's bid change. */
 function bidChangeText(
   rollback: { text: (cur: string) => string } | null, waste: string | null,
-  label: string, cur: string, oldBid: number, newBid: number, adj: { adjusted: boolean; note?: string },
+  label: string, cur: string, oldBid: number, newBid: number, adj: { adjusted: boolean; note?: string; proposed?: number },
 ): string {
   if (rollback) return rollback.text(cur);
-  const line = changeText(label, cur, oldBid, newBid, adj.adjusted) + (adj.note ? `, ${adj.note}` : '');
+  const line = changeText(label, cur, oldBid, newBid, adj.adjusted, adj.proposed) + (adj.note ? `, ${adj.note}` : '');
   return waste ? `${waste}. ${line}` : line;
 }
 
@@ -658,9 +714,10 @@ async function applyAndLog(
   // changes that were made (services/ai-impact.service.ts).
   const ai = currentAiScope();
   if (ai) for (const p of pending) if (p.state == null && p.log.rule_type === 'bid') ai.check.touched.add(p.entityId);
-  const pct = ai && pending.every(p => p.state == null && p.log.rule_type === 'bid') ? holdoutPct() : 0;
+  const pct = ai && pending.every(p => p.state == null && p.log.rule_type === 'bid') ? ai.check.holdoutPct : 0;
   if (ai && pct > 0) {
-    const held = pending.filter(p => inHoldout(String(p.log.marketplace_id ?? ''), p.entityId, pct));
+    const held = pending.filter(p => !ai.check.holdoutExcluded.has(p.entityId)
+      && inHoldout(String(p.log.marketplace_id ?? ''), p.entityId, pct));
     if (held.length) {
       for (const p of held) await ai.check.recordHoldout(ai, p.log);
       pending = pending.filter(p => !held.includes(p));
@@ -818,6 +875,8 @@ interface BidRuleSetup {
   maxOf: Awaited<ReturnType<typeof maxBidResolver>>;
   /** Placement adjustments per campaign; empty unless the placement hold applies (SP AI strategies). */
   placements: Map<string, Placements>;
+  /** Spend per placement over the tuner's 14 settled days: which placement % the hold allows for. */
+  placementSpend: Map<string, PlacementSpend>;
   criteria: unknown[];
   campaignIds: string[];
   filteredBy: Array<{ field: string; value: string }>;
@@ -840,11 +899,14 @@ async function bidRuleSetup(
   const placements = withPlacements
     ? await placementRepository.placementsOf(data.dbName, data.marketplaceId).catch(() => new Map<string, Placements>())
     : new Map<string, Placements>();
+  const placementSpend = withPlacements && placements.size
+    ? await placementRepository.spendByPlacement(data.dbName, data.marketplaceId, placementWindow().start, placementWindow().end).catch(() => new Map<string, PlacementSpend>())
+    : new Map<string, PlacementSpend>();
   // Amazon's own minimum for the ad type, when a refusal has told us one (it can sit above the currency floor).
   const floor = Math.max(minBid ?? 0.02, (await learnedMinBids(data.dbName, data.marketplaceId))[key] ?? 0);
   const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
   return {
-    ruleId: Number(sub['id']), decimals, floor, maxOf, placements,
+    ruleId: Number(sub['id']), decimals, floor, maxOf, placements, placementSpend,
     cur: currencySymbolFor(data.marketplaceId),
     criteria: safeJson<unknown[]>(sub['criteria'], []),
     campaignIds: Object.keys(campaignList).filter(Boolean),
@@ -978,6 +1040,8 @@ function ruleBid(sub: Record<string, unknown>, s: BidRuleSetup, base: number, ca
 function decideBid(
   s: BidRuleSetup, sub: Record<string, unknown>, key: BidAdKey, wasteTier: boolean, c: BidCandidate,
 ): { newBid: number; displayText: string; heldForPlacements: boolean } | null {
+  // The AI changed this campaign's Top of Search boost in this check: its bids wait for the next one.
+  if (aiPlacementHold(c.info.campaignId)) return null;
   // A raise by the AI that made things worse is taken back before any rule is looked at.
   const rollback = aiRollback(c.id, c.baseBid, s.decimals);
   let passed = rollback ? true : evaluateRule({ criteria: s.criteria as never }, c.metrics).passed;
@@ -985,7 +1049,7 @@ function decideBid(
   if (waste) passed = true;
   if (!passed) return null;
 
-  const cap = s.maxOf(key, c.info.campaignId, c.capAdGroupId);
+  const cap = s.maxOf(key, c.info.campaignId, c.capAdGroupId, c.id);
   let newBid = ruleBid(sub, s, c.baseBid, cap);
   let heldForPlacements = false;
   const placements = s.placements.get(c.info.campaignId);
@@ -994,11 +1058,11 @@ function decideBid(
       sub['max_bid'] != null ? Number(sub['max_bid']) : null,
       sub['max_afford_bid'] != null ? Number(sub['max_afford_bid']) : null,
       cap,
-    ], placements, s.floor, s.decimals);
+    ], placements, s.floor, s.decimals, s.placementSpend.get(c.info.campaignId));
     if (held.held) { newBid = held.bid; heldForPlacements = true; }
   }
   const adj = rollback ? { bid: rollback.bid, adjusted: false }
-    : aiAdjust(c.id, String(sub['bid_change_type'] ?? 'INCREASE'), c.baseBid, newBid, c.metrics, s.decimals, c.info);
+    : aiAdjust(c.id, String(sub['bid_change_type'] ?? 'INCREASE'), c.baseBid, newBid, c.metrics, s.decimals, c.info, s.floor);
   return {
     newBid: adj.bid,
     heldForPlacements,
@@ -2386,13 +2450,17 @@ async function executeInventoryGuardRule(
       valid_days: result.validDays,
     };
 
-    const pauseMatched = criteria.length ? evaluateRule({ criteria: criteria as never }, metrics).passed : false;
-    // With no resume level configured, "recovered" is simply "no longer matching
-    // the pause condition" — the one-threshold behaviour, preserved for rules that
-    // predate the setting.
-    const resumeMatched = resumeCriteria.length
-      ? evaluateRule({ criteria: resumeCriteria as never }, metrics).passed
-      : !pauseMatched;
+    // Units Amazon is receiving now (Manage Inventory report) may hold off a pause, never
+    // resume: the resume level is read on fulfillable stock only (guardSignals). With no
+    // resume level configured, "recovered" is simply "no longer matching the pause condition"
+    // on fulfillable stock, the one-threshold behaviour, preserved for rules that predate it.
+    const receiving = reading?.receiving ?? 0;
+    const coverForPause = coverWithReceiving({ stockQty: result.stockQty, avgDailyUnits: result.avgDailyUnits, daysRemaining: result.daysRemaining, receiving });
+    const { pauseMatched, resumeMatched } = guardSignals({
+      criteria, resumeCriteria, metrics, coverForPause, receiving, isPaused: state.isPaused,
+      matches: (c, m) => evaluateRule({ criteria: c as never }, m).passed,
+    });
+    const urgentCover = state.isPaused ? result.daysRemaining : coverForPause;
 
     planned.push({
       asin,
@@ -2401,7 +2469,7 @@ async function executeInventoryGuardRule(
         { consecutiveBelowDays: state.consecutiveBelowDays, isPaused: state.isPaused },
         { pauseMatched, resumeMatched },
         PAUSE_STREAK_DAYS,
-        result.infinite ? null : result.daysRemaining,
+        Number.isFinite(urgentCover) ? urgentCover : null,
       ),
       metrics: {
         stockQty: result.stockQty,
@@ -2409,7 +2477,10 @@ async function executeInventoryGuardRule(
         validDays: result.validDays,
         daysRemaining: result.infinite ? null : result.daysRemaining,
       },
-      explain: result.explain,
+      explain: receiving > 0
+        ? `${result.explain}; ${receiving} units being received at Amazon count toward the pause check ` +
+          `(${Number.isFinite(coverForPause) ? `${coverForPause} days` : 'unlimited cover'} with them), not toward switching ads back on`
+        : result.explain,
       firstSighting: !prior,
     });
   }
@@ -2457,7 +2528,7 @@ async function executeInventoryGuardRule(
       await writeLog(pool, {
         date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
         asin: p.asin,
-        display_change_text: (band ? `Would hold bids at ${previewCur}${band.max_bid} or less. ` : '') + (p.decision.action === 'pause'
+        display_change_text: (band ? `Would hold bids at ${bandLimitText(band, previewCur)} or less. ` : '') + (p.decision.action === 'pause'
           ? `Would pause ads (low stock): ${coverOf(p)}`
           : p.decision.action === 'resume'
             ? `Would re-enable ads (stock recovered): ${coverOf(p)}`
@@ -2695,36 +2766,28 @@ async function executeInventoryGuardRule(
     }
   }
 
-  // Max bid by days of stock (utils/stock-rule.util.ts): each judged product inside a band caps
-  // the SP ad groups advertising it; out of every band, its caps lift (bids are not raised
+  // Max bid by days of stock (services/stock-band-caps.service.ts): each judged product inside a
+  // band caps the SP ad groups advertising it (amount band) or each keyword in them, locked
+  // once from its bid (percent band); out of every band, its caps lift (bids are not raised
   // back). Products not judged this run keep their caps. Then bids already above a cap are
   // lowered (History source stock_guard, with the reason). Best-effort: a failure here never
   // undoes the pauses above.
   let capNote = '';
   try {
-    const judged = planned.filter((p) => !p.inconclusive);
-    const capRows: StockCapRow[] = [];
-    for (const p of judged) {
-      const band = bandFor(bands, p.metrics.daysRemaining);
-      if (!band) continue;
-      for (const ad of adsByAsin.get(p.asin) ?? []) {
-        if (ad.adType !== 'SPONSORED_PRODUCTS' || !ad.adGroupId) continue;
-        capRows.push({ asin: p.asin, campaign_id: ad.campaignId || null, ad_group_id: ad.adGroupId, max_bid: band.max_bid, days_of_cover: p.metrics.daysRemaining });
-      }
-    }
-    if (bands.length) {
-      await stockBidCapRepository.replaceForRule(data.dbName, data.marketplaceId, masterId, judged.map((p) => p.asin), capRows);
-    } else if (judged.length) {
-      // No bands (the usual case): only lift caps a band left behind earlier. Quietly, so a
-      // rule that never used bands never reports a band problem in its run summary.
-      await stockBidCapRepository.replaceForRule(data.dbName, data.marketplaceId, masterId, judged.map((p) => p.asin), [])
-        .catch((err: unknown) => logger.warn(`rule-eval: inventory guard rule=${ruleId} could not clear old band caps: ${err instanceof Error ? err.message : String(err)}`));
-    }
-    if (capRows.length) {
-      const { maxBidService } = await import('../services/max-bid.service.js');
-      const lowered = await maxBidService.enforceStockCaps(String(data.userId), data.dbName, data.marketplaceId);
-      const products = new Set(capRows.map((r) => r.asin)).size;
+    const { applyStockBidBands } = await import('../services/stock-band-caps.service.js');
+    const capped = await applyStockBidBands({
+      userId: String(data.userId), dbName: data.dbName, marketplaceId: data.marketplaceId, ruleId: masterId, bands,
+      judged: planned.filter((p) => !p.inconclusive).map((p) => ({
+        asin: p.asin,
+        daysOfCover: p.metrics.daysRemaining,
+        spAdGroups: (adsByAsin.get(p.asin) ?? []).flatMap((ad) => (ad.adType === 'SPONSORED_PRODUCTS' && ad.adGroupId
+          ? [{ ad_group_id: ad.adGroupId, campaign_id: ad.campaignId || null }] : [])),
+      })),
+    });
+    if (capped.lowered) {
+      const { products, lowered } = capped;
       capNote = `; max bid held for ${products} product${products === 1 ? '' : 's'} by days of stock` +
+        (capped.pctProducts ? ` (${capped.pctProducts} at a % of the bid, locked when it entered the band)` : '') +
         (lowered.attempted ? `, ${lowered.lowered} of ${lowered.attempted} bids lowered${lowered.failed ? ` (${lowered.failed} refused: ${lowered.reason})` : ''}` : '');
     }
   } catch (err) {
@@ -3019,13 +3082,7 @@ async function executeSdBidRule(
 // It is shape-detecting and idempotent: any field already in canonical form is passed
 // through untouched, so preset rules are a guaranteed no-op (and the caller skips it
 // for presets anyway).
-const FORM_BID_ACTIONS: Record<string, { type: string; valueType: string }> = {
-  decrease_bids_percent: { type: 'DECREASE', valueType: 'PERCENTAGE' },
-  decrease_bids_value:   { type: 'DECREASE', valueType: 'FIXED' },
-  increase_bids_percent: { type: 'INCREASE', valueType: 'PERCENTAGE' },
-  increase_bids_value:   { type: 'INCREASE', valueType: 'FIXED' },
-  set_bids:              { type: 'SET_TO',   valueType: 'FIXED' },
-};
+// FORM_BID_ACTIONS: utils/bid-lever.util.ts (shared with the one-strategy-per-lever check).
 
 // Portfolio budget-cap action tokens (from the client rulePortfolioDD) → canonical
 // {action, valueType}. Reuses the same bid_change_type/bid_value_type/bid_value fields that
@@ -3096,15 +3153,8 @@ export function normalizeFormSubRule(sub: Record<string, unknown>): Record<strin
   const fb = safeJson<unknown>(sub['filtered_by'], null);
   if (fb && !Array.isArray(fb) && typeof fb === 'object') {
     const obj = fb as Record<string, unknown>;
-    const campaigns = Array.isArray(obj['campaign_list']) ? obj['campaign_list'] : [];
-    if (campaigns.length) {
-      const clMap: Record<string, string> = {};
-      for (const c of campaigns as Record<string, unknown>[]) {
-        const id = c?.['campaign_id'];
-        if (id != null && id !== '') clMap[String(id)] = String(c?.['campaign_name'] ?? '');
-      }
-      out['campaign_list'] = clMap;
-    }
+    const clMap = formCampaignMap(obj);
+    if (clMap) out['campaign_list'] = clMap;
     // Portfolio scope: the form nests portfolio ids under filtered_by.portfolio_list (array or
     // a single id). Surface them as a flat portfolio_ids array for executePortfolioBudgetRule,
     // since the reshaped filtered_by array below drops them.
@@ -3271,9 +3321,15 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
     const adType = parseStrategyAdType((master as Record<string, unknown>)['description']);
     // SB/SD strategies may use a longer lookback (e.g. SD Lane B / SB Video = 45 days),
     // read from the master metadata. SP keeps the global 30-day window unchanged.
-    const stratRange = adType === 'SPONSORED_PRODUCTS'
+    const baseRange = adType === 'SPONSORED_PRODUCTS'
       ? { start, end }
       : lookbackRange(parseStrategyLookbackDays((master as Record<string, unknown>)['description']), delayDays);
+    // AI strategies leave out the last days whose sales are still landing (AI_DATA_LAG_DAYS),
+    // the same window length shifted back, never less lag than the sweep's own delay.
+    const lagKey = AD_TYPE_KEY[adType] ?? 'SP';
+    const stratRange = isAiStrategy && AI_DATA_LAG_DAYS[lagKey] > delayDays
+      ? lookbackRange(adType === 'SPONSORED_PRODUCTS' ? 30 : parseStrategyLookbackDays((master as Record<string, unknown>)['description']), AI_DATA_LAG_DAYS[lagKey])
+      : baseRange;
 
     // Enter this master's AI check scope (or leave any previous master's). Everything below —
     // entitiesToSkip, writeLog — finds it through AsyncLocalStorage.
@@ -3283,7 +3339,15 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
           marketplaceId: data.marketplaceId,
           trigger: data.masterRuleId || data.aiCheckNow ? 'manual' : 'schedule',
           live: data.mode === 'live',
+          accountCreatedAt: await accountCreatedAt(data.userId),
         });
+        // Once per check, before any AI bid rule: the Top of Search boost of SP campaigns.
+        if (holder.check && !data.masterRuleId) {
+          const tunerJob = { userId: data.userId, dbName: data.dbName, marketplaceId: data.marketplaceId, live: data.mode === 'live' };
+          await placementTunerService.run(tunerJob, holder.check, masters as Array<Record<string, unknown>>);
+          // Keywords with almost no impressions: raised before the tiers, which leave them alone after.
+          await lowImpressionService.run(tunerJob, holder.check, masters as Array<Record<string, unknown>>);
+        }
       }
       if (holder.check && !holder.dataNoted) {
         holder.dataNoted = true;
@@ -3294,7 +3358,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
         holder.check
           ? holder.check.scopeFor(
               masterId, AD_TYPE_KEY[adType] ?? 'SP',
-              targetAcosOf((master as Record<string, unknown>)['description']), end,
+              targetAcosOf((master as Record<string, unknown>)['description']), stratRange.end,
             )
           : undefined,
       );
@@ -3354,7 +3418,10 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
       // AI-strategy sub-rules store [] → falls back to stratRange (unchanged).
       // Custom rules with no time_periods set → also falls back to stratRange.
       // Only custom rules with an explicit time_periods object get the user's setting.
-      const subRange = resolveSubRuleRange(sub['time_periods'], stratRange);
+      // An AI raise tier reads the latest days (ad expert, Nov 2026): late sales only make ACoS
+      // look worse, so a raise decided on them is already cautious. Cuts keep the lag.
+      const aiRaiseTier = isAiStrategy && String(sub['bid_change_type'] ?? '').toUpperCase() === 'INCREASE';
+      const subRange = resolveSubRuleRange(sub['time_periods'], aiRaiseTier ? baseRange : stratRange);
 
       // Pause/enable (state) actions take priority over the bid/budget action class —
       // they're a state change, not a bid/budget change. SP-only (custom Rule Book rules).

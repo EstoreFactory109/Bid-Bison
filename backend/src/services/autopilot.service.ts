@@ -24,7 +24,8 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { HARVEST_RULE_NAME, HARVEST_RULE_NAMES, NEGATE_IN_SOURCE_CAMPAIGN, nameInClause } from '../constants/automation-rule-names.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
-import { rulePresetService } from './rule-preset.service.js';
+import { activeBidRuleCampaigns, removeFromStrategy, rulePresetService } from './rule-preset.service.js';
+import { safeJson } from '../utils/json.util.js';
 import { aiProvider } from '../lib/ai-provider.js';
 import { autopilotQueue } from '../lib/queue.js';
 import { validatePlan, validateSettings, normalizeAdType } from '../utils/autopilot-guard.util.js';
@@ -35,7 +36,11 @@ import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
 import { lifecycleActivationService } from './lifecycle-activation.service.js';
 import { daypartingAutopilotService } from './dayparting-autopilot.service.js';
-import { BREAKER_AUTO_RESUME_AFTER_DAYS, BREAKER_GRACE_AFTER_RESUME_DAYS, BREAKER_MIN_CAMPAIGN_AGE_DAYS, autopilotAdminStatus, isBreakerPause } from '../utils/autopilot-guard.util.js';
+import {
+  BREAKER_GRACE_AFTER_RESUME_DAYS, BREAKER_MIN_CAMPAIGN_AGE_DAYS, autopilotAdminStatus, breakerLevel, nextSafety,
+  safetyClearsAt, safetyMarkOf, isBreakerPause, type BreakerVerdict, type SafetyStep,
+} from '../utils/autopilot-guard.util.js';
+import { queueAutopilotNotice } from '../queues/email-sequence.queue.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { KpiSnapshot } from '../types/advertising.types.js';
 import type {
@@ -50,14 +55,14 @@ import type {
   PlanSource,
   PlanStatus,
   Rejection,
+  SafetyDetail,
 } from '../types/autopilot.types.js';
 import { nowSec, ymd } from '../utils/time.util.js';
+import { round1 } from '../utils/number.util.js';
 import { requireTenantDbName } from '../repositories/tenant-lookup.repository.js';
+import { wasteNegativeMinClicks } from '../utils/harvest-campaign.util.js';
 
 const SECONDS_PER_DAY = 86_400;
-
-/** Spend circuit breaker. Both must trip together — growth alone is not a fault. */
-const SPEND_SPIKE_PCT = 50;
 
 /**
  * Output cap for a plan. A 60-campaign plan is roughly 60 assignments of ~40 tokens plus a
@@ -102,19 +107,43 @@ export function normalizeAsins(raw: unknown): string[] {
   return [...out].slice(0, 500);
 }
 
+/** The account's last 30 days, for the default bid ceiling (autopilotService.bidStats). */
+export interface AccountBidStats {
+  cpc: number | null;
+  /** Ad sales per order. */
+  orderValue: number | null;
+  /** Orders per click (0..1). */
+  cvr: number | null;
+  orders: number;
+}
+
+/** Orders needed before the ceiling is worked out from order value and conversion rate. */
+export const CEILING_MIN_ORDERS = 10;
+
 /**
  * Bid limits a seller who only gave a target ACoS gets: the marketplace minimum as the floor,
- * and three times their average cost per click as the ceiling (never below ten floors, so a
- * brand-new account with no clicks yet still gets room to bid). Pure, for the tests.
+ * and as the ceiling the most a click may cost at the target, order value x target ACoS x
+ * conversion rate (ad expert, Nov 2026: the average CPC mixes cheap and expensive keywords).
+ * With fewer than CEILING_MIN_ORDERS orders, or no target, three times the average cost per
+ * click. Never below ten floors, so a brand-new account still gets room to bid. A bare number
+ * is read as the average CPC. Pure, for the tests.
  */
 export function defaultBidLimits(
-  avgCpc: number | null,
+  stats: AccountBidStats | number | null,
   limits: { minBid: number | null; decimals: number },
+  targetAcos?: number | null,
 ): { bid_floor: number; bid_ceiling: number } {
+  const s: AccountBidStats = typeof stats === 'number' || stats == null
+    ? { cpc: stats ?? null, orderValue: null, cvr: null, orders: 0 }
+    : stats;
   const floor = limits.minBid ?? 0.02;
   const f = 10 ** limits.decimals;
-  const fromCpc = avgCpc != null && avgCpc > 0 ? avgCpc * 3 : 0;
-  const ceiling = Math.max(fromCpc, floor * 10);
+  const affordable = s.orders >= CEILING_MIN_ORDERS && s.orderValue != null && s.orderValue > 0
+    && s.cvr != null && s.cvr > 0 && targetAcos != null && targetAcos > 0
+    ? s.orderValue * (targetAcos / 100) * s.cvr
+    : 0;
+  const fromCpc = s.cpc != null && s.cpc > 0 ? s.cpc * 3 : 0;
+  const ceiling = Math.max(affordable > 0 ? affordable : fromCpc, floor * 10);
   return { bid_floor: floor, bid_ceiling: Math.round(ceiling * f) / f };
 }
 
@@ -256,6 +285,57 @@ async function setOwnMasterStatus(
   await rulePresetService.setStrategyStatus(userId, masterId, status, { internal: true });
 }
 
+/** Campaign id -> Rule Book bid rule name; unreadable = none (logged), so planning goes on. */
+async function ruleBookBidCampaigns(dbName: string, marketplaceId: string): Promise<Map<string, string>> {
+  return activeBidRuleCampaigns(dbName, marketplaceId).catch((err: unknown) => {
+    logger.warn(`autopilot: Rule Book bid rules not read marketplace=${marketplaceId} db=${dbName}: ${err instanceof Error ? err.message : String(err)}`);
+    return new Map<string, string>();
+  });
+}
+
+/**
+ * One strategy per lever, at activation: Autopilot's own strategies give up every campaign a
+ * switched-on Rule Book bid rule of the seller's sets (a rule switched on after the plan was
+ * made). Autopilot never overrides the seller's rule and never edits it. Recorded in the diary
+ * (`left_out_rule_book`). Returns the strategies left with no campaign, which stay off.
+ */
+async function leaveRuleBookCampaignsOut(
+  dbName: string, marketplaceId: string, masterIds: number[], planId: number,
+): Promise<Set<number>> {
+  const emptied = new Set<number>();
+  const ruled = await ruleBookBidCampaigns(dbName, marketplaceId);
+  if (!ruled.size || !masterIds.length) return emptied;
+  const left: Array<{ id: string; name: string; rule: string }> = [];
+  for (const masterId of masterIds) {
+    try {
+      const { master } = await advertisingRepository.getMasterRuleById(dbName, Number(masterId));
+      if (!master) continue;
+      const m = master as Record<string, unknown>;
+      const list = safeJson<Record<string, string>>(m['campaign_list'], {});
+      const ids = Object.keys(list).filter((id) => ruled.has(id));
+      if (!ids.length) continue;
+      const out = await removeFromStrategy(dbName, {
+        id: Number(masterId), name: String(m['name'] ?? ''), campaign_list: list, description: m['description'],
+      }, ids);
+      if (!Object.keys(out.next).length) emptied.add(Number(masterId));
+      for (const id of ids) left.push({ id, name: list[id] || id, rule: ruled.get(id) ?? '' });
+    } catch (err) {
+      logger.warn(`autopilot: could not leave Rule Book campaigns out of master=${masterId} plan=${planId}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  if (left.length) {
+    const rules = [...new Set(left.map((l) => `"${l.rule}"`))].slice(0, 3).join(', ');
+    await autopilotRepository.addEvent(dbName, {
+      marketplace_id: marketplaceId, kind: 'left_out_rule_book', plan_id: planId,
+      detail: { campaigns: left },
+      message: `Autopilot left ${left.length} campaign(s) alone because your Rule Book bid rule ${rules} sets their bids. ` +
+        'To let Autopilot set them, switch the rule off or take those campaigns out of it.',
+    });
+    logger.info(`autopilot: left ${left.length} Rule Book campaign(s) out of plan=${planId} marketplace=${marketplaceId} emptied=${[...emptied].join(',') || '-'}`);
+  }
+  return emptied;
+}
+
 // The name Autopilot's own harvesting rule carries, so it can find and update its own, plus
 // the legacy name rules written before the "(by Bid Bison AI)" suffix still hold. See
 // constants/automation-rule-names.ts for why the lookup has to accept both.
@@ -372,6 +452,7 @@ export function guardContextFrom(
   settings: RunnableSettings,
   now: number,
   manuallyManaged: string[] = [],
+  ruleManaged: string[] = [],
 ): GuardContext {
   return {
     campaigns: snapshot.campaigns.map((c) => ({
@@ -390,6 +471,7 @@ export function guardContextFrom(
     targetAcos:          settings.target_acos ?? 0,
     excludedCampaignIds: settings.excluded_campaigns,
     manuallyManagedCampaignIds: manuallyManaged,
+    ruleManagedCampaignIds: ruleManaged,
     breakEvenAcos:       settings.break_even_acos,
     maxActionsPerRun:    settings.max_actions_per_run,
     // Autopilot manages the whole account. The model only sees the top campaigns by spend,
@@ -437,20 +519,46 @@ export function breakerKpis(
 export function shouldTripCircuitBreaker(
   recent: KpiSnapshot,
   prior: KpiSnapshot,
-): { trip: boolean; reason: string } {
-  if (prior.spend <= 0) return { trip: false, reason: 'no prior spend to compare' };
+  targetAcos?: number | null,
+): BreakerVerdict {
+  return breakerLevel(recent, prior, targetAcos);
+}
 
-  const spendChangePct = ((recent.spend - prior.spend) / prior.spend) * 100;
-  const acosWorsened = recent.acos > prior.acos;
-
-  if (spendChangePct > SPEND_SPIKE_PCT && acosWorsened) {
-    return {
-      trip: true,
-      reason: `Spend rose ${spendChangePct.toFixed(1)}% (${prior.spend.toFixed(2)} → ${recent.spend.toFixed(2)}) ` +
-              `while ACoS worsened ${prior.acos.toFixed(1)}% → ${recent.acos.toFixed(1)}%.`,
-    };
+/** The words the banner, the diary and the emails use for a safety check. Pure, for the tests. */
+export function safetyWords(
+  step: SafetyStep,
+  d: { spend_up_pct: number | null; acos: number | null; target_acos: number | null },
+  clearsAt: number,
+): { subject: string; heading: string; paragraphs: string[]; diary: string } {
+  const date = new Date(clearsAt * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+  const what = `Your ad spend over the last 7 days is up ${Math.round(d.spend_up_pct ?? 0)}% on the week before, `
+    + `and ACoS is ${d.acos != null ? `${d.acos.toFixed(1)}%` : 'up'}`
+    + `${d.target_acos != null ? `, above your ${d.target_acos}% target` : ''}.`;
+  const clearRule = `It checks every day. Once spend and ACoS have been back within limits for 3 days, it switches back by itself, ${date} at the earliest.`;
+  switch (step) {
+    case 'stop_raises':
+      return {
+        subject: 'Autopilot stopped raising bids for now',
+        heading: 'Autopilot stopped raising bids for now',
+        paragraphs: [what, 'To protect your budget, the AI is not raising any bids. It still lowers bids that cost too much, blocks wasteful search terms and does everything else as usual.', clearRule],
+        diary: `Safety check: bid raises stopped. ${what}`,
+      };
+    case 'pause':
+    case 'escalate':
+      return {
+        subject: 'Autopilot paused itself to protect your budget',
+        heading: 'Autopilot paused itself to protect your budget',
+        paragraphs: [what, 'Spend at least doubled, so Autopilot paused. Your other strategies and rules keep running.', clearRule.replace('switches back by itself', 'starts again by itself')],
+        diary: `Safety check: Autopilot paused. ${what}`,
+      };
+    default:
+      return {
+        subject: 'Autopilot is back to normal',
+        heading: 'Spend is back within limits',
+        paragraphs: ['Spend and ACoS have been back within limits for 3 days, so Autopilot is working normally again, bid raises included.'],
+        diary: 'Safety check cleared: spend and ACoS are back within limits, Autopilot works normally again.',
+      };
   }
-  return { trip: false, reason: 'within tolerance' };
 }
 
 export const autopilotService = {
@@ -506,6 +614,8 @@ export const autopilotService = {
     userId: string,
     marketplaceId: string,
     input: Partial<AutopilotSettings>,
+    /** `aiBidLimits`: "Let the AI set them" in Change settings, the floor and ceiling are worked out again. */
+    opts: { aiBidLimits?: boolean } = {},
   ): Promise<AutopilotSettings> {
     const { dbName } = await requireDb(userId);
     const existing = await autopilotRepository.getSettings(dbName, marketplaceId);
@@ -523,8 +633,8 @@ export const autopilotService = {
       // blank, which meant a missing bid ceiling was silently replaced by a house figure
       // instead of being reported — and Autopilot then planned against a number nobody
       // had chosen. Null flows through to validateSettings below, which says so plainly.
-      bid_floor:       input.bid_floor       ?? existing?.bid_floor       ?? null,
-      bid_ceiling:     input.bid_ceiling     ?? existing?.bid_ceiling     ?? null,
+      bid_floor:       opts.aiBidLimits ? null : input.bid_floor   ?? existing?.bid_floor   ?? null,
+      bid_ceiling:     opts.aiBidLimits ? null : input.bid_ceiling ?? existing?.bid_ceiling ?? null,
     };
     const nextMode = input.mode ?? existing?.mode ?? 'off';
 
@@ -532,8 +642,8 @@ export const autopilotService = {
     // fall back to the marketplace minimum and three times their average click cost. They
     // can change both under "Advanced".
     if (nextMode !== 'off' && (merged.bid_floor == null || merged.bid_ceiling == null)) {
-      const avgCpc = await this.averageCpc(dbName, marketplaceId).catch(() => null);
-      const d = defaultBidLimits(avgCpc, getBidLimits(marketplaceId));
+      const stats = await this.bidStats(dbName, marketplaceId).catch(() => null);
+      const d = defaultBidLimits(stats, getBidLimits(marketplaceId), merged.target_acos);
       if (merged.bid_floor == null) merged.bid_floor = d.bid_floor;
       if (merged.bid_ceiling == null) merged.bid_ceiling = Math.max(d.bid_ceiling, merged.bid_floor * 2);
     }
@@ -584,6 +694,7 @@ export const autopilotService = {
       ...(input.dayparting_max_mult !== undefined ? { dayparting_max_mult: input.dayparting_max_mult } : {}),
       ...(includedAsins !== undefined ? { included_asins: includedAsins } : {}),
       ...(input.monthly_budget_cap !== undefined ? { monthly_budget_cap: input.monthly_budget_cap == null ? null : Number(input.monthly_budget_cap) } : {}),
+      ...(input.pause_at_cap !== undefined ? { pause_at_cap: input.pause_at_cap === true } : {}),
     });
 
     await this.recordSettingsEvents(dbName, marketplaceId, existing, {
@@ -634,8 +745,9 @@ export const autopilotService = {
 
     // The monthly cap was set, changed or removed: run the pacer now, so the budgets follow
     // straight away (and are handed back the moment the cap is removed).
-    const capChanged = input.monthly_budget_cap !== undefined
-      && (input.monthly_budget_cap ?? null) !== (existing?.monthly_budget_cap ?? null);
+    const capChanged = (input.monthly_budget_cap !== undefined
+      && (input.monthly_budget_cap ?? null) !== (existing?.monthly_budget_cap ?? null))
+      || (input.pause_at_cap !== undefined && input.pause_at_cap !== (existing?.pause_at_cap ?? false));
     if (capChanged || (turningOn && (existing?.monthly_budget_cap ?? null) != null)) {
       await autopilotQueue.add(
         'budget-pace',
@@ -654,10 +766,20 @@ export const autopilotService = {
 
   /** Account-wide average cost per click over the last 30 days, or null with no clicks. */
   async averageCpc(dbName: string, marketplaceId: string): Promise<number | null> {
+    return (await this.bidStats(dbName, marketplaceId)).cpc;
+  },
+
+  /** The account's last 30 days for the default bid ceiling: CPC, order value, conversion rate. */
+  async bidStats(dbName: string, marketplaceId: string): Promise<AccountBidStats> {
     const w = dateWindow(nowSec(), 30);
     const buckets = await advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, w.start, w.end);
-    const total = sumKpi([...flattenBuckets(buckets).values()].map((v) => v.kpi));
-    return total.clicks > 0 ? total.spend / total.clicks : null;
+    const t = sumKpi([...flattenBuckets(buckets).values()].map((v) => v.kpi));
+    return {
+      cpc: t.clicks > 0 ? t.spend / t.clicks : null,
+      orderValue: t.orders > 0 ? t.sales / t.orders : null,
+      cvr: t.clicks > 0 ? t.orders / t.clicks : null,
+      orders: t.orders,
+    };
   },
 
   /** Queues a plan with a job id that can never collide with an earlier one. */
@@ -735,6 +857,8 @@ export const autopilotService = {
     breakerExcluded: number;
     /** Campaigns a hand-applied AI Strategy already covers — Autopilot must not touch them. */
     manuallyManaged: string[];
+    /** Campaigns whose bids a switched-on Rule Book bid rule sets: Autopilot leaves them alone too. */
+    ruleManaged: string[];
     /** Campaigns with any data at all, before the product filter. Zero = data not arrived. */
     campaignsWithData: number;
   }> {
@@ -751,6 +875,7 @@ export const autopilotService = {
       advertisingRepository.listAllCampaignsMeta(dbName, { marketplace_id: marketplaceId }),
       rulePresetService.listActiveStrategies(userId, marketplaceId).catch(() => ({ records: [], total: 0 })),
     ]);
+    const ruleManaged = await ruleBookBidCampaigns(dbName, marketplaceId);
 
     const m30     = flattenBuckets(buckets30);
     const mRecent = flattenBuckets(bucketsRecent);
@@ -858,6 +983,7 @@ export const autopilotService = {
       prior7:  breaker.prior7,
       breakerExcluded: breaker.excluded,
       manuallyManaged: [...manuallyManaged],
+      ruleManaged: [...ruleManaged.keys()],
       campaignsWithData: m30.size,
     };
   },
@@ -916,7 +1042,7 @@ export const autopilotService = {
     assertRunnable(settings);
 
     const now = nowSec();
-    const { snapshot, recent7, prior7, breakerExcluded, manuallyManaged, campaignsWithData } = await this.buildSnapshot(userId, marketplaceId, settings, now);
+    const { snapshot, recent7, prior7, breakerExcluded, manuallyManaged, ruleManaged, campaignsWithData } = await this.buildSnapshot(userId, marketplaceId, settings, now);
 
     let source: PlanSource = 'rule_based';
     let rawContent: string | null = null;
@@ -946,7 +1072,7 @@ export const autopilotService = {
         inputTokens  = result.usage?.inputTokens ?? null;
         outputTokens = result.usage?.outputTokens ?? null;
 
-        const ctx = guardContextFrom(snapshot, settings, now, manuallyManaged);
+        const ctx = guardContextFrom(snapshot, settings, now, manuallyManaged, ruleManaged);
         const firstPass = validatePlan(result.content, ctx);
 
         if (firstPass.ok) {
@@ -992,7 +1118,7 @@ export const autopilotService = {
     // zero rejections (pinned by its own test); running it through anyway keeps a single
     // definition of what a written plan must satisfy.
     if (!validated) {
-      const ctx = guardContextFrom(snapshot, settings, now, manuallyManaged);
+      const ctx = guardContextFrom(snapshot, settings, now, manuallyManaged, ruleManaged);
       validated = validatePlan(planCandidate, ctx);
     }
 
@@ -1053,27 +1179,13 @@ export const autopilotService = {
     // activation. Checked later it would fire after the account's live strategies had
     // already been superseded, stranding it with no automation at all — the safety
     // mechanism would cause the outage it exists to prevent.
+    //
+    // Spend up 100%+ (ACoS worse and above target) pauses, as before; spend up 50%+ only stops
+    // the AI's bid raises and the plan goes ahead (applySafety).
     if (settings.mode === 'auto') {
-      const breaker = shouldTripCircuitBreaker(recent7, prior7);
-      if (breaker.trip && breakerExcluded > 0) {
-        breaker.reason += ` (${breakerExcluded} campaign${breakerExcluded === 1 ? '' : 's'} under ${BREAKER_MIN_CAMPAIGN_AGE_DAYS} days old left out)`;
-      }
-      // A seller who resumed Autopilot has looked at the numbers and chosen to carry on:
-      // pausing again on the same numbers the next minute only stops all optimisation.
-      const resumed = breaker.trip
-        ? await autopilotRepository.lastEventOfKind(dbName, marketplaceId, ['resumed']).catch(() => null)
-        : null;
-      if (resumed && now - resumed.created_at < BREAKER_GRACE_AFTER_RESUME_DAYS * SECONDS_PER_DAY) {
-        logger.info(`autopilot: circuit breaker would trip but the seller resumed ${Math.floor((now - resumed.created_at) / 3600)}h ago, carrying on plan=${planId} userId=${userId} - ${breaker.reason}`);
-      } else if (breaker.trip) {
-        await autopilotRepository.updatePlan(dbName, planId, { status: 'failed', error: `Circuit breaker: ${breaker.reason}` });
-        await autopilotRepository.pauseAutopilot(dbName, marketplaceId, `Circuit breaker: ${breaker.reason}`);
-        void this.syncAdminFlag(userId, dbName);
-        await autopilotRepository.addEvent(dbName, {
-          marketplace_id: marketplaceId, kind: 'failed', plan_id: planId,
-          message: `Autopilot paused itself to protect your money: ${breaker.reason}`,
-        });
-        logger.warn(`autopilot: circuit breaker tripped plan=${planId} userId=${userId} - ${breaker.reason}`);
+      const step = await this.applySafety(userId, dbName, marketplaceId, settings,
+        { recent7, prior7, excluded: breakerExcluded }, now, { planId, triggerOnly: true });
+      if (step === 'pause' || step === 'escalate') {
         return { planId, source, status: 'failed', rejections: validated.rejections };
       }
     }
@@ -1229,7 +1341,17 @@ export const autopilotService = {
     // the model re-proposes them every week.
     const minClicks   = settings.harvest_min_clicks ?? plan.harvesting?.minClicks ?? 10;
     const acosMult    = settings.harvest_max_acos_multiple ?? plan.harvesting?.maxAcosMultiple ?? 1;
-    const negClicks   = settings.negation_min_clicks_no_sale ?? plan.negation?.minClicksNoSale ?? 15;
+    // Blocking a wasteful term (0 orders) waits for at least 2 / the account's conversion rate
+    // clicks (ad expert, Nov 2026): an account converting 1 click in 20 has not proved a term
+    // wasteful at 15 clicks. The seller's own figure, when they gave one, still wins; the
+    // plan's or the default is raised to that level (wasteNegativeMinClicks).
+    const negClicks   = settings.negation_min_clicks_no_sale
+      ?? (negateOn
+        ? wasteNegativeMinClicks(
+          plan.negation?.minClicksNoSale ?? 15,
+          (await this.bidStats(dbName, marketplaceId).catch(() => null))?.cvr ?? null,
+        )
+        : plan.negation?.minClicksNoSale ?? 15);
     const negMatch    = settings.negation_match_type ?? plan.negation?.matchType ?? 'NEGATIVE_EXACT';
 
     // Promote a term only once it has converted. Clicks and ACoS alone would promote a
@@ -1464,8 +1586,13 @@ export const autopilotService = {
       }
     }
 
+    // One strategy per lever: campaigns a Rule Book bid rule of the seller's took over since
+    // the plan was made are left out (the rule wins); a strategy left with none stays off.
+    const emptied = await leaveRuleBookCampaignsOut(dbName, row.marketplace_id, row.applied_master_ids, planId);
+
     let activated = 0;
     for (const masterId of row.applied_master_ids) {
+      if (emptied.has(Number(masterId))) continue;
       try {
         await setOwnMasterStatus(userId, dbName, masterId, 'ACTIVE');
         activated += 1;
@@ -1583,8 +1710,11 @@ export const autopilotService = {
       .catch(() => ({ rows: [] as AutopilotPlanRow[], total: 0 }));
     const plan = rows[0];
     if (!plan) return 0;
+    // Rule Book bid rules switched on while Autopilot was paused keep their campaigns.
+    const emptied = await leaveRuleBookCampaignsOut(dbName, marketplaceId, plan.applied_master_ids, plan.id);
     let n = 0;
     for (const masterId of plan.applied_master_ids) {
+      if (emptied.has(Number(masterId))) continue;
       await setOwnMasterStatus(userId, dbName, Number(masterId), 'ACTIVE')
         .then(() => { n += 1; })
         .catch((err: Error) => logger.warn(`autopilot: reactivate failed master=${masterId} plan=${plan.id}: ${err.message}`));
@@ -1642,6 +1772,10 @@ export const autopilotService = {
   async resume(userId: string, marketplaceId: string, message = 'You resumed Autopilot.'): Promise<void> {
     const { dbName } = await requireDb(userId);
     await autopilotRepository.resumeAutopilot(dbName, marketplaceId);
+    // A resume ends the safety check's state too (the grace week below keeps it from
+    // starting again on the same numbers). Best-effort: a tenant not migrated yet has no column.
+    await autopilotRepository.setSafety(dbName, marketplaceId, { state: null, since: null, clearSince: null }, null)
+      .catch((err: Error) => logger.warn(`autopilot: safety state not cleared on resume userId=${userId} mkt=${marketplaceId}: ${err.message}`));
     void this.syncAdminFlag(userId, dbName);
     // kind 'resumed' either way: it also starts the breaker's grace week.
     await autopilotRepository.addEvent(dbName, { marketplace_id: marketplaceId, kind: 'resumed', message });
@@ -1656,27 +1790,138 @@ export const autopilotService = {
   },
 
   /**
-   * Daily, for a pause the circuit breaker made: when the last 7 days no longer trip it
-   * (established campaigns only, like the breaker itself), Autopilot starts again by itself.
-   * A pause stays a pause while the numbers still trip it, and a seller's own pause is never
-   * touched. Returns what happened, for the log.
+   * The breaker's two 7-day windows (established campaigns only, breakerKpis), without the
+   * rest of the planner's snapshot: the daily safety check needs only these.
    */
-  async autoResumeIfSettled(userId: string, dbName: string, marketplaceId: string): Promise<'not_paused' | 'seller_pause' | 'too_soon' | 'still_tripping' | 'resumed'> {
-    const s = await autopilotRepository.getSettings(dbName, marketplaceId);
-    if (!s || s.mode === 'off' || s.paused_at == null) return 'not_paused';
-    if (!isBreakerPause(s.paused_reason)) return 'seller_pause';
-    const now = nowSec();
-    if (now - s.paused_at < BREAKER_AUTO_RESUME_AFTER_DAYS * SECONDS_PER_DAY) return 'too_soon';
-    assertRunnable(s);
-    const { recent7, prior7 } = await this.buildSnapshot(userId, marketplaceId, s, now);
-    const breaker = shouldTripCircuitBreaker(recent7, prior7);
-    if (breaker.trip) {
-      logger.info(`autopilot: breaker pause kept, still tripping userId=${userId} mkt=${marketplaceId} - ${breaker.reason}`);
-      return 'still_tripping';
+  async breakerWindows(dbName: string, marketplaceId: string, now = nowSec()): Promise<{ recent7: KpiSnapshot; prior7: KpiSnapshot; excluded: number }> {
+    const wRecent = dateWindow(now, 7);
+    const wPrior = dateWindow(now, 7, 8);
+    const [bucketsRecent, bucketsPrior, meta] = await Promise.all([
+      advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, wRecent.start, wRecent.end),
+      advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, wPrior.start, wPrior.end),
+      advertisingRepository.listAllCampaignsMeta(dbName, { marketplace_id: marketplaceId }),
+    ]);
+    const startById = new Map<string, unknown>();
+    for (const row of meta) {
+      const id = String(row['campaign_id'] ?? '');
+      if (id && !startById.has(id)) startById.set(id, row['start_date']);
     }
-    await this.resume(userId, marketplaceId,
-      'Autopilot started again by itself: spend and ACoS are back within limits since it paused.');
-    return 'resumed';
+    const b = breakerKpis(flattenBuckets(bucketsRecent), flattenBuckets(bucketsPrior), (id) => ageDaysFrom(startById.get(id), now));
+    return { recent7: b.recent7, prior7: b.prior7, excluded: b.excluded };
+  },
+
+  /**
+   * Runs the spend safety check on two 7-day windows and acts on it (utils/autopilot-guard.util.ts
+   * nextSafety): starts a raises stop or a pause, keeps it, or ends it (at least SAFETY_MIN_DAYS
+   * from the start, and SAFETY_CLEAR_DAYS of clear numbers). Diary line and seller email on start
+   * and on end. `triggerOnly` (plan time): only starts or escalates; keeping and ending are the
+   * daily tick's. Returns the step taken.
+   */
+  async applySafety(
+    userId: string,
+    dbName: string,
+    marketplaceId: string,
+    settings: AutopilotSettings,
+    w: { recent7: KpiSnapshot; prior7: KpiSnapshot; excluded: number },
+    now: number,
+    opts: { planId?: number; triggerOnly?: boolean } = {},
+  ): Promise<SafetyStep> {
+    const verdict = shouldTripCircuitBreaker(w.recent7, w.prior7, settings.target_acos);
+    if (verdict.trip && w.excluded > 0) {
+      verdict.reason += ` (${w.excluded} campaign${w.excluded === 1 ? '' : 's'} under ${BREAKER_MIN_CAMPAIGN_AGE_DAYS} days old left out)`;
+    }
+    const cur = safetyMarkOf(settings);
+    // A seller who resumed Autopilot has looked at the numbers and chosen to carry on:
+    // starting again on the same numbers the next minute only stops all optimisation.
+    const resumed = verdict.trip
+      ? await autopilotRepository.lastEventOfKind(dbName, marketplaceId, ['resumed']).catch(() => null)
+      : null;
+    const inGrace = !!resumed && now - resumed.created_at < BREAKER_GRACE_AFTER_RESUME_DAYS * SECONDS_PER_DAY;
+    if (inGrace && resumed) {
+      logger.info(`autopilot: safety check would trip but the seller resumed ${Math.floor((now - resumed.created_at) / 3600)}h ago, carrying on userId=${userId} mkt=${marketplaceId} - ${verdict.reason}`);
+    }
+    const { mark, step } = nextSafety(cur, verdict.level, now, inGrace);
+    const starts = step === 'stop_raises' || step === 'pause' || step === 'escalate';
+    if (opts.triggerOnly && !starts) return 'none';
+    if (step === 'none') return step;
+
+    const fail = (what: string) => (err: Error) =>
+      logger.warn(`autopilot: safety ${what} not stored userId=${userId} mkt=${marketplaceId}: ${err.message}`);
+
+    if (step === 'hold' || step === 'clearing') {
+      await autopilotRepository.setSafety(dbName, marketplaceId, mark).catch(fail(step));
+      return step;
+    }
+
+    const detail: SafetyDetail | null = starts ? {
+      spend_up_pct: verdict.spendChangePct == null ? null : round1(verdict.spendChangePct),
+      acos: round1(w.recent7.acos), prior_acos: round1(w.prior7.acos),
+      target_acos: settings.target_acos, reason: verdict.reason,
+    } : null;
+
+    if (starts) {
+      await autopilotRepository.setSafety(dbName, marketplaceId, mark, detail).catch(fail(step));
+      if (step !== 'stop_raises') {
+        if (opts.planId != null) {
+          await autopilotRepository.updatePlan(dbName, opts.planId, { status: 'failed', error: `Circuit breaker: ${verdict.reason}` });
+        }
+        await autopilotRepository.pauseAutopilot(dbName, marketplaceId, `Circuit breaker: ${verdict.reason}`);
+        void this.syncAdminFlag(userId, dbName);
+      }
+      logger.warn(`autopilot: safety check ${step} userId=${userId} mkt=${marketplaceId} plan=${opts.planId ?? '-'} - ${verdict.reason}`);
+    } else if (cur.state === 'paused' && settings.paused_at != null) {
+      // step === 'clear' on a breaker pause: Autopilot starts again (resume also clears the mark).
+      await this.resume(userId, marketplaceId,
+        'Autopilot started again by itself: spend and ACoS have been back within limits for 3 days.');
+    } else {
+      await autopilotRepository.setSafety(dbName, marketplaceId, mark, null).catch(fail(step));
+    }
+
+    const words = safetyWords(step, detail ?? settings.safety_detail ?? { spend_up_pct: null, acos: null, target_acos: settings.target_acos }, safetyClearsAt(mark, now));
+    // A pause keeps the diary line it always had ('failed', which the timeline already shows).
+    const paused = step === 'pause' || step === 'escalate';
+    await autopilotRepository.addEvent(dbName, {
+      marketplace_id: marketplaceId,
+      kind: paused ? 'failed' : step === 'clear' ? 'safety_cleared' : 'safety_raises_stopped',
+      plan_id: opts.planId ?? null, detail,
+      message: paused ? `Autopilot paused itself to protect your money: ${verdict.reason}` : words.diary,
+    });
+    // One email when it starts (or escalates) and one when it ends; the job id keeps a retry
+    // from sending the same one twice.
+    await queueAutopilotNotice(userId, {
+      logAs: step === 'clear' ? 'Autopilot safety check cleared' : 'Autopilot safety check',
+      subject: words.subject, heading: words.heading, paragraphs: words.paragraphs,
+    }, `autopilot-safety-${step}-${userId}-${marketplaceId}-${step === 'clear' ? now : mark.since ?? now}`);
+    return step;
+  },
+
+  /**
+   * Daily (the budget-pace tick): the spend safety check for one marketplace. Starts, keeps or
+   * ends a raises stop or a breaker pause; a seller's own pause is never touched, and Autopilot
+   * switched off forgets any state. Returns what happened, for the log.
+   */
+  async safetyCheck(userId: string, dbName: string, marketplaceId: string): Promise<SafetyStep | 'off' | 'seller_pause'> {
+    const s = await autopilotRepository.getSettings(dbName, marketplaceId);
+    if (!s || s.mode === 'off') {
+      if (s?.safety_state) {
+        await autopilotRepository.setSafety(dbName, marketplaceId, { state: null, since: null, clearSince: null }, null)
+          .catch((err: Error) => logger.warn(`autopilot: safety state not cleared (off) userId=${userId}: ${err.message}`));
+      }
+      return 'off';
+    }
+    // Paused by a person (not by the breaker): the safety check stays out of it, so it can
+    // neither take over the pause nor resume it later (review, Nov 2026: a seller pause during
+    // "raises stopped" was escalated, renamed a breaker pause and then resumed on its own).
+    if (s.paused_at != null && (!isBreakerPause(s.paused_reason ?? null) || safetyMarkOf(s).state !== 'paused')) {
+      if (!isBreakerPause(s.paused_reason ?? null) && s.safety_state) {
+        await autopilotRepository.setSafety(dbName, marketplaceId, { state: null, since: null, clearSince: null }, null)
+          .catch((err: Error) => logger.warn(`autopilot: safety state not cleared (seller pause) userId=${userId}: ${err.message}`));
+      }
+      return 'seller_pause';
+    }
+    const now = nowSec();
+    const w = await this.breakerWindows(dbName, marketplaceId, now);
+    return this.applySafety(userId, dbName, marketplaceId, s, w, now);
   },
 
   async listPlans(

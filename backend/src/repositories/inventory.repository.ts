@@ -16,7 +16,13 @@ const ASIN_QUERY_CHUNK = 500;
 
 /** A stock figure and where it came from, or why there isn't one. */
 /** `asOf`: the inventory snapshot's day (YYYY-MM-DD) when known, so an old figure can be flagged. */
-export type StockReading = { qty: number; source: string; asOf?: string | null };
+/**
+ * `receiving`: units of an inbound shipment Amazon is receiving now (MYI
+ * `afn_inbound_receiving_quantity`), set only when above 0 and only on a Manage Inventory
+ * reading (the AFN report has no such column). NOT part of `qty`: the stock rule may count it
+ * to delay a pause, never to resume.
+ */
+export type StockReading = { qty: number; source: string; asOf?: string | null; receiving?: number };
 
 /** A Manage Inventory (MYI) row older than this many days gives way to the AFN report. */
 export const MYI_FRESH_DAYS = 3;
@@ -66,6 +72,7 @@ export async function loadStockByAsin(
     //    fulfillable count, where 0 means 0 (see the note above). Used first while fresh.
     const [myiRows] = await pool.query<RowDataPacket[]>(
       `SELECT i.asin AS asin, SUM(i.afn_fulfillable_quantity) AS stock,
+              SUM(COALESCE(i.afn_inbound_receiving_quantity, 0)) AS receiving,
               DATE_FORMAT(FROM_UNIXTIME(MIN(i.created_at)), '%Y-%m-%d') AS as_of
        FROM get_fba_myi_all_inventory_data i
        JOIN (
@@ -85,7 +92,11 @@ export async function loadStockByAsin(
     for (const r of myiRows as RowDataPacket[]) {
       const asin = String(r['asin'] ?? '').toUpperCase();
       if (!asin || r['stock'] === null || r['stock'] === undefined) continue;
-      myi.set(asin, { qty: Number(r['stock']), source: 'FBA Manage Inventory report', asOf: r['as_of'] ? String(r['as_of']) : null });
+      const receiving = Number(r['receiving']);
+      myi.set(asin, {
+        qty: Number(r['stock']), source: 'FBA Manage Inventory report', asOf: r['as_of'] ? String(r['as_of']) : null,
+        ...(Number.isFinite(receiving) && receiving > 0 ? { receiving } : {}),
+      });
     }
     const freshFrom = shiftYmdUtc(todayYmd(), -MYI_FRESH_DAYS);
     for (const [asin, reading] of myi) if (reading.asOf && reading.asOf >= freshFrom) stock.set(asin, reading);

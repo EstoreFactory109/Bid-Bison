@@ -34,7 +34,7 @@ export const maxBidController = {
     try {
       const b = (req.body ?? {}) as Record<string, unknown>;
       const data = await maxBidService.save(req.user!.id, marketplaceOf(req), {
-        SP: b['sp'], SB: b['sb'], SD: b['sd'], lower_existing: b['lower_existing'],
+        SP: b['sp'], SB: b['sb'], SD: b['sd'], lower_existing: b['lower_existing'], keep_winners: b['keep_winners'],
         // Optional (older pages do not send them; then the saved values stay).
         max_placement_pct: b['max_placement_pct'],
         max_daily_budget: { SP: b['budget_sp'], SB: b['budget_sb'], SD: b['budget_sd'] },

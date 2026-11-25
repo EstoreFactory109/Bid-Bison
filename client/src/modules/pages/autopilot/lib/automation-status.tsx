@@ -38,7 +38,8 @@ export interface HarvestSummary {
 
 interface Summary {
   harvest: HarvestSummary | null;
-  stock:   { id: number; status: string; pauseBelowDays: number | null; resumeAtDays: number | null } | null;
+  /** Autopilot's own rule, or (owned false) the seller's switched-on rule for every product. */
+  stock:   { id: number; status: string; pauseBelowDays: number | null; resumeAtDays: number | null; name?: string; owned?: boolean } | null;
   strategies: { active: number };
 }
 
@@ -223,10 +224,12 @@ const AutomationStatus = ({
 
   // ── Stock rules ────────────────────────────────────────────────────────────
   const stockState: State = stock ? (stock.status === "ACTIVE" ? "live" : "staged") : "none";
-  const stockLine = stock?.pauseBelowDays
-    ? `Pause below ${stock.pauseBelowDays} days of cover` +
-      (stock.resumeAtDays ? ` · back at ${stock.resumeAtDays}` : "")
-    : null;
+  const stockLine = [
+    stock && stock.owned === false ? `Your rule "${stock.name}"` : null,
+    stock?.pauseBelowDays
+      ? `Pause below ${stock.pauseBelowDays} days of cover` + (stock.resumeAtDays ? ` · back at ${stock.resumeAtDays}` : "")
+      : null,
+  ].filter(Boolean).join(" · ") || null;
 
   // ── Day parting ────────────────────────────────────────────────────────────
   const dp = dayparting ?? null;

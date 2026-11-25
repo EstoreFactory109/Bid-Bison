@@ -36,11 +36,16 @@ import {
   type Judgement,
   type WindowStats,
 } from '../utils/ai-check.util.js';
-import { MANUAL_CAP_HOLD_DAYS, ROLLBACK_PREFIX, manualCeilings, raiseBrokeCeiling, type ManualCap } from '../utils/ai-raise.util.js';
+import {
+  EARLY_DAYS, MANUAL_CAP_HOLD_DAYS, ROLLBACK_HALF_STEP_DAYS, ROLLBACK_PREFIX,
+  manualCeilings, manuallyChanged, raiseBrokeCeiling, watchDaysFor, WATCH_NEW_ACCOUNT_DAYS, type ManualCap, type RollbackMark,
+} from '../utils/ai-raise.util.js';
 import { loadAveragePriceByAsin } from '../repositories/inventory.repository.js';
+import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { ymd, nowSec as now, daysBetween as daysBetweenYmd, shiftYmdUtc as addDaysYmd } from '../utils/time.util.js';
 import { chunk } from '../utils/number.util.js';
 import { TARGETING_REPORT, type TargetingReportCols } from '../utils/targeting-report.util.js';
+import { holdoutPct, topSpendIds } from '../utils/ai-holdout.util.js';
 
 export type AdTypeKey = 'SP' | 'SB' | 'SD';
 
@@ -90,6 +95,8 @@ export interface MasterScope {
   loads: Map<string, Promise<void>>;
   /** Expected value of one order, for the allowed cost per order (aiOrderValues). */
   orderValue: { byAdGroup: Map<string, number>; byCampaign: Map<string, number>; account: number | null };
+  /** The account's conversion rate for this ad type (orders / clicks), from aiOrderValues; null = unknown. */
+  cvr: number | null;
 }
 
 /** At most this many `watching` rows are stored per check (the biggest spenders). */
@@ -117,6 +124,11 @@ export function aiSeen(entityId: string): void {
   currentAiScope()?.check.seen.add(entityId);
 }
 
+/** True when this check changed the campaign's Top of Search boost: its bids wait for the next check. */
+export function aiPlacementHold(campaignId: string): boolean {
+  return Boolean(campaignId) && (currentAiScope()?.check.placementChanged.has(String(campaignId)) ?? false);
+}
+
 /** Reads `target_acos` from a strategy master's description metadata. */
 export function targetAcosOf(description: unknown): number | null {
   try {
@@ -125,6 +137,80 @@ export function targetAcosOf(description: unknown): number | null {
     return Number.isFinite(v) && v > 0 ? v : null;
   } catch {
     return null;
+  }
+}
+
+/** Days of spend the comparison group's top-spender exclusion and account size are read from. */
+const HOLDOUT_SPEND_DAYS = 30;
+
+/**
+ * The comparison group for this check: its share by account size, and the top spenders that
+ * never join it. Switched off by the seller (ai_settings) = 0. Fails open to the default share
+ * with no exclusions (an unreadable report never empties the group).
+ */
+async function loadHoldoutPlan(pool: Pool, check: AiCheck): Promise<void> {
+  try {
+    const [cfg] = await pool.query<RowDataPacket[]>(
+      'SELECT holdout_off FROM ai_settings WHERE marketplace_id = ?', [check.marketplaceId]);
+    if (Number(cfg[0]?.['holdout_off']) === 1) { check.holdoutPct = 0; return; }
+  } catch { /* no table yet: the group is on */ }
+  const spend = new Map<string, number>();
+  const since = addDaysYmd(ymd(new Date()), -HOLDOUT_SPEND_DAYS);
+  for (const t of Object.values(REPORT)) {
+    try {
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT ${t.id} AS id, SUM(cost) AS spend FROM ${t.table}
+          WHERE marketplace_id = ? AND report_date >= ? GROUP BY ${t.id}`,
+        [check.marketplaceId, since]);
+      for (const r of rows) spend.set(String(r['id']), Number(r['spend']) || 0);
+    } catch (err) {
+      logger.warn(`ai-check: comparison group could not read ${t.table}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  check.holdoutPct = holdoutPct(process.env, spend.size || null);
+  check.holdoutExcluded = topSpendIds(spend);
+}
+
+/**
+ * The learning period's end (unix seconds) while it lasts, else null. Counted from the AI's
+ * first check on the marketplace (now, when there is none yet). Pure.
+ */
+export function learningPeriodEnd(firstCheckAt: number | null | undefined, accountCreatedAt: number | null | undefined, at: number = now()): number | null {
+  const start = firstCheckAt && firstCheckAt > 0 ? firstCheckAt : at;
+  const until = start + watchDaysFor(start, accountCreatedAt) * 86_400;
+  return at < until ? until : null;
+}
+
+/**
+ * The learning period for a marketplace, for code outside a check (keyword harvesting, the
+ * placement tuner). Unreadable = not in it (fails open to today's behaviour).
+ */
+export async function learningPeriodUntil(pool: Pool, marketplaceId: string, accountCreatedAt: number | null | undefined): Promise<number | null> {
+  try {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      'SELECT MIN(created_at) AS at FROM ai_check_runs WHERE marketplace_id = ?', [marketplaceId]);
+    const firstAt = Number(rows[0]?.['at']) || null;
+    // No AI check yet (outside a check there is no "this one"): counted from signup, so an
+    // account whose AI never ran is not held in a learning period for ever.
+    if (!firstAt) {
+      if (!accountCreatedAt) return null;
+      const until = accountCreatedAt + WATCH_NEW_ACCOUNT_DAYS * 86_400;
+      return now() < until ? until : null;
+    }
+    return learningPeriodEnd(firstAt, accountCreatedAt);
+  } catch {
+    return null;
+  }
+}
+
+/** The keywords/targets the seller locked on this marketplace. Unreadable = none. */
+export async function loadKeywordLocks(pool: Pool, marketplaceId: string): Promise<Set<string>> {
+  try {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      'SELECT entity_id FROM ai_keyword_locks WHERE marketplace_id = ?', [marketplaceId]);
+    return new Set(rows.map((r) => String(r['entity_id'])));
+  } catch {
+    return new Set();
   }
 }
 
@@ -168,6 +254,36 @@ export class AiCheck {
   readonly manualHeld = new Set<string>();
   /** Keywords the no-sale tier cut for spending more than an order may cost. */
   readonly wasteFlagged = new Set<string>();
+  /** Keywords a person changed in the last MANUAL_CAP_HOLD_DAYS (manuallyChanged), left alone. */
+  readonly manualChanged = new Set<string>();
+  /** Of those, the ones this check skipped (counted in the headline). */
+  readonly manualProtected = new Set<string>();
+  /** The last rollback per keyword in ROLLBACK_HALF_STEP_DAYS (aiRollbacks). */
+  readonly rollbacks = new Map<string, RollbackMark>();
+  /**
+   * Campaigns whose Top of Search adjustment this check changed (services/placement-tuner.service.ts).
+   * Their bids are left alone for the rest of the check (aiPlacementHold), so the two moves are
+   * never mixed up when the results come in.
+   */
+  readonly placementChanged = new Map<string, { direction: 'raise' | 'lower'; from: number; to: number; campaignName: string | null }>();
+  /** The AI is in its first EARLY_DAYS on this marketplace: smaller cuts on keywords with no sale. */
+  early = true;
+  /** The comparison group's share on this account (0 = off: switched off by the seller). */
+  holdoutPct = 0;
+  /** The top-spending keywords, never in the comparison group. */
+  holdoutExcluded = new Set<string>();
+  /** Keywords the seller locked (ai_keyword_locks): never changed by the AI. */
+  locked = new Set<string>();
+  /** Learning period end (unix seconds) while the AI is only watching on this account; else null. */
+  watchUntil: number | null = null;
+  /** Changes held back because of the learning period ("would have"). */
+  readonly watchHeld = new Set<string>();
+  /**
+   * AI bid raises are stopped for this marketplace (Autopilot's spend safety check, or the
+   * monthly budget at 90%+): raises are held, cuts and everything else carry on. Loaded per
+   * scope by aiRaisesStopped; false (fail open) when it cannot be read.
+   */
+  raisesStopped = false;
   /**
    * Why a keyword was not changed, written at finish() as `held` or `watching` rows for the ones
    * nothing else recorded: the report says why, instead of "on track".
@@ -199,7 +315,7 @@ export class AiCheck {
    */
   static async open(
     pool: Pool,
-    p: { marketplaceId: string; trigger: 'schedule' | 'manual'; live: boolean },
+    p: { marketplaceId: string; trigger: 'schedule' | 'manual'; live: boolean; accountCreatedAt?: number | null },
   ): Promise<AiCheck | null> {
     try {
       const [masters] = await pool.query<RowDataPacket[]>(
@@ -207,6 +323,15 @@ export class AiCheck {
         [p.marketplaceId],
       );
       const check = new AiCheck(pool, p.marketplaceId, masters.map((m) => Number(m['id'])));
+      // The first check on this marketplace starts the AI's early weeks. Unreadable = early (the gentler side).
+      const [first] = await pool.query<RowDataPacket[]>(
+        `SELECT MIN(created_at) AS at FROM ai_check_runs WHERE marketplace_id = ?`, [p.marketplaceId],
+      ).catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);
+      const firstAt = Number(first?.[0]?.['at']) || 0;
+      check.early = !firstAt || now() - firstAt < EARLY_DAYS * 86_400;
+      check.watchUntil = learningPeriodEnd(firstAt, p.accountCreatedAt);
+      await loadHoldoutPlan(pool, check);
+      check.locked = await loadKeywordLocks(pool, p.marketplaceId);
       if (!p.live) return check; // previews still honour holds, but write nothing
       const [ins] = await pool.query<ResultSetHeader>(
         `INSERT INTO ai_check_runs (marketplace_id, status, \`trigger\`, created_at) VALUES (?, 'running', ?, ?)`,
@@ -224,7 +349,7 @@ export class AiCheck {
     this.strategies.add(masterId);
     return {
       check: this, masterId, adType, targetAcos, windowEnd, holds: new Map(), loads: new Map(),
-      orderValue: { byAdGroup: new Map(), byCampaign: new Map(), account: null },
+      orderValue: { byAdGroup: new Map(), byCampaign: new Map(), account: null }, cvr: null,
     };
   }
 
@@ -277,6 +402,18 @@ export class AiCheck {
     });
   }
 
+  notePlacementChange(campaignId: string, c: { direction: 'raise' | 'lower'; from: number; to: number; campaignName: string | null }): void {
+    if (campaignId) this.placementChanged.set(String(campaignId), c);
+  }
+
+  /** The campaigns whose placement changed, as skipped-campaign rows (their bids wait for the next check). */
+  private placementSkipped(): Array<{ campaign_id: string; campaign_name: string | null; reason: string }> {
+    return [...this.placementChanged].map(([id, p]) => ({
+      campaign_id: id, campaign_name: p.campaignName,
+      reason: `Placement changed this check: Top of Search boost ${p.direction === 'raise' ? 'raised' : 'lowered'} from ${p.from}% to ${p.to}%. Bids wait for the next check.`,
+    }));
+  }
+
   counts(): CheckCounts {
     const acted = new Set<string>([...this.raised, ...this.lowered, ...this.measuring, ...this.kept, ...this.holdout, ...this.raiseHeld.keys(), ...this.cutHeld.keys(), ...this.manualHeld, ...this.notes.keys()]);
     const open = this.openNotes();
@@ -297,8 +434,13 @@ export class AiCheck {
       rolled_back: [...this.rolledBack].filter((id) => this.lowered.has(id) || this.raised.has(id)).length,
       manual_cap: [...this.manualHeld].filter((id) => !this.lowered.has(id)).length,
       waste_cut: [...this.wasteFlagged].filter((id) => this.lowered.has(id)).length,
+      manual_protected: this.manualProtected.size,
       held: open.filter(([, n]) => n.action === 'held').length,
       watching: open.filter(([, n]) => n.action === 'watching').length,
+      watch_until: this.watchUntil,
+      watch_held: this.watchHeld.size,
+      placement_raised: [...this.placementChanged.values()].filter((p) => p.direction === 'raise').length,
+      placement_lowered: [...this.placementChanged.values()].filter((p) => p.direction === 'lower').length,
       judged_worked: this.judgedWorked,
       judged_flat: this.judgedFlat,
       judged_worse: this.judgedWorse,
@@ -308,7 +450,9 @@ export class AiCheck {
   async finish(ok: boolean): Promise<void> {
     if (!this.id) return;
     const c = this.counts();
-    const skipped = await this.skipped().catch(() => []);
+    const skippedOut = await this.skipped().catch(() => []);
+    const skippedIds = new Set(skippedOut.map((r) => r.campaign_id));
+    const skipped = [...skippedOut, ...this.placementSkipped().filter((r) => !skippedIds.has(r.campaign_id))];
     try {
       await this.pool.query(
         `UPDATE ai_check_runs SET status = ?, strategies = ?, campaigns = ?, seen = ?, raised = ?, lowered = ?,
@@ -325,6 +469,7 @@ export class AiCheck {
       ).catch(() => null);
       await this.pool.query(`UPDATE ai_check_runs SET holdout = ? WHERE id = ?`, [c.holdout ?? 0, this.id]).catch(() => null);
       await this.pool.query(`UPDATE ai_check_runs SET held = ?, watching = ? WHERE id = ?`, [c.held ?? 0, c.watching ?? 0, this.id]).catch(() => null);
+      await this.pool.query(`UPDATE ai_check_runs SET placement_raised = ?, placement_lowered = ? WHERE id = ?`, [c.placement_raised ?? 0, c.placement_lowered ?? 0, this.id]).catch(() => null);
       await this.writeNotes();
     } catch (err) {
       logger.warn(`ai-check: could not close check ${this.id}: ${err instanceof Error ? err.message : String(err)}`);
@@ -716,6 +861,39 @@ export function aiManualCaps(pool: Pool, scope: MasterScope, scopeIds: string[])
       [scope.check.marketplaceId, now() - MANUAL_CAP_HOLD_DAYS * 86_400, ...scopeIds],
     );
     for (const [id, cap] of manualCeilings(rows ?? [])) scope.check.manualCaps.set(id, cap);
+    for (const id of manuallyChanged(rows ?? [])) scope.check.manualChanged.add(id);
+  });
+}
+
+/**
+ * The last rollback per keyword in these campaigns (ROLLBACK_HALF_STEP_DAYS), into
+ * check.rollbacks: the AI then does not move it the same way for a while (rollbackLimit). One query.
+ */
+export function aiRollbacks(pool: Pool, scope: MasterScope, scopeIds: string[]): Promise<void> {
+  if (!scopeIds.length) return Promise.resolve();
+  return onceFor(scope, 'rollbacks', scopeIds, async () => {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT keyword_id, DATE_FORMAT(date, '%Y-%m-%d') AS d, LEFT(display_change_text, 30) AS txt
+         FROM adv_applied_rule_logs
+        WHERE marketplace_id = ? AND status = 'success' AND rule_type = 'bid'
+          AND display_change_text LIKE ? AND date >= ?
+          AND keyword_id IS NOT NULL AND keyword_id <> ''
+          AND campaign_id IN (${scopeIds.map(() => '?').join(',')})
+        ORDER BY date ASC, id ASC`,
+      [scope.check.marketplaceId, `${ROLLBACK_PREFIX}%`, addDaysYmd(scope.windowEnd, -ROLLBACK_HALF_STEP_DAYS), ...scopeIds],
+    );
+    const today = ymd(new Date());
+    for (const r of rows ?? []) {
+      const undid = String(r['txt'] ?? '').slice(ROLLBACK_PREFIX.length).startsWith('cut') ? 'lower' : 'raise';
+      scope.check.rollbacks.set(String(r['keyword_id']), { undid, daysAgo: Math.max(0, daysBetweenYmd(String(r['d']), today)) });
+    }
+  });
+}
+
+/** Whether AI raises are stopped for this marketplace (check.raisesStopped). One query, fails open. */
+export function aiRaisesStopped(pool: Pool, scope: MasterScope): Promise<void> {
+  return onceFor(scope, 'raises stopped', [], async () => {
+    scope.check.raisesStopped = await autopilotRepository.raisesStopped(pool, scope.check.marketplaceId);
   });
 }
 
@@ -746,11 +924,13 @@ export function aiOrderValues(pool: Pool, scope: MasterScope, scopeIds: string[]
     }
     if (scope.orderValue.account == null) {
       const [acc] = await pool.query<RowDataPacket[]>(
-        `SELECT SUM(${t.sales}) AS s, SUM(${t.orders}) AS o FROM ${t.table} WHERE marketplace_id = ? AND report_date BETWEEN ? AND ?`,
+        `SELECT SUM(${t.sales}) AS s, SUM(${t.orders}) AS o, SUM(clicks) AS c FROM ${t.table} WHERE marketplace_id = ? AND report_date BETWEEN ? AND ?`,
         [mkt, from, scope.windowEnd],
       );
       const o = Number(acc?.[0]?.['o']) || 0;
+      const c = Number(acc?.[0]?.['c']) || 0;
       if (o > 0) scope.orderValue.account = (Number(acc?.[0]?.['s']) || 0) / o;
+      if (c > 0) scope.cvr = o / c;
     }
     if (scope.adType !== 'SP') return;
     const [groups] = await pool.query<RowDataPacket[]>(

@@ -33,6 +33,7 @@ import {
   sendWeeklyReportEmail,
   sendAiWeeklySummaryEmail,
   sendAlertEmail,
+  sendAutopilotNoticeEmail,
   sendOtpReminderEmail,
   sendNextStepAdminNotification,
   sendCardNotConnectedNotification,
@@ -545,6 +546,20 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
         return;
       }
       await sendAlertEmail(email, name, alertType ?? 'Alert', alertMessage ?? '', userId);
+      break;
+    }
+
+    case 'autopilot-notice': {
+      const user = await userRepository.findById(userId);
+      if (!user?.email || !job.data.autopilotNotice) {
+        logger.info(`email-worker: skipping autopilot-notice for userId=${userId} (no address or notice)`);
+        return;
+      }
+      if (user.email_subscribed === 0) {
+        logger.info(`email-worker: skipping autopilot-notice for userId=${userId} (unsubscribed)`);
+        return;
+      }
+      await sendAutopilotNoticeEmail(user.email, user.name ?? '', job.data.autopilotNotice, userId);
       break;
     }
 

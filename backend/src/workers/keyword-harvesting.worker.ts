@@ -69,7 +69,18 @@ import { todayYmd as today, ymd } from '../utils/time.util.js';
 import { negateLogSql, HARVEST_NO_DESTINATION_KIND, noDestinationMessage } from '../utils/harvest-log.util.js';
 import { emptyHarvestDestinationIndex, pickHarvestDestination } from '../utils/harvest-destination.util.js';
 import type { CreateNegativeKeywordItem } from '../types/advertising.types.js';
+import {
+  HARVEST_KEYWORD_AD_GROUP,
+  HARVEST_TARGET_AD_GROUP,
+  harvestCampaignMode,
+  harvestCampaignsEnabled,
+  routeAutoWinner,
+  type HarvestCampaignMode,
+} from '../utils/harvest-campaign.util.js';
+import { harvestCampaignService, type HarvestRunScope } from '../services/harvest-campaign.service.js';
 import { unixSecondsSql } from '../utils/sql-time.util.js';
+import { learningPeriodUntil } from '../services/ai-check.service.js';
+import { userRepository } from '../repositories/user.repository.js';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -322,9 +333,19 @@ export interface HarvestRunResult {
   harvested: number;
   /** Winning terms left out because they sold in an automatic campaign and had no place to go. */
   skippedAutoTerms: Set<string>;
+  /** Harvest campaigns created this run (AUTOPILOT_HARVEST_CAMPAIGNS, "Do it for me"). */
+  createdCampaigns: Array<{ parent: string; campaignName: string; budget: number; keywords: number }>;
+  /** "Ask me first": parent ASINs a harvest campaign would have been created for, and how many terms. */
+  suggestedParents: Set<string>;
+  suggestedTerms: number;
 }
 
 export interface HarvestRunOptions {
+  /**
+   * The AI's learning period (ad expert, Nov 2026): only wasteful terms are blocked; no keyword
+   * or target is added until it ends.
+   */
+  blockOnly?: boolean;
   /**
    * Autopilot's own rule: a winner from an AUTOMATIC campaign is added to an enabled manual
    * Sponsored Products campaign that already advertises the same product (see
@@ -332,6 +353,13 @@ export interface HarvestRunOptions {
    * winners out, as before.
    */
   routeAutoWinners?: boolean;
+  /**
+   * Autopilot's own rule with AUTOPILOT_HARVEST_CAMPAIGNS on: winners from automatic campaigns
+   * go to their parent product's harvest campaign (created on "Do it for me", suggested on
+   * "Ask me first") and are blocked in the automatic ad group they came from. `off` (default)
+   * = today's behaviour.
+   */
+  harvestCampaigns?: HarvestCampaignMode;
 }
 
 /** A winner from an automatic campaign, placed once every term has been read. */
@@ -339,6 +367,8 @@ interface AutoWinner {
   term: string; termKey: string; asin: string | null;
   campaignId: string; campaignName: string; adGroupId: string;
   bid: number; roas: number; acos: number;
+  /** The term's spend in the window (30 days), for a new harvest campaign's budget. */
+  spend: number;
 }
 
 export async function executeHarvestRule(
@@ -350,7 +380,9 @@ export async function executeHarvestRule(
   end: string,
   opts: HarvestRunOptions = {},
 ): Promise<HarvestRunResult> {
-  const result: HarvestRunResult = { harvested: 0, skippedAutoTerms: new Set() };
+  const result: HarvestRunResult = {
+    harvested: 0, skippedAutoTerms: new Set(), createdCampaigns: [], suggestedParents: new Set(), suggestedTerms: 0,
+  };
   const ruleId       = Number(sub['id']);
   // Harvested keywords are created with a bid, so they need the marketplace's floor and
   // precision exactly as the rule engine's own bid paths do. In JPY that means a whole yen.
@@ -374,7 +406,7 @@ export async function executeHarvestRule(
   const fixedNegTargets = negTargetIds.filter((id) => id !== NEGATE_IN_SOURCE_CAMPAIGN);
   const negTargetsFor = (sourceCampaignId: string): string[] =>
     [...new Set([...(negateInSource ? [sourceCampaignId] : []), ...fixedNegTargets])];
-  const harvestEnabled = criteria.length > 0;
+  const harvestEnabled = criteria.length > 0 && !opts.blockOnly;
   if ((!harvestEnabled && !negativesEnabled) || !campaignIds.length) return result;
   // One or more negative match types now, not just one — a legacy rule's single scalar value
   // normalizes to a 1-element array above, so this whitelist-filter behaves identically for it.
@@ -481,32 +513,41 @@ export async function executeHarvestRule(
 
   /** Queue one keyword (one per selected match type) or one product target, with its pending log. */
   const queueHarvest = (
-    p: { term: string; asin: string | null; campaignId: string; campaignName: string; adGroupId: string; adGroupName: string; bid: number; displayText: string },
-  ): void => {
+    p: {
+      term: string; asin: string | null; campaignId: string; campaignName: string; adGroupId: string; adGroupName: string;
+      bid: number; displayText: string;
+      /** Overrides the rule's match types (a harvest campaign is exact only). */
+      matchTypes?: readonly string[];
+    },
+  ): PendingLog => {
     if (p.asin) {
       // One product target, at the same bid a keyword would get. Match types do not apply.
-      asinHarvestLogs.push({
+      const log: PendingLog = {
         campaignId: p.campaignId, campaignName: p.campaignName, adGroupId: p.adGroupId, adGroupName: p.adGroupName,
         keywordText: p.asin, matchType: ASIN_SAME_AS, bid: p.bid, displayText: p.displayText,
         itemIdx: [toCreateAsin.length],
-      });
+      };
+      asinHarvestLogs.push(log);
       toCreateAsin.push({ campaign_id: p.campaignId, ad_group_id: p.adGroupId, asin: p.asin, bid: p.bid, state: 'ENABLED' });
-      return;
+      return log;
     }
     // One keyword per selected match type — a legacy single-select rule creates exactly
     // one (its resolvedMatchTypes array has exactly one element), unchanged from before.
+    const types = p.matchTypes?.length ? p.matchTypes : resolvedMatchTypes;
     const idx: number[] = [];
-    for (const mt of resolvedMatchTypes) {
+    for (const mt of types) {
       idx.push(toCreate.length);
       toCreate.push({
         campaign_id: p.campaignId, ad_group_id: p.adGroupId, keyword_text: p.term,
         match_type: mt as 'EXACT' | 'PHRASE' | 'BROAD', bid: p.bid, state: 'ENABLED' as const,
       });
     }
-    keywordLogs.push({
+    const log: PendingLog = {
       campaignId: p.campaignId, campaignName: p.campaignName, adGroupId: p.adGroupId, adGroupName: p.adGroupName,
-      keywordText: p.term, matchType: matchTypeLabel, bid: p.bid, displayText: p.displayText, itemIdx: idx,
-    });
+      keywordText: p.term, matchType: types.join('/'), bid: p.bid, displayText: p.displayText, itemIdx: idx,
+    };
+    keywordLogs.push(log);
+    return log;
   };
 
   for (const st of searchTerms) {
@@ -556,7 +597,7 @@ export async function executeHarvestRule(
       const bid          = capBid(Math.max(Math.round(suggestedBid * factor) / factor, bidFloor), maxSp, bidDecimals);
 
       if (fromAuto && opts.routeAutoWinners) {
-        autoWinners.push({ term, termKey, asin, campaignId, campaignName, adGroupId, bid, roas: metrics.roas, acos: metrics.acos });
+        autoWinners.push({ term, termKey, asin, campaignId, campaignName, adGroupId, bid, roas: metrics.roas, acos: metrics.acos, spend: metrics.spend });
         harvestedKeys.add(termKey);
       } else if (fromAuto) {
         if (asin) skippedAutoAsins++; else skippedAutoKeywords++;
@@ -637,7 +678,14 @@ export async function executeHarvestRule(
     }
   }
 
-  // ── Winners from automatic campaigns → an enabled manual campaign of the same product ──
+  // ── Winners from automatic campaigns ──
+  // Today's routing: an enabled manual campaign of the same product, else none. With
+  // AUTOPILOT_HARVEST_CAMPAIGNS on (Autopilot's rule only), the product's own harvest campaign
+  // comes first (utils/harvest-campaign.util.ts), created on "Do it for me", suggested on "Ask
+  // me first". Either way the term is then blocked in the automatic ad group it came from.
+  const hcMode: HarvestCampaignMode = opts.harvestCampaigns ?? 'off';
+  /** Winners placed this run whose term is blocked in its source ad group once Amazon accepted it. */
+  const sourceNegates: Array<{ log: PendingLog; w: AutoWinner }> = [];
   if (autoWinners.length) {
     const index = await autopilotRepository.loadHarvestDestinations(
       pool, data.marketplaceId, [...new Set(autoWinners.map((w) => w.campaignId))],
@@ -645,36 +693,123 @@ export async function executeHarvestRule(
       logger.warn(`keyword-harvest: destinations could not be read ruleId=${ruleId}: ${err.message}`);
       return emptyHarvestDestinationIndex();
     });
-    for (const w of autoWinners) {
-      const dest = pickHarvestDestination(index, { campaignId: w.campaignId, adGroupId: w.adGroupId, kind: w.asin ? 'asin' : 'keyword' });
-      if (!dest) {
-        if (w.asin) skippedAutoAsins++; else skippedAutoKeywords++;
-        result.skippedAutoTerms.add(w.termKey);
-        continue;
-      }
-      // Already a keyword / target (or blocked) in any manual campaign of this product: a
-      // second copy in another campaign would only compete with it.
-      let there = false;
-      for (const cid of dest.campaignIds) {
-        if ((await existingIn(cid)).has(w.termKey)) { there = true; break; }
-      }
-      if (there) { alreadyThere++; continue; }
-      (await existingIn(dest.campaignId)).add(w.termKey);
+    const scope: HarvestRunScope = { userId: data.userId, dbName: data.dbName, marketplaceId: data.marketplaceId, masterId: masterId || ruleId };
+    const hc = hcMode === 'off' ? null
+      : await harvestCampaignService.prepare(pool, data.marketplaceId, autoWinners, index).catch((err: Error) => {
+        logger.warn(`keyword-harvest: harvest campaigns could not be read ruleId=${ruleId}: ${err.message}`);
+        return null;
+      });
+
+    /** Already a keyword / target (or blocked) in one of these campaigns. */
+    const isIn = async (campaignIds: string[], termKey: string): Promise<boolean> => {
+      for (const cid of campaignIds) if ((await existingIn(cid)).has(termKey)) return true;
+      return false;
+    };
+    /** Queues one winner into its destination ad group. */
+    const place = (
+      w: AutoWinner,
+      dest: { campaignId: string; campaignName: string; adGroupId: string; adGroupName: string; why: string },
+      matchTypes?: readonly string[],
+    ): void => {
       matched++;
       routedAuto++;
       campaignNames.set(dest.campaignId, dest.campaignName);
       adGroupNames.set(dest.adGroupId, dest.adGroupName);
-      const what = w.asin ? `ASIN "${w.asin}" as product target` : `"${w.term}" as ${matchTypeLabel}`;
-      queueHarvest({
+      const label = matchTypes?.length ? matchTypes.join('/') : matchTypeLabel;
+      const what = w.asin ? `ASIN "${w.asin}" as product target` : `"${w.term}" as ${label}`;
+      const log = queueHarvest({
         term: w.term, asin: w.asin, campaignId: dest.campaignId, campaignName: dest.campaignName,
-        adGroupId: dest.adGroupId, adGroupName: dest.adGroupName, bid: w.bid,
+        adGroupId: dest.adGroupId, adGroupName: dest.adGroupName, bid: w.bid, matchTypes,
         displayText: (`Harvest ${what} @ ${cur}${w.bid} into "${dest.campaignName}" / "${dest.adGroupName}" ` +
           `(sold in automatic campaign "${w.campaignName}"; ${dest.why}) (ROAS=${w.roas} ACoS=${w.acos}%)`).slice(0, 500),
       });
+      // The ad expert: a term moved to a manual campaign is blocked (negative exact) in the
+      // automatic ad group it came from, with or without harvest campaigns, so the two do not
+      // compete for it. Autopilot's rule only (routeAutoWinners); after Amazon accepted the move.
+      if (w.adGroupId) sourceNegates.push({ log, w });
       logger.info(
         `keyword-harvest: auto winner "${w.term}" from campaign=${w.campaignId} -> campaign=${dest.campaignId} ` +
         `adGroup=${dest.adGroupId} (${dest.why}) ruleId=${ruleId} mode=${data.mode}`,
       );
+    };
+    /** Today's routing: an enabled manual SP campaign that advertises the same product. */
+    const placeInManual = async (w: AutoWinner): Promise<void> => {
+      const dest = pickHarvestDestination(index, { campaignId: w.campaignId, adGroupId: w.adGroupId, kind: w.asin ? 'asin' : 'keyword' });
+      if (!dest) {
+        if (w.asin) skippedAutoAsins++; else skippedAutoKeywords++;
+        result.skippedAutoTerms.add(w.termKey);
+        return;
+      }
+      // Already a keyword / target (or blocked) in any manual campaign of this product: a
+      // second copy in another campaign would only compete with it.
+      if (await isIn(dest.campaignIds, w.termKey)) { alreadyThere++; return; }
+      (await existingIn(dest.campaignId)).add(w.termKey);
+      place(w, dest);
+    };
+
+    const toCreateFor = new Map<string, { children: Set<string>; winners: AutoWinner[]; keys: Set<string> }>();
+    const productsChecked = new Set<string>();
+    for (const w of autoWinners) {
+      const info = hc?.parentFor(w) ?? null;
+      const ref = info ? hc!.campaigns.get(info.parent) : undefined;
+      const route = info ? routeAutoWinner(hcMode, ref, w.asin ? 'asin' : 'keyword') : { to: 'fallback' as const, suggest: false };
+      if (route.to === 'fallback') {
+        if (route.suggest && info) { result.suggestedParents.add(info.parent); result.suggestedTerms++; }
+        await placeInManual(w);
+        continue;
+      }
+      // Never a second copy beside the product's manual keyword, or in its harvest campaign.
+      const manual = pickHarvestDestination(index, { campaignId: w.campaignId, adGroupId: w.adGroupId, kind: w.asin ? 'asin' : 'keyword' });
+      if (await isIn([...(ref ? [ref.campaignId] : []), ...(manual?.campaignIds ?? [])], w.termKey)) { alreadyThere++; continue; }
+      if (route.to === 'create') {
+        const g = toCreateFor.get(info!.parent) ?? { children: new Set<string>(), winners: [], keys: new Set<string>() };
+        if (g.keys.has(w.termKey)) { alreadyThere++; continue; }
+        g.keys.add(w.termKey);
+        info!.children.forEach((c) => g.children.add(c));
+        g.winners.push(w);
+        toCreateFor.set(info!.parent, g);
+        continue;
+      }
+      // An existing harvest campaign: advertise any child that started selling, then add.
+      if (data.mode === 'live' && !productsChecked.has(ref!.campaignId)) {
+        productsChecked.add(ref!.campaignId);
+        await harvestCampaignService.addProducts(pool, scope, ref!, info!.children);
+      }
+      (await existingIn(ref!.campaignId)).add(w.termKey);
+      place(w, {
+        campaignId: ref!.campaignId, campaignName: ref!.campaignName, adGroupId: route.adGroupId,
+        adGroupName: w.asin ? HARVEST_TARGET_AD_GROUP : HARVEST_KEYWORD_AD_GROUP,
+        why: `the harvest campaign of parent ASIN ${info!.parent}`,
+      }, w.asin ? undefined : ['EXACT']);
+    }
+
+    // "Do it for me": one new harvest campaign per parent, then its winners go in.
+    for (const [parent, g] of toCreateFor) {
+      const created = await harvestCampaignService.create(pool, scope, {
+        parent,
+        children: [...g.children],
+        spend30: g.winners.reduce((a, w) => a + w.spend, 0),
+        defaultBid: Math.max(...g.winners.map((w) => w.bid)),
+        keywords: g.winners.filter((w) => !w.asin).length,
+      }).catch((err: Error) => ({ ok: false as const, reason: err.message }));
+      if (!created.ok) {
+        logger.warn(`keyword-harvest: harvest campaign for parent=${parent} not created (${created.reason}) ruleId=${ruleId}; using today's routing`);
+        for (const w of g.winners) await placeInManual(w);
+        continue;
+      }
+      const ref = created.ref;
+      hc?.campaigns.set(parent, ref);
+      result.createdCampaigns.push({ parent, campaignName: ref.campaignName, budget: created.budget, keywords: g.winners.filter((w) => !w.asin).length });
+      for (const w of g.winners) {
+        const adGroupId = w.asin ? ref.targetAdGroupId : ref.keywordAdGroupId;
+        if (!adGroupId) { await placeInManual(w); continue; }
+        (await existingIn(ref.campaignId)).add(w.termKey);
+        place(w, {
+          campaignId: ref.campaignId, campaignName: ref.campaignName, adGroupId,
+          adGroupName: w.asin ? HARVEST_TARGET_AD_GROUP : HARVEST_KEYWORD_AD_GROUP,
+          why: `new harvest campaign of parent ASIN ${parent}`,
+        }, w.asin ? undefined : ['EXACT']);
+      }
     }
   }
 
@@ -706,6 +841,22 @@ export async function executeHarvestRule(
   const negKwResults    = await send(toNegative, (c, b) => c.createNegativeKeywords(b as unknown as CreateNegativeKeywordItem[]), 'negative keywords');
   const targetResults   = await send(toCreateAsin, (c, b) => c.createSpAsinTargets(b), 'ASIN product targets');
   const negativeResults = await send(toNegativeAsin, (c, b) => c.createSpNegativeAsinTargets(b), 'ASIN negative product targets');
+
+  // Harvest campaigns on: each winner Amazon accepted as a keyword / product target is blocked
+  // as a NEGATIVE EXACT (ASINs: negative product target) in the automatic ad group it came
+  // from, so that campaign stops paying for it. Recorded in History, not in the rule log (the
+  // log reads every non-"Negate" row as a harvest and every "Negate" row as wasted spend).
+  const sourceNegKw: CreateNegativeKeywordItem[] = [];
+  const sourceNegAsin: SpNegativeAsinTargetItem[] = [];
+  if (data.mode === 'live') {
+    for (const { log, w } of sourceNegates) {
+      if (!log.itemIdx.some((i) => okAt(w.asin ? targetResults : keywordResults, i))) continue;
+      if (w.asin) sourceNegAsin.push({ campaign_id: w.campaignId, ad_group_id: w.adGroupId, asin: w.asin });
+      else sourceNegKw.push({ campaign_id: w.campaignId, ad_group_id: w.adGroupId, keyword_text: w.term, match_type: 'NEGATIVE_EXACT' });
+    }
+  }
+  const sourceNegKwResults   = await send(sourceNegKw, (c, b) => c.createNegativeKeywords(b), 'source-campaign negative keywords');
+  const sourceNegAsinResults = await send(sourceNegAsin, (c, b) => c.createSpNegativeAsinTargets(b), 'source-campaign negative product targets');
 
   const writeLogs = async (logs: PendingLog[], results: ItemResult[]): Promise<void> => {
     for (const l of logs) {
@@ -760,6 +911,23 @@ export async function executeHarvestRule(
       campaign_id: t.campaign_id, ad_group_id: t.ad_group_id, field: 'created',
     });
   });
+  sourceNegKw.forEach((k, i) => {
+    const id = (sourceNegKwResults[i] as { keywordId?: string } | undefined)?.keywordId;
+    if (!id || !okAt(sourceNegKwResults, i)) return;
+    historyRows.push({
+      ...historyBase, entity_type: 'negative_keyword', entity_id: String(id), entity_label: k.keyword_text,
+      match_type: 'NEGATIVE_EXACT', campaign_id: k.campaign_id, campaign_name: nameOf(k.campaign_id),
+      ad_group_id: k.ad_group_id ?? null, field: 'created',
+    });
+  });
+  sourceNegAsin.forEach((t, i) => {
+    const id = (sourceNegAsinResults[i] as { targetId?: string } | undefined)?.targetId;
+    if (!id || !okAt(sourceNegAsinResults, i)) return;
+    historyRows.push({
+      ...historyBase, entity_type: 'negative_target', entity_id: String(id), entity_label: t.asin, match_type: ASIN_SAME_AS,
+      campaign_id: t.campaign_id, campaign_name: nameOf(t.campaign_id), ad_group_id: t.ad_group_id ?? null, field: 'created',
+    });
+  });
   if (historyRows.length) await changeEventService.record(pool, historyRows);
 
   await writeLogs(keywordLogs, keywordResults);
@@ -772,6 +940,7 @@ export async function executeHarvestRule(
     `creates=${toCreate.length} negatives=${toNegative.length} ` +
     `asin_targets=${toCreateAsin.length} asin_negatives=${toNegativeAsin.length} ` +
     `routed_from_auto=${routedAuto} already_in_manual=${alreadyThere} ` +
+    `harvest_campaigns_created=${result.createdCampaigns.length} source_negatives=${sourceNegKw.length + sourceNegAsin.length} ` +
     `skipped_auto_asins=${skippedAutoAsins} skipped_auto_keywords=${skippedAutoKeywords} ` +
     `mode=${data.mode} userId=${data.userId}`,
   );
@@ -853,9 +1022,25 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
       .then((s) => !!s && s.mode !== 'off' && s.paused_at == null)
       .catch(() => false);
 
+  // Harvest campaigns (AUTOPILOT_HARVEST_CAMPAIGNS): created on "Do it for me", suggested on
+  // "Ask me first". Read only when the switch is on, so with it off nothing new is touched.
+  const harvestCampaignsOn = harvestCampaignsEnabled() && masters.some(isAutopilotHarvestRule);
+  const autopilotMode = harvestCampaignsOn
+    ? await autopilotRepository.getSettings(data.dbName, data.marketplaceId).then((s) => s?.mode ?? null).catch(() => null)
+    : null;
+
+  // Autopilot's learning period: its own rule only blocks wasteful terms until it ends.
+  const learningUntil = masters.some(isAutopilotHarvestRule)
+    ? await learningPeriodUntil(pool, data.marketplaceId, await userRepository.findById(data.userId)
+      .then((u) => Number(u?.created_at) || null).catch(() => null))
+    : null;
+
   for (const master of masters) {
     const masterId = Number(master['id']);
     const runData: RuleEvaluationJobData = autopilotLive && isAutopilotHarvestRule(master) ? { ...data, mode: 'live' } : data;
+    const harvestCampaigns = harvestCampaignMode({
+      enabled: harvestCampaignsOn, autopilotRule: isAutopilotHarvestRule(master), autopilotMode, live: runData.mode === 'live',
+    });
 
     // Same schedule check as rule-evaluation, from the same shared predicate. A
     // search-term rule set to "Mondays only" has to mean that here too, or the
@@ -892,13 +1077,19 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
     const forDiary = runData.mode === 'live' && isAutopilotHarvestRule(master);
     let harvested = 0;
     const skippedAuto = new Set<string>();
+    const suggestedParents = new Set<string>();
+    let suggestedTerms = 0;
     for (const sub of subRows as RowDataPacket[]) {
       try {
         const run = await executeHarvestRule(pool, runData, masterId, sub as Record<string, unknown>, start, end, {
           routeAutoWinners: isAutopilotHarvestRule(master),
+          harvestCampaigns,
+          blockOnly: Boolean(learningUntil) && isAutopilotHarvestRule(master),
         });
         harvested += run.harvested;
         for (const t of run.skippedAutoTerms) skippedAuto.add(t);
+        for (const p of run.suggestedParents) suggestedParents.add(p);
+        suggestedTerms += run.suggestedTerms;
       } catch (err) {
         logger.error(
           `keyword-harvest: sub-rule ${sub['id']} failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -907,6 +1098,7 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
     }
     if (forDiary) {
       await noteNoHarvestDestination(data.dbName, data.marketplaceId, { harvested, skippedAutoTerms: skippedAuto.size });
+      await harvestCampaignService.noteSuggested(data.dbName, data.marketplaceId, [...suggestedParents], suggestedTerms);
     }
 
     // Anchors an "every N days" schedule, and records the next due date from the

@@ -437,3 +437,49 @@ export function guardDataNotes(i: {
   return notes.length ? notes.join('. ') : 'All data current';
 }
 
+
+// ─── inbound stock: may delay a pause, never resumes ─────────────────────────
+
+/**
+ * Days of cover counting units Amazon is receiving right now (`receiving`, from the Manage
+ * Inventory report) on top of fulfillable stock. Equal to `daysRemaining` when nothing is being
+ * received; unlimited when the product sells nothing.
+ */
+export function coverWithReceiving(i: { stockQty: number; avgDailyUnits: number; daysRemaining: number; receiving: number }): number {
+  if (!(i.receiving > 0)) return i.daysRemaining;
+  if (!(i.avgDailyUnits > 0)) return Number.POSITIVE_INFINITY;
+  return round2((i.stockQty + i.receiving) / i.avgDailyUnits);
+}
+
+/**
+ * Whether the pause and resume conditions hold today (ad expert review, Nov 2026: "resume only on
+ * received stock"). Units being received count toward the PAUSE check only: a shipment already
+ * at the warehouse door can hold off a pause, but the ads come back only on stock a buyer can be
+ * sent (fulfillable). With no resume level, "resumed" is the pause condition no longer holding
+ * on fulfillable stock alone, never because of a shipment still being received.
+ *
+ * `matches(criteria, metrics)` is the rule engine's evaluateRule, passed in to keep this pure.
+ */
+export function guardSignals(i: {
+  criteria: unknown[];
+  resumeCriteria: unknown[];
+  /** Fulfillable stock only: days_of_stock, stock_qty, ... */
+  metrics: Record<string, number>;
+  /** Days of cover with units being received (coverWithReceiving). */
+  coverForPause: number;
+  receiving: number;
+  /** The product is paused by this rule now: then nothing counts but fulfillable stock. */
+  isPaused: boolean;
+  matches: (criteria: unknown[], metrics: Record<string, number>) => boolean;
+}): { pauseMatched: boolean; resumeMatched: boolean } {
+  const pauseOn = (m: Record<string, number>): boolean => (i.criteria.length ? i.matches(i.criteria, m) : false);
+  const withInbound = i.receiving > 0
+    ? { ...i.metrics, days_of_stock: i.coverForPause, stock_qty: (i.metrics['stock_qty'] ?? 0) + i.receiving }
+    : i.metrics;
+  return {
+    // While paused, the pause condition is read on fulfillable stock too: with a resume level
+    // under the pause level, a shipment would otherwise clear the pause and switch ads on.
+    pauseMatched: pauseOn(i.isPaused ? i.metrics : withInbound),
+    resumeMatched: i.resumeCriteria.length ? i.matches(i.resumeCriteria, i.metrics) : !pauseOn(i.metrics),
+  };
+}

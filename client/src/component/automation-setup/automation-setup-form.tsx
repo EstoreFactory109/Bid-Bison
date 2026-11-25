@@ -53,6 +53,8 @@ export const emptyAutomationValue = (): AutomationFormValue => ({
   negation_min_clicks_no_sale: 15,
   negation_match_type: "NEGATIVE_EXACT",
   stock_rules_enabled: true,
-  stock_pause_below_days: 14,
-  stock_resume_at_days: 17,
+  // New stock rules: pause under 7 days of cover, back on at 10 (bids already lowered to 75%
+  // of the bid under 30 days and 50% under 14, set by the server).
+  stock_pause_below_days: 7,
+  stock_resume_at_days: 10,
 });

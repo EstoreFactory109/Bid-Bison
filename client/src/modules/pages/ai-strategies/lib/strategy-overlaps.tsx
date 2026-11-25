@@ -1,9 +1,11 @@
 /**
  * "Campaigns in two strategies": every campaign that two or more switched-on AI strategies
- * run (they work against each other), with one click to choose the owner. "Keep in X" takes
- * the campaign out of the other strategies. A campaign Autopilot runs can only be kept in
- * Autopilot: Bid Bison never takes it out of Autopilot's strategy, since its next plan would
- * put it back. Each change is in History (not undoable there). Hidden when there is none.
+ * run, or that an AI strategy and a Rule Book bid rule both set bids on (one strategy per
+ * lever; they work against each other), with one click to choose the owner. "Keep in X" takes
+ * the campaign out of the others (keeping a Rule Book rule takes it out of the AI strategies
+ * only). A campaign Autopilot runs can only be kept in Autopilot: Bid Bison never takes it out
+ * of Autopilot's strategy, since its next plan would put it back. Each change is in History
+ * (not undoable there). Hidden when there is none. Shown on the AI Strategies and Rule Book pages.
  */
 import { Alert, Button, Modal, Table, Tag } from "antd";
 import React, { useCallback, useEffect, useState } from "react";
@@ -13,7 +15,7 @@ import { DisplayNotification } from "../../../../config";
 interface Row {
   campaign_id: string;
   campaign_name: string;
-  strategies: Array<{ id: number; name: string; autopilot: boolean }>;
+  strategies: Array<{ id: number; name: string; autopilot: boolean; kind?: "strategy" | "rule" }>;
 }
 
 export default function StrategyOverlaps({ marketplaceId, refreshKey, onChanged }: {
@@ -67,17 +69,23 @@ export default function StrategyOverlaps({ marketplaceId, refreshKey, onChanged 
 
   if (!rows.length) return null;
 
+  // A Rule Book bid rule in the list: the question is who sets the bids.
+  const lever = rows.some((r) => r.strategies.some((s) => s.kind === "rule"));
+
   return (
     <Alert
       type="warning"
       showIcon
       style={{ marginBottom: 16 }}
-      message={`${rows.length} campaign${rows.length === 1 ? " is" : "s are"} run by two or more AI strategies`}
+      message={lever
+        ? `${rows.length} campaign${rows.length === 1 ? " has its" : "s have their"} bids set by more than one strategy or rule`
+        : `${rows.length} campaign${rows.length === 1 ? " is" : "s are"} run by two or more AI strategies`}
       description={
         <div>
           <p style={{ marginBottom: 8 }}>
-            They work against each other: one raises a bid the other lowers. Choose which strategy should run each one.
-            The others stop running it. This is recorded in History.
+            {lever
+              ? "They work against each other: one raises a bid the other lowers. Choose which should control each campaign's bids. The AI strategy or Rule Book rule you do not keep stops setting them. Rules for search terms, budgets and stock are not affected. This is recorded in History."
+              : "They work against each other: one raises a bid the other lowers. Choose which strategy should run each one. The others stop running it. This is recorded in History."}
           </p>
           <Table<Row>
             size="small"
@@ -101,6 +109,7 @@ export default function StrategyOverlaps({ marketplaceId, refreshKey, onChanged 
                       >
                         Keep in {s.name}
                         {s.autopilot && <Tag color="purple" style={{ marginLeft: 6, marginRight: 0 }}>Autopilot</Tag>}
+                        {s.kind === "rule" && <Tag color="blue" style={{ marginLeft: 6, marginRight: 0 }}>Rule Book</Tag>}
                       </Button>
                     ))}
                   </div>

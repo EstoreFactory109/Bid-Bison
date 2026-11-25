@@ -33,6 +33,7 @@ vi.mock('../../repositories/autopilot.repository.js', () => ({
     touchLastPlanned: vi.fn(),
     pauseAutopilot: vi.fn(),
     resumeAutopilot: vi.fn(),
+    setSafety: vi.fn(),
     insertPlan: vi.fn(),
     updatePlan: vi.fn(),
     getPlanById: vi.fn(),
@@ -49,6 +50,7 @@ vi.mock('../../repositories/advertising.repository.js', () => ({
   advertisingRepository: {
     getCampaignMetricsSnapshot: vi.fn(),
     listAllCampaignsMeta: vi.fn(),
+    getMasterRuleById: vi.fn(),
   },
 }));
 
@@ -64,6 +66,8 @@ vi.mock('../../services/rule-preset.service.js', () => ({
     previewStrategy: vi.fn(),
     deleteStrategy: vi.fn(),
   },
+  activeBidRuleCampaigns: vi.fn(),
+  removeFromStrategy: vi.fn(),
 }));
 
 vi.mock('../../repositories/app-settings.repository.js', () => ({
@@ -86,7 +90,7 @@ import type { RunnableSettings } from '../../services/autopilot.service.js';
 import { autopilotRepository } from '../../repositories/autopilot.repository.js';
 import { advertisingRepository } from '../../repositories/advertising.repository.js';
 import { userRepository } from '../../repositories/user.repository.js';
-import { rulePresetService } from '../../services/rule-preset.service.js';
+import { activeBidRuleCampaigns, removeFromStrategy, rulePresetService } from '../../services/rule-preset.service.js';
 import { aiProvider } from '../../lib/ai-provider.js';
 import { appSettingsRepository } from '../../repositories/app-settings.repository.js';
 import { autopilotQueue } from '../../lib/queue.js';
@@ -156,6 +160,7 @@ function installHappyPath(opts: { campaigns?: string[]; settingsOver?: Partial<A
   const ids = opts.campaigns ?? ['c1', 'c2', 'c3'];
 
   vi.mocked(userRepository.findById).mockResolvedValue({ id: USER, db_name: DB } as never);
+  vi.mocked(activeBidRuleCampaigns).mockResolvedValue(new Map());
   vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings(opts.settingsOver));
   vi.mocked(autopilotRepository.listSettings).mockResolvedValue([]);
   vi.mocked(autopilotRepository.insertPlan).mockResolvedValue(7);
@@ -163,6 +168,7 @@ function installHappyPath(opts: { campaigns?: string[]; settingsOver?: Partial<A
   vi.mocked(autopilotRepository.supersedeOpenPlans).mockResolvedValue(0);
   vi.mocked(autopilotRepository.touchLastPlanned).mockResolvedValue(undefined);
   vi.mocked(autopilotRepository.pauseAutopilot).mockResolvedValue(undefined);
+  vi.mocked(autopilotRepository.setSafety).mockResolvedValue(undefined);
 
   vi.mocked(advertisingRepository.getCampaignMetricsSnapshot).mockResolvedValue({
     sp: ids.map((id) => metricRow(id)) as never,
@@ -1149,6 +1155,83 @@ describe('ownership, Autopilot must not touch strategies the seller applied by h
     // so the churn guard does not mistake someone else's choice for its own.
     expect(snapshot.campaigns.find((c) => c.campaignId === 'c1')?.currentStrategy).toBeNull();
     expect(snapshot.campaigns.find((c) => c.campaignId === 'c2')?.currentStrategy).not.toBeNull();
+  });
+});
+
+describe('one strategy per lever: Autopilot leaves Rule Book bid rules alone', () => {
+  const stagedPlan = (masters: number[]) => ({
+    id: 7, marketplace_id: MKT, status: 'staged', source: 'rule_based', trigger: 'manual',
+    snapshot: '{}', raw_plan: null,
+    validated_plan: JSON.stringify({
+      summary: 's',
+      assignments: [{ campaignId: 'c1', presetKey: 'maintain_acos', reason: 'r', confidence: 'medium' }],
+      harvesting: { enabled: false, campaignIds: [], minClicks: 10, maxAcosMultiple: 1 },
+      negation: { enabled: false, minClicksNoSale: 15, matchType: 'NEGATIVE_EXACT' },
+      notes: [],
+    }),
+    rejections: '[]', applied_master_ids: masters, superseded_master_ids: [],
+    model: null, input_tokens: null, output_tokens: null, error: null,
+    created_at: 1, staged_at: 2, applied_at: null,
+  });
+
+  it('a campaign in a switched-on Rule Book bid rule is reported as rule managed and never planned', async () => {
+    vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({ records: [], total: 0 } as never);
+    vi.mocked(autopilotRepository.listOwnMasterIds).mockResolvedValue(new Set());
+    vi.mocked(activeBidRuleCampaigns).mockResolvedValue(new Map([['c1', 'My bid rule']]));
+
+    const { ruleManaged } = await autopilotService.buildSnapshot(USER, MKT, settings());
+    expect(ruleManaged).toEqual(['c1']);
+
+    await autopilotService.generatePlan(USER, DB, MKT, 'manual');
+    const row = vi.mocked(autopilotRepository.insertPlan).mock.calls[0]?.[1];
+    const plan = JSON.parse(String(row?.validated_plan ?? '{"assignments":[]}')) as { assignments: Array<{ campaignId: string }> };
+    expect(plan.assignments.map((a) => a.campaignId)).not.toContain('c1');
+  });
+
+  it('an unreadable rule list does not stop planning', async () => {
+    vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({ records: [], total: 0 } as never);
+    vi.mocked(autopilotRepository.listOwnMasterIds).mockResolvedValue(new Set());
+    vi.mocked(activeBidRuleCampaigns).mockRejectedValue(new Error('db down'));
+    const { ruleManaged } = await autopilotService.buildSnapshot(USER, MKT, settings());
+    expect(ruleManaged).toEqual([]);
+  });
+
+  it('activation leaves out campaigns a Rule Book bid rule took meanwhile, and records why', async () => {
+    vi.mocked(autopilotRepository.getPlanById).mockResolvedValue(stagedPlan([900, 901]) as never);
+    vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({ records: [], total: 0 } as never);
+    vi.mocked(autopilotRepository.listOwnMasterIds).mockResolvedValue(new Set([900, 901]));
+    vi.mocked(activeBidRuleCampaigns).mockResolvedValue(new Map([['c1', 'My bid rule']]));
+    vi.mocked(advertisingRepository.getMasterRuleById).mockImplementation(async (_db, id) => ({
+      master: id === 900
+        ? { id: 900, name: 'A', campaign_list: JSON.stringify({ c1: 'One', c2: 'Two' }) }
+        : { id: 901, name: 'B', campaign_list: JSON.stringify({ c1: 'One' }) },
+      subRules: [],
+    }) as never);
+    vi.mocked(removeFromStrategy).mockImplementation(async (_db, m, ids) => {
+      const next = { ...(JSON.parse(JSON.stringify(m.campaign_list)) as Record<string, string>) };
+      for (const id of ids) delete next[id];
+      return { next, name: m.name };
+    });
+
+    const r = await autopilotService.activatePlan(USER, 7, DB);
+
+    expect(removeFromStrategy).toHaveBeenCalledTimes(2);
+    // 901 had only c1: left with nothing, so it stays off; 900 still runs c2.
+    expect(r.activated).toBe(1);
+    expect(order).toContain('setStrategyStatus:900:ACTIVE');
+    expect(order).not.toContain('setStrategyStatus:901:ACTIVE');
+    expect(autopilotRepository.addEvent).toHaveBeenCalledWith(DB, expect.objectContaining({
+      kind: 'left_out_rule_book', message: expect.stringContaining('"My bid rule"'),
+    }));
+  });
+
+  it('activation changes nothing when no Rule Book bid rule is on', async () => {
+    vi.mocked(autopilotRepository.getPlanById).mockResolvedValue(stagedPlan([900]) as never);
+    vi.mocked(rulePresetService.listActiveStrategies).mockResolvedValue({ records: [], total: 0 } as never);
+    vi.mocked(autopilotRepository.listOwnMasterIds).mockResolvedValue(new Set([900]));
+    await autopilotService.activatePlan(USER, 7, DB);
+    expect(removeFromStrategy).not.toHaveBeenCalled();
+    expect(order).toContain('setStrategyStatus:900:ACTIVE');
   });
 });
 

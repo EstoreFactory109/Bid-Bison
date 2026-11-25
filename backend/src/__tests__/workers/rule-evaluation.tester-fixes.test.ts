@@ -26,6 +26,8 @@ const query = vi.fn(async (sql: string, p: unknown[] = []) => {
     inserts.push({ sql: s, params: p });
     return [{ insertId: 7, affectedRows: 1 }];
   }
+  // The AI started on this account months ago: past its learning period.
+  if (s.startsWith('SELECT MIN(created_at) AS at FROM ai_check_runs')) return [[{ at: Math.floor(Date.now() / 1000) - 90 * 86_400 }]];
   if (scenario === 'guard') {
     if (s.includes('FROM master_rule_data WHERE')) return [[{ id: 2, name: 'Stock', rule_type: 'inventory', rule_mode: 'auto-run', description: null, campaign_list: '{}' }]];
     if (s.includes('FROM rule_management WHERE')) {
@@ -61,7 +63,7 @@ const query = vi.fn(async (sql: string, p: unknown[] = []) => {
   }
   if (s.includes('FROM sp_targeting_report t')) {
     return [[
-      kw('waste', { current_bid: 2.24, clicks: 6, spend: 19.05 }),
+      kw('waste', { current_bid: 2.24, clicks: 12, spend: 19.05 }),
       kw('young', { current_bid: 1, clicks: 2, spend: 3 }),
       kw('capped', { current_bid: 0.13, clicks: 60, spend: 7.8, sales: 120, orders: 8, acos: 6.5 }),
       kw('sells', { current_bid: 1, clicks: 9, spend: 30, sales: 50, orders: 1, acos: 60 }),
@@ -90,7 +92,13 @@ vi.mock('../../lib/amazon-advertising.client.js', () => ({
   },
 }));
 vi.mock('../../repositories/max-bid.repository.js', () => ({ maxBidResolver: async () => () => null, learnedMinBids: async () => ({}) }));
-vi.mock('../../repositories/placement.repository.js', () => ({ placementRepository: { placementsOf: async () => new Map() } }));
+vi.mock('../../repositories/placement.repository.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../repositories/placement.repository.js')>()),
+  placementRepository: {
+    placementsOf: async () => new Map(), spendByPlacement: async () => new Map(),
+    campaignMeta: async () => new Map(), statsByPlacement: async () => new Map(), lastTopChanges: async () => new Map(),
+  },
+}));
 
 const replaceForRule = vi.fn(async () => undefined);
 vi.mock('../../repositories/stock-bid-cap.repository.js', () => ({ stockBidCapRepository: { replaceForRule: (...a: unknown[]) => replaceForRule(...(a as [])) } }));
@@ -123,13 +131,13 @@ beforeEach(() => {
 const decisions = () => inserts.filter((i) => i.sql.startsWith('INSERT INTO bid_decisions'));
 
 describe('AI check: the seller lowered bid and spend above an order', () => {
-  it('cuts the no-sale keyword over the allowed cost, holds the raise at the seller bid, says why the rest were left', async () => {
+  it('cuts the no-sale keyword over the allowed cost, leaves the keyword the seller changed alone, says why the rest were left', async () => {
     scenario = 'ai';
     await runRuleEvaluation({ userId: '347', dbName: 'esf_db_test', marketplaceId: 'ATVPDKIKX0DER', mode: 'live', masterRuleId: 1 } as never);
     const sent = bulkUpdateKeywordBids.mock.calls.flatMap((c) => c[0] as Array<{ keywordId: string; bid: number }>);
     // B: $19.05 with no order, $49.99 x 25% = $12.50 allowed: the no-sale tier's 20% cut.
     expect(sent).toEqual([{ keywordId: 'waste', bid: 1.79, adGroupId: 'ag1' }]);
-    // A: 0.13 set in the console two days ago; the raise tier never goes above it.
+    // A: 0.13 set in the console two days ago: the seller's change, left alone for 14 days.
     expect(sent.find((x) => x.keywordId === 'capped')).toBeUndefined();
     // Never cut a keyword with an order through the waste path.
     expect(sent.find((x) => x.keywordId === 'sells')).toBeUndefined();
@@ -141,15 +149,15 @@ describe('AI check: the seller lowered bid and spend above an order', () => {
       return out;
     });
     expect(rows.find((r) => r.id === 'waste')).toMatchObject({ action: 'lower', reason: expect.stringContaining('No sale after $19.05 spent, more than the $12.50') });
-    expect(rows.find((r) => r.id === 'capped')).toMatchObject({ action: 'held', reason: expect.stringContaining('held at your own bid of $0.13, set in the Amazon console') });
+    expect(rows.find((r) => r.id === 'capped')).toBeUndefined();
     expect(rows.find((r) => r.id === 'young')).toMatchObject({ action: 'watching', reason: expect.stringContaining('2 clicks, $3.00 spent with no sale yet') });
 
     const close = inserts.find((i) => i.sql.startsWith('UPDATE ai_check_runs SET status'));
     const headline = String(close?.params[12]);
     expect(headline).toContain('1 keyword with no sale cut for spending more than an order may cost');
-    expect(headline).toContain('1 raise stopped at your own lower bid');
+    expect(headline).toContain('1 keyword left alone because you changed its bid in the last 14 days');
     const heldWatching = inserts.find((i) => i.sql.startsWith('UPDATE ai_check_runs SET held'));
-    expect(heldWatching?.params.slice(0, 2)).toEqual([1, 1]);
+    expect(heldWatching?.params.slice(0, 2)).toEqual([0, 1]);
   });
 });
 

@@ -12,9 +12,42 @@ export interface MaxBids {
   SD: number | null;
   /** Lower bids already above the max, on save and after every daily bid sync. */
   lower_existing: boolean;
+  /** With lower_existing: keywords selling at or under target keep their bid above the max. */
+  keep_winners?: boolean;
 }
 
-export const NO_MAX_BIDS: MaxBids = { SP: null, SB: null, SD: null, lower_existing: false };
+export const NO_MAX_BIDS: MaxBids = { SP: null, SB: null, SD: null, lower_existing: false, keep_winners: false };
+
+/** A bid above the max that stopped qualifying as a winner comes down this much a day. */
+export const ABOVE_MAX_STEP_PCT = 10;
+/** ACoS above target counts as unprofitable from this many clicks (ad expert, Nov 2026). */
+export const UNPROFITABLE_MIN_CLICKS = 10;
+
+export interface KeywordFacts { clicks: number; orders: number; spend: number; sales: number }
+
+/**
+ * A keyword whose bid is above the max: `winner` (orders, ACoS at or under target: keeps its
+ * bid), `unprofitable` (ACoS above target with UNPROFITABLE_MIN_CLICKS+ clicks, or no orders
+ * past the waste threshold: comes down), or `unclear` (too little data either way: left as it
+ * is until the next check). No target: `unprofitable`, so it is held at the max as before. Pure.
+ */
+export function aboveMaxVerdict(f: KeywordFacts | undefined, targetAcos: number | null, wasteClicks: number): 'winner' | 'unprofitable' | 'unclear' {
+  if (!targetAcos || !(targetAcos > 0)) return 'unprofitable';
+  if (!f) return 'unclear';
+  if (f.orders > 0 && f.sales > 0) {
+    const acos = (f.spend / f.sales) * 100;
+    if (acos <= targetAcos) return 'winner';
+    return f.clicks >= UNPROFITABLE_MIN_CLICKS ? 'unprofitable' : 'unclear';
+  }
+  return f.clicks >= wasteClicks ? 'unprofitable' : 'unclear';
+}
+
+/** One step down towards the max: never below it, never above the bid. Pure. */
+export function stepTowardsMax(bid: number, max: number, decimals = 2): number {
+  const f = 10 ** decimals;
+  const stepped = Math.floor(bid * (1 - ABOVE_MAX_STEP_PCT / 100) * f + 1e-6) / f;
+  return Math.max(capBid(bid, max, decimals), stepped);
+}
 
 /** SP / SB / SD from any of the spellings the app stores (campaign_type, ad_type). */
 export function maxBidAdType(campaignType: string | null | undefined): MaxBidAdType | null {

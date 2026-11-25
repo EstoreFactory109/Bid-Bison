@@ -1,4 +1,4 @@
-import { Button, Popconfirm, Skeleton } from "antd";
+import { Alert, Button, Popconfirm, Skeleton } from "antd";
 import { useEffect, useState } from "react";
 import { httpClient } from "../../../../core/api/httpClient";
 
@@ -18,6 +18,53 @@ export interface AutopilotStatus {
   plan_id: number | null;
   changes_so_far: number;
   data_progress: { done: number; total: number } | null;
+  /** Autopilot's safety check, while it holds raises back or keeps Autopilot paused. */
+  safety?: SafetyBanner | null;
+}
+
+export interface SafetyBanner {
+  state: "raises_stopped" | "paused";
+  /** spend: spend jumped with ACoS worse and above target; budget: 90% of the monthly budget spent. */
+  reason: "spend" | "budget";
+  since: number | null;
+  clears_earliest: number | null;
+  spend_up_pct: number | null;
+  acos: number | null;
+  target_acos: number | null;
+}
+
+const dayOf = (unix: number | null): string | null =>
+  unix ? new Date(unix * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long" }) : null;
+
+/** The plain-words banner for the safety check: what happened, what the AI does, when it may end. */
+export function SafetyAlert({ safety }: { safety: SafetyBanner }) {
+  const until = dayOf(safety.clears_earliest);
+  if (safety.reason === "budget") {
+    return (
+      <Alert
+        type="warning" showIcon className="mb-6"
+        message="Bid raises are paused for the rest of the month"
+        description={`90% of your monthly ad budget is spent. To stay within it, the AI is not raising any bids until ${until ?? "the 1st"}. It still lowers bids that cost too much, blocks wasteful search terms and shares what is left of the budget evenly over the days left.`}
+      />
+    );
+  }
+  const what = `Your ad spend over the last 7 days is up ${Math.round(safety.spend_up_pct ?? 0)}% on the week before`
+    + (safety.acos != null ? `, and ACoS is ${safety.acos.toFixed(1)}%` : ", and ACoS got worse")
+    + (safety.target_acos != null ? `, above your ${safety.target_acos}% target.` : ".");
+  const when = `It checks every day and goes back to normal once spend and ACoS have been within limits for 3 days${until ? `, ${until} at the earliest` : ""}.`;
+  return safety.state === "paused" ? (
+    <Alert
+      type="error" showIcon className="mb-6"
+      message="Autopilot paused itself to protect your budget"
+      description={`${what} Spend at least doubled, so Autopilot is paused. Your other strategies and rules keep running. ${when.replace("goes back to normal", "starts again by itself")}`}
+    />
+  ) : (
+    <Alert
+      type="warning" showIcon className="mb-6"
+      message="Bid raises are paused by the safety check"
+      description={`${what} To protect your budget, the AI is not raising any bids. It still lowers bids that cost too much, blocks wasteful search terms and does everything else as usual. ${when}`}
+    />
+  );
 }
 
 const DOT: Record<AutopilotStatus["tone"], string> = {
@@ -59,6 +106,7 @@ export default function StatusBanner({
     ? Math.round((status.data_progress.done / status.data_progress.total) * 100) : null;
 
   return (
+    <>
     <div className={`rounded px-5 py-4 mb-6 d-flex flex-wrap align-items-center gap-4 ${BG[status.tone]}`}>
       <span
         className="rounded-circle flex-shrink-0"
@@ -93,5 +141,7 @@ export default function StatusBanner({
         )}
       </div>
     </div>
+    {status.safety && <SafetyAlert safety={status.safety} />}
+    </>
   );
 }

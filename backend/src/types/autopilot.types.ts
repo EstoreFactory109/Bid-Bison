@@ -55,7 +55,25 @@ export interface AutopilotSettings {
   included_asins:       string[];
   /** CURRENCY per calendar month, or null for no cap. */
   monthly_budget_cap:   number | null;
+  /** Pause the managed campaigns at the cap (true) or drop them to the minimum budget (false, default). */
+  pause_at_cap?:        boolean;
+  /** YYYY-MM in which 90% of the cap was spent: AI raises stop for that month. */
+  budget_raises_month?: string | null;
+  /** Spend safety check (utils/autopilot-guard.util.ts). */
+  safety_state?:        'raises_stopped' | 'paused' | null;
+  safety_since?:        number | null;
+  safety_clear_since?:  number | null;
+  safety_detail?:       SafetyDetail | null;
   created_at?:          number | null;
+}
+
+/** What tripped the spend safety check, for the banner and the emails. ACoS in percent. */
+export interface SafetyDetail {
+  spend_up_pct: number | null;
+  acos: number | null;
+  prior_acos: number | null;
+  target_acos: number | null;
+  reason: string;
 }
 
 /** One campaign as the planner sees it. Never keyword-level — that is the whole cost story. */
@@ -142,6 +160,7 @@ export const REJECTION_CODES = [
   'CAMPAIGN_EXCLUDED',
   'CAMPAIGN_NOT_ELIGIBLE',
   'CAMPAIGN_MANUALLY_MANAGED',
+  'CAMPAIGN_RULE_MANAGED',
   'CONTRADICTS_METRICS',
   'UNKNOWN_PRESET',
   'AD_TYPE_MISMATCH',
@@ -197,6 +216,11 @@ export interface GuardContext {
    * of the two reasons applied — they look identical in effect and mean different things.
    */
   manuallyManagedCampaignIds?: string[];
+  /**
+   * Campaigns whose bids a switched-on Rule Book bid rule of the seller's sets (one strategy
+   * per lever): Autopilot leaves them alone rather than override the seller's rule.
+   */
+  ruleManagedCampaignIds?: string[];
   breakEvenAcos:       number | null;
   maxActionsPerRun:    number;
   bidFloor:            number;

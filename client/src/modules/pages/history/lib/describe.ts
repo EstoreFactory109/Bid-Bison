@@ -52,7 +52,17 @@ export const VERDICT_LOOK: Record<string, { label: string; color: string }> = {
   flat: { label: "No real change", color: "default" },
   worse: { label: "Made it worse", color: "red" },
   measuring: { label: "Still measuring", color: "blue" },
+  inconclusive: { label: "Inconclusive (too little data)", color: "default" },
 };
+
+/**
+ * The tag key for an effect: a "flat" that only means too few clicks to tell (the AI check's
+ * "Only N clicks in ..." reason) is inconclusive, not "No real change" (ad expert, Nov 2026).
+ */
+export function verdictKey(e: Pick<ChangeEffect, "verdict" | "reason">): string | null {
+  if (!e.verdict) return null;
+  return e.verdict === "flat" && /^Only \d+ clicks in /.test(e.reason ?? "") ? "inconclusive" : e.verdict;
+}
 
 /**
  * "What did this change do?" as one short line. Pure, for the tests.

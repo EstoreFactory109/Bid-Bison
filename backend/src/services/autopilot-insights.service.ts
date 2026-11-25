@@ -26,7 +26,7 @@ import { jitterDay, jitterMinute } from './scheduler.service.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { nextAiCheckAt } from '../utils/ai-check.util.js';
 import { lastScheduledCheckAt } from './ai-check.service.js';
-import { isBreakerPause } from '../utils/autopilot-guard.util.js';
+import { isBreakerPause, monthKeyOf, safetyClearsAt, safetyMarkOf } from '../utils/autopilot-guard.util.js';
 import type { AutopilotSettings } from '../types/autopilot.types.js';
 import { ymd } from '../utils/time.util.js';
 import { round2 as r2 } from '../utils/number.util.js';
@@ -66,6 +66,47 @@ export interface AutopilotStatus {
   changes_so_far: number;
   data_progress: { done: number; total: number } | null;
   started_at: number | null;
+  /** Autopilot's safety check, while it holds raises back or keeps Autopilot paused (the page banner). */
+  safety: SafetyBanner | null;
+}
+
+export interface SafetyBanner {
+  /** raises_stopped: the AI raises no bid; paused: Autopilot itself is paused. */
+  state: 'raises_stopped' | 'paused';
+  /** spend: spend jumped with ACoS worse and above target; budget: 90% of the monthly budget spent. */
+  reason: 'spend' | 'budget';
+  since: number | null;
+  /** The earliest it can end (unix seconds). */
+  clears_earliest: number | null;
+  spend_up_pct: number | null;
+  acos: number | null;
+  target_acos: number | null;
+}
+
+/**
+ * The safety-check banner for the Autopilot page, from the settings row. The spend check wins
+ * over the monthly budget (it may also pause). Pure, for the tests.
+ */
+export function safetyOf(s: AutopilotSettings | null, now: number): SafetyBanner | null {
+  if (!s || s.mode === 'off') return null;
+  const mark = safetyMarkOf(s);
+  if (mark.state) {
+    const d = s.safety_detail ?? null;
+    return {
+      state: mark.state, reason: 'spend', since: mark.since,
+      clears_earliest: safetyClearsAt(mark, now),
+      spend_up_pct: d?.spend_up_pct ?? null, acos: d?.acos ?? null, target_acos: d?.target_acos ?? s.target_acos,
+    };
+  }
+  if (s.paused_at == null && s.budget_raises_month && s.budget_raises_month === monthKeyOf(now)) {
+    const [y, m] = s.budget_raises_month.split('-').map(Number);
+    return {
+      state: 'raises_stopped', reason: 'budget', since: null,
+      clears_earliest: Math.floor(Date.UTC(y!, m!, 1) / 1000),
+      spend_up_pct: null, acos: null, target_acos: s.target_acos,
+    };
+  }
+  return null;
 }
 
 const fmtDate = (unix: number): string =>
@@ -83,6 +124,7 @@ export function statusOf(i: StatusInput): AutopilotStatus {
     changes_so_far: i.changesSoFar,
     data_progress: i.dataProgress,
     started_at: i.settings?.created_at ?? null,
+    safety: safetyOf(i.settings, i.now),
   };
   // Two schedules, named apart: the weekly strategy review, and the AI bid check every 48
   // hours. Both used to be called "check", next to an AI check badge with another date.
@@ -104,7 +146,7 @@ export function statusOf(i: StatusInput): AutopilotStatus {
       title: `Autopilot is paused since ${fmtDate(s.paused_at)}.`,
       detail: isBreakerPause(s.paused_reason)
         // Said plainly, so a seller does not read the pause as Autopilot switching itself off for good.
-        ? `Autopilot paused itself to protect your budget. ${String(s.paused_reason).replace(/^(Day-parting )?circuit breaker:\s*/i, '')} It checks every day and starts again by itself once spend and ACoS are back within limits. Your other strategies and rules keep running. Press Resume to start it now.`
+        ? `Autopilot paused itself to protect your budget. ${String(s.paused_reason).replace(/^(Day-parting )?circuit breaker:\s*/i, '')} It checks every day and starts again by itself once spend and ACoS have been back within limits for 3 days, at the earliest 7 days after it paused. Your other strategies and rules keep running. Press Resume to start it now.`
         : s.paused_reason && s.paused_reason !== 'Paused by user' ? s.paused_reason : 'Press Resume to start it again.',
     };
   }

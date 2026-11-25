@@ -50,16 +50,42 @@ export function placementAwareCeiling(maxes: Array<number | null | undefined>, h
   return Math.floor((Math.min(...set) / (1 + Math.max(0, highestPct) / 100)) * factor + 1e-9) / factor;
 }
 
+/** Spend per placement group of one campaign (placement report, last 14 settled days). */
+export type PlacementSpend = Partial<Record<'top' | 'rest' | 'product' | 'off', number>>;
+
+/** Top of Search must take more than this share of a campaign's spend for the highest-% hold. */
+export const TOP_SHARE_FOR_FULL_HOLD = 0.5;
+
 /**
- * An AI strategy's new bid, held so that bid x (1 + highest placement %) stays under every max
- * (rule engine, SP). Never below Amazon's minimum bid: then the placement % itself is too high.
- * No placements known (`null`) or no max: the bid is unchanged.
+ * The placement % the AI's bid hold allows for (ad expert, Nov 2026). The highest adjustment only
+ * when Top of Search takes more than half the campaign's spend; otherwise the adjustment of the
+ * placement that takes the most spend, and none when that is Off Amazon (no adjustment applies
+ * there). No spend known: the highest adjustment, as before (the careful side). Null = no hold.
+ */
+export function placementHoldPct(placements: Placements | null | undefined, spend?: PlacementSpend | null): number | null {
+  if (!placements) return null;
+  const groups = ['top', 'rest', 'product', 'off'] as const;
+  const total = spend ? groups.reduce((a, g) => a + Math.max(0, Number(spend[g]) || 0), 0) : 0;
+  if (!spend || !(total > 0)) return highestPlacement(placements);
+  const share = (g: typeof groups[number]) => Math.max(0, Number(spend[g]) || 0) / total;
+  if (share('top') > TOP_SHARE_FOR_FULL_HOLD) return highestPlacement(placements);
+  const biggest = groups.reduce((a, g) => (share(g) > share(a) ? g : a), 'top' as typeof groups[number]);
+  if (biggest === 'off') return null;
+  return Math.max(0, Number(placements[biggest]) || 0);
+}
+
+/**
+ * An AI strategy's new bid, held so that bid x (1 + the placement % from placementHoldPct) stays
+ * under every max (rule engine, SP). Never below Amazon's minimum bid: then the placement % itself
+ * is too high. No placements known (`null`), no max, or no hold for the spend: the bid is unchanged.
  */
 export function holdForPlacements(
   bid: number, maxes: Array<number | null | undefined>, placements: Placements | null | undefined, floor: number, decimals = 2,
+  spend?: PlacementSpend | null,
 ): { bid: number; held: boolean } {
-  if (!placements) return { bid, held: false };
-  const ceiling = placementAwareCeiling(maxes, highestPlacement(placements), decimals);
+  const holdPct = placementHoldPct(placements, spend);
+  if (holdPct == null) return { bid, held: false };
+  const ceiling = placementAwareCeiling(maxes, holdPct, decimals);
   if (ceiling == null || bid <= ceiling) return { bid, held: false };
   return { bid: Math.max(ceiling, floor), held: true };
 }
