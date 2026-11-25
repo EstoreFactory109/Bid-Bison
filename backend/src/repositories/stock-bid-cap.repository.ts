@@ -169,6 +169,15 @@ export const stockBidCapRepository = {
     try {
       return await this.all(dbName, marketplaceId);
     } catch (err) {
+      // A table made before a column was added (stock_bid_pct_caps.lifted_at): add it, read once more.
+      if ((err as { code?: string })?.code === 'ER_BAD_FIELD_ERROR') {
+        try {
+          await ensureTable(dbName);
+          return await this.all(dbName, marketplaceId);
+        } catch (retryErr) {
+          err = retryErr;
+        }
+      }
       logger.warn(`stock-cap: lookup failed db=${dbName} mkt=${marketplaceId}, no stock caps applied: ${String(err)}`);
       return { byGroup: new Map(), byKeyword: new Map() };
     }
