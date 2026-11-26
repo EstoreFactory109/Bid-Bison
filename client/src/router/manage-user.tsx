@@ -5,6 +5,7 @@ const ManageAgencies = React.lazy(() => import("../modules/pages/admin/manage-ag
 const EmailLogs = React.lazy(() => import("../modules/pages/admin/email-logs/email-logs"));
 const AiHealth = React.lazy(() => import("../modules/pages/admin/ai-health/ai-health"));
 const AccountManagers = React.lazy(() => import("../modules/pages/admin/account-managers/account-managers"));
+const GoogleDriveCallback = React.lazy(() => import("../modules/pages/admin/google-drive-callback/google-drive-callback"));
 export default [
   {
     path: "/manage-user",
@@ -29,6 +30,12 @@ export default [
   {
     path: "/account-managers",
     component: <AccountManagers />,
+    exact: true,
+  },
+  {
+    // Google's redirect URI after "Connect Google Drive" (Manage Users).
+    path: "/google-drive-callback",
+    component: <GoogleDriveCallback />,
     exact: true,
   },
 ];

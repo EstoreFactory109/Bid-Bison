@@ -2,6 +2,12 @@ import nodemailer from 'nodemailer';
 import { generateUnsubscribeToken } from '../utils/unsubscribe-token.util.js';
 import { generateClickToken, type ClickLinkType } from '../utils/click-track-token.util.js';
 import { emailLogService, lifecycleEmailName } from './email-log.service.js';
+import {
+  driveArchive,
+  WEEKLY_REPORT_EMAIL_NAME,
+  WEEKLY_PERFORMANCE_EMAIL_NAME,
+  AI_WEEKLY_SUMMARY_EMAIL_NAME,
+} from './drive-archive.service.js';
 import { escapeHtml as escHtml } from '../utils/html.util.js';
 
 const smtpHost     = process.env['SMTP_HOST']          ?? 'email-smtp.us-east-1.amazonaws.com';
@@ -76,6 +82,8 @@ interface MailOptions extends nodemailer.SendMailOptions {
    * user; team notifications leave it out and are not logged.
    */
   logAs?: string;
+  /** Google Drive copy only: what the attached PDF is, e.g. "Amazon.co.uk weekly report". */
+  archiveLabel?: string;
 }
 
 /**
@@ -86,7 +94,7 @@ interface MailOptions extends nodemailer.SendMailOptions {
  *     as required by Gmail / Yahoo bulk-sender policy (Feb 2024).
  */
 async function send(opts: MailOptions): Promise<nodemailer.SentMessageInfo> {
-  const { listUnsubUrl, logAs, ...base } = opts;
+  const { listUnsubUrl, logAs, archiveLabel, ...base } = opts;
 
   if (base.html && !base.text) {
     base.text = htmlToText(String(base.html));
@@ -106,6 +114,12 @@ async function send(opts: MailOptions): Promise<nodemailer.SentMessageInfo> {
   try {
     const info = await transporter.sendMail(base);
     void emailLogService.record({ emailName: logAs, to: base.to, subject: base.subject, ok: true, from: base.from, html: base.html, text: base.text, attachments: base.attachments });
+    // The PDF of weekly seller emails is also kept in Google Drive (no-op when Drive is not connected).
+    if (driveArchive.isArchived(logAs)) {
+      void driveArchive
+        .archiveEmail({ emailName: logAs, to: base.to, subject: base.subject, attachments: base.attachments, label: archiveLabel })
+        .catch((e: unknown) => console.error('[mail] drive archive failed:', e));
+    }
     return info;
   } catch (err) {
     void emailLogService.record({ emailName: logAs, to: base.to, subject: base.subject, ok: false, error: err, from: base.from, html: base.html, text: base.text, attachments: base.attachments });
@@ -1496,7 +1510,7 @@ export async function sendWeeklyPerformanceEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      logAs:   'Weekly performance',
+      logAs:   WEEKLY_PERFORMANCE_EMAIL_NAME,
       subject:      `Your weekly Amazon advertising report - ${range}`,
       html:         sequenceBase('Weekly Performance Report', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -1608,7 +1622,8 @@ export async function sendWeeklyReportEmail(
     const info = await send({
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      email,
-      logAs:   'Weekly report',
+      logAs:   WEEKLY_REPORT_EMAIL_NAME,
+      archiveLabel: analysis.salesChannel ? `${analysis.salesChannel} weekly report` : undefined,
       subject:      `${brandName ? brandName + ', ' : ''}${analysis.salesChannel} weekly report - ${analysis.dateRange}`,
       html:         sequenceBase('Weekly Performance Report', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
@@ -3046,7 +3061,7 @@ export async function sendAiWeeklySummaryEmail(
     const info = await send({
       from: `"Bid Bison" <${fromEmail}>`,
       to: email,
-      logAs: 'AI weekly summary',
+      logAs: AI_WEEKLY_SUMMARY_EMAIL_NAME,
       subject: `Bid Bison made ${num(totalChanges)} changes for you this week`,
       html: sequenceBase('Your weekly automation summary', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
