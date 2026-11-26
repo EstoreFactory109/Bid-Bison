@@ -26,6 +26,7 @@ import { Input, Popconfirm, Switch, Tooltip, message } from "antd";
 import AddUser from "./lib/add-user";
 import AmsModal from "./lib/ams-modal";
 import CancelSubscriptionModal from "./lib/cancel-subscription-modal";
+import GoogleDriveConnect from "./lib/google-drive-connect";
 import NoData from "../../../../component/no-data";
 import Pagination from "../../../../component/esf-table/lib/pagination";
 import { useLatestRequest } from "../../../../core/report/useLatestRequest";
@@ -1111,6 +1112,9 @@ const ManageUser = () => {
                       Marketing Stream subscriptions
                     </span>
                   </Tooltip>
+
+                  {/* Google Drive copy of every weekly seller email */}
+                  <GoogleDriveConnect />
                   </div>
 
                   {/* Filter rows: All types (own row) / joining-date range (own row) / SP-API + Ads-API (own row) */}

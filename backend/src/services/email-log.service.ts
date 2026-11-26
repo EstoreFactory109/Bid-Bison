@@ -22,15 +22,19 @@ const MAX_CHUNKS = 200;
 
 const STATUSES: ReadonlySet<string> = new Set<EmailLogStatus>(['sent', 'failed']);
 
+/** The Email Logs name of the lifecycle weekly report (flow 5). */
+export const FLOW5_WEEKLY_EMAIL_NAME = 'Flow 5 · Weekly report';
+
 /** 'flow2_email01' → 'Flow 2 · Email 01'; 'flow5_weekly…' → 'Flow 5 · Weekly report'. */
 export function lifecycleEmailName(emailKey: string): string {
   const email = emailKey.match(/^flow(\d+)_email(\w+)$/);
   if (email) return `Flow ${email[1]} · Email ${email[2]}`;
-  if (/^flow5_weekly/.test(emailKey)) return 'Flow 5 · Weekly report';
+  if (/^flow5_weekly/.test(emailKey)) return FLOW5_WEEKLY_EMAIL_NAME;
   return emailKey;
 }
 
-function recipientOf(to: unknown): string | null {
+/** The single recipient address of a nodemailer `to`, or null when there is none or several. */
+export function recipientOf(to: unknown): string | null {
   if (typeof to === 'string') return to.trim() || null;
   if (Array.isArray(to) && to.length === 1) return recipientOf(to[0]);
   if (to && typeof to === 'object' && 'address' in to) return recipientOf((to as { address: unknown }).address);

@@ -4,6 +4,7 @@ import { authMiddleware } from '../middleware/auth.middleware.js';
 import { adminMiddleware } from '../middleware/admin.middleware.js';
 import { emailLogController } from '../controllers/email-log.controller.js';
 import { aiHealthController } from '../controllers/ai-health.controller.js';
+import { googleDriveController } from '../controllers/google-drive.controller.js';
 
 const router = Router();
 
@@ -45,6 +46,14 @@ router.post('/admin/settings/payment-collection',                ...auth, (req, 
 // ── Autopilot platform switch ────────────────────────────────────────────────────────
 // Defaults to OFF. Autopilot spends seller budget unattended, so "on" must always be a
 // decision someone made, never the side effect of a deploy.
+// ── Google Drive (weekly email copies) ──────────────────────────────────────────
+router.get('/admin/google-drive',                                ...auth, (req, res) => googleDriveController.status(req, res));
+router.get('/admin/google-drive/folder',                         ...auth, (req, res) => googleDriveController.folder(req, res));
+router.post('/admin/google-drive/connect-url',                   ...auth, (req, res) => googleDriveController.connectUrl(req, res));
+router.post('/admin/google-drive/callback',                      ...auth, (req, res) => googleDriveController.callback(req, res));
+router.post('/admin/google-drive/test',                          ...auth, (req, res) => googleDriveController.test(req, res));
+router.delete('/admin/google-drive',                             ...auth, (req, res) => googleDriveController.disconnect(req, res));
+
 router.get('/admin/settings/autopilot',                          ...auth, (req, res) => adminController.getAutopilotSetting(req, res));
 router.post('/admin/settings/autopilot',                         ...auth, (req, res) => adminController.setAutopilotSetting(req, res));
 
