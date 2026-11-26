@@ -19,7 +19,10 @@ vi.mock('../../crons/reportRequester', () => ({
   requestEvent: vi.fn(),
   spAccessStore: vi.fn(() => ({ loadAccess: vi.fn(), storeAccess: vi.fn() })),
 }));
-vi.mock('../../crons/reportDownloader', () => ({ downloadEvent: vi.fn(), runAfterEvents: vi.fn() }));
+vi.mock('../../crons/reportDownloader', () => ({
+  downloadEvent: vi.fn(), runAfterEvents: vi.fn(),
+  newDownloadTally: () => ({ saved: 0, no_data: 0, not_ready: 0, failed: 0 }),
+}));
 vi.mock('../../utils/retry', async (orig) => ({ ...(await orig<typeof import('../../utils/retry')>()), sleep: vi.fn(async () => {}) }));
 
 import * as q from '../../db/queries';
@@ -44,7 +47,7 @@ function shared(over: Partial<ReturnType<typeof loopConfig>> = {}) {
   return {
     cfg: { ...loopConfig({}), advWindow: 5, ...over },
     amazon: new Semaphore(50), backoff: new ProfileBackoff(), lastWatchdog: new Map<number, number>(), lastPending: new Map<number, number>(),
-    stats: { visits: 0, requested: 0, checked: 0, downloaded: 0, throttled: 0, failedVisits: 0 },
+    stats: { visits: 0, requested: 0, checked: 0, downloaded: 0, saved: 0, noData: 0, notReady: 0, downloadFailed: 0, throttled: 0, failedVisits: 0 },
   };
 }
 
@@ -132,6 +135,22 @@ describe('due reports are checked together, only ready ones downloaded', () => {
     const r = await visitUser({ id: 1, db_name: 'db' }, shared({ downloadsPerVisit: 2 }));
     expect(downloadEvent).toHaveBeenCalledTimes(2);
     expect(r.moreReady).toBe(true);
+  });
+
+  it('counts only finished reports as downloaded, not ones still being built or failed (Nov 2026)', async () => {
+    m(q.getDueInFlightEvents).mockImplementation(async (_c: unknown, type: string) =>
+      (type === ADVERTISING_REPORT ? [1, 2, 3, 4].map((i) => ev(i, 'p1', `r${i}`)) : []));
+    m(getAdvReportStatus).mockResolvedValue({ status: 'COMPLETED' });
+    const results = ['saved', 'no_data', 'not_ready', 'failed'] as const;
+    let n = 0;
+    m(downloadEvent).mockImplementation(async (...a: unknown[]) => {
+      const tally = a[5] as Record<string, number>;
+      tally[results[n++]!]!++;
+      return 'next';
+    });
+    const s = shared();
+    await visitUser({ id: 1, db_name: 'db' }, s);
+    expect(s.stats).toMatchObject({ downloaded: 2, saved: 1, noData: 1, notReady: 1, downloadFailed: 1 });
   });
 
   it('a failed status check keeps the report pending for a later visit, never failed (review, Nov 2026)', async () => {

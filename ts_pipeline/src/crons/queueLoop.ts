@@ -31,7 +31,7 @@ import { closeQuietly } from '../utils/sql';
 import { Semaphore, mapLimited } from '../utils/semaphore';
 import { UserQueue, ProfileBackoff, QueueUser } from '../utils/userQueue';
 import { requestEvent, spAccessStore, RequestCtx } from './reportRequester';
-import { downloadEvent, runAfterEvents, AfterEvents } from './reportDownloader';
+import { downloadEvent, runAfterEvents, AfterEvents, newDownloadTally, type DownloadTally } from './reportDownloader';
 
 const num = (v: string | undefined, d: number, min = 1): number => {
   const n = Number(v);
@@ -90,8 +90,26 @@ export function loopConfig(env: Record<string, string | undefined> = process.env
 }
 
 /** Counts for the once-a-minute log line. */
-interface Stats { visits: number; requested: number; checked: number; downloaded: number; throttled: number; failedVisits: number }
-const newStats = (): Stats => ({ visits: 0, requested: 0, checked: 0, downloaded: 0, throttled: 0, failedVisits: 0 });
+/**
+ * One minute's numbers. `downloaded` = reports finished (saved + Amazon had no data);
+ * `notReady` = handed to the downloader but still being built; `downloadFailed` = failed there.
+ */
+interface Stats {
+  visits: number; requested: number; checked: number; downloaded: number; saved: number; noData: number;
+  notReady: number; downloadFailed: number; throttled: number; failedVisits: number;
+}
+const newStats = (): Stats => ({
+  visits: 0, requested: 0, checked: 0, downloaded: 0, saved: 0, noData: 0, notReady: 0, downloadFailed: 0, throttled: 0, failedVisits: 0,
+});
+
+/** Adds one visit's download results to the minute's stats. */
+function addTally(st: Stats, t: DownloadTally): void {
+  st.saved += t.saved;
+  st.noData += t.no_data;
+  st.downloaded += t.saved + t.no_data;
+  st.notReady += t.not_ready;
+  st.downloadFailed += t.failed;
+}
 
 interface Shared {
   cfg: LoopConfig;
@@ -154,12 +172,13 @@ export async function visitUser(user: QueueUser, s: Shared): Promise<VisitResult
 /** Step 1: check the due reports and download the ready ones. True when ready ones were left for the next visit. */
 async function downloadDue(conn: mysql.Connection, userId: number, s: Shared): Promise<boolean> {
   const afterEvents: AfterEvents = [];
+  const tally = newDownloadTally();
 
   // SP: one at a time, as the cron does (the SP limiter paces getReport / getReportDocument).
   const spDue = await getDueInFlightEvents(conn, SP_REPORT, s.cfg.spPerVisit);
   for (const event of spDue) {
     s.stats.checked++;
-    const outcome = await s.amazon.run(() => downloadEvent(conn, userId, SP_REPORT, event, afterEvents));
+    const outcome = await s.amazon.run(() => downloadEvent(conn, userId, SP_REPORT, event, afterEvents, tally));
     if (outcome === 'stop') break;
   }
 
@@ -198,11 +217,11 @@ async function downloadDue(conn: mysql.Connection, userId: number, s: Shared): P
     }
     leftOver = ready.length > s.cfg.downloadsPerVisit;
     for (const event of ready.slice(0, s.cfg.downloadsPerVisit)) {
-      await s.amazon.run(() => downloadEvent(conn, userId, ADVERTISING_REPORT, event, afterEvents));
-      s.stats.downloaded++;
+      await s.amazon.run(() => downloadEvent(conn, userId, ADVERTISING_REPORT, event, afterEvents, tally));
     }
   }
 
+  addTally(s.stats, tally);
   await runAfterEvents(afterEvents, userId);
   return leftOver;
 }

@@ -37,11 +37,11 @@ async function handleSpEvent(
   _marketplace: string,
   details: ParsedEventDetails,
   afterEvents: AfterEvents,
-): Promise<void> {
+): Promise<DownloadResult> {
   const creds = await getSpCredentials(conn, marketplaceId);
   if (!creds) {
     await setEventFailed(conn, eventId, 'SP credentials not found');
-    return;
+    return 'failed';
   }
 
   const reportId = details.report_id!;
@@ -51,7 +51,7 @@ async function handleSpEvent(
     // Still processing — undo IN_PROGRESS, wait next cycle (no retry increment)
     await setEventPending(conn, eventId);
     logger.debug('SP report still processing', { userId, eventId, reportId });
-    return;
+    return 'not_ready';
   }
 
   if (status.processingStatus === 'DONE' && status.reportDocumentId) {
@@ -80,11 +80,11 @@ async function handleSpEvent(
           run:   () => syncProductImagesAfterReport(conn, creds, marketplaceId),
         });
       }
-    } else {
-      await setEventNoData(conn, eventId);
-      logger.info('SP report returned NO_DATA', { userId, eventId });
+      return 'saved';
     }
-    return;
+    await setEventNoData(conn, eventId);
+    logger.info('SP report returned NO_DATA', { userId, eventId });
+    return 'no_data';
   }
 
   // FATAL or CANCELLED
@@ -92,6 +92,7 @@ async function handleSpEvent(
     userId, eventId, reportId, status: status.processingStatus,
   });
   await setEventFailed(conn, eventId, `Amazon status: ${status.processingStatus}`);
+  return 'failed';
 }
 
 // ─── ADV Report Download ──────────────────────────────────────────────────────
@@ -105,12 +106,12 @@ async function handleAdvEvent(
   marketplace: string,
   details: ParsedEventDetails,
   profileId?: string | null,
-): Promise<void> {
+): Promise<DownloadResult> {
   const creds = await getAdvCredentials(conn, marketplaceId, profileId);
   if (!creds) {
     logger.warn('ADV credentials not found', { userId, eventId, marketplaceId, profileId });
     await setEventFailed(conn, eventId, 'ADV credentials not found');
-    return;
+    return 'failed';
   }
 
   const reportId = details.report_id!;
@@ -120,14 +121,14 @@ async function handleAdvEvent(
     // Still processing — undo IN_PROGRESS (no retry increment)
     await setEventPending(conn, eventId);
     logger.debug('ADV report still processing', { userId, eventId, reportId, profileId });
-    return;
+    return 'not_ready';
   }
 
   if (status.status === 'COMPLETED') {
     const downloadUrl = status.location ?? status.url;
     if (!downloadUrl) {
       await setEventFailed(conn, eventId, 'COMPLETED but no download URL');
-      return;
+      return 'failed';
     }
 
     const data = await downloadAdvReport(downloadUrl);
@@ -150,20 +151,32 @@ async function handleAdvEvent(
       logger.info('ADV report downloaded and saved', {
         userId, eventId, action: 'adv_download', profileId, rows: data.length,
       });
-    } else {
-      await setEventNoData(conn, eventId);
-      logger.info('ADV report returned NO_DATA', { userId, eventId, profileId });
+      return 'saved';
     }
-    return;
+    await setEventNoData(conn, eventId);
+    logger.info('ADV report returned NO_DATA', { userId, eventId, profileId });
+    return 'no_data';
   }
 
   // FAILED
   logger.warn('ADV report FAILED', { userId, eventId, reportId, profileId, status: status.status });
   await setEventFailed(conn, eventId, `Amazon ADV status: ${status.status}`);
+  return 'failed';
 }
 
 /** `next` = handled; `skip` = not touched (malformed, no report_id, claim failed); `stop` = this seller's SP quota is spent, the rest of its SP downloads wait. */
 export type DownloadOutcome = 'next' | 'skip' | 'stop';
+
+/** What one handled download ended as: saved rows, Amazon had no data, still being built, or failed. */
+export type DownloadResult = 'saved' | 'no_data' | 'not_ready' | 'failed';
+
+/**
+ * Counts of DownloadResult, filled by downloadEvent when the caller passes one (the queue loop's
+ * stats line). The loop used to count every attempt as "downloaded", reports still being built
+ * and failures included, which read as several times the real rate (Nov 2026).
+ */
+export type DownloadTally = Record<DownloadResult, number>;
+export const newDownloadTally = (): DownloadTally => ({ saved: 0, no_data: 0, not_ready: 0, failed: 0 });
 
 /**
  * Checks ONE requested report on Amazon and, when it is ready, downloads it and saves it
@@ -174,6 +187,7 @@ export type DownloadOutcome = 'next' | 'skip' | 'stop';
  */
 export async function downloadEvent(
   conn: mysql.Connection, userId: number, eventType: string, event: EventRow, afterEvents: AfterEvents,
+  tally?: DownloadTally,
 ): Promise<DownloadOutcome> {
   let details: ParsedEventDetails;
   try { details = JSON.parse(event.event_details || '{}'); }
@@ -199,18 +213,20 @@ export async function downloadEvent(
   }
 
   try {
+    let result: DownloadResult | null = null;
     if (eventType === SP_REPORT) {
-      await handleSpEvent(
+      result = await handleSpEvent(
         conn, userId, event.id, event.event_name,
         event.marketplace_id, event.marketplace, details, afterEvents,
       );
     } else if (eventType === ADVERTISING_REPORT) {
-      await handleAdvEvent(
+      result = await handleAdvEvent(
         conn, userId, event.id, event.event_name,
         event.marketplace_id, event.marketplace, details,
         event.profile_id,
       );
     }
+    if (tally && result) tally[result]++;
   } catch (err) {
     // SP-API throttle on getReport / getReportDocument (Amazon's 429, or our
     // limiter holding the call back; see utils/spRateLimiter). This used to
@@ -230,8 +246,10 @@ export async function downloadEvent(
       const logMeta = { userId, eventId: event.id, fromAmazon, retryInMs: rl?.retryInMs, throttled };
       if (fromAmazon) logger.warn('SP-API quota spent, this seller\'s SP downloads wait for a later cycle', logMeta);
       else logger.info('SP-API quota spent, this seller\'s SP downloads wait for a later cycle', logMeta);
+      if (tally) tally.not_ready++;
       return 'stop';
     }
+    if (tally) tally.failed++;
 
     const msg = err instanceof Error ? err.message : String(err);
     logger.error('Download handler threw', { userId, eventId: event.id, error: msg });
