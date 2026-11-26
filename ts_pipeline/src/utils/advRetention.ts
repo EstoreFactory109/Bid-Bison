@@ -13,6 +13,9 @@ const RETENTION_DAYS: Record<string, number> = {
   sponsoredBrandsVideo: 60,
 };
 
+/** Campaign types with a known retention, as stored in event_details.campaign_type. */
+export const RETENTION_LIMITED_TYPES: readonly string[] = Object.keys(RETENTION_DAYS);
+
 /** Days before a report's data is gone where it is requested ahead of newer days. */
 export const RETENTION_EDGE_DAYS = 7;
 
