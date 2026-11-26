@@ -477,6 +477,9 @@ async function withWindowTotal(
   return { rows, total };
 }
 
+/** Statuses written to adv_applied_rule_logs: applied, test run, refused, and an explicit no-action. */
+const APPLIED_LOG_STATUSES = new Set(['success', 'dry_run', 'failed', 'skipped']);
+
 export const advertisingRepository = {
 
   async listCampaigns(
@@ -1882,7 +1885,7 @@ export const advertisingRepository = {
 
   async getAppliedRuleLogs(
     dbName: string,
-    q: { marketplace_id?: string; rule_id?: string | number; master_rule_id?: string | number; rule_type?: string; campaign_id?: string; start_date?: string; end_date?: string },
+    q: { marketplace_id?: string; rule_id?: string | number; master_rule_id?: string | number; rule_type?: string; campaign_id?: string; start_date?: string; end_date?: string; status?: string },
     limit: number,
     offset: number,
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
@@ -1902,6 +1905,8 @@ export const advertisingRepository = {
     if (q.campaign_id)     { conds.push('campaign_id = ?');     params.push(q.campaign_id); }
     if (q.start_date)      { conds.push('date >= ?');           params.push(q.start_date); }
     if (q.end_date)        { conds.push('date <= ?');           params.push(q.end_date); }
+    // The log modals' status filter. Only the statuses the writers use; anything else is ignored.
+    if (q.status && APPLIED_LOG_STATUSES.has(q.status)) { conds.push('status = ?'); params.push(q.status); }
 
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
     const [countRows] = await pool.query<RowDataPacket[]>(

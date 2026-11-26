@@ -210,12 +210,12 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
   const columns: any[] = [
     {
       title: "#",
-      width: 60,
+      width: 44,
       render: (_: any, __: any, i: number) => i + 1,
     },
     {
       title: "Rule",
-      width: 240,
+      // No fixed width: the one column that takes the room left, so the table fits the page.
       render: (row: any) => (
         <div>
           <div className="fw-bolder">{row?.name || "-"}</div>
@@ -239,7 +239,7 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
     },
     {
       title: "Pause below",
-      width: 120,
+      width: 105,
       render: (row: any) => {
         // The level as the stock guard reads it (from the list itself); the per-rule detail
         // is only a fallback for an older server.
@@ -262,7 +262,7 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
     },
     {
       title: "Re-enable at",
-      width: 130,
+      width: 115,
       render: (row: any) => {
         const d = row?.stock ? (row.stock.resume_at_days ?? "") : daysFrom(subOf(row)?.negative_criteria);
         if (row?.stock && row.stock.pause_below_days == null && (row.stock.max_bid_bands ?? []).length) {
@@ -279,7 +279,7 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
     },
     {
       title: "Max bid by stock",
-      width: 180,
+      width: 190,
       render: (row: any) => {
         // The bands as the guard reads them, and the caps they hold right now (stock_bid_caps).
         const bands: any[] = row?.stock?.max_bid_bands ?? [];
@@ -289,7 +289,7 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
         return (
           <div>
             {bands.map((b, i) => (
-              <Tag key={i} bordered={false} color="blue" className="mb-1">
+              <Tag key={i} bordered={false} color="blue" className="mb-1" style={{ whiteSpace: "normal" }}>
                 {b.max_days == null ? `${b.min_days}+ days` : `${b.min_days} to ${b.max_days} days`}: {b.bid_pct != null ? `${b.bid_pct}% of bid` : `max ${b.max_bid}`}
               </Tag>
             ))}
@@ -309,7 +309,7 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
     },
     {
       title: "Products watched",
-      width: 180,
+      width: 125,
       render: (row: any) => {
         const sub = subOf(row);
         const asins = Array.isArray(sub?.asin_included) ? sub.asin_included : [];
@@ -334,7 +334,7 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
     },
     {
       title: "Last run",
-      width: 130,
+      width: 105,
       // last_run_at is stamped by every run — scheduled or "Run now". This column used
       // to read previous_execution_time, which only the scheduled sweep writes, so a
       // stock rule in manual mode (the sweep never touches those) said "Not run yet"
@@ -349,7 +349,7 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
     },
     {
       title: "Active",
-      width: 90,
+      width: 65,
       render: (row: any) => (
         <Switch
           size="small"
@@ -361,9 +361,10 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
     },
     {
       title: "Actions",
-      width: 220,
+      width: 150,
+      // The five buttons wrap onto a second line rather than widening the table.
       render: (row: any) => (
-        <div className="d-flex align-items-center gap-2">
+        <div className="d-flex flex-wrap align-items-center gap-1">
           <Tooltip title="Edit">
             <button
               className="btn btn-icon btn-light-primary btn-sm"
@@ -494,7 +495,9 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
             rowKey="id"
             loading={loading}
             pagination={false}
-            scroll={{ x: "max-content" }}
+            // No forced horizontal scroll: the columns above fit a normal screen (the Rule
+            // column takes what is left, tags and buttons wrap). A very narrow window still scrolls.
+            scroll={{ x: 900 }}
             locale={{
               emptyText: loading ? " " : (
                 <div className="py-10 text-center">

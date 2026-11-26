@@ -31,6 +31,24 @@ import Pagination from "../../../../component/esf-table/lib/pagination";
 import { useLatestRequest } from "../../../../core/report/useLatestRequest";
 import { useDebouncedSearch } from "../../../../core/report/useDebouncedSearch";
 import { Wrapper } from "./style";
+import StickyHScroll from "../../../../component/sticky-hscroll/sticky-hscroll";
+
+/** sessionStorage key holding Manage Users' query string (filters, sort, page). */
+const MANAGE_USER_QUERY_KEY = "manage_user_query";
+/** The filters applied in the browser (connection, seller/vendor) and the chosen page size, kept with it. */
+const MANAGE_USER_LOCAL_KEY = "manage_user_local_filters";
+type ConnFilter = { card: 'all'|'yes'|'no'; sp: 'all'|'yes'|'no'; ads: 'all'|'yes'|'no' };
+type LocalFilters = { conn: ConnFilter; sellerType: 'all' | 'seller' | 'vendor'; pageSize: number };
+
+/** The browser-side filters saved with the query; null when none, or storage is off. */
+function readLocalFilters(): Partial<LocalFilters> | null {
+  try {
+    const raw = sessionStorage.getItem(MANAGE_USER_LOCAL_KEY);
+    return raw ? (JSON.parse(raw) as Partial<LocalFilters>) : null;
+  } catch {
+    return null;
+  }
+}
 
 // ── Phone code lookup (ISO → dial prefix) ─────────────────────────────────
 const PHONE_CODES: Record<string, string> = {
@@ -132,6 +150,20 @@ const ManageUser = () => {
   const contextValue = useContext(GlobalContext);
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  // The filters live in the URL, and "Login as user" -> back to admin returns to /manage-user
+  // with no query string, so they were lost (a selected "Autopilot" card reset). The query is
+  // kept per tab in sessionStorage and used when the page opens without one.
+  const [startParams] = useState<URLSearchParams>(() => {
+    if ([...searchParams.keys()].length) return searchParams;
+    try {
+      const saved = sessionStorage.getItem(MANAGE_USER_QUERY_KEY);
+      if (saved) return new URLSearchParams(saved);
+    } catch { /* storage switched off: start from defaults */ }
+    return searchParams;
+  });
+  // The browser-side filters come back with it, only when the query itself was restored.
+  const [startLocal] = useState<Partial<LocalFilters> | null>(() =>
+    startParams !== searchParams ? readLocalFilters() : null);
 
   // ── State ----------------------------------------------------------------
 
@@ -155,7 +187,7 @@ const ManageUser = () => {
   const [agencyClients, setAgencyClients] = useState<Record<number, any[]>>({});
   const [agencyClientsLoading, setAgencyClientsLoading] = useState<Set<number>>(new Set());
   const [connectionStatusLoading, setConnectionStatusLoading] = useState(false);
-  const [connectionFilter, setConnectionFilter] = useState<{ card: 'all'|'yes'|'no'; sp: 'all'|'yes'|'no'; ads: 'all'|'yes'|'no' }>({ card: 'all', sp: 'all', ads: 'all' });
+  const [connectionFilter, setConnectionFilter] = useState<ConnFilter>(() => startLocal?.conn ?? { card: 'all', sp: 'all', ads: 'all' });
   const [openConnFilter, setOpenConnFilter] = useState<'card'|'sp'|'ads'|'source'|null>(null);
   // Which row's Actions "…" menu (Edit/Delete) is open — only one at a time.
   const [openActionMenu, setOpenActionMenu] = useState<number | null>(null);
@@ -164,13 +196,13 @@ const ManageUser = () => {
   // Joining-date range filter UI state (YYYY-MM-DD, for the <input type="date"> value).
   // The actual filtering happens server-side via all_filters.date_from/date_to (unix seconds).
   const [dateFilter, setDateFilter] = useState<{ from: string; to: string }>(() => ({
-    from: epochToDateInput(searchParams.get("date_from")),
-    to: epochToDateInput(searchParams.get("date_to")),
+    from: epochToDateInput(startParams.get("date_from")),
+    to: epochToDateInput(startParams.get("date_to")),
   }));
   const [isUserTypeFilterOpen, setIsUserTypeFilterOpen] = useState(false);
   // Seller vs Vendor is not a backend filter param (both are user_type=3, split only by
   // amz_seller_type) — filtered client-side, same pattern as connection status/date.
-  const [sellerTypeFilter, setSellerTypeFilter] = useState<'all' | 'seller' | 'vendor'>('all');
+  const [sellerTypeFilter, setSellerTypeFilter] = useState<'all' | 'seller' | 'vendor'>(() => startLocal?.sellerType ?? 'all');
   // True whenever a client-side-only filter is active (connection status or
   // seller/vendor split) — these require the full matching dataset to be
   // loaded up front, so pagination is then handled client-side instead.
@@ -195,16 +227,16 @@ const ManageUser = () => {
 
   // Search input (controlled — drives debounce timer)
   const [searchInput, setSearchInput] = useState(
-    () => searchParams.get("search") || ""
+    () => startParams.get("search") || ""
   );
 
   // Plan filter UI state (display only)
   const [planStatusFilter, setPlanStatusFilter] = useState<PlanStatus>(
-    () => (searchParams.get("plan_status") as PlanStatus) || "all"
+    () => (startParams.get("plan_status") as PlanStatus) || "all"
   );
   // Agency filter UI state (display only)
   const [agencyFilterActive, setAgencyFilterActive] = useState(
-    () => searchParams.get("user_type") === "2"
+    () => startParams.get("user_type") === "2"
   );
   const [isPlanFilterOpen, setIsPlanFilterOpen] = useState(false);
 
@@ -214,8 +246,8 @@ const ManageUser = () => {
     key: SortKey | null;
     order: SortOrder | null;
   }>(() => {
-    const k = (searchParams.get("sort_by") as SortKey | null) || "created_at";
-    const o = (searchParams.get("sort_order") as SortOrder | null) || "desc";
+    const k = (startParams.get("sort_by") as SortKey | null) || "created_at";
+    const o = (startParams.get("sort_order") as SortOrder | null) || "desc";
     return { key: k, order: o };
   });
 
@@ -223,21 +255,21 @@ const ManageUser = () => {
   // all_filters["per-page"], which gets temporarily bumped to "fetch everything"
   // while a client-side filter (connection/seller-vendor) is active.
   const [pageSizeChoice, setPageSizeChoice] = useState(
-    () => Number(searchParams.get("per_page")) || DefaultPerPage
+    () => startLocal?.pageSize || Number(startParams.get("per_page")) || DefaultPerPage
   );
 
   // The single source of truth for all API query params
   const [all_filters, set_all_filters] = useState<Filters>(() => ({
-    page: Number(searchParams.get("page")) || 1,
-    "per-page": Number(searchParams.get("per_page")) || DefaultPerPage,
-    search: searchParams.get("search") || "",
-    sort_by: searchParams.get("sort_by") || "created_at",
-    sort_order: searchParams.get("sort_order") || "desc",
-    plan_status: searchParams.get("plan_status") || "",
-    user_type: searchParams.get("user_type") || "",
-    date_from: searchParams.get("date_from") || "",
-    date_to: searchParams.get("date_to") || "",
-    source: searchParams.get("source") || "",
+    page: Number(startParams.get("page")) || 1,
+    "per-page": Number(startParams.get("per_page")) || DefaultPerPage,
+    search: startParams.get("search") || "",
+    sort_by: startParams.get("sort_by") || "created_at",
+    sort_order: startParams.get("sort_order") || "desc",
+    plan_status: startParams.get("plan_status") || "",
+    user_type: startParams.get("user_type") || "",
+    date_from: startParams.get("date_from") || "",
+    date_to: startParams.get("date_to") || "",
+    source: startParams.get("source") || "",
   }));
 
   // ── Refs -----------------------------------------------------------------
@@ -272,7 +304,17 @@ const ManageUser = () => {
     if (all_filters.date_to) params.date_to = all_filters.date_to;
     if (all_filters.source) params.source = all_filters.source;
     setSearchParams(params, { replace: true });
+    try {
+      sessionStorage.setItem(MANAGE_USER_QUERY_KEY, new URLSearchParams(params).toString());
+    } catch { /* storage switched off: the URL still holds them */ }
   }, [all_filters]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    try {
+      const local: LocalFilters = { conn: connectionFilter, sellerType: sellerTypeFilter, pageSize: pageSizeChoice };
+      sessionStorage.setItem(MANAGE_USER_LOCAL_KEY, JSON.stringify(local));
+    } catch { /* storage switched off */ }
+  }, [connectionFilter, sellerTypeFilter, pageSizeChoice]);
 
   // ── API helpers ----------------------------------------------------------
 
@@ -1706,10 +1748,14 @@ const ManageUser = () => {
                                     </div>
                                   )}
                                   {d?.acq_source && (
-                                    <div style={{ fontSize: "12px", marginTop: "2px" }} title={d?.acq_campaign || undefined}>
-                                      <span style={{ color: "var(--color-text-muted, #888)" }}>Source </span>
-                                      <strong>{d.acq_source}{d?.acq_campaign ? ` / ${d.acq_campaign}` : ""}</strong>
-                                    </div>
+                                    // Campaign names (Facebook ads especially) run long and widened the
+                                    // whole table: one line, cut with "...", the full text on hover.
+                                    <Tooltip title={`${d.acq_source}${d?.acq_campaign ? ` / ${d.acq_campaign}` : ""}`}>
+                                      <div className="source-line" style={{ fontSize: "12px", marginTop: "2px" }}>
+                                        <span style={{ color: "var(--color-text-muted, #888)" }}>Source </span>
+                                        <strong>{d.acq_source}{d?.acq_campaign ? ` / ${d.acq_campaign}` : ""}</strong>
+                                      </div>
+                                    </Tooltip>
                                   )}
                                 </td>
 
@@ -1922,6 +1968,8 @@ const ManageUser = () => {
                     {/* ── Sticky pagination — paginates client-side over the full
                          filtered set when a connection/seller-vendor filter is active ── */}
                     <div className="manage-user-pagination-sticky">
+                      {/* The table's sideways scrollbar, kept on screen (the table's own one is at its very bottom). */}
+                      <StickyHScroll target={tableScrollRef} />
                       <Pagination
                         loading={loading}
                         pageSize={hasConnFilter ? pageSizeChoice : all_filters["per-page"]}

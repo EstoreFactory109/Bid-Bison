@@ -1,6 +1,7 @@
 import dayjs from "dayjs";
 import React, { useEffect, useState } from "react";
 import { Modal } from "react-bootstrap";
+import { Select } from "antd";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import EsfTable from "../../../../component/esf-table";
 import Pagination from "../../../../component/esf-table/lib/pagination";
@@ -22,7 +23,16 @@ export default function (props) {
     "per-page": DefaultPerPage,
     master_rule_id: selectedActionLog?.id,
     marketplace_id: selectedMarketplace,
+    // One log status (the server ignores anything it does not know); "" = all.
+    status: "",
   });
+
+  const onStatusChange = (status: string) => {
+    const next = { ...all_filters, page: 1, status };
+    set_all_filters(next);
+    setLoading(true);
+    GetActionLogList(next);
+  };
 
   useEffect(() => {
     GetActionLogList(all_filters);
@@ -232,6 +242,21 @@ export default function (props) {
         </Modal.Header>
         <Modal.Body>
           <>
+            <div className="d-flex align-items-center gap-2 mb-3">
+              <span className="text-muted fs-7">Status</span>
+              <Select
+                value={all_filters.status}
+                onChange={onStatusChange}
+                style={{ width: 160 }}
+                options={[
+                  { value: "", label: "All" },
+                  { value: "success", label: "Applied" },
+                  { value: "failed", label: "Failed" },
+                  { value: "skipped", label: "Skipped" },
+                  { value: "dry_run", label: "Test" },
+                ]}
+              />
+            </div>
             <div className="row">
               <div className="table-responsive">
                 {loading ? (

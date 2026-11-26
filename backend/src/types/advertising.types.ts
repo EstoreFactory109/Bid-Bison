@@ -360,6 +360,8 @@ export interface RuleLogsQuery extends PaginationQuery, DateRangeQuery {
   master_rule_id?: string | number;
   rule_type?: string;
   campaign_id?: string;
+  /** One log status: success (applied), dry_run (test), failed, skipped. Anything else is ignored. */
+  status?: string;
 }
 
 export interface ActionLogsQuery extends DateRangeQuery {

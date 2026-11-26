@@ -405,9 +405,38 @@ export const Wrapper = styled.div`
     background: var(--color-surface);
   }
 
+  /* The sideways scrollbar is the sticky one under the table (StickyHScroll); the box's own
+     one sat at the very bottom of a long table. Touchpad / shift-wheel scrolling still works. */
+  .manage-user-scroll-area {
+    scrollbar-width: none;
+  }
   .manage-user-scroll-area::-webkit-scrollbar {
     width: 6px;
-    height: 6px;
+    height: 0;
+  }
+  .manage-user-pagination-sticky .sticky-hscroll {
+    margin-bottom: 4px;
+  }
+  .manage-user-pagination-sticky .sticky-hscroll::-webkit-scrollbar {
+    height: 10px;
+  }
+  .manage-user-pagination-sticky .sticky-hscroll::-webkit-scrollbar-thumb {
+    background: var(--color-border-strong);
+    border-radius: 5px;
+  }
+  .manage-user-pagination-sticky .sticky-hscroll::-webkit-scrollbar-track {
+    background: var(--color-surface-muted, transparent);
+    border-radius: 5px;
+  }
+
+  /* Source / campaign in the Date column: one line, at most 230px, cut with an ellipsis. */
+  .manage-user-table .source-line {
+    max-width: 230px;
+    margin-left: auto;
+    margin-right: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .manage-user-scroll-area::-webkit-scrollbar-thumb {
     background: var(--color-border-strong);

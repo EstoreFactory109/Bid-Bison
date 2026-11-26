@@ -3,7 +3,9 @@ import React, { useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification, urlDecode } from "../../../config";
+import AuthShell from "../auth/lib/auth-shell";
 
+/** Set a new password with the emailed code: same frame and colours as Sign in / Sign up. */
 function Resetpassword() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -38,126 +40,82 @@ function Resetpassword() {
     return <Navigate to={"/sign-in"} />;
   }
 
+  const ready = !!otp && !!password && !!confirm_password;
   return (
-    <div
-      className="d-flex flex-column flex-column-fluid flex-lg-row bgi-size-cover bgi-attachment-fixed bgi-position-center bgi-no-repeat"
-      style={{
-        height: "100%",
-        backgroundImage: `url(/assets/media/login_bg_3.jpg)`,
-        // backgroundSize: "auto",
-        // backgroundRepeat: "repeat",
-      }}
-    >
-      <div className="d-flex flex-column-fluid flex-lg-row-auto justify-content-center justify-content-lg-end p-12 p-lg-40 mx-auto position-relative">
-        <div className="b1" />
-        <div className="b2" />
-
-        <div
-          className="d-flex flex-column align-items-stretch flex-center rounded-4 w-md-600px p-20 "
-          style={{
-            backgroundColor: "#a3a3a3a3",
-            backdropFilter: "blur(11px)",
-            border: "2px solid #6c6c6c",
+    <AuthShell>
+      <div className="d-flex flex-center flex-column flex-column-fluid px-lg-10 pb-15 pb-lg-10">
+        <form
+          className="form w-100"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (ready && !loading) submit();
           }}
         >
-          <div className=" text-center">
-            <img
-              src="/assets/media/bidbison_logo.png"
-              // className="h-40px"
-              style={{ height: "150px" }}
-              alt=""
-            />
-          </div>
-          <div className="d-flex flex-center flex-column flex-column-fluid px-lg-10 pb-15 pb-lg-10">
-            <div className="form w-100">
-              <div className="text-center mb-18">
-                <h1 className="tracking-in-expand-fwd  text-gray-100 fw-bold fs-2x mb-3">
-                  Setup New <b className="fw-boldest">Password</b>
-                </h1>
-
-                <div className="text-gray-200 fw-semibold fs-6">
-                  Enter your registered email address, and we’ll send you a link
-                  to reset your password, if your account exists.
-                </div>
-              </div>
-
-              <div className="fv-row mb-8">
-                <Input
-                  className="ant_common_input"
-                  size="large"
-                  placeholder="OTP from your email"
-                  autoComplete="one-time-code"
-                  value={otp}
-                  onChange={(e) => {
-                    set_otp(e.target.value);
-                  }}
-                />
-              </div>
-              <div className="fv-row mb-8">
-                <Input.Password
-                  className="ant_common_input"
-                  size="large"
-                  autoComplete="new-password"
-                  placeholder="New Password"
-                  value={password}
-                  onChange={(e) => {
-                    set_password(e.target.value);
-                  }}
-                />
-              </div>
-              <div className="fv-row mb-8">
-                <Input.Password
-                  className="ant_common_input"
-                  size="large"
-                  placeholder="Confirm Password"
-                  autoComplete="confirm-password"
-                  value={confirm_password}
-                  onChange={(e) => {
-                    set_confirm_password(e.target.value);
-                  }}
-                />
-              </div>
-
-              <div className="d-grid mb-10">
-                <button
-                  disabled={!otp || !password || !confirm_password}
-                  className="btn btn-primary h-50px"
-                  onClick={() => {
-                    submit();
-                  }}
-                >
-                  {loading ? (
-                    <span
-                      className="indicator-progress"
-                      style={{ display: "block" }}
-                    >
-                      Please wait...
-                      <span className="spinner-border spinner-border-sm align-middle ms-2" />
-                    </span>
-                  ) : (
-                    <span className="indicator-label">Submit</span>
-                  )}
-                </button>
-              </div>
-
-              <div className="d-flex justify-content-end">
-                <span className="text-muted fw-bold mb-3">
-                  Have an account with us?
-                  <Link to="/sign-in">
-                    <b className="fw-boldest text-white"> Sign in </b>
-                  </Link>
-                </span>
-              </div>
-              {/* <div className="d-flex flex-end  mt-5 flex-wrap gap-3 fs-base fw-semibold mb-8 text-white">
-                    <Link to="/sign-in">
-                      <b className="fw-boldest text-white"> Sign in</b>
-                    </Link>
-                  </div> */}
+          <div className="text-center mb-10 auth-heading-wrap">
+            <h1 className="tracking-in-expand-fwd text-gray-900 fw-bold fs-2x mb-3 auth-heading">
+              Set a new <span className="text-primary">password</span>
+            </h1>
+            <div className="text-gray-500 fw-semibold fs-6 auth-subheading">
+              Enter the code we emailed you and choose a new password.
             </div>
           </div>
-        </div>
+
+          <div className="fv-row mb-6">
+            <label className="form-label fw-semibold mb-1">Code from your email</label>
+            <Input
+              className="ant_common_input auth-input"
+              style={{ height: "50px" }}
+              placeholder="Code"
+              autoComplete="one-time-code"
+              value={otp}
+              onChange={(e) => set_otp(e.target.value)}
+            />
+          </div>
+          <div className="fv-row mb-6">
+            <label className="form-label fw-semibold mb-1">New password</label>
+            <Input.Password
+              className="ant_common_input auth-input"
+              style={{ height: "50px" }}
+              autoComplete="new-password"
+              placeholder="New password"
+              value={password}
+              onChange={(e) => set_password(e.target.value)}
+            />
+          </div>
+          <div className="fv-row mb-8">
+            <label className="form-label fw-semibold mb-1">Confirm password</label>
+            <Input.Password
+              className="ant_common_input auth-input"
+              style={{ height: "50px" }}
+              placeholder="Confirm password"
+              autoComplete="new-password"
+              value={confirm_password}
+              onChange={(e) => set_confirm_password(e.target.value)}
+            />
+          </div>
+
+          <div className="d-grid mb-8">
+            <button type="submit" disabled={!ready || loading} className="btn h-50px auth-submit-btn">
+              {loading ? (
+                <span className="indicator-progress" style={{ display: "block" }}>
+                  Please wait...
+                  <span className="spinner-border spinner-border-sm align-middle ms-2" />
+                </span>
+              ) : (
+                <span className="indicator-label">Save new password</span>
+              )}
+            </button>
+          </div>
+
+          <div className="text-center fs-6 fw-semibold text-gray-500">
+            Have an account with us?{" "}
+            <Link to="/sign-in" className="auth-link fw-bold">
+              Sign in
+            </Link>
+          </div>
+        </form>
       </div>
-    </div>
+    </AuthShell>
   );
 }
 
