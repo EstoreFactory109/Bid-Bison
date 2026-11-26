@@ -497,6 +497,33 @@ export function chunkCampaignMap(map: Record<string, string>, maxBytes = 50_000)
   return chunks;
 }
 
+/**
+ * Bid limits the seller left empty, in the marketplace's OWN currency: the same default as
+ * Autopilot's "Let the AI set them" (`defaultBidLimits`: Amazon's minimum as the floor, the
+ * account's own click costs for the ceiling). The preset defaults (0.20 / 2.50) are dollar
+ * figures: applied as they were, an Indian account got a ceiling of Rs 2.50 while its clicks
+ * cost Rs 11, and an AI cut took a bid from Rs 8 to Rs 2.50 (Meena Khanna, Nov 2026).
+ * autopilot.service imports this file, so it is loaded when called. On any error the limits
+ * stay empty and resolvePresetParams falls back to the preset defaults as before (logged).
+ */
+export async function withDefaultBidLimits<T extends { bid_floor?: number; bid_ceiling?: number; target_acos?: number }>(
+  dbName: string, marketplaceId: string, p: T,
+): Promise<T> {
+  const given = (v: number | undefined): v is number => Number.isFinite(v ?? NaN) && Number(v) > 0;
+  if (given(p.bid_floor) && given(p.bid_ceiling)) return p;
+  try {
+    const { autopilotService, defaultBidLimits } = await import('./autopilot.service.js');
+    const stats = await autopilotService.bidStats(dbName, marketplaceId).catch(() => null);
+    const d = defaultBidLimits(stats, getBidLimits(marketplaceId), p.target_acos ?? null);
+    const floor = given(p.bid_floor) ? p.bid_floor : d.bid_floor;
+    const ceiling = given(p.bid_ceiling) ? p.bid_ceiling : Math.max(d.bid_ceiling, floor * 2);
+    return { ...p, bid_floor: floor, bid_ceiling: ceiling };
+  } catch (err) {
+    logger.warn(`rule-preset: default bid limits not worked out for ${marketplaceId}, preset defaults used: ${err instanceof Error ? err.message : String(err)}`);
+    return p;
+  }
+}
+
 /** Validate + resolve the shared numeric params for a preset apply (single or bulk). */
 function resolvePresetParams(
   preset: RulePreset,
@@ -678,7 +705,7 @@ export const rulePresetService = {
     if (!preset) throw new Error(`Unknown preset: ${input.preset_key}`);
 
     if (!input.campaign_id) throw new Error('campaign_id is required.');
-    const { targetAcos, breakEven, bidFloor, bidCeiling } = resolvePresetParams(preset, input);
+    const { targetAcos, breakEven, bidFloor, bidCeiling } = resolvePresetParams(preset, await withDefaultBidLimits(dbName, input.marketplace_id, input));
     if (input.activate) await settleStrategyOverlaps(dbName, input.marketplace_id, [String(input.campaign_id)], input.take_over_campaign_ids, preset.name);
 
     const campaignList = { [input.campaign_id]: input.campaign_name ?? input.campaign_id };
@@ -839,12 +866,12 @@ export const rulePresetService = {
       throw new Error('This is already the strategy in use.');
     }
 
-    const { targetAcos, breakEven, bidFloor, bidCeiling } = resolvePresetParams(preset, {
+    const { targetAcos, breakEven, bidFloor, bidCeiling } = resolvePresetParams(preset, await withDefaultBidLimits(dbName, input.marketplace_id, {
       target_acos: Number(input.target_acos ?? meta.target_acos),
       break_even: input.break_even ?? meta.break_even ?? undefined,
       bid_floor: input.bid_floor ?? meta.bid_floor,
       bid_ceiling: input.bid_ceiling ?? meta.bid_ceiling,
-    });
+    }));
 
     const campaignList = safeParse<Record<string, string>>(m['campaign_list'], {});
     const campaignListJson = JSON.stringify(campaignList);
@@ -982,7 +1009,7 @@ export const rulePresetService = {
       throw new Error('At least one campaign is required.');
     }
 
-    const { targetAcos, breakEven, bidFloor, bidCeiling } = resolvePresetParams(preset, input);
+    const { targetAcos, breakEven, bidFloor, bidCeiling } = resolvePresetParams(preset, await withDefaultBidLimits(dbName, input.marketplace_id, input));
 
     // Build the multi-campaign map (dedupe by campaign_id; ignore blanks).
     const campaignList: Record<string, string> = {};

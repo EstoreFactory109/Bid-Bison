@@ -34,8 +34,11 @@ const SetupStrategyModal = (props) => {
       setSearch("");
       setTargetAcos(null);
       setBreakEven(null);
-      setBidFloor(preset?.default_bid_floor ?? 0.2);
-      setBidCeiling(preset?.default_bid_ceiling ?? 2.5);
+      // Empty = worked out on the server in this marketplace's currency (Amazon's minimum and
+      // the account's own click costs). The preset defaults are dollar figures: Rs 2.50 as an
+      // Indian ceiling cut a Rs 8 bid to Rs 2.50.
+      setBidFloor(null);
+      setBidCeiling(null);
       setRunNow(false);
     }
   }, [show, preset]);
@@ -81,7 +84,7 @@ const SetupStrategyModal = (props) => {
       DisplayNotification("error", "Error", "This strategy requires a valid Break-even ACoS.");
       return;
     }
-    if (Number(bidCeiling) <= Number(bidFloor)) {
+    if (bidFloor != null && bidCeiling != null && Number(bidCeiling) <= Number(bidFloor)) {
       DisplayNotification("error", "Error", "Bid ceiling must be greater than bid floor.");
       return;
     }
@@ -103,8 +106,8 @@ const SetupStrategyModal = (props) => {
       campaigns,
       target_acos: Number(targetAcos),
       break_even: preset?.needs_break_even ? Number(breakEven) : undefined,
-      bid_floor: Number(bidFloor),
-      bid_ceiling: Number(bidCeiling),
+      bid_floor: bidFloor != null ? Number(bidFloor) : undefined,
+      bid_ceiling: bidCeiling != null ? Number(bidCeiling) : undefined,
       activate: true,
       run_now: runNow,
     };
@@ -261,6 +264,7 @@ const SetupStrategyModal = (props) => {
             size="large"
             min={0.02}
             step={0.05}
+            placeholder="Automatic"
             value={bidFloor}
             onChange={(v) => setBidFloor(v)}
           />
@@ -271,9 +275,13 @@ const SetupStrategyModal = (props) => {
             className="w-100"
             size="large"
             step={0.05}
+            placeholder="Automatic"
             value={bidCeiling}
             onChange={(v) => setBidCeiling(v)}
           />
+        </div>
+        <div className="col-12 text-muted fs-8 mb-4" style={{ marginTop: -8 }}>
+          Leave empty and they are set for you: the floor is Amazon's minimum here, the ceiling comes from what your clicks cost.
         </div>
       </div>
 
