@@ -1,4 +1,5 @@
 import mysql from 'mysql2/promise';
+import { RETENTION_EDGE_DAYS } from '../utils/advRetention';
 import { UserRow, EventRow, ParsedEventDetails, SP_CREDENTIALS, ADV_CREDENTIALS } from '../types';
 
 // ─── Master DB ───────────────────────────────────────────────────────────────
@@ -130,6 +131,14 @@ const HAS_REPORT_ID_SQL = `event_details IS NOT NULL
  */
 export const RETRY_BACKOFF_SECONDS = Math.max(0, Number(process.env.RETRY_BACKOFF_SECONDS ?? 900) || 0);
 
+/**
+ * Days about to pass Amazon's retention (Sponsored Brands: 60) go before newer days: the newest
+ * first order let them wait out a backlog and be refused (Nov 2026). The edge is
+ * RETENTION_EDGE_DAYS wide, a few days of re-fetch per profile, so yesterday waits little.
+ */
+const RETENTION_EDGE_FIRST_SQL =
+  `(event_date < CURDATE() - INTERVAL ${60 - RETENTION_EDGE_DAYS} DAY AND event_date >= CURDATE() - INTERVAL 60 DAY) DESC`;
+
 export async function getPhase1Events(
   conn: mysql.Connection,
   eventType: string,
@@ -156,7 +165,7 @@ export async function getPhase1Events(
       AND retry_count  < 3
       AND (retry_count = 0 OR updated_at <= UNIX_TIMESTAMP() - retry_count * ${RETRY_BACKOFF_SECONDS})
       AND ${NO_REPORT_ID_SQL}${profCond}
-    ORDER BY priority ASC, event_date DESC, id ASC
+    ORDER BY priority ASC, ${RETENTION_EDGE_FIRST_SQL}, event_date DESC, id ASC
     LIMIT ${safeLimit}
   `, [eventType]);
   return rows as EventRow[];

@@ -455,17 +455,51 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
         return;
       }
 
-      // Lifecycle flow 5 replaces this report for the accounts it covers (those
-      // that reached card_added); everyone else keeps getting this one.
-      if (isLifecycleFlowEnabled(WEEKLY_REPORT_FLOW) && (await lifecycleRepository.hasEvent(user.id, 'card_added'))) {
-        logger.info(`email-worker: skipping weekly-performance for userId=${userId} (lifecycle weekly report)`);
-        return;
-      }
-
       // Once fetching is paused the numbers stop moving; a weekly report of
       // frozen data would read as a broken product, not a reason to add a card.
       if (!(await dataFetchGate.isAllowed(userId))) {
         logger.info(`email-worker: skipping weekly-performance for userId=${userId} (data fetching paused)`);
+        return;
+      }
+
+      /**
+       * Accounts the automation is running get a SECOND email, alongside the usual one.
+       *
+       * They answer different questions and both are wanted. The standard report is the
+       * account's own Amazon numbers — what is there, whatever caused it. This one is what
+       * the automation did about them. Replacing the first with the second would take away
+       * figures a seller still checks; sending only the first would leave the thing they are
+       * paying for invisible.
+       *
+       * Sent BEFORE the standard report so the two arrive in a sensible order, and its
+       * failure is caught inside `sendAiWeekly` — a problem building this digest must not
+       * cost the seller their ordinary report.
+       *
+       * Also BEFORE the lifecycle check below: the lifecycle weekly report replaces only the
+       * standard report, and has no AI section. With this after it, a paying seller (card
+       * added) running Autopilot never got the AI summary at all (Sameera, Nov 2026).
+       */
+      let onAi = false;
+      try {
+        onAi = await aiWeeklyDigestService.isOnAiAutomation(user.db_name);
+      } catch (err) {
+        logger.warn(`email-worker: could not tell if userId=${userId} is on AI automation - ${String(err)}`);
+      }
+
+      if (onAi) {
+        // A marketplace with nothing to report sends nothing — a weekly "0 changes" email is
+        // how a seller learns to delete this one unopened. The standard report goes either
+        // way, so a quiet week still leaves them with a weekly email.
+        await sendAiWeekly(
+          { email: user.email, name: user.name, db_name: user.db_name },
+          userId,
+        );
+      }
+
+      // Lifecycle flow 5 replaces the standard report for the accounts it covers (those
+      // that reached card_added); everyone else keeps getting this one.
+      if (isLifecycleFlowEnabled(WEEKLY_REPORT_FLOW) && (await lifecycleRepository.hasEvent(user.id, 'card_added'))) {
+        logger.info(`email-worker: skipping weekly-performance for userId=${userId} (lifecycle weekly report)`);
         return;
       }
 
@@ -485,36 +519,6 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
       if (marketplaceIds.length === 0) {
         logger.warn(`email-worker: weekly-performance userId=${userId}, no active marketplaces, skipping`);
         return;
-      }
-
-      /**
-       * Accounts the automation is running get a SECOND email, alongside the usual one.
-       *
-       * They answer different questions and both are wanted. The standard report is the
-       * account's own Amazon numbers — what is there, whatever caused it. This one is what
-       * the automation did about them. Replacing the first with the second would take away
-       * figures a seller still checks; sending only the first would leave the thing they are
-       * paying for invisible.
-       *
-       * Sent BEFORE the standard report so the two arrive in a sensible order, and its
-       * failure is caught inside `sendAiWeekly` — a problem building this digest must not
-       * cost the seller their ordinary report.
-       */
-      let onAi = false;
-      try {
-        onAi = await aiWeeklyDigestService.isOnAiAutomation(user.db_name);
-      } catch (err) {
-        logger.warn(`email-worker: could not tell if userId=${userId} is on AI automation - ${String(err)}`);
-      }
-
-      if (onAi) {
-        // A marketplace with nothing to report sends nothing — a weekly "0 changes" email is
-        // how a seller learns to delete this one unopened. The standard report goes either
-        // way, so a quiet week still leaves them with a weekly email.
-        await sendAiWeekly(
-          { email: user.email, name: user.name, db_name: user.db_name },
-          userId,
-        );
       }
 
       // company_name is the seller's own business/brand identity; seller_name is the legacy

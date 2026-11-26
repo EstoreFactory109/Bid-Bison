@@ -11,6 +11,7 @@ import { createSpReport } from '../api/spApi';
 import { createAdvReport, buildAdvReportBody } from '../api/advApi';
 import { evictLwaToken } from '../api/lwaAuth';
 import { SP_REPORT, ADVERTISING_REPORT, EventRow, ParsedEventDetails, SpCredentials } from '../types';
+import { advRetentionDays, beyondAdvRetention } from '../utils/advRetention';
 import { logger } from '../utils/logger';
 import { sleep } from '../utils/retry';
 import { closeQuietly } from '../utils/sql';
@@ -146,6 +147,13 @@ export async function requestEvent(ctx: RequestCtx, eventType: string, event: Ev
       if (!details.campaign_type || !details.record_type || !details.data_start_time || !details.data_end_time) {
         logger.warn('ADV event missing required fields', { userId, eventId: event.id });
         await setEventFailed(conn, event.id, 'Missing required fields in event_details');
+        return 'next';
+      }
+
+      // A day Amazon no longer keeps (Sponsored Brands: 60 days) can only be refused: failed
+      // here, no request spent on it.
+      if (beyondAdvRetention(details.campaign_type, details.data_start_time, new Date().toISOString().slice(0, 10))) {
+        await setEventFailed(conn, event.id, `Older than Amazon keeps ${details.campaign_type} report data (${advRetentionDays(details.campaign_type)} days), not requested`);
         return 'next';
       }
 
