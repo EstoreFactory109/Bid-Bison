@@ -10,7 +10,7 @@ import { getSpReportStatus, downloadSpReport } from '../api/spApi';
 import { getAdvReportStatus, downloadAdvReport } from '../api/advApi';
 import { saveAdvData } from '../savers/advSaver';
 import { saveSpApiReport, syncProductImagesAfterReport } from '../savers/spApiSaver';
-import { SP_REPORT, ADVERTISING_REPORT, ParsedEventDetails } from '../types';
+import { SP_REPORT, ADVERTISING_REPORT, EventRow, ParsedEventDetails } from '../types';
 import { logger } from '../utils/logger';
 import { sleep } from '../utils/retry';
 import { closeQuietly } from '../utils/sql';
@@ -18,7 +18,7 @@ import { regionLabel } from '../utils/marketplaceRegion';
 import { eventsForTick, advRecordType, deferSpThrottle, guardedWrite, runForPendingUsers } from './shared';
 
 /** Work to run once this user's event loop is done, before the connection closes. */
-type AfterEvents = Array<{ label: string; run: () => Promise<void> }>;
+export type AfterEvents = Array<{ label: string; run: () => Promise<void> }>;
 
 // Per profile (ADV) / per seller (SP) per tick. Each one is a cheap status GET
 // unless the report is ready. At 10 the nightly attribution re-sync alone (22
@@ -162,6 +162,104 @@ async function handleAdvEvent(
   await setEventFailed(conn, eventId, `Amazon ADV status: ${status.status}`);
 }
 
+/** `next` = handled; `skip` = not touched (malformed, no report_id, claim failed); `stop` = this seller's SP quota is spent, the rest of its SP downloads wait. */
+export type DownloadOutcome = 'next' | 'skip' | 'stop';
+
+/**
+ * Checks ONE requested report on Amazon and, when it is ready, downloads it and saves it
+ * (status still processing = back to PENDING, no retry spent; SP throttle deferral; any
+ * other failure written to the event). Shared by the cron downloader and the queue loop.
+ * Saves run inside the savers' transactions on `conn`, so a caller must not run two of
+ * these for the same connection at the same time.
+ */
+export async function downloadEvent(
+  conn: mysql.Connection, userId: number, eventType: string, event: EventRow, afterEvents: AfterEvents,
+): Promise<DownloadOutcome> {
+  let details: ParsedEventDetails;
+  try { details = JSON.parse(event.event_details || '{}'); }
+  catch {
+    logger.error('Malformed event_details — skipping', { userId, eventId: event.id });
+    await setEventFailed(conn, event.id, 'Malformed event_details JSON').catch(() => {});
+    return 'skip';
+  }
+
+  if (!details.report_id) {
+    logger.warn('Phase 2 event has no report_id — skipping', { userId, eventId: event.id });
+    return 'skip';
+  }
+
+  // A failed claim skips this event only; the rest still run.
+  try {
+    await setEventInProgress(conn, event.id);
+  } catch (err) {
+    logger.error('Could not mark event IN_PROGRESS, skipping it this cycle', {
+      userId, eventId: event.id, error: err instanceof Error ? err.message : String(err),
+    });
+    return 'skip';
+  }
+
+  try {
+    if (eventType === SP_REPORT) {
+      await handleSpEvent(
+        conn, userId, event.id, event.event_name,
+        event.marketplace_id, event.marketplace, details, afterEvents,
+      );
+    } else if (eventType === ADVERTISING_REPORT) {
+      await handleAdvEvent(
+        conn, userId, event.id, event.event_name,
+        event.marketplace_id, event.marketplace, details,
+        event.profile_id,
+      );
+    }
+  } catch (err) {
+    // SP-API throttle on getReport / getReportDocument (Amazon's 429, or our
+    // limiter holding the call back; see utils/spRateLimiter). This used to
+    // fall into the FAILED branch below, so every morning the 30-day orders
+    // refresh lost a handful of finished reports to getReportDocument's
+    // 1-per-minute quota. The report is still on Amazon's side: put the
+    // event back to PENDING with its report_id and no retry spent, and let
+    // the rest of this seller's SP downloads wait for a later tick (the
+    // quota is per seller). Only Amazon's 429s count towards the cap.
+    const throttle = eventType === SP_REPORT
+      ? await deferSpThrottle(conn, err, event.id, details, {
+        userId, noteContext: ' while downloading', resetToPending: true,
+      })
+      : null;
+    if (throttle?.deferred) {
+      const { fromAmazon, rl, throttled } = throttle;
+      const logMeta = { userId, eventId: event.id, fromAmazon, retryInMs: rl?.retryInMs, throttled };
+      if (fromAmazon) logger.warn('SP-API quota spent, this seller\'s SP downloads wait for a later cycle', logMeta);
+      else logger.info('SP-API quota spent, this seller\'s SP downloads wait for a later cycle', logMeta);
+      return 'stop';
+    }
+
+    const msg = err instanceof Error ? err.message : String(err);
+    logger.error('Download handler threw', { userId, eventId: event.id, error: msg });
+
+    // savers roll back their own transactions on error and rethrow — no manual ROLLBACK needed
+    await guardedWrite('mark the failed download', async () => {
+      await setEventFailed(conn!, event.id, msg.substring(0, 500));
+      await logError(conn!, event.id, event.event_name, msg);
+    }, { userId, eventId: event.id });
+  }
+
+  return 'next';
+}
+
+/**
+ * Deferred follow-ups of a user's downloads (catalog image sync), one at a time on the
+ * user's connection while it is still open; a failure is logged and never thrown.
+ */
+export async function runAfterEvents(afterEvents: AfterEvents, userId: number): Promise<void> {
+  for (const task of afterEvents) {
+    try {
+      await task.run();
+    } catch (err) {
+      logger.warn(`${task.label} failed`, { userId, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+}
+
 // ─── Per-user downloader ──────────────────────────────────────────────────────
 
 async function processUserDownloader(
@@ -183,88 +281,13 @@ async function processUserDownloader(
       if (!events.length) continue;
 
       for (const event of events) {
-        let details: ParsedEventDetails;
-        try { details = JSON.parse(event.event_details || '{}'); }
-        catch {
-          logger.error('Malformed event_details — skipping', { userId, eventId: event.id });
-          await setEventFailed(conn, event.id, 'Malformed event_details JSON').catch(() => {});
-          continue;
-        }
-
-        if (!details.report_id) {
-          logger.warn('Phase 2 event has no report_id — skipping', { userId, eventId: event.id });
-          continue;
-        }
-
-        // A failed claim skips this event only; the rest still run.
-        try {
-          await setEventInProgress(conn, event.id);
-        } catch (err) {
-          logger.error('Could not mark event IN_PROGRESS, skipping it this cycle', {
-            userId, eventId: event.id, error: err instanceof Error ? err.message : String(err),
-          });
-          continue;
-        }
-
-        try {
-          if (eventType === SP_REPORT) {
-            await handleSpEvent(
-              conn, userId, event.id, event.event_name,
-              event.marketplace_id, event.marketplace, details, afterEvents,
-            );
-          } else if (eventType === ADVERTISING_REPORT) {
-            await handleAdvEvent(
-              conn, userId, event.id, event.event_name,
-              event.marketplace_id, event.marketplace, details,
-              event.profile_id,
-            );
-          }
-        } catch (err) {
-          // SP-API throttle on getReport / getReportDocument (Amazon's 429, or our
-          // limiter holding the call back; see utils/spRateLimiter). This used to
-          // fall into the FAILED branch below, so every morning the 30-day orders
-          // refresh lost a handful of finished reports to getReportDocument's
-          // 1-per-minute quota. The report is still on Amazon's side: put the
-          // event back to PENDING with its report_id and no retry spent, and let
-          // the rest of this seller's SP downloads wait for a later tick (the
-          // quota is per seller). Only Amazon's 429s count towards the cap.
-          const throttle = eventType === SP_REPORT
-            ? await deferSpThrottle(conn, err, event.id, details, {
-              userId, noteContext: ' while downloading', resetToPending: true,
-            })
-            : null;
-          if (throttle?.deferred) {
-            const { fromAmazon, rl, throttled } = throttle;
-            const logMeta = { userId, eventId: event.id, fromAmazon, retryInMs: rl?.retryInMs, throttled };
-            if (fromAmazon) logger.warn('SP-API quota spent, this seller\'s SP downloads wait for a later cycle', logMeta);
-            else logger.info('SP-API quota spent, this seller\'s SP downloads wait for a later cycle', logMeta);
-            break;
-          }
-
-          const msg = err instanceof Error ? err.message : String(err);
-          logger.error('Download handler threw', { userId, eventId: event.id, error: msg });
-
-          // savers roll back their own transactions on error and rethrow — no manual ROLLBACK needed
-          await guardedWrite('mark the failed download', async () => {
-            await setEventFailed(conn!, event.id, msg.substring(0, 500));
-            await logError(conn!, event.id, event.event_name, msg);
-          }, { userId, eventId: event.id });
-        }
-
-        await sleep(200);
+        const outcome = await downloadEvent(conn, userId, eventType, event, afterEvents);
+        if (outcome === 'stop') break;
+        if (outcome === 'next') await sleep(200);
       }
     }
 
-    // Deferred follow-ups (catalog image sync) run here, one at a time, on this
-    // connection while it is still open; a failure is logged and does not stop
-    // the pending count from being reported.
-    for (const task of afterEvents) {
-      try {
-        await task.run();
-      } catch (err) {
-        logger.warn(`${task.label} failed`, { userId, error: err instanceof Error ? err.message : String(err) });
-      }
-    }
+    await runAfterEvents(afterEvents, userId);
 
     return await getPendingCount(conn);
 

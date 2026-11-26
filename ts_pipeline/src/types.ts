@@ -30,6 +30,8 @@ export interface ParsedEventDetails {
   is_search_term?: boolean | number | string;
   /** Times Amazon answered this event with 429 (deferred without a retry). */
   throttled?: number;
+  /** Unix seconds the report_id was saved (saveReportId): times the queue loop's status checks. */
+  requested_at?: number;
 }
 
 export interface SpCredentials {
