@@ -40,7 +40,7 @@ vi.mock('../../repositories/event-seeder.repository.js', () => ({
     bulkInsertEvents:              vi.fn(),
     syncPendingReportsCount:       vi.fn(),
     deactivatePreviousStatus:      vi.fn(),
-    getProfileAccessLostProfiles:  vi.fn(),
+    getReconnectRequiredProfiles:  vi.fn(),
   },
 }));
 
@@ -70,7 +70,7 @@ beforeEach(() => {
   r.bulkInsertEvents.mockResolvedValue(0);
   r.syncPendingReportsCount.mockResolvedValue(undefined);
   r.deactivatePreviousStatus.mockResolvedValue(undefined);
-  r.getProfileAccessLostProfiles.mockResolvedValue(new Set<string>());
+  r.getReconnectRequiredProfiles.mockResolvedValue(new Set<string>());
   vi.mocked(campaignSyncQueue.add).mockResolvedValue({ id: 'job-mock' } as never);
 });
 
@@ -633,14 +633,14 @@ describe('seedForUser, profiles Amazon no longer serves', () => {
 
   it('seeds only one probe day for a profile that lost access', async () => {
     vi.mocked(eventSeederRepository).getActiveConfigs.mockResolvedValue([advCfg('111')]);
-    vi.mocked(eventSeederRepository).getProfileAccessLostProfiles.mockResolvedValue(new Set(['111']));
+    vi.mocked(eventSeederRepository).getReconnectRequiredProfiles.mockResolvedValue(new Set(['111']));
     await eventSeederService.seedForUser('187', 'esf_db_access_lost');
     expect(seededDates()).toHaveLength(1);
   });
 
   it('seeds the full window for a profile that still has access', async () => {
     vi.mocked(eventSeederRepository).getActiveConfigs.mockResolvedValue([advCfg('222')]);
-    vi.mocked(eventSeederRepository).getProfileAccessLostProfiles.mockResolvedValue(new Set(['111']));
+    vi.mocked(eventSeederRepository).getReconnectRequiredProfiles.mockResolvedValue(new Set(['111']));
     await eventSeederService.seedForUser('187', 'esf_db_access_ok');
     expect(seededDates().length).toBeGreaterThanOrEqual(30);
   });

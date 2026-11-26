@@ -376,13 +376,17 @@ export const eventSeederRepository = {
   },
 
   /**
-   * Advertising profiles whose credential Amazon stopped serving ("does not have access to
-   * profile": `reconnect_reason = 'profile_access'`, set by the ts_pipeline requester and
-   * cleared when a request is accepted again). Matched on the column, else the id inside
-   * credential_details (older rows). Fails open: any error is an empty set, so seeding goes
-   * on as before.
+   * Advertising profiles whose credential needs the seller to reconnect, for any reason:
+   * 'profile_access' (Amazon stopped serving the profile; set by the ts_pipeline requester,
+   * cleared when a request is accepted again) or 'invalid_grant' (the token refresh was refused:
+   * revoked or never fully granted; set and cleared by the hourly token refresh), or a flag from
+   * before the reason column. Every report of such a profile fails. Rich Turner (user 669,
+   * Nov 2026): token refused 40 minutes after connecting, ~600 refused requests a day for a week,
+   * because only 'profile_access' was counted here. Matched on the column, else the id inside
+   * credential_details (older rows). Fails open: any error is an empty set, so seeding goes on
+   * as before.
    */
-  async getProfileAccessLostProfiles(dbName: string): Promise<Set<string>> {
+  async getReconnectRequiredProfiles(dbName: string): Promise<Set<string>> {
     const pool = getTenantPool(dbName);
     const [rows] = await pool
       .query<RowDataPacket[]>(
@@ -390,7 +394,7 @@ export const eventSeederRepository = {
                   JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.profile_id')), NULL)) AS p
            FROM user_credentials
           WHERE credential_type = 'Advertising-API' AND status = 1 AND deleted_at IS NULL
-            AND reconnect_required_at IS NOT NULL AND reconnect_reason = 'profile_access'`,
+            AND reconnect_required_at IS NOT NULL`,
       )
       .catch(() => [[] as RowDataPacket[], null]);
     return new Set((rows as RowDataPacket[]).map((r) => String(r['p'] ?? '')).filter(Boolean));

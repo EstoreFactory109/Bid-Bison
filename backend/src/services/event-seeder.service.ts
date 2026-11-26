@@ -745,11 +745,12 @@ export const eventSeederService = {
       }
     }
 
-    // Profiles Amazon no longer lets us read (seller must reconnect). Their reports fail
-    // every time, so only yesterday is seeded as a probe: the pipeline clears the flag as
-    // soon as Amazon accepts a request, and the full window comes back the next run.
-    // Before this, four accounts sent ~500 refused requests a day each (Nov 2026).
-    const accessLost = await eventSeederRepository.getProfileAccessLostProfiles(dbName);
+    // Profiles whose seller must reconnect (lost profile access, or a refused token). Their
+    // reports fail every time, so only yesterday is seeded as a probe: the flag is cleared when
+    // Amazon accepts again (pipeline) or the token refreshes again (token refresh), and the full
+    // window comes back the next run. Before this, four accounts sent ~500 refused requests a
+    // day each (Nov 2026), and a refused token (Rich Turner) still got the whole window.
+    const accessLost = await eventSeederRepository.getReconnectRequiredProfiles(dbName);
 
     let inserted = 0;
 
