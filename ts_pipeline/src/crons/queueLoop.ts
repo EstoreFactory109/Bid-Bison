@@ -200,8 +200,13 @@ async function downloadDue(conn: mysql.Connection, userId: number, s: Shared): P
         const st = await getAdvReportStatus(c, details.report_id);
         return st.status === 'PENDING' || st.status === 'PROCESSING' ? 'building' as const : 'handle' as const;
       } catch (err) {
-        // The CHECK failed (a 429 on the status call, a timeout), not the report: it is looked at
-        // again on a later visit. Handing it to the downloader failed reports still building.
+        // A definite answer about the report (404: Amazon has no such report, other 4xx) goes to
+        // the handler, which decides (a 404 is requested again). Holding these as "building" kept
+        // them in the profile's window for good: 30 of 30 slots on two accounts (26 Nov 2026).
+        const code = (err as { response?: { status?: number } })?.response?.status;
+        if (typeof code === 'number' && code >= 400 && code < 500 && code !== 429) return 'handle' as const;
+        // The CHECK failed (a 429 on the status call, a timeout, a 5xx), not the report: it is
+        // looked at again on a later visit. Handing it to the downloader failed reports still building.
         logger.warn('Ads report status check failed, checked again later', { userId, eventId: e.id, error: String(err) });
         return 'building' as const;
       }

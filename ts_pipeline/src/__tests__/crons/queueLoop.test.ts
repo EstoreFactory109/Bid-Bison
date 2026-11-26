@@ -163,6 +163,16 @@ describe('due reports are checked together, only ready ones downloaded', () => {
     expect(q.setEventPending).toHaveBeenCalledWith(expect.anything(), 1);
   });
 
+  it('a 404 on the status check goes to the handler, not kept as building (26 Nov 2026)', async () => {
+    m(q.getDueInFlightEvents).mockImplementation(async (_c: unknown, type: string) =>
+      (type === ADVERTISING_REPORT ? [ev(1, 'p1', 'r1')] : []));
+    m(getAdvReportStatus).mockRejectedValue(Object.assign(new Error('Request failed with status code 404'), { response: { status: 404 } }));
+    m(downloadEvent).mockResolvedValue('next');
+    await visitUser({ id: 1, db_name: 'db' }, shared());
+    expect(m(downloadEvent).mock.calls.map((c) => (c[3] as EventRow).id)).toEqual([1]);
+    expect(q.setEventPending).not.toHaveBeenCalled();
+  });
+
   it('writes the master pending count only when it moves, and reports workable events', async () => {
     const s = shared();
     m(q.getWorkableCount).mockResolvedValue(0);

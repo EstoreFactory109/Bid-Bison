@@ -17,6 +17,7 @@ vi.mock('../../db/queries', () => ({
   setEventInProgress: vi.fn(), setEventDone: vi.fn(), setEventFailed: vi.fn(), setEventPending: vi.fn(),
   setEventNoData: vi.fn(), updateMasterPendingReports: vi.fn(), getPendingCount: vi.fn(),
   deferThrottledEvent: vi.fn(), getSpCredentials: vi.fn(), getAdvCredentials: vi.fn(), logError: vi.fn(),
+  requeueLostReport: vi.fn(),
 }));
 vi.mock('../../api/spApi', () => ({ getSpReportStatus: vi.fn(), downloadSpReport: vi.fn() }));
 vi.mock('../../api/advApi', () => ({ getAdvReportStatus: vi.fn(), downloadAdvReport: vi.fn() }));
@@ -29,12 +30,13 @@ vi.mock('../../utils/retry', async (orig) => ({
 
 import * as q from '../../db/queries';
 import * as sp from '../../api/spApi';
+import * as adv from '../../api/advApi';
 import * as saver from '../../savers/spApiSaver';
 import { connectUserDb } from '../../db/userDb';
 import { getMasterPool } from '../../db/masterDb';
 import { runReportDownloader } from '../../crons/reportDownloader';
 import { SpRateLimitedError } from '../../utils/spRateLimiter';
-import { SP_REPORT } from '../../types';
+import { SP_REPORT, ADVERTISING_REPORT } from '../../types';
 
 const m = <T extends (...a: never[]) => unknown>(f: T) => f as unknown as ReturnType<typeof vi.fn>;
 
@@ -100,6 +102,36 @@ describe('downloader: a throttle is not a failure', () => {
 
     await runReportDownloader();
 
+    expect(q.setEventFailed).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('downloader: an Ads report Amazon does not have', () => {
+  function advEvent(id: number): EventRow {
+    return { ...event(id), event_type: ADVERTISING_REPORT, event_name: 'SP Campaigns', profile_id: 'p1',
+      event_details: JSON.stringify({ campaign_type: 'SPONSORED_PRODUCTS', record_type: 'campaigns', report_id: `rep${id}` }) };
+  }
+  function setupAdv(events: EventRow[]) {
+    setup([]);
+    m(q.getPhase2Events).mockImplementation(async (_c: unknown, type: string) => (type === ADVERTISING_REPORT ? events : []));
+    m(q.getAdvCredentials).mockResolvedValue({ id: 2, client_id: 'c', client_secret: 's', refresh_token: 'r', profile_id: 'p1', region: 'na' });
+    m(q.requeueLostReport).mockResolvedValue(undefined);
+    m(q.getDistinctPendingProfiles).mockResolvedValue(['p1']);
+  }
+
+  it('404 on the status: the report is requested again, not failed (26 Nov 2026)', async () => {
+    setupAdv([advEvent(1)]);
+    m(adv.getAdvReportStatus).mockRejectedValue(Object.assign(new Error('Request failed with status code 404'), { response: { status: 404 } }));
+    await runReportDownloader();
+    expect(q.requeueLostReport).toHaveBeenCalledWith(expect.anything(), 1, expect.stringContaining('404'));
+    expect(q.setEventFailed).not.toHaveBeenCalled();
+  });
+
+  it('other status errors still fail the event as before', async () => {
+    setupAdv([advEvent(1)]);
+    m(adv.getAdvReportStatus).mockRejectedValue(Object.assign(new Error('boom'), { response: { status: 400 } }));
+    await runReportDownloader();
+    expect(q.requeueLostReport).not.toHaveBeenCalled();
     expect(q.setEventFailed).toHaveBeenCalledTimes(1);
   });
 });

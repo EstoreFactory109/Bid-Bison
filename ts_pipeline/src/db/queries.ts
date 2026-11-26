@@ -237,6 +237,24 @@ export async function setEventNoData(conn: mysql.Connection, eventId: number): P
   );
 }
 
+/**
+ * The report this event waits for does not exist on Amazon (404 on its status): forget its id and
+ * put the event back to request a fresh one. Spends a retry, so the usual backoff applies and an
+ * event Amazon keeps losing ends FAILED after three tries instead of looping.
+ */
+export async function requeueLostReport(conn: mysql.Connection, eventId: number, note: string): Promise<void> {
+  await conn.execute(
+    `UPDATE system_event_processes
+     SET event_details = JSON_REMOVE(event_details, '$.report_id', '$.requested_at'),
+         event_status  = IF(retry_count + 1 >= 3, 'FAILED', 'PENDING'),
+         retry_count   = retry_count + 1,
+         note          = ?,
+         updated_at    = UNIX_TIMESTAMP()
+     WHERE id = ? AND JSON_VALID(event_details)`,
+    [note, eventId],
+  );
+}
+
 export async function setEventPending(conn: mysql.Connection, eventId: number): Promise<void> {
   await conn.execute(
     "UPDATE system_event_processes SET event_status = 'PENDING', updated_at = UNIX_TIMESTAMP() WHERE id = ?",

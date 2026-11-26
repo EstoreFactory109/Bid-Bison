@@ -4,7 +4,7 @@ import {
   getPhase2Events,
   setEventInProgress, setEventDone, setEventFailed, setEventPending, setEventNoData,
   getPendingCount,
-  getSpCredentials, getAdvCredentials, logError,
+  getSpCredentials, getAdvCredentials, logError, requeueLostReport,
 } from '../db/queries';
 import { getSpReportStatus, downloadSpReport } from '../api/spApi';
 import { getAdvReportStatus, downloadAdvReport } from '../api/advApi';
@@ -115,7 +115,17 @@ async function handleAdvEvent(
   }
 
   const reportId = details.report_id!;
-  const status   = await getAdvReportStatus(creds, reportId);
+  let status: Awaited<ReturnType<typeof getAdvReportStatus>>;
+  try {
+    status = await getAdvReportStatus(creds, reportId);
+  } catch (err) {
+    // 404: Amazon has no such report (seen Nov 2026 on reports requested minutes earlier). Waiting
+    // can never make it appear: ask for a new one instead of failing the day or checking forever.
+    if ((err as { response?: { status?: number } })?.response?.status !== 404) throw err;
+    logger.warn('ADV report not found on Amazon, requested again', { userId, eventId, reportId, profileId });
+    await requeueLostReport(conn, eventId, `Report ${reportId} not found on Amazon (404), requested again`);
+    return 'failed';
+  }
 
   if (status.status === 'PENDING' || status.status === 'PROCESSING') {
     // Still processing — undo IN_PROGRESS (no retry increment)
