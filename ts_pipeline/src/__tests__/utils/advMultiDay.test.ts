@@ -49,10 +49,10 @@ describe('planAdvChunks', () => {
     expect(chunks).toHaveLength(8); // per kind: yesterday + the other two days
   });
 
-  it('a retried day and a day whose report failed go on their own', () => {
+  it('a day whose multi-day report failed goes on its own; a plain retry (5xx) stays packed', () => {
     const events = [ev(dayAgo(1)), ev(dayAgo(2)), ev(dayAgo(3), { retry: 1 }), ev(dayAgo(4), { single: true }), ev(dayAgo(5))];
     expect(spans(planAdvChunks(events, { today: TODAY, limit: 60 }))).toEqual([
-      `${dayAgo(1)}..${dayAgo(1)}:1`, `${dayAgo(5)}..${dayAgo(2)}:2`, `${dayAgo(3)}..${dayAgo(3)}:1`, `${dayAgo(4)}..${dayAgo(4)}:1`,
+      `${dayAgo(1)}..${dayAgo(1)}:1`, `${dayAgo(5)}..${dayAgo(2)}:3`, `${dayAgo(4)}..${dayAgo(4)}:1`,
     ]);
   });
 

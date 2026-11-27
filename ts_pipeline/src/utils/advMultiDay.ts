@@ -62,8 +62,9 @@ function parseDetails(e: EventRow): ParsedEventDetails | null {
  *  - the newest day gets a report of its own when it is recent (today minus `recentDays` UTC or
  *    later): a big report takes longer to build, and yesterday is what dashboards and the AI wait
  *    for;
- *  - a day being retried (retry_count > 0) or marked `single_day` (its multi-day report failed)
- *    also goes alone, so one bad day cannot hold back the others;
+ *  - a day marked `single_day` (its multi-day report failed or was refused, requeueAsSingleDays)
+ *    goes alone, so one bad day cannot hold back the others. A plain retry (a 5xx, a lost report)
+ *    does not: one passing Amazon error would otherwise split a 30-day report into 30;
  *  - the rest are packed newest first into reports of at most `maxDays` calendar days. Days
  *    between them with no event are inside the range: Amazon sends them too, they are saved
  *    (fresh data, same rows) and no event is touched for them.
@@ -91,7 +92,7 @@ export function planAdvChunks(
     }
     const key = kindKey(event, d);
     const list = kinds.get(key) ?? [];
-    list.push({ event, day, order: i, single: (event.retry_count ?? 0) > 0 || d.single_day === true });
+    list.push({ event, day, order: i, single: d.single_day === true });
     kinds.set(key, list);
   });
 
