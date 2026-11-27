@@ -38,6 +38,8 @@ import StickyHScroll from "../../../../component/sticky-hscroll/sticky-hscroll";
 const MANAGE_USER_QUERY_KEY = "manage_user_query";
 /** The filters applied in the browser (connection, seller/vendor) and the chosen page size, kept with it. */
 const MANAGE_USER_LOCAL_KEY = "manage_user_local_filters";
+/** Most rows (and connection-status ids) the server returns per call: user-management.service caps the page, admin connection-status slices the ids. */
+const SERVER_PAGE_MAX = 100;
 type ConnFilter = { card: 'all'|'yes'|'no'; sp: 'all'|'yes'|'no'; ads: 'all'|'yes'|'no' };
 type LocalFilters = { conn: ConnFilter; sellerType: 'all' | 'seller' | 'vendor'; pageSize: number };
 
@@ -326,21 +328,31 @@ const ManageUser = () => {
     }
   }, []);
 
+  // The server answers at most SERVER_PAGE_MAX ids per call, so a full dataset (the
+  // connection filters load every user) is asked for in parts. With one call only the
+  // first 100 users had a status and the SP / Ads filter showed 28 of 108 accounts.
   const GetConnectionStatus = useCallback(async (users: any[]) => {
     if (!users || users.length === 0) return;
-    const ids = users.map((u: any) => u.id).filter(Boolean).join(',');
-    if (!ids) return;
+    const ids: number[] = users.map((u: any) => u.id).filter(Boolean);
+    if (!ids.length) return;
+    const parts: number[][] = [];
+    for (let i = 0; i < ids.length; i += SERVER_PAGE_MAX) parts.push(ids.slice(i, i + SERVER_PAGE_MAX));
     setConnectionStatusLoading(true);
-    const response = await MakeApiCall(
-      `admin/users/connection-status?user_ids=${ids}`,
+    const responses = await Promise.all(parts.map((part) => MakeApiCall(
+      `admin/users/connection-status?user_ids=${part.join(',')}`,
       "get",
       null,
       true
-    );
+    )));
     setConnectionStatusLoading(false);
-    if (response?.status) {
-      setConnectionStatus(prev => ({ ...prev, ...((response?.data as any)?.data ?? {}) }));
+    const merged: Record<string, unknown> = {};
+    let failed = 0;
+    for (const response of responses) {
+      if (response?.status) Object.assign(merged, (response?.data as any)?.data ?? {});
+      else failed++;
     }
+    setConnectionStatus(prev => ({ ...prev, ...(merged as any) }));
+    if (failed) DisplayNotification("error", "Error", "Connection status could not be loaded for some users. Reload to try again.");
   }, []);
 
   const toggleAgencyExpand = useCallback(async (agencyId: number) => {
@@ -370,17 +382,36 @@ const ManageUser = () => {
   const GetUserList = useCallback(async (filters: Filters) => {
     const isLatest = beginRequest();
     setLoading(true);
+    // The server caps a page at SERVER_PAGE_MAX rows. The full dataset the client-side
+    // filters need (per-page = everyone) is read as several pages and joined.
+    const wanted = Number(filters["per-page"]) || DefaultPerPage;
+    const fullDataset = wanted > SERVER_PAGE_MAX;
+    const pageFilters: Filters = fullDataset ? { ...filters, page: 1, "per-page": SERVER_PAGE_MAX } : filters;
     const response = await MakeApiCall(
-      `user${ConvertParams(filters)}`,
+      `user${ConvertParams(pageFilters)}`,
       "get",
       null,
       true
     );
     if (!isLatest()) return;
     if (response?.status) {
+      let records = (response?.data as any)?.records ?? [];
+      const totalCount = (response?.data as any)?.pagination?.totalCount ?? 0;
+      if (fullDataset && totalCount > records.length) {
+        const pages = Math.ceil(totalCount / SERVER_PAGE_MAX);
+        const rest = await Promise.all(Array.from({ length: pages - 1 }, (_, i) => MakeApiCall(
+          `user${ConvertParams({ ...pageFilters, page: i + 2 })}`,
+          "get",
+          null,
+          true
+        )));
+        if (!isLatest()) return;
+        const failed = rest.filter((r) => !r?.status).length;
+        records = records.concat(...rest.map((r) => (r?.status ? (r?.data as any)?.records ?? [] : [])));
+        if (failed) DisplayNotification("error", "Error", "Some users could not be loaded. Reload to try again.");
+      }
       setLoading(false);
-      setTotalPage((response?.data as any)?.pagination?.totalCount ?? 0);
-      const records = (response?.data as any)?.records ?? [];
+      setTotalPage(totalCount);
       set_user_list(records);
       const s = (response?.data as any)?.stats;
       if (s) setMemberStats(s);
