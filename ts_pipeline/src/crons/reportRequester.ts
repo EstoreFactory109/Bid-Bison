@@ -3,7 +3,7 @@ import { connectUserDb } from '../db/userDb';
 import {
   resetStuckEvents,
   getPhase1Events, saveReportId, setEventFailed, setEventNoData, flagAdvProfileAccessLost, clearAdvProfileAccessFlag,
-  bumpRetryKeepPending, failPendingReportType,
+  bumpRetryKeepPending, failPendingReportType, saveChunkReportId, requeueAsSingleDays, bumpRetryOrFail, type EventIds,
   getSpReportAccess, saveSpReportAccess,
   getPendingCount, getSpCredentials, getAdvCredentials, logError,
 } from '../db/queries';
@@ -22,6 +22,7 @@ import {
   shouldAskAmazon, recordDenial, clearDenial, accessDeniedNote,
 } from '../utils/spReportAccess';
 import { isProfileAccessLost } from '../utils/advAccess';
+import { multiDayLog } from '../utils/advMultiDay';
 
 const MAX_PER_USER     = Number(process.env.MAX_EVENTS_PER_USER_REQUESTER)     || 50;
 const MAX_SP_PER_USER  = Number(process.env.MAX_SP_EVENTS_PER_USER_REQUESTER)  || 10; // SP API burst limit ~15
@@ -62,9 +63,16 @@ export type RequestOutcome = 'requested' | 'next' | 'stop';
  * failures). Shared by the cron requester (one event at a time) and the queue loop (many
  * at once). Never throws for an event: every failure is written to the event.
  */
-export async function requestEvent(ctx: RequestCtx, eventType: string, event: EventRow): Promise<RequestOutcome> {
+export async function requestEvent(
+  ctx: RequestCtx, eventType: string, event: EventRow, chunk?: readonly EventRow[],
+): Promise<RequestOutcome> {
   const { conn, userId, loadAccess, storeAccess, throttledProfiles, refusedSpReports, throttledSpReportTypes } = ctx;
   let advCredId: number | null = null;
+  // A multi-day Ads report (utils/advMultiDay.ts): `chunk` holds every day event it covers, the
+  // first being `event`. One request for all of them, and every outcome below is written to all
+  // of them (`ids`). Without a chunk this is the one-day request it always was.
+  const group = eventType === ADVERTISING_REPORT && chunk?.length ? [...chunk] : null;
+  let ids: EventIds = group ? group.map((e) => e.id) : event.id;
   const profileKey = event.profile_id ? String(event.profile_id) : '';
   if (profileKey && throttledProfiles.has(profileKey)) return 'next';
   if (refusedSpReports.has(`${event.event_name}|${event.marketplace_id}`)) return 'next';
@@ -146,14 +154,30 @@ export async function requestEvent(ctx: RequestCtx, eventType: string, event: Ev
     } else if (eventType === ADVERTISING_REPORT) {
       if (!details.campaign_type || !details.record_type || !details.data_start_time || !details.data_end_time) {
         logger.warn('ADV event missing required fields', { userId, eventId: event.id });
-        await setEventFailed(conn, event.id, 'Missing required fields in event_details');
+        await setEventFailed(conn, ids, 'Missing required fields in event_details');
         return 'next';
       }
 
       // A day Amazon no longer keeps (Sponsored Brands: 60 days) can only be refused: failed
-      // here, no request spent on it.
-      if (beyondAdvRetention(details.campaign_type, details.data_start_time, new Date().toISOString().slice(0, 10))) {
-        await setEventFailed(conn, event.id, `Older than Amazon keeps ${details.campaign_type} report data (${advRetentionDays(details.campaign_type)} days), not requested`);
+      // here, no request spent on it. In a multi-day report only those days are left out.
+      const today = new Date().toISOString().slice(0, 10);
+      const retentionNote = `Older than Amazon keeps ${details.campaign_type} report data (${advRetentionDays(details.campaign_type)} days), not requested`;
+      let range = { start: details.data_start_time, end: details.data_end_time };
+      if (group) {
+        const kept = group.filter((e) => !beyondAdvRetention(details.campaign_type, advDayOf(e), today));
+        const gone = group.filter((e) => !kept.includes(e)).map((e) => e.id);
+        if (gone.length) {
+          await setEventFailed(conn, gone, retentionNote);
+          logger.info('Multi-day report: days older than Amazon keeps left out', {
+            ...multiDayLog('retention'), userId, eventId: event.id, profileId: event.profile_id, eventName: event.event_name, days: gone.length,
+          });
+        }
+        if (!kept.length) return 'next';
+        ids = kept.map((e) => e.id);
+        const days = kept.map(advDayOf).sort();
+        range = { start: days[0]!, end: days[days.length - 1]! };
+      } else if (beyondAdvRetention(details.campaign_type, details.data_start_time, today)) {
+        await setEventFailed(conn, event.id, retentionNote);
         return 'next';
       }
 
@@ -161,7 +185,7 @@ export async function requestEvent(ctx: RequestCtx, eventType: string, event: Ev
       advCredId = creds ? Number(creds.id) : null;
       if (!creds) {
         logger.warn('ADV credentials not found', { userId, eventId: event.id, marketplaceId: event.marketplace_id, profileId: event.profile_id });
-        await setEventFailed(conn, event.id, 'ADV credentials not found');
+        await setEventFailed(conn, ids, 'ADV credentials not found');
         return 'next';
       }
 
@@ -171,29 +195,35 @@ export async function requestEvent(ctx: RequestCtx, eventType: string, event: Ev
       const body = buildAdvReportBody(
         details.campaign_type,
         recordType,
-        details.data_start_time,
-        details.data_end_time,
+        range.start,
+        range.end,
       );
       if (!body) {
         logger.warn('Could not build ADV report body', {
           userId, eventId: event.id,
           campaignType: details.campaign_type, recordType: details.record_type,
         });
-        await setEventFailed(conn, event.id, 'Unknown campaign_type/record_type combination');
+        await setEventFailed(conn, ids, 'Unknown campaign_type/record_type combination');
         return 'next';
       }
 
       const reportId = await createAdvReport(creds, body);
       // Amazon took it, so the login has access (again): lift a profile-access flag.
       if (advCredId) await clearAdvProfileAccessFlag(conn, advCredId);
-      details.report_id = reportId;
-      await saveReportId(conn, event.id, details);
+      if (group) {
+        await saveChunkReportId(conn, ids as number[], reportId, range.start, range.end);
+      } else {
+        details.report_id = reportId;
+        await saveReportId(conn, event.id, details);
+      }
       ctx.requested++;
 
-      logger.info('ADV report requested', {
-        userId, eventId: event.id, action: 'adv_request',
+      logger.info(group ? 'Multi-day report requested' : 'ADV report requested', {
+        ...(group ? multiDayLog('request') : {}),
+        userId, eventId: event.id, action: 'adv_request', eventName: event.event_name,
         profileId: event.profile_id,
         campaignType: details.campaign_type, recordType: details.record_type, reportId,
+        ...(group ? { days: (ids as number[]).length, rangeStart: range.start, rangeEnd: range.end } : {}),
       });
     }
 
@@ -272,10 +302,17 @@ export async function requestEvent(ctx: RequestCtx, eventType: string, event: Ev
     if (status === 425 && eventType === ADVERTISING_REPORT) {
       const existingId = extractDuplicateReportId(body);
       if (existingId) {
-        details.report_id = existingId;
-        await guardedWrite('save the adopted report_id', () => saveReportId(conn!, event.id, details), meta);
+        if (group) {
+          // Same body = same range: the range is the one this chunk asked for.
+          const days = group.filter((e) => (ids as number[]).includes(e.id)).map(advDayOf).sort();
+          await guardedWrite('save the adopted report_id', () => saveChunkReportId(conn!, ids as number[], existingId, days[0]!, days[days.length - 1]!), meta);
+        } else {
+          details.report_id = existingId;
+          await guardedWrite('save the adopted report_id', () => saveReportId(conn!, event.id, details), meta);
+        }
         ctx.requested++;
         logger.info('ADV report request is a duplicate — adopting the in-flight report', {
+          ...(group ? multiDayLog('adopt') : {}),
           userId, eventId: event.id, action: 'adv_request_duplicate',
           profileId: event.profile_id,
           campaignType: details.campaign_type, recordType: details.record_type,
@@ -380,31 +417,46 @@ export async function requestEvent(ctx: RequestCtx, eventType: string, event: Ev
         campaignType: details.campaign_type,
         amazonResponse: JSON.stringify(body).substring(0, 300),
       });
-      await guardedWrite('mark event NO_DATA', () => setEventNoData(conn!, event.id), meta);
+      await guardedWrite('mark event NO_DATA', () => setEventNoData(conn!, ids), meta);
+    } else if (isPermanent && Array.isArray(ids) && ids.length > 1) {
+      // A multi-day request refused: the refusal may be about one of its days, so each day is
+      // asked for again on its own (the usual retry cap still ends it).
+      logger.error('Multi-day report request refused, its days are asked for one by one', {
+        ...multiDayLog('refused'), userId, eventId: event.id, days: ids.length, status, error: msg,
+        amazonResponse: JSON.stringify(body).substring(0, 500),
+      });
+      await guardedWrite('requeue the days one by one', () => requeueAsSingleDays(conn!, ids as number[], detail.substring(0, 300)), meta);
     } else if (isPermanent) {
       // Log Amazon's actual response body to diagnose the real reason
       logger.error('Permanent error — marking FAILED', {
         userId, eventId: event.id, status, error: msg,
         amazonResponse: JSON.stringify(body).substring(0, 500),
       });
-      await guardedWrite('mark event FAILED', () => setEventFailed(conn!, event.id, detail), meta);
+      await guardedWrite('mark event FAILED', () => setEventFailed(conn!, ids, detail), meta);
     } else {
       // Genuinely transient (5xx, timeout, 425 too-early) — retry, but BOUNDED so a
       // persistent failure can't loop forever. Bump attempt count; give up (FAILED)
-      // once it reaches MAX_TRANSIENT_ATTEMPTS.
+      // once it reaches MAX_TRANSIENT_ATTEMPTS. A multi-day request decides per day in SQL:
+      // its days can carry different retry counts.
       const attempts = (event.retry_count ?? 0) + 1;
-      if (attempts >= MAX_TRANSIENT_ATTEMPTS) {
+      if (Array.isArray(ids)) {
+        logger.warn('Transient error on a multi-day request, each day spends a retry', {
+          ...multiDayLog('transient'), userId, eventId: event.id, days: ids.length, status, error: msg,
+          amazonResponse: JSON.stringify(body ?? '').substring(0, 500),
+        });
+        await guardedWrite('bump the retry counts', () => bumpRetryOrFail(conn!, ids as number[], `transient ${detail}`.substring(0, 300), MAX_TRANSIENT_ATTEMPTS), meta);
+      } else if (attempts >= MAX_TRANSIENT_ATTEMPTS) {
         logger.error('Transient error — giving up after cap, marking FAILED', {
           userId, eventId: event.id, status, attempts, error: msg,
           amazonResponse: JSON.stringify(body ?? '').substring(0, 500),
         });
-        await guardedWrite('mark event FAILED', () => setEventFailed(conn!, event.id, `transient, gave up after ${attempts}: ${detail}`), meta);
+        await guardedWrite('mark event FAILED', () => setEventFailed(conn!, ids, `transient, gave up after ${attempts}: ${detail}`), meta);
       } else {
         logger.warn('Transient error — bumping retry, leaving PENDING', {
           userId, eventId: event.id, status, attempts, error: msg,
           amazonResponse: JSON.stringify(body ?? '').substring(0, 500),
         });
-        await guardedWrite('bump the retry count', () => bumpRetryKeepPending(conn!, event.id, `transient ${detail}`.substring(0, 300)), meta);
+        await guardedWrite('bump the retry count', () => bumpRetryKeepPending(conn!, ids, `transient ${detail}`.substring(0, 300)), meta);
       }
     }
 
@@ -413,6 +465,12 @@ export async function requestEvent(ctx: RequestCtx, eventType: string, event: Ev
     } catch { /* ignore log failures */ }
   }
   return 'next';
+}
+
+/** The day (YYYY-MM-DD) an Ads day event covers, from its details ('' when unreadable). */
+export function advDayOf(e: EventRow): string {
+  try { return String((JSON.parse(e.event_details || '{}') as ParsedEventDetails).data_start_time ?? '').slice(0, 10); }
+  catch { return ''; }
 }
 
 /**

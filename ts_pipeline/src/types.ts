@@ -32,6 +32,13 @@ export interface ParsedEventDetails {
   throttled?: number;
   /** Unix seconds the report_id was saved (saveReportId): times the queue loop's status checks. */
   requested_at?: number;
+  /** The range of the multi-day Ads report this day is part of (utils/advMultiDay.ts); unset = a report of its own. */
+  range_start?: string;
+  range_end?: string;
+  /** This day's multi-day report failed: it is asked for on its own from now on. */
+  single_day?: boolean;
+  /** Its multi-day report could not be checked, downloaded or saved once: tried once more, then split. */
+  save_retry?: boolean;
 }
 
 export interface SpCredentials {

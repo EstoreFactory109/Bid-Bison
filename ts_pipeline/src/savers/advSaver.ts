@@ -1,6 +1,7 @@
 import mysql from 'mysql2/promise';
 import { logger } from '../utils/logger';
 import { toSql, getTableColumns, safeRollback } from '../utils/sql';
+import { multiDayLog } from '../utils/advMultiDay';
 
 // ─── Key mapping (mirrors helper.py key_mapping) ─────────────────────────────
 
@@ -280,4 +281,113 @@ export async function saveAdvData(
   });
 
   return true;
+}
+
+// ─── Multi-day reports: streamed rows, staged, replaced day by day ────────────
+
+/** Rows per INSERT into the staging table. */
+const STAGE_BATCH = 500;
+
+export interface StreamSaveResult {
+  /** Rows saved. */
+  rows: number;
+  /** The days (YYYY-MM-DD) that had rows and were replaced. */
+  days: Set<string>;
+  /** Rows without a readable date: not saved (Amazon always sends one; counted to be seen). */
+  skippedNoDate: number;
+}
+
+/**
+ * Saves a report's rows as they stream in, for a report of any size and any number of days
+ * (utils/advMultiDay.ts). Rows go in batches into a TEMPORARY copy of the target table (this
+ * connection only, dropped at the end), then each day is replaced in its own transaction: that
+ * day's rows are deleted with the table's usual delete keys (the same rows saveAdvData's
+ * bulkUpsert deletes, NULL scope included) and the staged rows are copied in by the database.
+ * A day either fully replaces or stays as it was, as with one report per day. Each row's
+ * system_event_process_id is its own day's event (`eventIdForDay`).
+ * Returns null for a report type with no table (handled as no data, like saveAdvData).
+ */
+export async function saveAdvRowStream(
+  conn: mysql.Connection,
+  campaignType: string,
+  recordType: string,
+  source: AsyncIterable<Record<string, unknown>>,
+  ctx: { eventIdForDay: (day: string) => number; marketplaceName: string; marketplaceId: string; profileId: string },
+): Promise<StreamSaveResult | null> {
+  const config = getTableConfig(campaignType, recordType);
+  if (!config) {
+    logger.warn('No table config for ADV report', { action: 'adv_save', campaignType, recordType });
+    return null;
+  }
+  const tableColumns = await getTableColumns(conn, config.table, 'throw');
+  const stage = `tmp_adv_${process.pid}_${Date.now().toString(36)}_${Math.floor(Math.random() * 1e9).toString(36)}`;
+  const result: StreamSaveResult = { rows: 0, days: new Set(), skippedNoDate: 0 };
+  const usedCols = new Set<string>();
+  const startedAt = Date.now();
+
+  await conn.query(`CREATE TEMPORARY TABLE \`${stage}\` LIKE \`${config.table}\``);
+  try {
+    let batch: Record<string, unknown>[] = [];
+    const flush = async (): Promise<void> => {
+      if (!batch.length) return;
+      const cols = [...new Set(batch.flatMap((r) => Object.keys(r)))].filter((c) => tableColumns.has(c));
+      cols.forEach((c) => usedCols.add(c));
+      await conn.query(
+        `INSERT INTO \`${stage}\` (${cols.map((c) => `\`${c}\``).join(', ')}) VALUES ?`,
+        [batch.map((r) => cols.map((c) => toSql(r[c])))],
+      );
+      batch = [];
+    };
+
+    for await (const raw of source) {
+      const day = String(raw['date'] ?? '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) { result.skippedNoDate++; continue; }
+      batch.push(transformRecord(raw, ctx.eventIdForDay(day), ctx.marketplaceName, ctx.marketplaceId, ctx.profileId));
+      result.rows++;
+      if (batch.length >= STAGE_BATCH) await flush();
+    }
+    await flush();
+    if (!result.rows) return result;
+
+    const [dayRows] = await conn.query<mysql.RowDataPacket[]>(
+      `SELECT DISTINCT DATE_FORMAT(report_date, '%Y-%m-%d') AS d FROM \`${stage}\` ORDER BY d`,
+    );
+    const cols = [...usedCols].map((c) => `\`${c}\``).join(', ');
+    const keys = config.deleteKeys.map((k) => `\`${k}\``).join(', ');
+    // The same match as deleteWhere: `=` per key (NULL matches nothing), and with
+    // replaceNullScope a NULL marketplace/profile row is replaced too.
+    const on = config.deleteKeys.map((k) => (config.replaceNullScope === true && NULLABLE_SCOPE_KEYS.has(k)
+      ? `(t.\`${k}\` = s.\`${k}\` OR t.\`${k}\` IS NULL)`
+      : `t.\`${k}\` = s.\`${k}\``)).join(' AND ');
+
+    for (const r of dayRows) {
+      const day = String(r['d']);
+      await conn.beginTransaction();
+      try {
+        await conn.query(
+          `DELETE t FROM \`${config.table}\` t
+             JOIN (SELECT DISTINCT ${keys} FROM \`${stage}\` WHERE report_date = ?) s ON ${on}`,
+          [day],
+        );
+        await conn.query(
+          `INSERT INTO \`${config.table}\` (${cols}) SELECT ${cols} FROM \`${stage}\` WHERE report_date = ?`,
+          [day],
+        );
+        await conn.commit();
+      } catch (err) {
+        await safeRollback(conn);
+        throw err;
+      }
+      result.days.add(day);
+    }
+  } finally {
+    await conn.query(`DROP TEMPORARY TABLE IF EXISTS \`${stage}\``).catch((err: unknown) => {
+      logger.warn('Could not drop the staging table', { table: stage, error: err instanceof Error ? err.message : String(err) });
+    });
+  }
+
+  logger.info('Multi-day report rows saved by day', {
+    ...multiDayLog('save'), action: 'adv_save', ms: Date.now() - startedAt, table: config.table, rows: result.rows, days: result.days.size, skippedNoDate: result.skippedNoDate,
+  });
+  return result;
 }

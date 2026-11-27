@@ -21,7 +21,7 @@ import { getMasterPool } from '../db/masterDb';
 import {
   getUsersWithPendingReports, updateMasterPendingReports, resetStuckEvents,
   getPhase1Events, getDistinctPendingProfiles, countInFlightByProfile, getDueInFlightEvents,
-  getPendingCount, getWorkableCount, getAdvCredentials, setEventPending, CHECK_MIN_SECONDS,
+  getPendingCount, getWorkableCount, getAdvCredentials, setEventPending, getEventsByReportId, CHECK_MIN_SECONDS,
 } from '../db/queries';
 import { getAdvReportStatus } from '../api/advApi';
 import { SP_REPORT, ADVERTISING_REPORT, EventRow, ParsedEventDetails } from '../types';
@@ -30,8 +30,9 @@ import { sleep } from '../utils/retry';
 import { closeQuietly } from '../utils/sql';
 import { Semaphore, mapLimited } from '../utils/semaphore';
 import { UserQueue, ProfileBackoff, QueueUser } from '../utils/userQueue';
+import { userIdList, multiDayEnabledFor, planAdvChunks, multiDayLog, ADV_MAX_REPORT_DAYS } from '../utils/advMultiDay';
 import { requestEvent, spAccessStore, RequestCtx } from './reportRequester';
-import { downloadEvent, runAfterEvents, AfterEvents, newDownloadTally, type DownloadTally } from './reportDownloader';
+import { downloadEvent, runAfterEvents, AfterEvents, newDownloadTally, onePerReport, type DownloadTally } from './reportDownloader';
 
 const num = (v: string | undefined, d: number, min = 1): number => {
   const n = Number(v);
@@ -66,11 +67,7 @@ export interface LoopConfig {
   onlyUserIds: Set<number> | null;
 }
 
-/** "192, 593" -> {192, 593}; unset or empty -> null (everyone). */
-export function userIdList(raw: string | undefined): Set<number> | null {
-  const ids = String(raw ?? '').split(',').map((v) => Number(v.trim())).filter((n) => Number.isInteger(n) && n > 0);
-  return ids.length ? new Set(ids) : null;
-}
+export { userIdList };
 
 export function loopConfig(env: Record<string, string | undefined> = process.env): LoopConfig {
   return {
@@ -184,7 +181,9 @@ async function downloadDue(conn: mysql.Connection, userId: number, s: Shared): P
 
   // Ads: ask Amazon about every due report at once (HTTP only), then download and save the
   // ready ones one at a time through the cron's own handler.
-  const advDue = await getDueInFlightEvents(conn, ADVERTISING_REPORT, s.cfg.checksPerVisit);
+  // One check per report: a multi-day report's day events share its report_id. The limit counts
+  // reports (onePerReport in SQL for multi-day users; onePerReport here as well, a no-op otherwise).
+  const advDue = onePerReport(await getDueInFlightEvents(conn, ADVERTISING_REPORT, s.cfg.checksPerVisit, undefined, { onePerReport: multiDayEnabledFor(userId) }));
   let leftOver = false;
   if (advDue.length) {
     const creds = new Map<string, Awaited<ReturnType<typeof getAdvCredentials>>>();
@@ -215,8 +214,9 @@ async function downloadDue(conn: mysql.Connection, userId: number, s: Shared): P
     const ready: EventRow[] = [];
     for (let i = 0; i < advDue.length; i++) {
       const p = peeks[i];
-      // Still building: put the check off (updated_at moves on), no retry spent.
-      if (p === 'building') await setEventPending(conn, advDue[i]!.id).catch(() => undefined);
+      // Still building: put the check off (updated_at moves on), no retry spent. A multi-day
+      // report puts off every day event it covers, so the others are not checked again now.
+      if (p === 'building') await setEventPending(conn, await reportEventIds(conn, advDue[i]!)).catch(() => undefined);
       // Ready, failed on Amazon, or the peek itself failed: the handler decides and records it.
       else ready.push(advDue[i]!);
     }
@@ -229,6 +229,23 @@ async function downloadDue(conn: mysql.Connection, userId: number, s: Shared): P
   addTally(s.stats, tally);
   await runAfterEvents(afterEvents, userId);
   return leftOver;
+}
+
+/** Most pending day events read per profile and visit when packing multi-day reports. */
+const MULTI_DAY_FETCH_CAP = 2000;
+
+/**
+ * The events a status write covers: every open day event of a multi-day report (they share its
+ * report_id), or just this one. Falls back to this one when they cannot be read.
+ */
+async function reportEventIds(conn: mysql.Connection, e: EventRow): Promise<number | number[]> {
+  let d: ParsedEventDetails;
+  try { d = JSON.parse(e.event_details || '{}'); } catch { return e.id; }
+  if (!d.range_start || !d.range_end || !d.report_id) return e.id;
+  const ids = (await getEventsByReportId(conn, {
+    reportId: d.report_id, eventName: e.event_name, profileId: e.profile_id, rangeStart: d.range_start, rangeEnd: d.range_end,
+  }).catch(() => [])).map((m) => m.id);
+  return ids.length ? ids : e.id;
 }
 
 /** Step 2: request new reports, filling each profile's window. */
@@ -255,6 +272,7 @@ async function requestNew(conn: mysql.Connection, userId: number, s: Shared): Pr
   const profiles = await getDistinctPendingProfiles(conn, ADVERTISING_REPORT);
   if (!profiles.length) return;
   const inFlight = await countInFlightByProfile(conn, ADVERTISING_REPORT);
+  const multiDay = multiDayEnabledFor(userId);
   const now = Date.now();
   // allSettled: one profile's error must not end the visit (and close the connection) while the
   // other profiles' requests are still using it.
@@ -262,10 +280,22 @@ async function requestNew(conn: mysql.Connection, userId: number, s: Shared): Pr
     if (s.backoff.waiting(profileId, now)) return;
     const room = s.cfg.advWindow - (inFlight.get(profileId) ?? 0);
     if (room <= 0) return;
-    const events = await getPhase1Events(conn, ADVERTISING_REPORT, room, profileId);
-    if (!events.length) return;
     const ctx = ctxFor();
-    await mapLimited(events, s.cfg.advParallelPerProfile, (e) => s.amazon.run(() => requestEvent(ctx, ADVERTISING_REPORT, e)));
+    if (multiDay) {
+      // Multi-day reports (utils/advMultiDay.ts): `room` counts reports, each up to 32 days.
+      const pending = await getPhase1Events(conn, ADVERTISING_REPORT, Math.min(room * ADV_MAX_REPORT_DAYS, MULTI_DAY_FETCH_CAP), profileId);
+      const chunks = planAdvChunks(pending, { today: new Date().toISOString().slice(0, 10), limit: room });
+      if (!chunks.length) return;
+      logger.info('Multi-day reports planned', {
+        ...multiDayLog('plan'), userId, profileId, pendingDays: pending.length, reports: chunks.length,
+        days: chunks.reduce((n, c) => n + c.events.length, 0), room,
+      });
+      await mapLimited(chunks, s.cfg.advParallelPerProfile, (c) => s.amazon.run(() => requestEvent(ctx, ADVERTISING_REPORT, c.events[0]!, c.events)));
+    } else {
+      const events = await getPhase1Events(conn, ADVERTISING_REPORT, room, profileId);
+      if (!events.length) return;
+      await mapLimited(events, s.cfg.advParallelPerProfile, (e) => s.amazon.run(() => requestEvent(ctx, ADVERTISING_REPORT, e)));
+    }
     s.stats.requested += ctx.requested;
     if (ctx.throttledProfiles.has(profileId)) {
       s.backoff.throttled(profileId, Date.now());

@@ -19,9 +19,10 @@ vi.mock('../../crons/reportRequester', () => ({
   requestEvent: vi.fn(),
   spAccessStore: vi.fn(() => ({ loadAccess: vi.fn(), storeAccess: vi.fn() })),
 }));
-vi.mock('../../crons/reportDownloader', () => ({
+vi.mock('../../crons/reportDownloader', async (orig) => ({
   downloadEvent: vi.fn(), runAfterEvents: vi.fn(),
   newDownloadTally: () => ({ saved: 0, no_data: 0, not_ready: 0, failed: 0 }),
+  onePerReport: (await orig<typeof import('../../crons/reportDownloader')>()).onePerReport,
 }));
 vi.mock('../../utils/retry', async (orig) => ({ ...(await orig<typeof import('../../utils/retry')>()), sleep: vi.fn(async () => {}) }));
 
