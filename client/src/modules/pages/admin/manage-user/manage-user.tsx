@@ -211,6 +211,8 @@ const ManageUser = () => {
   // loaded up front, so pagination is then handled client-side instead.
   // (The joining-date range is filtered server-side, so it does NOT need this.)
   const hasConnFilter = connectionFilter.card !== 'all' || connectionFilter.sp !== 'all' || connectionFilter.ads !== 'all' || sellerTypeFilter !== 'all';
+  /** With a connection / seller-vendor filter the list is ready only once the statuses it filters on are in. */
+  const listLoading = loading || (hasConnFilter && connectionStatusLoading);
   const hasDateFilter = !!dateFilter.from || !!dateFilter.to;
   const [memberStats, setMemberStats] = useState({
     total: 0,
@@ -1070,11 +1072,12 @@ const ManageUser = () => {
     if (card === 'all' && sp === 'all' && ads === 'all' && sellerTypeFilter === 'all') return user_list;
     return user_list.filter((d: any) => {
       const cs = connectionStatus[d?.id];
-      if (cs) {
-        if (card !== 'all' && (card === 'yes') !== !!cs.card_connected) return false;
-        if (sp   !== 'all' && (sp   === 'yes') !== cs.sp_connected)      return false;
-        if (ads  !== 'all' && (ads  === 'yes') !== cs.ads_connected)     return false;
-      }
+      // No status yet (still loading, or its part failed): it cannot be said to match. Letting
+      // it through showed every user (438) in the count and pages until the statuses arrived.
+      if (!cs) return false;
+      if (card !== 'all' && (card === 'yes') !== !!cs.card_connected) return false;
+      if (sp   !== 'all' && (sp   === 'yes') !== cs.sp_connected)      return false;
+      if (ads  !== 'all' && (ads  === 'yes') !== cs.ads_connected)     return false;
       if (sellerTypeFilter !== 'all') {
         const isVendor = (cs?.amz_seller_type ?? '').toLowerCase() === 'vendor';
         if (sellerTypeFilter === 'vendor' && !isVendor) return false;
@@ -1393,7 +1396,7 @@ const ManageUser = () => {
                   {/* Showing text */}
                   <div className="filter-showing-text">
                     {hasConnFilter
-                      ? `Showing ${displayedUsers.length} of ${totalPage} users`
+                      ? (listLoading ? "Checking connections..." : `Showing ${displayedUsers.length} of ${totalPage} users`)
                       : `Showing all ${totalPage} users`}
                   </div>
                 </div>
@@ -1636,7 +1639,7 @@ const ManageUser = () => {
                         </thead>
 
                         <tbody>
-                          {loading ? (
+                          {listLoading ? (
                             getTableLoading(10)
                           ) : pagedUsers?.length > 0 ? (
                             pagedUsers.map((d: any, i: number) => (
@@ -2006,7 +2009,7 @@ const ManageUser = () => {
                       {/* The table's sideways scrollbar, kept on screen (the table's own one is at its very bottom). */}
                       <StickyHScroll target={tableScrollRef} />
                       <Pagination
-                        loading={loading}
+                        loading={listLoading}
                         pageSize={hasConnFilter ? pageSizeChoice : all_filters["per-page"]}
                         page={all_filters.page}
                         totalPage={hasConnFilter ? displayedUsers.length : totalPage}
