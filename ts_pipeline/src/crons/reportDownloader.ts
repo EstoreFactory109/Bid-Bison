@@ -5,7 +5,7 @@ import {
   setEventInProgress, setEventDone, setEventFailed, setEventPending, setEventNoData,
   getPendingCount,
   getSpCredentials, getAdvCredentials, logError, requeueLostReport,
-  getEventsByReportId, requeueAsSingleDays, bumpRetryKeepPending,
+  getEventsByReportId, requeueAsSingleDays, markReportRetry,
 } from '../db/queries';
 import { getSpReportStatus, downloadSpReport } from '../api/spApi';
 import { getAdvReportStatus, downloadAdvReport, streamAdvReportRows } from '../api/advApi';
@@ -111,7 +111,11 @@ async function handleAdvEvent(
   const creds = await getAdvCredentials(conn, marketplaceId, profileId);
   if (!creds) {
     logger.warn('ADV credentials not found', { userId, eventId, marketplaceId, profileId });
-    await setEventFailed(conn, eventId, 'ADV credentials not found');
+    // A multi-day report: every day it covers, not only this one.
+    const ids = details.range_start && details.range_end && details.report_id
+      ? (await reportMembers(conn, eventId, eventName, details, profileId ?? null)).map((m) => m.id)
+      : eventId;
+    await setEventFailed(conn, ids, 'ADV credentials not found');
     return 'failed';
   }
 
@@ -189,6 +193,17 @@ async function handleAdvEvent(
  * size), then each day's event is DONE when its day had rows, NO_DATA when it had none (as a
  * one-day report with no rows always was). Other status-check errors are thrown, as before.
  */
+/** The open day events of a multi-day report (this one included even if the lookup missed it). */
+async function reportMembers(
+  conn: mysql.Connection, eventId: number, eventName: string, details: ParsedEventDetails, profileId: string | null,
+): Promise<Array<{ id: number; day: string; retry: number }>> {
+  const members = await getEventsByReportId(conn, {
+    reportId: details.report_id!, eventName, profileId, rangeStart: details.range_start!, rangeEnd: details.range_end!,
+  });
+  if (!members.some((m) => m.id === eventId)) members.push({ id: eventId, day: String(details.data_start_time ?? '').slice(0, 10), retry: 0 });
+  return members;
+}
+
 async function handleAdvRangeReport(
   conn: mysql.Connection,
   userId: number,
@@ -201,20 +216,33 @@ async function handleAdvRangeReport(
   creds: NonNullable<Awaited<ReturnType<typeof getAdvCredentials>>>,
 ): Promise<DownloadResult> {
   const reportId = details.report_id!;
-  const members = await getEventsByReportId(conn, reportId, eventName);
-  if (!members.some((m) => m.id === eventId)) members.push({ id: eventId, day: String(details.data_start_time ?? '').slice(0, 10), retry: 0 });
+  const members = await reportMembers(conn, eventId, eventName, details, profileId);
   const ids = members.map((m) => m.id);
   const meta = { userId, eventId, reportId, profileId, days: ids.length, rangeStart: details.range_start, rangeEnd: details.range_end };
   const retryDays = async (note: string): Promise<void> => {
     if (ids.length > 1) await requeueAsSingleDays(conn, ids, note.substring(0, 500));
     else await setEventFailed(conn, ids, note.substring(0, 500));
   };
+  // Not the report's fault (a status check, download or save that broke): the same report once
+  // more (save_retry), then each day on its own. Every outcome goes to all the days.
+  const tryAgain = async (what: string, err: unknown): Promise<DownloadResult> => {
+    const msg = err instanceof Error ? err.message : String(err);
+    try { await logError(conn, eventId, eventName, msg); } catch { /* ignore */ }
+    if (!details.save_retry) {
+      logger.warn(`ADV multi-day report ${what} failed, the same report is tried again`, { ...meta, error: msg });
+      await markReportRetry(conn, ids, `${what} failed, trying the report again: ${msg}`.substring(0, 300));
+      return 'failed';
+    }
+    logger.error(`ADV multi-day report ${what} failed again, its days are asked for one by one`, { ...meta, error: msg });
+    await retryDays(`${what} failed: ${msg}`);
+    return 'failed';
+  };
 
   let status: Awaited<ReturnType<typeof getAdvReportStatus>>;
   try {
     status = await getAdvReportStatus(creds, reportId);
   } catch (err) {
-    if ((err as { response?: { status?: number } })?.response?.status !== 404) throw err;
+    if ((err as { response?: { status?: number } })?.response?.status !== 404) return tryAgain('status check', err);
     logger.warn('ADV multi-day report not found on Amazon, requested again', meta);
     await requeueLostReport(conn, ids, `Report ${reportId} not found on Amazon (404), requested again`);
     return 'failed';
@@ -257,20 +285,7 @@ async function handleAdvRangeReport(
   } catch (err) {
     // Days already replaced stay replaced (each in its own transaction, so a dropped connection
     // rolls back only the day it was on); saving again rewrites them with the same rows.
-    // The first time, the same report is downloaded again on a later check (it is still on
-    // Amazon: a dropped DB connection or download is not the report's fault); after that each
-    // day is asked for on its own.
-    const msg = err instanceof Error ? err.message : String(err);
-    try { await logError(conn, eventId, eventName, msg); } catch { /* ignore */ }
-    if (Math.max(...members.map((m) => m.retry)) < 1) {
-      logger.warn('ADV multi-day report could not be downloaded or saved, the same report is tried again', { ...meta, error: msg });
-      await bumpRetryKeepPending(conn, ids, `download/save failed, trying the report again: ${msg}`.substring(0, 300));
-      await setEventPending(conn, ids);
-      return 'failed';
-    }
-    logger.error('ADV multi-day report could not be downloaded or saved again, its days are asked for one by one', { ...meta, error: msg });
-    await retryDays(`download/save failed: ${msg}`);
-    return 'failed';
+    return tryAgain('download/save', err);
   }
 }
 

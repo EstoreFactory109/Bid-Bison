@@ -252,13 +252,47 @@ export async function setEventNoData(conn: mysql.Connection, eventId: EventIds):
 export async function requeueLostReport(conn: mysql.Connection, eventId: EventIds, note: string): Promise<void> {
   await updateEvents(conn,
     `UPDATE system_event_processes
-     SET event_details = JSON_REMOVE(event_details, '$.report_id', '$.requested_at', '$.range_start', '$.range_end'),
+     SET event_details = JSON_REMOVE(event_details, '$.report_id', '$.requested_at', '$.range_start', '$.range_end', '$.save_retry'),
          event_status  = IF(retry_count + 1 >= 3, 'FAILED', 'PENDING'),
          retry_count   = retry_count + 1,
          note          = ?,
          updated_at    = UNIX_TIMESTAMP()
      WHERE {ids} AND JSON_VALID(event_details)`,
     [note], eventId);
+}
+
+/**
+ * A passing failure (5xx, timeout) on the request of a multi-day Ads report: each day spends a
+ * retry and is FAILED once it reaches `cap`, decided per row (the days of one report can carry
+ * different retry counts, e.g. from an earlier lost report). Leaving a day PENDING at the cap
+ * would strand it: nothing selects retry_count >= 3.
+ */
+export async function bumpRetryOrFail(conn: mysql.Connection, eventIds: readonly number[], note: string, cap: number): Promise<void> {
+  await updateEvents(conn,
+    `UPDATE system_event_processes
+     SET event_status = IF(retry_count + 1 >= ?, 'FAILED', event_status),
+         retry_count  = retry_count + 1,
+         note         = ?,
+         updated_at   = UNIX_TIMESTAMP()
+     WHERE {ids}`,
+    [cap, note], eventIds);
+}
+
+/**
+ * A multi-day report that could not be checked, downloaded or saved (not the report's fault: a
+ * dropped connection, a cut-off download): its days go back to PENDING with the same report_id
+ * and `save_retry`, so the same report is tried once more before its days are split. No retry is
+ * spent (the request-phase retry count is about the request).
+ */
+export async function markReportRetry(conn: mysql.Connection, eventIds: readonly number[], note: string): Promise<void> {
+  await updateEvents(conn,
+    `UPDATE system_event_processes
+     SET event_details = JSON_SET(event_details, '$.save_retry', true),
+         event_status  = 'PENDING',
+         note          = ?,
+         updated_at    = UNIX_TIMESTAMP()
+     WHERE {ids} AND JSON_VALID(event_details)`,
+    [note], eventIds);
 }
 
 /**
@@ -269,7 +303,7 @@ export async function requeueLostReport(conn: mysql.Connection, eventId: EventId
 export async function requeueAsSingleDays(conn: mysql.Connection, eventIds: readonly number[], note: string): Promise<void> {
   await updateEvents(conn,
     `UPDATE system_event_processes
-     SET event_details = JSON_SET(JSON_REMOVE(event_details, '$.report_id', '$.requested_at', '$.range_start', '$.range_end'), '$.single_day', true),
+     SET event_details = JSON_SET(JSON_REMOVE(event_details, '$.report_id', '$.requested_at', '$.range_start', '$.range_end', '$.save_retry'), '$.single_day', true),
          event_status  = IF(retry_count + 1 >= 3, 'FAILED', 'PENDING'),
          retry_count   = retry_count + 1,
          note          = ?,
@@ -294,18 +328,26 @@ export async function saveChunkReportId(
     [reportId, rangeStart, rangeEnd], eventIds);
 }
 
-/** Every open event (PENDING / IN_PROGRESS) of one report and event name, with its own day. */
+/**
+ * Every open event (PENDING / IN_PROGRESS) of one multi-day report and event name, with its own
+ * day. Narrowed by type, profile and the report's range (event_date) before the JSON match, so it
+ * does not read every event of the tenant.
+ */
 export async function getEventsByReportId(
-  conn: mysql.Connection, reportId: string, eventName: string,
+  conn: mysql.Connection,
+  report: { reportId: string; eventName: string; profileId: string | null; rangeStart: string; rangeEnd: string },
 ): Promise<Array<{ id: number; day: string; retry: number }>> {
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(
     `SELECT id, retry_count, JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.data_start_time')) AS day
        FROM system_event_processes
-      WHERE event_name = ?
+      WHERE event_type = 'Advertising Report'
+        AND event_name = ?
+        AND profile_id <=> ?
+        AND event_date BETWEEN ? AND ?
         AND event_status IN ('PENDING', 'IN_PROGRESS')
         AND JSON_VALID(event_details)
         AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = ?`,
-    [eventName, reportId],
+    [report.eventName, report.profileId, report.rangeStart, report.rangeEnd, report.reportId],
   );
   return rows.map((r) => ({ id: Number(r['id']), day: String(r['day'] ?? '').slice(0, 10), retry: Number(r['retry_count']) || 0 }));
 }
@@ -500,24 +542,32 @@ export async function getDueInFlightEvents(
   eventType: string,
   limit: number,
   profileId?: string,
+  opts: { onePerReport?: boolean } = {},
 ): Promise<EventRow[]> {
   const safeLimit = Math.max(1, Math.floor(Number(limit)));
   const profCond = profileId ? ` AND profile_id = ${conn.escape(profileId)}` : '';
   // SIGNED: requested_at is the pipeline's clock and UNIX_TIMESTAMP() the database's; with the
   // pipeline a few seconds ahead an UNSIGNED subtraction went out of range and failed the visit.
   const since = `COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.requested_at')) AS SIGNED), CAST(updated_at AS SIGNED))`;
-  const [rows] = await conn.execute<mysql.RowDataPacket[]>(`
-    SELECT id, event_date, event_name, event_type, event_details,
-           retry_count, marketplace, marketplace_id, profile_id, status
-      FROM system_event_processes
-     WHERE event_status = 'PENDING'
+  const where = `event_status = 'PENDING'
        AND event_type   = ?
        AND status       = 1
        AND retry_count  < 3
        AND ${HAS_REPORT_ID_SQL}${profCond}
-       AND updated_at <= UNIX_TIMESTAMP() - LEAST(${CHECK_MAX_SECONDS}, GREATEST(${CHECK_MIN_SECONDS}, (CAST(UNIX_TIMESTAMP() AS SIGNED) - ${since}) DIV 2))
+       AND updated_at <= UNIX_TIMESTAMP() - LEAST(${CHECK_MAX_SECONDS}, GREATEST(${CHECK_MIN_SECONDS}, (CAST(UNIX_TIMESTAMP() AS SIGNED) - ${since}) DIV 2))`;
+  // onePerReport: the day events of a multi-day report share its report_id; the limit counts
+  // reports (the first event of each), not day events (30 of them filled a 100-row visit).
+  const oneEach = opts.onePerReport
+    ? ` AND id IN (SELECT MIN(id) FROM (SELECT id, event_name, JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) AS rid
+                                          FROM system_event_processes WHERE ${where}) d GROUP BY rid, event_name)`
+    : '';
+  const [rows] = await conn.execute<mysql.RowDataPacket[]>(`
+    SELECT id, event_date, event_name, event_type, event_details,
+           retry_count, marketplace, marketplace_id, profile_id, status
+      FROM system_event_processes
+     WHERE ${where}${oneEach}
      ORDER BY priority ASC, updated_at ASC, id ASC
-     LIMIT ${safeLimit}`, [eventType]);
+     LIMIT ${safeLimit}`, opts.onePerReport ? [eventType, eventType] : [eventType]);
   return rows as EventRow[];
 }
 

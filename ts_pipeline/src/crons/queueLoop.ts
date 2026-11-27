@@ -181,8 +181,9 @@ async function downloadDue(conn: mysql.Connection, userId: number, s: Shared): P
 
   // Ads: ask Amazon about every due report at once (HTTP only), then download and save the
   // ready ones one at a time through the cron's own handler.
-  // One check per report: a multi-day report's day events share its report_id (onePerReport).
-  const advDue = onePerReport(await getDueInFlightEvents(conn, ADVERTISING_REPORT, s.cfg.checksPerVisit));
+  // One check per report: a multi-day report's day events share its report_id. The limit counts
+  // reports (onePerReport in SQL for multi-day users; onePerReport here as well, a no-op otherwise).
+  const advDue = onePerReport(await getDueInFlightEvents(conn, ADVERTISING_REPORT, s.cfg.checksPerVisit, undefined, { onePerReport: multiDayEnabledFor(userId) }));
   let leftOver = false;
   if (advDue.length) {
     const creds = new Map<string, Awaited<ReturnType<typeof getAdvCredentials>>>();
@@ -240,8 +241,10 @@ const MULTI_DAY_FETCH_CAP = 2000;
 async function reportEventIds(conn: mysql.Connection, e: EventRow): Promise<number | number[]> {
   let d: ParsedEventDetails;
   try { d = JSON.parse(e.event_details || '{}'); } catch { return e.id; }
-  if (!d.range_start || !d.report_id) return e.id;
-  const ids = (await getEventsByReportId(conn, d.report_id, e.event_name).catch(() => [])).map((m) => m.id);
+  if (!d.range_start || !d.range_end || !d.report_id) return e.id;
+  const ids = (await getEventsByReportId(conn, {
+    reportId: d.report_id, eventName: e.event_name, profileId: e.profile_id, rangeStart: d.range_start, rangeEnd: d.range_end,
+  }).catch(() => [])).map((m) => m.id);
   return ids.length ? ids : e.id;
 }
 

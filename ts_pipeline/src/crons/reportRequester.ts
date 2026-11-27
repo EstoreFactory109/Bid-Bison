@@ -3,7 +3,7 @@ import { connectUserDb } from '../db/userDb';
 import {
   resetStuckEvents,
   getPhase1Events, saveReportId, setEventFailed, setEventNoData, flagAdvProfileAccessLost, clearAdvProfileAccessFlag,
-  bumpRetryKeepPending, failPendingReportType, saveChunkReportId, requeueAsSingleDays, type EventIds,
+  bumpRetryKeepPending, failPendingReportType, saveChunkReportId, requeueAsSingleDays, bumpRetryOrFail, type EventIds,
   getSpReportAccess, saveSpReportAccess,
   getPendingCount, getSpCredentials, getAdvCredentials, logError,
 } from '../db/queries';
@@ -428,9 +428,16 @@ export async function requestEvent(
     } else {
       // Genuinely transient (5xx, timeout, 425 too-early) — retry, but BOUNDED so a
       // persistent failure can't loop forever. Bump attempt count; give up (FAILED)
-      // once it reaches MAX_TRANSIENT_ATTEMPTS.
+      // once it reaches MAX_TRANSIENT_ATTEMPTS. A multi-day request decides per day in SQL:
+      // its days can carry different retry counts.
       const attempts = (event.retry_count ?? 0) + 1;
-      if (attempts >= MAX_TRANSIENT_ATTEMPTS) {
+      if (Array.isArray(ids)) {
+        logger.warn('Transient error on a multi-day request, each day spends a retry', {
+          userId, eventId: event.id, days: ids.length, status, error: msg,
+          amazonResponse: JSON.stringify(body ?? '').substring(0, 500),
+        });
+        await guardedWrite('bump the retry counts', () => bumpRetryOrFail(conn!, ids as number[], `transient ${detail}`.substring(0, 300), MAX_TRANSIENT_ATTEMPTS), meta);
+      } else if (attempts >= MAX_TRANSIENT_ATTEMPTS) {
         logger.error('Transient error — giving up after cap, marking FAILED', {
           userId, eventId: event.id, status, attempts, error: msg,
           amazonResponse: JSON.stringify(body ?? '').substring(0, 500),

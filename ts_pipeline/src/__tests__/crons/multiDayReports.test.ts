@@ -16,6 +16,7 @@ vi.mock('../../db/queries', () => ({
   getSpReportAccess: vi.fn(), saveSpReportAccess: vi.fn(), updateMasterPendingReports: vi.fn(), getPendingCount: vi.fn(),
   getSpCredentials: vi.fn(), getAdvCredentials: vi.fn(), logError: vi.fn(), requeueLostReport: vi.fn(),
   getEventsByReportId: vi.fn(), flagAdvProfileAccessLost: vi.fn(), clearAdvProfileAccessFlag: vi.fn(),
+  bumpRetryOrFail: vi.fn(), markReportRetry: vi.fn(),
 }));
 vi.mock('../../api/spApi', () => ({ createSpReport: vi.fn(), getSpReportStatus: vi.fn(), downloadSpReport: vi.fn() }));
 vi.mock('../../api/advApi', () => ({
@@ -55,7 +56,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   m(q.getAdvCredentials).mockResolvedValue(CREDS);
   for (const f of [q.saveChunkReportId, q.saveReportId, q.setEventFailed, q.setEventNoData, q.setEventDone, q.setEventPending,
-    q.setEventInProgress, q.requeueAsSingleDays, q.requeueLostReport, q.bumpRetryKeepPending, q.logError, q.clearAdvProfileAccessFlag]) m(f).mockResolvedValue(undefined);
+    q.setEventInProgress, q.requeueAsSingleDays, q.requeueLostReport, q.bumpRetryKeepPending, q.logError, q.clearAdvProfileAccessFlag,
+    q.bumpRetryOrFail, q.markReportRetry]) m(f).mockResolvedValue(undefined);
 });
 
 describe('requesting a chunk of days', () => {
@@ -95,10 +97,13 @@ describe('requesting a chunk of days', () => {
     expect(q.setEventFailed).not.toHaveBeenCalled();
   });
 
-  it('a transient error (5xx) bumps the retry of every day', async () => {
+  it('a transient error (5xx) spends a retry on every day, the cap decided per day', async () => {
     m(adv.createAdvReport).mockRejectedValue(amazonError(503, 'down'));
-    await requestEvent(ctx(), ADVERTISING_REPORT, chunk[0]!, chunk);
-    expect(q.bumpRetryKeepPending).toHaveBeenCalledWith(conn, [11, 12, 13], expect.any(String));
+    await requestEvent(ctx(), ADVERTISING_REPORT, { ...chunk[0]!, retry_count: 2 }, chunk);
+    // Not the first event's retry count for all: per row in SQL.
+    expect(q.bumpRetryOrFail).toHaveBeenCalledWith(conn, [11, 12, 13], expect.any(String), 3);
+    expect(q.setEventFailed).not.toHaveBeenCalled();
+    expect(q.bumpRetryKeepPending).not.toHaveBeenCalled();
   });
 
   it('without a chunk it is the one-day request it always was', async () => {
@@ -150,16 +155,33 @@ describe('downloading a multi-day report', () => {
     m(adv.getAdvReportStatus).mockResolvedValue({ status: 'COMPLETED', url: 'https://x' });
     m(saver.saveAdvRowStream).mockRejectedValue(new Error('Connection lost: The server closed the connection.'));
     await downloadEvent(conn, 192, ADVERTISING_REPORT, leader, []);
-    // First time: the same report is tried again (still on Amazon), nothing split.
-    expect(q.bumpRetryKeepPending).toHaveBeenCalledWith(conn, [31, 32, 33], expect.stringContaining('trying the report again'));
-    expect(q.setEventPending).toHaveBeenCalledWith(conn, [31, 32, 33]);
+    // First time: the same report is tried again (still on Amazon), nothing split, no retry spent.
+    expect(q.markReportRetry).toHaveBeenCalledWith(conn, [31, 32, 33], expect.stringContaining('trying the report again'));
     expect(q.requeueAsSingleDays).not.toHaveBeenCalled();
     expect(q.setEventDone).not.toHaveBeenCalled();
 
-    // It failed before (retry 1): each day is asked for on its own.
-    m(q.getEventsByReportId).mockResolvedValue(members.map((x) => ({ ...x, retry: 1 })));
-    await downloadEvent(conn, 192, ADVERTISING_REPORT, leader, []);
+    // Already tried again once (save_retry): each day is asked for on its own.
+    await downloadEvent(conn, 192, ADVERTISING_REPORT, ev(31, dayAgo(2), { ...range, save_retry: true }), []);
     expect(q.requeueAsSingleDays).toHaveBeenCalledWith(conn, [31, 32, 33], expect.stringContaining('Connection lost'));
+  });
+
+  it('a status check that breaks (not 404) goes to every day: the same report is tried again', async () => {
+    m(adv.getAdvReportStatus).mockRejectedValue(amazonError(500, 'oops'));
+    await downloadEvent(conn, 192, ADVERTISING_REPORT, leader, []);
+    expect(q.markReportRetry).toHaveBeenCalledWith(conn, [31, 32, 33], expect.stringContaining('status check'));
+    expect(q.setEventFailed).not.toHaveBeenCalled();
+  });
+
+  it('no Ads credentials: every day of the report is failed, not just one', async () => {
+    m(q.getAdvCredentials).mockResolvedValue(null);
+    await downloadEvent(conn, 192, ADVERTISING_REPORT, leader, []);
+    expect(q.setEventFailed).toHaveBeenCalledWith(conn, [31, 32, 33], 'ADV credentials not found');
+  });
+
+  it('looks the days up by type, profile and the report range', async () => {
+    m(adv.getAdvReportStatus).mockResolvedValue({ status: 'PROCESSING' });
+    await downloadEvent(conn, 192, ADVERTISING_REPORT, leader, []);
+    expect(q.getEventsByReportId).toHaveBeenCalledWith(conn, { reportId: 'rep-9', eventName: 'SP Targets', profileId: 'p1', rangeStart: dayAgo(4), rangeEnd: dayAgo(2) });
   });
 
   it('a one-day report without a range takes the old path', async () => {

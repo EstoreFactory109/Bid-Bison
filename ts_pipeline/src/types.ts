@@ -37,6 +37,8 @@ export interface ParsedEventDetails {
   range_end?: string;
   /** This day's multi-day report failed: it is asked for on its own from now on. */
   single_day?: boolean;
+  /** Its multi-day report could not be checked, downloaded or saved once: tried once more, then split. */
+  save_retry?: boolean;
 }
 
 export interface SpCredentials {
