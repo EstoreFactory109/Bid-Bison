@@ -22,6 +22,7 @@ import {
   shouldAskAmazon, recordDenial, clearDenial, accessDeniedNote,
 } from '../utils/spReportAccess';
 import { isProfileAccessLost } from '../utils/advAccess';
+import { multiDayLog } from '../utils/advMultiDay';
 
 const MAX_PER_USER     = Number(process.env.MAX_EVENTS_PER_USER_REQUESTER)     || 50;
 const MAX_SP_PER_USER  = Number(process.env.MAX_SP_EVENTS_PER_USER_REQUESTER)  || 10; // SP API burst limit ~15
@@ -165,7 +166,12 @@ export async function requestEvent(
       if (group) {
         const kept = group.filter((e) => !beyondAdvRetention(details.campaign_type, advDayOf(e), today));
         const gone = group.filter((e) => !kept.includes(e)).map((e) => e.id);
-        if (gone.length) await setEventFailed(conn, gone, retentionNote);
+        if (gone.length) {
+          await setEventFailed(conn, gone, retentionNote);
+          logger.info('Multi-day report: days older than Amazon keeps left out', {
+            ...multiDayLog('retention'), userId, eventId: event.id, profileId: event.profile_id, eventName: event.event_name, days: gone.length,
+          });
+        }
         if (!kept.length) return 'next';
         ids = kept.map((e) => e.id);
         const days = kept.map(advDayOf).sort();
@@ -212,8 +218,9 @@ export async function requestEvent(
       }
       ctx.requested++;
 
-      logger.info('ADV report requested', {
-        userId, eventId: event.id, action: 'adv_request',
+      logger.info(group ? 'Multi-day report requested' : 'ADV report requested', {
+        ...(group ? multiDayLog('request') : {}),
+        userId, eventId: event.id, action: 'adv_request', eventName: event.event_name,
         profileId: event.profile_id,
         campaignType: details.campaign_type, recordType: details.record_type, reportId,
         ...(group ? { days: (ids as number[]).length, rangeStart: range.start, rangeEnd: range.end } : {}),
@@ -305,6 +312,7 @@ export async function requestEvent(
         }
         ctx.requested++;
         logger.info('ADV report request is a duplicate — adopting the in-flight report', {
+          ...(group ? multiDayLog('adopt') : {}),
           userId, eventId: event.id, action: 'adv_request_duplicate',
           profileId: event.profile_id,
           campaignType: details.campaign_type, recordType: details.record_type,
@@ -414,7 +422,7 @@ export async function requestEvent(
       // A multi-day request refused: the refusal may be about one of its days, so each day is
       // asked for again on its own (the usual retry cap still ends it).
       logger.error('Multi-day report request refused, its days are asked for one by one', {
-        userId, eventId: event.id, days: ids.length, status, error: msg,
+        ...multiDayLog('refused'), userId, eventId: event.id, days: ids.length, status, error: msg,
         amazonResponse: JSON.stringify(body).substring(0, 500),
       });
       await guardedWrite('requeue the days one by one', () => requeueAsSingleDays(conn!, ids as number[], detail.substring(0, 300)), meta);
@@ -433,7 +441,7 @@ export async function requestEvent(
       const attempts = (event.retry_count ?? 0) + 1;
       if (Array.isArray(ids)) {
         logger.warn('Transient error on a multi-day request, each day spends a retry', {
-          userId, eventId: event.id, days: ids.length, status, error: msg,
+          ...multiDayLog('transient'), userId, eventId: event.id, days: ids.length, status, error: msg,
           amazonResponse: JSON.stringify(body ?? '').substring(0, 500),
         });
         await guardedWrite('bump the retry counts', () => bumpRetryOrFail(conn!, ids as number[], `transient ${detail}`.substring(0, 300), MAX_TRANSIENT_ATTEMPTS), meta);

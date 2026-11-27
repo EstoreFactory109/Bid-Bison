@@ -16,6 +16,7 @@ import { logger } from '../utils/logger';
 import { sleep } from '../utils/retry';
 import { closeQuietly } from '../utils/sql';
 import { regionLabel } from '../utils/marketplaceRegion';
+import { multiDayLog } from '../utils/advMultiDay';
 import { eventsForTick, advRecordType, deferSpThrottle, guardedWrite, runForPendingUsers } from './shared';
 
 /** Work to run once this user's event loop is done, before the connection closes. */
@@ -115,6 +116,7 @@ async function handleAdvEvent(
     const ids = details.range_start && details.range_end && details.report_id
       ? (await reportMembers(conn, eventId, eventName, details, profileId ?? null)).map((m) => m.id)
       : eventId;
+    if (Array.isArray(ids)) logger.warn('Multi-day report: no Ads credentials, its days are failed', { ...multiDayLog('no_creds'), userId, eventId, days: ids.length });
     await setEventFailed(conn, ids, 'ADV credentials not found');
     return 'failed';
   }
@@ -229,11 +231,11 @@ async function handleAdvRangeReport(
     const msg = err instanceof Error ? err.message : String(err);
     try { await logError(conn, eventId, eventName, msg); } catch { /* ignore */ }
     if (!details.save_retry) {
-      logger.warn(`ADV multi-day report ${what} failed, the same report is tried again`, { ...meta, error: msg });
+      logger.warn(`Multi-day report: ${what} failed, the same report is tried again`, { ...multiDayLog('retry'), ...meta, error: msg });
       await markReportRetry(conn, ids, `${what} failed, trying the report again: ${msg}`.substring(0, 300));
       return 'failed';
     }
-    logger.error(`ADV multi-day report ${what} failed again, its days are asked for one by one`, { ...meta, error: msg });
+    logger.error(`Multi-day report: ${what} failed again, its days are asked for one by one`, { ...multiDayLog('split'), ...meta, error: msg });
     await retryDays(`${what} failed: ${msg}`);
     return 'failed';
   };
@@ -243,18 +245,19 @@ async function handleAdvRangeReport(
     status = await getAdvReportStatus(creds, reportId);
   } catch (err) {
     if ((err as { response?: { status?: number } })?.response?.status !== 404) return tryAgain('status check', err);
-    logger.warn('ADV multi-day report not found on Amazon, requested again', meta);
+    logger.warn('Multi-day report not found on Amazon (404), requested again', { ...multiDayLog('lost'), ...meta });
     await requeueLostReport(conn, ids, `Report ${reportId} not found on Amazon (404), requested again`);
     return 'failed';
   }
 
   if (status.status === 'PENDING' || status.status === 'PROCESSING') {
     await setEventPending(conn, ids);
+    logger.debug('Multi-day report still being built', { ...multiDayLog('check'), ...meta, status: status.status });
     return 'not_ready';
   }
 
   if (status.status !== 'COMPLETED') {
-    logger.warn('ADV multi-day report FAILED on Amazon, its days are asked for one by one', { ...meta, status: status.status });
+    logger.warn('Multi-day report FAILED on Amazon, its days are asked for one by one', { ...multiDayLog('amazon_failed'), ...meta, status: status.status });
     await retryDays(`Amazon ADV status: ${status.status}`);
     return 'failed';
   }
@@ -277,8 +280,8 @@ async function handleAdvRangeReport(
     const empty = ids.filter((id) => !done.includes(id));
     if (done.length) await setEventDone(conn, done);
     if (empty.length) await setEventNoData(conn, empty);
-    logger.info('ADV multi-day report downloaded and saved', {
-      ...meta, action: 'adv_download', rows: saved?.rows ?? 0, daysWithRows: done.length, daysWithoutRows: empty.length,
+    logger.info('Multi-day report downloaded and saved', {
+      ...multiDayLog('saved'), ...meta, action: 'adv_download', rows: saved?.rows ?? 0, daysWithRows: done.length, daysWithoutRows: empty.length,
       skippedNoDate: saved?.skippedNoDate ?? 0,
     });
     return done.length ? 'saved' : 'no_data';

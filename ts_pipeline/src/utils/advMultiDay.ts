@@ -17,6 +17,14 @@ import { advRecordType } from '../crons/shared';
  */
 export const ADV_MAX_REPORT_DAYS = 32;
 
+/**
+ * Spread into every multi-day log line, so one search shows the whole flow:
+ * `docker logs ts-pipeline 2>&1 | grep multi_day`. `step` says which part
+ * (plan, request, adopt, retention, refused, transient, check, lost, amazon_failed, retry, split,
+ * saved, save, no_creds).
+ */
+export const multiDayLog = (step: string): { tag: 'multi_day'; step: string } => ({ tag: 'multi_day', step });
+
 const DAY_MS = 86_400_000;
 
 /** "192, 593" -> {192, 593}; unset or empty -> null (everyone). */

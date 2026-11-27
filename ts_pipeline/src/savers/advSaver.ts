@@ -1,6 +1,7 @@
 import mysql from 'mysql2/promise';
 import { logger } from '../utils/logger';
 import { toSql, getTableColumns, safeRollback } from '../utils/sql';
+import { multiDayLog } from '../utils/advMultiDay';
 
 // ─── Key mapping (mirrors helper.py key_mapping) ─────────────────────────────
 
@@ -322,6 +323,7 @@ export async function saveAdvRowStream(
   const stage = `tmp_adv_${process.pid}_${Date.now().toString(36)}_${Math.floor(Math.random() * 1e9).toString(36)}`;
   const result: StreamSaveResult = { rows: 0, days: new Set(), skippedNoDate: 0 };
   const usedCols = new Set<string>();
+  const startedAt = Date.now();
 
   await conn.query(`CREATE TEMPORARY TABLE \`${stage}\` LIKE \`${config.table}\``);
   try {
@@ -384,8 +386,8 @@ export async function saveAdvRowStream(
     });
   }
 
-  logger.info('ADV report saved by day', {
-    action: 'adv_save', table: config.table, rows: result.rows, days: result.days.size, skippedNoDate: result.skippedNoDate,
+  logger.info('Multi-day report rows saved by day', {
+    ...multiDayLog('save'), action: 'adv_save', ms: Date.now() - startedAt, table: config.table, rows: result.rows, days: result.days.size, skippedNoDate: result.skippedNoDate,
   });
   return result;
 }

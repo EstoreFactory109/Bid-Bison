@@ -30,7 +30,7 @@ import { sleep } from '../utils/retry';
 import { closeQuietly } from '../utils/sql';
 import { Semaphore, mapLimited } from '../utils/semaphore';
 import { UserQueue, ProfileBackoff, QueueUser } from '../utils/userQueue';
-import { userIdList, multiDayEnabledFor, planAdvChunks, ADV_MAX_REPORT_DAYS } from '../utils/advMultiDay';
+import { userIdList, multiDayEnabledFor, planAdvChunks, multiDayLog, ADV_MAX_REPORT_DAYS } from '../utils/advMultiDay';
 import { requestEvent, spAccessStore, RequestCtx } from './reportRequester';
 import { downloadEvent, runAfterEvents, AfterEvents, newDownloadTally, onePerReport, type DownloadTally } from './reportDownloader';
 
@@ -286,6 +286,10 @@ async function requestNew(conn: mysql.Connection, userId: number, s: Shared): Pr
       const pending = await getPhase1Events(conn, ADVERTISING_REPORT, Math.min(room * ADV_MAX_REPORT_DAYS, MULTI_DAY_FETCH_CAP), profileId);
       const chunks = planAdvChunks(pending, { today: new Date().toISOString().slice(0, 10), limit: room });
       if (!chunks.length) return;
+      logger.info('Multi-day reports planned', {
+        ...multiDayLog('plan'), userId, profileId, pendingDays: pending.length, reports: chunks.length,
+        days: chunks.reduce((n, c) => n + c.events.length, 0), room,
+      });
       await mapLimited(chunks, s.cfg.advParallelPerProfile, (c) => s.amazon.run(() => requestEvent(ctx, ADVERTISING_REPORT, c.events[0]!, c.events)));
     } else {
       const events = await getPhase1Events(conn, ADVERTISING_REPORT, room, profileId);
