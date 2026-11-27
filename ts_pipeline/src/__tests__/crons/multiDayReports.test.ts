@@ -112,7 +112,7 @@ describe('requesting a chunk of days', () => {
 describe('downloading a multi-day report', () => {
   const range = { report_id: 'rep-9', range_start: dayAgo(4), range_end: dayAgo(2) };
   const leader = ev(31, dayAgo(2), range);
-  const members = [{ id: 31, day: dayAgo(2) }, { id: 32, day: dayAgo(3) }, { id: 33, day: dayAgo(4) }];
+  const members = [{ id: 31, day: dayAgo(2), retry: 0 }, { id: 32, day: dayAgo(3), retry: 0 }, { id: 33, day: dayAgo(4), retry: 0 }];
   beforeEach(() => m(q.getEventsByReportId).mockResolvedValue(members.map((x) => ({ ...x }))));
 
   it('still building: every day goes back to PENDING', async () => {
@@ -148,10 +148,18 @@ describe('downloading a multi-day report', () => {
     m(q.getEventsByReportId).mockResolvedValue(members.map((x) => ({ ...x })));
     m(q.setEventInProgress).mockResolvedValue(undefined);
     m(adv.getAdvReportStatus).mockResolvedValue({ status: 'COMPLETED', url: 'https://x' });
-    m(saver.saveAdvRowStream).mockRejectedValue(new Error('Report ended before the array closed (cut off?)'));
+    m(saver.saveAdvRowStream).mockRejectedValue(new Error('Connection lost: The server closed the connection.'));
     await downloadEvent(conn, 192, ADVERTISING_REPORT, leader, []);
-    expect(q.requeueAsSingleDays).toHaveBeenCalledWith(conn, [31, 32, 33], expect.stringContaining('cut off'));
+    // First time: the same report is tried again (still on Amazon), nothing split.
+    expect(q.bumpRetryKeepPending).toHaveBeenCalledWith(conn, [31, 32, 33], expect.stringContaining('trying the report again'));
+    expect(q.setEventPending).toHaveBeenCalledWith(conn, [31, 32, 33]);
+    expect(q.requeueAsSingleDays).not.toHaveBeenCalled();
     expect(q.setEventDone).not.toHaveBeenCalled();
+
+    // It failed before (retry 1): each day is asked for on its own.
+    m(q.getEventsByReportId).mockResolvedValue(members.map((x) => ({ ...x, retry: 1 })));
+    await downloadEvent(conn, 192, ADVERTISING_REPORT, leader, []);
+    expect(q.requeueAsSingleDays).toHaveBeenCalledWith(conn, [31, 32, 33], expect.stringContaining('Connection lost'));
   });
 
   it('a one-day report without a range takes the old path', async () => {

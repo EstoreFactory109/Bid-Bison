@@ -5,7 +5,7 @@ import {
   setEventInProgress, setEventDone, setEventFailed, setEventPending, setEventNoData,
   getPendingCount,
   getSpCredentials, getAdvCredentials, logError, requeueLostReport,
-  getEventsByReportId, requeueAsSingleDays,
+  getEventsByReportId, requeueAsSingleDays, bumpRetryKeepPending,
 } from '../db/queries';
 import { getSpReportStatus, downloadSpReport } from '../api/spApi';
 import { getAdvReportStatus, downloadAdvReport, streamAdvReportRows } from '../api/advApi';
@@ -202,7 +202,7 @@ async function handleAdvRangeReport(
 ): Promise<DownloadResult> {
   const reportId = details.report_id!;
   const members = await getEventsByReportId(conn, reportId, eventName);
-  if (!members.some((m) => m.id === eventId)) members.push({ id: eventId, day: String(details.data_start_time ?? '').slice(0, 10) });
+  if (!members.some((m) => m.id === eventId)) members.push({ id: eventId, day: String(details.data_start_time ?? '').slice(0, 10), retry: 0 });
   const ids = members.map((m) => m.id);
   const meta = { userId, eventId, reportId, profileId, days: ids.length, rangeStart: details.range_start, rangeEnd: details.range_end };
   const retryDays = async (note: string): Promise<void> => {
@@ -255,11 +255,21 @@ async function handleAdvRangeReport(
     });
     return done.length ? 'saved' : 'no_data';
   } catch (err) {
-    // Days already replaced stay replaced (each in its own transaction); asking again rewrites them.
+    // Days already replaced stay replaced (each in its own transaction, so a dropped connection
+    // rolls back only the day it was on); saving again rewrites them with the same rows.
+    // The first time, the same report is downloaded again on a later check (it is still on
+    // Amazon: a dropped DB connection or download is not the report's fault); after that each
+    // day is asked for on its own.
     const msg = err instanceof Error ? err.message : String(err);
-    logger.error('ADV multi-day report could not be downloaded or saved, its days are asked for one by one', { ...meta, error: msg });
-    await retryDays(`download/save failed: ${msg}`);
     try { await logError(conn, eventId, eventName, msg); } catch { /* ignore */ }
+    if (Math.max(...members.map((m) => m.retry)) < 1) {
+      logger.warn('ADV multi-day report could not be downloaded or saved, the same report is tried again', { ...meta, error: msg });
+      await bumpRetryKeepPending(conn, ids, `download/save failed, trying the report again: ${msg}`.substring(0, 300));
+      await setEventPending(conn, ids);
+      return 'failed';
+    }
+    logger.error('ADV multi-day report could not be downloaded or saved again, its days are asked for one by one', { ...meta, error: msg });
+    await retryDays(`download/save failed: ${msg}`);
     return 'failed';
   }
 }

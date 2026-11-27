@@ -297,9 +297,9 @@ export async function saveChunkReportId(
 /** Every open event (PENDING / IN_PROGRESS) of one report and event name, with its own day. */
 export async function getEventsByReportId(
   conn: mysql.Connection, reportId: string, eventName: string,
-): Promise<Array<{ id: number; day: string }>> {
+): Promise<Array<{ id: number; day: string; retry: number }>> {
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(
-    `SELECT id, JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.data_start_time')) AS day
+    `SELECT id, retry_count, JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.data_start_time')) AS day
        FROM system_event_processes
       WHERE event_name = ?
         AND event_status IN ('PENDING', 'IN_PROGRESS')
@@ -307,7 +307,7 @@ export async function getEventsByReportId(
         AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = ?`,
     [eventName, reportId],
   );
-  return rows.map((r) => ({ id: Number(r['id']), day: String(r['day'] ?? '').slice(0, 10) }));
+  return rows.map((r) => ({ id: Number(r['id']), day: String(r['day'] ?? '').slice(0, 10), retry: Number(r['retry_count']) || 0 }));
 }
 
 export async function setEventPending(conn: mysql.Connection, eventId: EventIds): Promise<void> {
