@@ -216,25 +216,32 @@ export async function saveReportId(
   );
 }
 
-export async function setEventInProgress(conn: mysql.Connection, eventId: number): Promise<void> {
-  await conn.execute(
-    "UPDATE system_event_processes SET event_status = 'IN_PROGRESS', updated_at = UNIX_TIMESTAMP() WHERE id = ?",
-    [eventId],
-  );
+/** One event id, or every event of a multi-day Ads report (they share its report_id). */
+export type EventIds = number | readonly number[];
+
+/**
+ * Runs `UPDATE ... WHERE <ids>` for one event (`id = ?`, as it always was) or for several
+ * (`id IN (?)`). `sql` holds the placeholder `{ids}`. An empty list writes nothing.
+ */
+async function updateEvents(conn: mysql.Connection, sql: string, params: unknown[], ids: EventIds): Promise<void> {
+  if (typeof ids === 'number') {
+    await conn.execute(sql.replace('{ids}', 'id = ?'), [...params, ids] as never[]);
+    return;
+  }
+  if (!ids.length) return;
+  await conn.query(sql.replace('{ids}', 'id IN (?)'), [...params, [...ids]]);
 }
 
-export async function setEventDone(conn: mysql.Connection, eventId: number): Promise<void> {
-  await conn.execute(
-    "UPDATE system_event_processes SET event_status = 'DONE', updated_at = UNIX_TIMESTAMP() WHERE id = ?",
-    [eventId],
-  );
+export async function setEventInProgress(conn: mysql.Connection, eventId: EventIds): Promise<void> {
+  await updateEvents(conn, "UPDATE system_event_processes SET event_status = 'IN_PROGRESS', updated_at = UNIX_TIMESTAMP() WHERE {ids}", [], eventId);
 }
 
-export async function setEventNoData(conn: mysql.Connection, eventId: number): Promise<void> {
-  await conn.execute(
-    "UPDATE system_event_processes SET event_status = 'NO_DATA', updated_at = UNIX_TIMESTAMP() WHERE id = ?",
-    [eventId],
-  );
+export async function setEventDone(conn: mysql.Connection, eventId: EventIds): Promise<void> {
+  await updateEvents(conn, "UPDATE system_event_processes SET event_status = 'DONE', updated_at = UNIX_TIMESTAMP() WHERE {ids}", [], eventId);
+}
+
+export async function setEventNoData(conn: mysql.Connection, eventId: EventIds): Promise<void> {
+  await updateEvents(conn, "UPDATE system_event_processes SET event_status = 'NO_DATA', updated_at = UNIX_TIMESTAMP() WHERE {ids}", [], eventId);
 }
 
 /**
@@ -242,40 +249,84 @@ export async function setEventNoData(conn: mysql.Connection, eventId: number): P
  * put the event back to request a fresh one. Spends a retry, so the usual backoff applies and an
  * event Amazon keeps losing ends FAILED after three tries instead of looping.
  */
-export async function requeueLostReport(conn: mysql.Connection, eventId: number, note: string): Promise<void> {
-  await conn.execute(
+export async function requeueLostReport(conn: mysql.Connection, eventId: EventIds, note: string): Promise<void> {
+  await updateEvents(conn,
     `UPDATE system_event_processes
-     SET event_details = JSON_REMOVE(event_details, '$.report_id', '$.requested_at'),
+     SET event_details = JSON_REMOVE(event_details, '$.report_id', '$.requested_at', '$.range_start', '$.range_end'),
          event_status  = IF(retry_count + 1 >= 3, 'FAILED', 'PENDING'),
          retry_count   = retry_count + 1,
          note          = ?,
          updated_at    = UNIX_TIMESTAMP()
-     WHERE id = ? AND JSON_VALID(event_details)`,
-    [note, eventId],
-  );
+     WHERE {ids} AND JSON_VALID(event_details)`,
+    [note], eventId);
 }
 
-export async function setEventPending(conn: mysql.Connection, eventId: number): Promise<void> {
-  await conn.execute(
-    "UPDATE system_event_processes SET event_status = 'PENDING', updated_at = UNIX_TIMESTAMP() WHERE id = ?",
-    [eventId],
+/**
+ * A multi-day Ads report Amazon could not build or we could not save: each of its days is asked
+ * for again on its own (`single_day`, read by planAdvChunks), so one bad day cannot hold back the
+ * others. Spends a retry like requeueLostReport: FAILED after three.
+ */
+export async function requeueAsSingleDays(conn: mysql.Connection, eventIds: readonly number[], note: string): Promise<void> {
+  await updateEvents(conn,
+    `UPDATE system_event_processes
+     SET event_details = JSON_SET(JSON_REMOVE(event_details, '$.report_id', '$.requested_at', '$.range_start', '$.range_end'), '$.single_day', true),
+         event_status  = IF(retry_count + 1 >= 3, 'FAILED', 'PENDING'),
+         retry_count   = retry_count + 1,
+         note          = ?,
+         updated_at    = UNIX_TIMESTAMP()
+     WHERE {ids} AND JSON_VALID(event_details)`,
+    [note], eventIds);
+}
+
+/**
+ * Stamps one multi-day Ads report on every day event it covers: the shared report_id, when it was
+ * requested (times the status checks) and the requested range (tells the downloader it is a
+ * multi-day report). Each event keeps its own day in data_start_time.
+ */
+export async function saveChunkReportId(
+  conn: mysql.Connection, eventIds: readonly number[], reportId: string, rangeStart: string, rangeEnd: string,
+): Promise<void> {
+  await updateEvents(conn,
+    `UPDATE system_event_processes
+     SET event_details = JSON_SET(event_details, '$.report_id', ?, '$.requested_at', UNIX_TIMESTAMP(), '$.range_start', ?, '$.range_end', ?),
+         updated_at    = UNIX_TIMESTAMP()
+     WHERE {ids} AND JSON_VALID(event_details)`,
+    [reportId, rangeStart, rangeEnd], eventIds);
+}
+
+/** Every open event (PENDING / IN_PROGRESS) of one report and event name, with its own day. */
+export async function getEventsByReportId(
+  conn: mysql.Connection, reportId: string, eventName: string,
+): Promise<Array<{ id: number; day: string }>> {
+  const [rows] = await conn.execute<mysql.RowDataPacket[]>(
+    `SELECT id, JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.data_start_time')) AS day
+       FROM system_event_processes
+      WHERE event_name = ?
+        AND event_status IN ('PENDING', 'IN_PROGRESS')
+        AND JSON_VALID(event_details)
+        AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = ?`,
+    [eventName, reportId],
   );
+  return rows.map((r) => ({ id: Number(r['id']), day: String(r['day'] ?? '').slice(0, 10) }));
+}
+
+export async function setEventPending(conn: mysql.Connection, eventId: EventIds): Promise<void> {
+  await updateEvents(conn, "UPDATE system_event_processes SET event_status = 'PENDING', updated_at = UNIX_TIMESTAMP() WHERE {ids}", [], eventId);
 }
 
 export async function setEventFailed(
   conn: mysql.Connection,
-  eventId: number,
+  eventId: EventIds,
   note?: string,
 ): Promise<void> {
-  await conn.execute(
+  await updateEvents(conn,
     `UPDATE system_event_processes
      SET event_status = 'FAILED',
          retry_count  = retry_count + 1,
          note         = ?,
          updated_at   = UNIX_TIMESTAMP()
-     WHERE id = ?`,
-    [note ?? null, eventId],
-  );
+     WHERE {ids}`,
+    [note ?? null], eventId);
 }
 
 /**
@@ -287,17 +338,16 @@ export async function setEventFailed(
  */
 export async function bumpRetryKeepPending(
   conn: mysql.Connection,
-  eventId: number,
+  eventId: EventIds,
   note?: string,
 ): Promise<void> {
-  await conn.execute(
+  await updateEvents(conn,
     `UPDATE system_event_processes
      SET retry_count = retry_count + 1,
          note        = ?,
          updated_at  = UNIX_TIMESTAMP()
-     WHERE id = ?`,
-    [note ?? null, eventId],
-  );
+     WHERE {ids}`,
+    [note ?? null], eventId);
 }
 
 /**
@@ -423,7 +473,7 @@ export async function saveSpReportAccess(
  */
 export async function countInFlightByProfile(conn: mysql.Connection, eventType: string): Promise<Map<string, number>> {
   const [rows] = await conn.execute<mysql.RowDataPacket[]>(`
-    SELECT profile_id, COUNT(*) AS n
+    SELECT profile_id, COUNT(DISTINCT JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id'))) AS n
       FROM system_event_processes
      WHERE event_status IN ('PENDING', 'IN_PROGRESS')
        AND event_type = ?

@@ -4,6 +4,8 @@ import { promisify } from 'util';
 import { getLwaToken } from './lwaAuth';
 import { AdvCredentials } from '../types';
 import { logger } from '../utils/logger';
+import { readJsonArray } from '../utils/jsonArrayStream';
+import type { Readable } from 'stream';
 
 const gunzip = promisify(zlib.gunzip);
 
@@ -177,6 +179,25 @@ export async function getAdvReportStatus(
     `/reporting/reports/${encodeURIComponent(reportId)}`,
     creds,
   );
+}
+
+/**
+ * A finished report read row by row: the gzip file is streamed and unzipped on the way and the
+ * JSON array is split into rows as it arrives (utils/jsonArrayStream), so memory stays small for
+ * any report size (multi-day reports, utils/advMultiDay.ts). The download pauses while the caller
+ * is busy with a row batch. Throws on a cut-off or malformed file.
+ */
+export async function* streamAdvReportRows(downloadUrl: string): AsyncGenerator<Record<string, unknown>> {
+  const resp = await axios.get<Readable>(downloadUrl, { responseType: 'stream', timeout: 120000 });
+  const unzipped = resp.data.pipe(zlib.createGunzip());
+  // A network error on the download stream must end the unzip stream too, or the reader waits.
+  resp.data.on('error', (err) => unzipped.destroy(err));
+  try {
+    yield* readJsonArray(unzipped);
+  } finally {
+    resp.data.destroy();
+    unzipped.destroy();
+  }
 }
 
 export async function downloadAdvReport(downloadUrl: string): Promise<Record<string, unknown>[]> {
