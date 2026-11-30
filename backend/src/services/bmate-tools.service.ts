@@ -40,6 +40,8 @@ import { filterLive, liveCampaignsByIds, liveEnabledCampaigns, liveTargets, live
 import { UNKNOWN_OUTCOME_PREFIX } from '../utils/amazon-retry.util.js';
 import { attributionOf, combineCoverage, coverageOf, pageInfo, spWindowOf, type Coverage } from '../utils/bmate-data-quality.util.js';
 import { spCols } from '../utils/attribution-window.util.js';
+import { SEARCH_TERM_REPORT } from '../utils/targeting-report.util.js';
+import { ngramInsights, type NgramSort, type SearchTermAdType } from './search-insights.service.js';
 import { normalizedSql } from '../repositories/keyword-entity.repository.js';
 import { searchTermTargeting } from './search-term-targeting.service.js';
 import { looksLikeTarget, targetLabel } from '../utils/target-label.util.js';
@@ -189,11 +191,6 @@ const KEYWORD_REPORTS: Record<string, { table: string; id: string; sales: string
     table: 'sd_targeting_report', id: "NULLIF(targeting_id, '')", sales: 'sales', orders: 'purchases',
     label: "MAX(COALESCE(NULLIF(targeting_text, ''), NULLIF(targeting_expression, '')))", type: 'SPONSORED_DISPLAY',
   },
-};
-/** Where each ad type keeps search terms. Sponsored Display has none. */
-const SEARCH_TERM_REPORTS: Record<string, { table: string; sales: string; orders: string }> = {
-  SP: { table: 'sp_search_term_report', sales: 'sales7d', orders: 'purchases7d' },
-  SB: { table: 'sb_search_term_report', sales: 'sales', orders: 'purchases' },
 };
 
 /** The reports export_report can build, mapped to report-export.service slugs and their tables. */
@@ -357,6 +354,25 @@ export const BMATE_TOOLS: ToolDef[] = [
         sort_by: { type: 'string', enum: ['spend', 'sales', 'orders', 'clicks', 'acos'], description: 'Default spend.' },
         order: { type: 'string', enum: ['desc', 'asc'] },
         campaign_id: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+        offset: offsetParam,
+        attribution: attributionParam,
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'search_term_ngrams',
+    description: 'N-gram analysis: the single words, word pairs and triples inside every search term of the period, with their spend, sales, orders and ACoS summed across all the terms they appear in (SP and SB together by default). Use it to find words that waste money across many terms (only_wasted: no order in any term, past the account own click threshold, in 2+ terms: negative phrase candidates) and words that sell. A term adds to each of its grams, so gram totals overlap: never add grams together. ASIN search terms are left out.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ad_type: { type: 'string', enum: ['SP', 'SB', 'ALL'], description: 'Default ALL (SP and SB). Sponsored Display has no search terms.' },
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
+        size: { type: 'integer', enum: [1, 2, 3], description: 'Only single words (1), pairs (2) or triples (3). Default all three.' },
+        only_wasted: { type: 'boolean', description: 'Only grams with no order, past the waste threshold, in 2+ terms.' },
+        contains: { type: 'string', description: 'Only grams containing this text.' },
+        sort_by: { type: 'string', enum: ['spend', 'sales', 'orders', 'acos'], description: 'Default spend.' },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
         offset: offsetParam,
         attribution: attributionParam,
@@ -1422,7 +1438,7 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     const per = periodOf(a);
     if (a['ad_type'] === 'SD') throw new ToolRefused('Sponsored Display has no search terms. Use list_keywords with ad_type SD for its targets.');
     const adType = a['ad_type'] === 'SB' ? 'SB' : 'SP';
-    const base = SEARCH_TERM_REPORTS[adType]!;
+    const base = SEARCH_TERM_REPORT[adType];
     const sp = spCols(spWindowOf(a['attribution']));
     const R = adType === 'SP' ? { ...base, sales: sp.sales, orders: sp.orders } : base;
     const where = ['marketplace_id = ?', 'report_date BETWEEN ? AND ?', 'search_term IS NOT NULL', "search_term <> ''"];
@@ -1481,6 +1497,30 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
           ...(targeting ? { targeting: targeting.get(String(r['term'])) ?? null } : {}),
         };
       }),
+    };
+  },
+
+  async search_term_ngrams(ctx, a) {
+    const per = periodOf(a);
+    const adTypes: SearchTermAdType[] = a['ad_type'] === 'SP' ? ['SP'] : a['ad_type'] === 'SB' ? ['SB'] : ['SP', 'SB'];
+    const size = Number(a['size']);
+    const limit = clampInt(a['limit'], 1, PAGE_MAX, 25);
+    const offset = clampInt(a['offset'], 0, MAX_OFFSET, 0);
+    const r = await ngramInsights(ctx.dbName, ctx.marketplaceId, per, {
+      adTypes, spWindow: spWindowOf(a['attribution']), sizes: [1, 2, 3].includes(size) ? [size] : undefined,
+      sortBy: a['sort_by'] as NgramSort | undefined, onlyWasted: a['only_wasted'] === true,
+      contains: typeof a['contains'] === 'string' ? a['contains'] : undefined, limit, offset,
+    });
+    return {
+      period: per.label, ad_types: adTypes, ...(await coverage(ctx, SEARCH_TERM_REPORT[adTypes[0]!].table, per)),
+      attribution: attributionOf(adTypes.length === 1 ? adTypes[0]! : 'SP', a['attribution'], per),
+      currency: currencySymbolFor(ctx.marketplaceId),
+      search_terms_read: r.terms_read, totals_all_terms: r.totals,
+      waste_rule: `no order in any term, ${r.waste_min_clicks}+ clicks (from the account's conversion rate), in 2+ different terms`,
+      wasted_spend_by_size: r.wasted_spend,
+      note: 'A term adds to each of its words and pairs, so gram figures overlap: do not add grams together or compare a gram with the account total as a share.',
+      result: pageInfo(offset, r.grams.length, r.total_matching),
+      grams: r.grams.map((g) => ({ gram: g.gram, words: g.size, terms: g.terms, spend: g.spend, sales: g.sales, orders: g.orders, clicks: g.clicks, acos: g.acos, cvr: g.cvr, wasted: g.wasted })),
     };
   },
 
