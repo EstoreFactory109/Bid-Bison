@@ -44,6 +44,7 @@ import { SEARCH_TERM_REPORT } from '../utils/targeting-report.util.js';
 import { brandedSplit, matchTypeCompare, ngramInsights, searchTermTrend, type NgramSort, type SearchTermAdType } from './search-insights.service.js';
 import { organicVsPaid } from './product-insights.service.js';
 import { budgetToday, type BudgetAdType } from './budget-today.service.js';
+import { buildPpcAudit } from './ppc-audit.service.js';
 import type { PaceLevel } from '../utils/budget-pace.util.js';
 import { normalizedSql } from '../repositories/keyword-entity.repository.js';
 import { searchTermTargeting } from './search-term-targeting.service.js';
@@ -426,6 +427,11 @@ export const BMATE_TOOLS: ToolDef[] = [
       },
       additionalProperties: false,
     },
+  },
+  {
+    kind: 'read', name: 'ppc_audit',
+    description: 'A full PPC audit of the account in one read: ad spend, sales and ACoS against the period before, TACoS, wasted search-term spend (terms with enough clicks and no order), branded vs non-branded terms, Sponsored Products match types, organic vs paid sales, budgets running out today, the top and the worst-ACoS campaigns, and a list of findings with what to do. Use for "audit my account", "what is wrong with my ads", "where am I wasting money". Default period: the last 30 days. The same audit is a PDF on the Dashboard.',
+    parameters: { type: 'object', properties: { days: daysParam, start_date: startDateParam, end_date: endDateParam }, additionalProperties: false },
   },
   {
     kind: 'read', name: 'budget_today',
@@ -1642,6 +1648,17 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     return {
       period: per.label, ...(await coverage(ctx, 'sp_targeting_report', per)), attribution: attributionOf('SP', a['attribution'], per),
       currency: currencySymbolFor(ctx.marketplaceId), match_types: rows,
+    };
+  },
+
+  async ppc_audit(ctx, a) {
+    const per = periodOf(a);
+    const r = await buildPpcAudit(ctx.dbName, ctx.marketplaceId, { from: per.from, to: per.to });
+    return {
+      period: per.label, currency: currencySymbolFor(ctx.marketplaceId), compared_with: r.prior_period,
+      kpis: r.kpis, findings: r.findings, wasted_terms: r.wasted_terms, branded: r.branded, match_types: r.match_types,
+      budgets_today: r.budgets_today, organic_vs_paid: r.organic, top_campaigns: r.top_campaigns, worst_acos_campaigns: r.worst_acos_campaigns,
+      unavailable: r.unavailable, pdf: 'The Dashboard has a "PPC audit (PDF)" button for the same audit.',
     };
   },
 

@@ -205,6 +205,7 @@ const PAGE_OF_TOOL: Record<string, { path: string; label: string }> = {
   match_type_compare: { path: '/keyword-report', label: 'Keyword report' },
   organic_vs_paid: { path: '/product-list', label: 'Products' },
   budget_today: { path: '/campaign', label: 'Campaigns' },
+  ppc_audit: { path: '/dashboard', label: 'Dashboard' },
   list_products: { path: '/product-list', label: 'Products' },
   get_product: { path: '/product-list', label: 'Products' },
   list_listings: { path: '/product-list', label: 'Products' },
