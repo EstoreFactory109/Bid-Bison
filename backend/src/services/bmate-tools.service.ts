@@ -41,7 +41,7 @@ import { UNKNOWN_OUTCOME_PREFIX } from '../utils/amazon-retry.util.js';
 import { attributionOf, combineCoverage, coverageOf, pageInfo, spWindowOf, type Coverage } from '../utils/bmate-data-quality.util.js';
 import { spCols } from '../utils/attribution-window.util.js';
 import { SEARCH_TERM_REPORT } from '../utils/targeting-report.util.js';
-import { ngramInsights, type NgramSort, type SearchTermAdType } from './search-insights.service.js';
+import { brandedSplit, ngramInsights, type NgramSort, type SearchTermAdType } from './search-insights.service.js';
 import { normalizedSql } from '../repositories/keyword-entity.repository.js';
 import { searchTermTargeting } from './search-term-targeting.service.js';
 import { looksLikeTarget, targetLabel } from '../utils/target-label.util.js';
@@ -375,6 +375,21 @@ export const BMATE_TOOLS: ToolDef[] = [
         sort_by: { type: 'string', enum: ['spend', 'sales', 'orders', 'acos'], description: 'Default spend.' },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
         offset: offsetParam,
+        attribution: attributionParam,
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'branded_split',
+    description: 'Branded vs non-branded search terms: spend, sales, orders and ACoS of the search terms that hold the seller brand name (or target their own ASIN) against all the others, with each side share of search-term spend and sales and its top terms. Brand names come from the listings; pass extra_brands for names they do not carry (a sub-brand, a misspelling). SP and SB together by default.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ad_type: { type: 'string', enum: ['SP', 'SB', 'ALL'], description: 'Default ALL (SP and SB).' },
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
+        extra_brands: { type: 'string', description: 'More brand names, comma separated.' },
+        top: { type: 'integer', minimum: 0, maximum: 25, description: 'Top terms per side by spend. Default 10.' },
         attribution: attributionParam,
       },
       additionalProperties: false,
@@ -1521,6 +1536,22 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
       note: 'A term adds to each of its words and pairs, so gram figures overlap: do not add grams together or compare a gram with the account total as a share.',
       result: pageInfo(offset, r.grams.length, r.total_matching),
       grams: r.grams.map((g) => ({ gram: g.gram, words: g.size, terms: g.terms, spend: g.spend, sales: g.sales, orders: g.orders, clicks: g.clicks, acos: g.acos, cvr: g.cvr, wasted: g.wasted })),
+    };
+  },
+
+  async branded_split(ctx, a) {
+    const per = periodOf(a);
+    const adTypes: SearchTermAdType[] = a['ad_type'] === 'SP' ? ['SP'] : a['ad_type'] === 'SB' ? ['SB'] : ['SP', 'SB'];
+    const r = await brandedSplit(ctx.dbName, ctx.marketplaceId, per, {
+      adTypes, spWindow: spWindowOf(a['attribution']),
+      extraBrands: typeof a['extra_brands'] === 'string' ? a['extra_brands'] : undefined, top: clampInt(a['top'], 0, 25, 10),
+    });
+    return {
+      period: per.label, ad_types: adTypes, ...(await coverage(ctx, SEARCH_TERM_REPORT[adTypes[0]!].table, per)),
+      attribution: attributionOf(adTypes.length === 1 ? adTypes[0]! : 'SP', a['attribution'], per),
+      currency: currencySymbolFor(ctx.marketplaceId),
+      brands_used: r.brands_used.length ? r.brands_used : 'none found in the listings: ask the admin for the brand name and pass it as extra_brands',
+      own_asins: r.own_asins, branded: r.branded, non_branded: r.non_branded,
     };
   },
 

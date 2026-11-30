@@ -10,6 +10,7 @@ import { SEARCH_TERM_REPORT } from '../utils/targeting-report.util.js';
 import { spCols, type AttributionWindow } from '../utils/attribution-window.util.js';
 import { aggregateNgrams, isWastedGram, type NgramStats, type TermStats } from '../utils/ngram.util.js';
 import { wasteMinClicks } from '../utils/ai-raise.util.js';
+import { brandList, brandMatcher } from '../utils/branded-terms.util.js';
 import { round2 } from '../utils/number.util.js';
 
 export type SearchTermAdType = 'SP' | 'SB';
@@ -118,5 +119,73 @@ export async function ngramInsights(
     wasted_spend,
     grams: filtered.slice(opts.offset, opts.offset + opts.limit),
     total_matching: filtered.length,
+  };
+}
+
+// ─── Branded vs non-branded (#15) ────────────────────────────────────────────
+
+export interface BrandedSide {
+  terms: number;
+  spend: number;
+  sales: number;
+  orders: number;
+  clicks: number;
+  acos: number | null;
+  /** Share of all search-term spend / sales, %. */
+  spend_share: number | null;
+  sales_share: number | null;
+  top: Array<{ term: string; spend: number; sales: number; orders: number; acos: number | null }>;
+}
+
+export interface BrandedResult {
+  brands_used: string[];
+  own_asins: number;
+  branded: BrandedSide;
+  non_branded: BrandedSide;
+}
+
+/** The seller's brand names in this marketplace, from the listings report (`brand_name`). */
+export async function sellerBrands(dbName: string, marketplaceId: string): Promise<{ brands: string[]; asins: Set<string> }> {
+  const pool = getTenantPool(dbName);
+  const [[b], [a]] = await Promise.all([
+    pool.query<RowDataPacket[]>(
+      `SELECT DISTINCT TRIM(brand_name) AS b FROM product_report_data
+        WHERE marketplace_id = ? AND brand_name IS NOT NULL AND TRIM(brand_name) <> '' LIMIT 50`, [marketplaceId]),
+    pool.query<RowDataPacket[]>(
+      `SELECT DISTINCT UPPER(asin1) AS a FROM product_report_data WHERE marketplace_id = ? AND asin1 IS NOT NULL AND asin1 <> ''`, [marketplaceId]),
+  ]);
+  return { brands: (b as RowDataPacket[]).map((r) => String(r['b'])), asins: new Set((a as RowDataPacket[]).map((r) => String(r['a']))) };
+}
+
+/**
+ * Search-term spend and sales split into branded (the seller's brand names, or a product target
+ * on their own ASIN) and non-branded. `extraBrands` adds names the listings report does not
+ * carry (a sub-brand, a common misspelling).
+ */
+export async function brandedSplit(
+  dbName: string, marketplaceId: string, per: Period,
+  opts: { adTypes: readonly SearchTermAdType[]; spWindow?: AttributionWindow; extraBrands?: string; top?: number },
+): Promise<BrandedResult> {
+  const [rows, own] = await Promise.all([
+    searchTermTotals(dbName, marketplaceId, per, opts.adTypes, opts.spWindow),
+    sellerBrands(dbName, marketplaceId),
+  ]);
+  const brands = brandList(own.brands.join(','), opts.extraBrands);
+  const isBranded = brandMatcher(brands, own.asins);
+  const all = rows.reduce((t, r) => ({ spend: t.spend + r.spend, sales: t.sales + r.sales }), { spend: 0, sales: 0 });
+  const side = (list: TermStats[]): BrandedSide => {
+    const s = list.reduce((t, r) => ({ spend: t.spend + r.spend, sales: t.sales + r.sales, orders: t.orders + r.orders, clicks: t.clicks + r.clicks }), { spend: 0, sales: 0, orders: 0, clicks: 0 });
+    return {
+      terms: list.length, spend: round2(s.spend), sales: round2(s.sales), orders: s.orders, clicks: s.clicks, acos: acosOf(s.spend, s.sales),
+      spend_share: all.spend > 0 ? round2((s.spend / all.spend) * 100) : null,
+      sales_share: all.sales > 0 ? round2((s.sales / all.sales) * 100) : null,
+      top: [...list].sort((x, y) => y.spend - x.spend || x.term.localeCompare(y.term)).slice(0, opts.top ?? 10)
+        .map((r) => ({ term: r.term, spend: round2(r.spend), sales: round2(r.sales), orders: r.orders, acos: acosOf(r.spend, r.sales) })),
+    };
+  };
+  return {
+    brands_used: brands, own_asins: own.asins.size,
+    branded: side(rows.filter((r) => isBranded(r.term))),
+    non_branded: side(rows.filter((r) => !isBranded(r.term))),
   };
 }
