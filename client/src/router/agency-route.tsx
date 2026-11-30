@@ -1,6 +1,7 @@
 import React from "react";
 // Every page is its own chunk, loaded when first opened (rendered inside PageRouter's Suspense).
 const UserAccounts = React.lazy(() => import("../modules/pages/user-accounts/user-account"));
+const AgencyOverview = React.lazy(() => import("../modules/pages/agency-overview/agency-overview"));
 const Setting = React.lazy(() => import("../modules/pages/setting"));
 const SubscriptionSuccess = React.lazy(() => import("../modules/pages/setting/lib/subscription-success"));
 const CancelPayment = React.lazy(() => import("../modules/pages/setting/lib/cancel-payment"));
@@ -19,6 +20,7 @@ const Autopilot = React.lazy(() => import("../modules/pages/autopilot/autopilot"
  */
 export default [
   { path: "/user-accounts", component: <UserAccounts />, exact: true },
+  { path: "/agency-overview", component: <AgencyOverview />, exact: true },
   { path: "/setting", component: <Setting />, exact: true },
   { path: "/profile", component: <Setting />, exact: true },
   { path: "/support", component: <Setting />, exact: true },

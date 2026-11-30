@@ -33,6 +33,7 @@ import supportRoutes from '../routes/support.routes.js';
 import onboardingRoutes from '../routes/onboarding.routes.js';
 import accountNoticeRoutes from '../routes/account-notice.routes.js';
 import agencyBroadcastRoutes from '../routes/agency-broadcast.routes.js';
+import agencyOverviewRoutes from '../routes/agency-overview.routes.js';
 import emailPreferenceRoutes from '../routes/email-preference.routes.js';
 import emailTrackRoutes from '../routes/email-track.routes.js';
 import lifecycleActionRoutes from '../routes/lifecycle-action.routes.js';
@@ -239,6 +240,7 @@ app.use('/api/v1', exportLimiter, dataGuard, reportExportRoutes);
 
 // ── Agency broadcast — agencies apply rules/strategies to all their clients ──
 app.use('/api/v1', dataGuard, agencyBroadcastRoutes);
+app.use('/api/v1', dataGuard, agencyOverviewRoutes);
 
 // ── Health endpoints (Wave 9) — no auth, mounted at root ─────────────────
 app.use('/', healthRoutes);

@@ -22,6 +22,7 @@ import { isAccountManagerSession, isAdminSession } from "../../../../core/auth/a
 import accountManagers from "./account-managers";
 import myAccounts from "./my-accounts";
 import userAccounts from "./user-accounts";
+import agencyOverview from "./agency-overview";
 
 const getSidebarPayload = () => {
   const userData = (() => {
@@ -62,7 +63,7 @@ const getSidebarPayload = () => {
     accountManager: [...myAccounts],
     // Agencies get a standalone console — client list plus the Automation menu (AI Strategies & Rules + Day Parting).
     // The full product menu appears only after they "log in" to a specific client (user_type 3).
-    agency: [...userAccounts, ...ruleManagement()],
+    agency: [...userAccounts, ...agencyOverview, ...ruleManagement()],
   };
 };
 
