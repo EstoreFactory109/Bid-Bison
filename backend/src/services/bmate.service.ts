@@ -203,6 +203,7 @@ const PAGE_OF_TOOL: Record<string, { path: string; label: string }> = {
   branded_split: { path: '/keyword-search-terms-report', label: 'Search terms' },
   search_term_trend: { path: '/keyword-search-terms-report', label: 'Search terms' },
   match_type_compare: { path: '/keyword-report', label: 'Keyword report' },
+  organic_vs_paid: { path: '/product-list', label: 'Products' },
   list_products: { path: '/product-list', label: 'Products' },
   get_product: { path: '/product-list', label: 'Products' },
   list_listings: { path: '/product-list', label: 'Products' },

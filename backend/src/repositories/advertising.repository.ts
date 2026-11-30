@@ -480,6 +480,22 @@ async function withWindowTotal(
 /** Statuses written to adv_applied_rule_logs: applied, test run, refused, and an explicit no-action. */
 const APPLIED_LOG_STATUSES = new Set(['success', 'dry_run', 'failed', 'skipped']);
 
+/**
+ * One row per order line of the orders report, cancellations dropped, duplicates collapsed:
+ * the one definition of a store sale (getOrderSales, getOrderSalesByAsin). `extraCols` adds
+ * aggregated columns (each starting with ", "). Params: marketplace_id, start date, end date.
+ */
+function orderLinesSql(extraCols = ''): string {
+  return `
+      SELECT purchase_date_n AS report_date, amazon_order_id, sku,
+             MAX(item_price) AS item_price${extraCols}
+      FROM order_report_data
+      WHERE marketplace_id = ? AND purchase_date_n BETWEEN ? AND ?
+        AND COALESCE(order_status, '') NOT LIKE 'Cancel%'
+        AND COALESCE(item_status, '')  NOT LIKE 'Cancel%'
+      GROUP BY purchase_date_n, amazon_order_id, sku`;
+}
+
 export const advertisingRepository = {
 
   async listCampaigns(
@@ -964,6 +980,26 @@ export const advertisingRepository = {
    * A failure is logged rather than silently returning nothing — a zero
    * denominator turns TACoS into 0%, which reads like a real answer.
    */
+  /**
+   * Store sales per ASIN from the orders report, by the same order-line rule as getOrderSales
+   * (the dashboard's Total Sales): sales and units per ASIN for the period.
+   */
+  async getOrderSalesByAsin(
+    dbName: string,
+    marketplaceId: string,
+    startDate: string,
+    endDate: string,
+  ): Promise<Array<{ asin: string; sales: number; units: number }>> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT UPPER(asin) AS asin, ROUND(IFNULL(SUM(item_price), 0), 2) AS sales, IFNULL(SUM(quantity), 0) AS units
+         FROM (${orderLinesSql(', MAX(asin) AS asin, MAX(quantity) AS quantity')}) _lines
+        WHERE asin IS NOT NULL AND asin <> ''
+        GROUP BY UPPER(asin)`,
+      [marketplaceId, startDate, endDate],
+    );
+    return (rows as RowDataPacket[]).map((r) => ({ asin: String(r['asin']), sales: Number(r['sales'] ?? 0), units: Number(r['units'] ?? 0) }));
+  },
+
   async getOrderSales(
     dbName: string,
     marketplaceId: string,
@@ -972,16 +1008,7 @@ export const advertisingRepository = {
     groupByDate: boolean,
   ): Promise<RowDataPacket[]> {
     const pool = getTenantPool(dbName);
-
-    // One row per order line, cancellations dropped, duplicates collapsed.
-    const lines = `
-      SELECT purchase_date_n AS report_date, amazon_order_id, sku,
-             MAX(item_price) AS item_price
-      FROM order_report_data
-      WHERE marketplace_id = ? AND purchase_date_n BETWEEN ? AND ?
-        AND COALESCE(order_status, '') NOT LIKE 'Cancel%'
-        AND COALESCE(item_status, '')  NOT LIKE 'Cancel%'
-      GROUP BY purchase_date_n, amazon_order_id, sku`;
+    const lines = orderLinesSql();
 
     const sql = groupByDate
       ? `SELECT report_date, ROUND(IFNULL(SUM(item_price), 0), 2) AS sales

@@ -42,6 +42,7 @@ import { attributionOf, combineCoverage, coverageOf, pageInfo, spWindowOf, type 
 import { spCols } from '../utils/attribution-window.util.js';
 import { SEARCH_TERM_REPORT } from '../utils/targeting-report.util.js';
 import { brandedSplit, matchTypeCompare, ngramInsights, searchTermTrend, type NgramSort, type SearchTermAdType } from './search-insights.service.js';
+import { organicVsPaid } from './product-insights.service.js';
 import { normalizedSql } from '../repositories/keyword-entity.repository.js';
 import { searchTermTargeting } from './search-term-targeting.service.js';
 import { looksLikeTarget, targetLabel } from '../utils/target-label.util.js';
@@ -419,6 +420,22 @@ export const BMATE_TOOLS: ToolDef[] = [
       properties: {
         days: daysParam, start_date: startDateParam, end_date: endDateParam,
         campaign_id: { type: 'string' },
+        attribution: attributionParam,
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'organic_vs_paid',
+    description: 'Organic vs paid sales per ASIN: the store sales of each product (orders report, the dashboard Total Sales rule), the ad sales credited to that same product, and the organic rest, with the paid share. Paid = Sponsored Products same-SKU sales, plus SP sales of other SKUs credited to the product bought and Sponsored Brands purchased-product sales when those reports are stored (paid_sources says which). Sponsored Display is not counted (no per-product sales stored). paid_above_total = ad-credited sales above the store sales (timing between click date and order date).',
+    parameters: {
+      type: 'object',
+      properties: {
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
+        asins: { type: 'array', items: { type: 'string' }, maxItems: 20, description: 'Only these products.' },
+        sort_by: { type: 'string', enum: ['total', 'paid', 'organic', 'paid_share'], description: 'Default total.' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+        offset: offsetParam,
         attribution: attributionParam,
       },
       additionalProperties: false,
@@ -1609,6 +1626,22 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     return {
       period: per.label, ...(await coverage(ctx, 'sp_targeting_report', per)), attribution: attributionOf('SP', a['attribution'], per),
       currency: currencySymbolFor(ctx.marketplaceId), match_types: rows,
+    };
+  },
+
+  async organic_vs_paid(ctx, a) {
+    const per = periodOf(a);
+    const limit = clampInt(a['limit'], 1, PAGE_MAX, 20);
+    const offset = clampInt(a['offset'], 0, MAX_OFFSET, 0);
+    const r = await organicVsPaid(ctx.dbName, ctx.marketplaceId, per, {
+      spWindow: spWindowOf(a['attribution']), asins: Array.isArray(a['asins']) ? (a['asins'] as unknown[]).map(String) : undefined,
+      sortBy: a['sort_by'] as 'total' | 'paid' | 'organic' | 'paid_share' | undefined, limit, offset,
+    });
+    return {
+      period: per.label, ...(await coverage(ctx, 'order_report_data', per, 'purchase_date_n')), attribution: attributionOf('SP', a['attribution'], per),
+      currency: currencySymbolFor(ctx.marketplaceId), totals: r.totals, paid_sources: r.paid_sources,
+      note: 'Ads count sales by click date, orders by order date: recent days and slow products can show paid above total.',
+      result: pageInfo(offset, r.rows.length, r.total_matching), products: r.rows,
     };
   },
 
