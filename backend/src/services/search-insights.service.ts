@@ -8,9 +8,10 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { normalizedSql } from '../repositories/keyword-entity.repository.js';
 import { SEARCH_TERM_REPORT } from '../utils/targeting-report.util.js';
 import { spCols, type AttributionWindow } from '../utils/attribution-window.util.js';
-import { aggregateNgrams, isWastedGram, type NgramStats, type TermStats } from '../utils/ngram.util.js';
+import { aggregateNgrams, isWastedGram, wordsOf, type NgramStats, type TermStats } from '../utils/ngram.util.js';
 import { wasteMinClicks } from '../utils/ai-raise.util.js';
 import { brandList, brandMatcher } from '../utils/branded-terms.util.js';
+import { matchGroupLabel, monthEnd, trendStart } from '../utils/search-insights.util.js';
 import { round2 } from '../utils/number.util.js';
 
 export type SearchTermAdType = 'SP' | 'SB';
@@ -188,4 +189,107 @@ export async function brandedSplit(
     branded: side(rows.filter((r) => isBranded(r.term))),
     non_branded: side(rows.filter((r) => !isBranded(r.term))),
   };
+}
+
+// ─── Search-term trends by month (#17) ───────────────────────────────────────
+
+export interface TrendMonth { month: string; spend: number; sales: number; orders: number; clicks: number; acos: number | null; cvr: number | null; partial: boolean }
+
+/**
+ * Month by month figures of chosen search terms (or the period's top terms by spend), with the
+ * month total of every search term beside them. A month that is not over yet (the last one) is
+ * marked `partial`.
+ */
+export async function searchTermTrend(
+  dbName: string, marketplaceId: string, to: string,
+  opts: { adTypes: readonly SearchTermAdType[]; spWindow?: AttributionWindow; terms?: string[]; months: number; top: number },
+): Promise<{ from: string; to: string; terms: Array<{ term: string; months: TrendMonth[] }>; all_terms: TrendMonth[] }> {
+  const from = trendStart(to, opts.months);
+  const term = normalizedSql('search_term');
+  const sp = spCols(opts.spWindow);
+  const pool = getTenantPool(dbName);
+  const tables = opts.adTypes.map((t) => (t === 'SP' ? { ...SEARCH_TERM_REPORT.SP, sales: sp.sales, orders: sp.orders } : SEARCH_TERM_REPORT.SB));
+  // One SELECT per ad type, UNION ALL: the same columns read from each table.
+  const union = (select: (R: { sales: string; orders: string }) => string, extraWhere = '', extraParams: unknown[] = []) => ({
+    sql: tables.map((R) => `SELECT ${select(R)} FROM ${R.table}
+       WHERE marketplace_id = ? AND report_date BETWEEN ? AND ? AND search_term IS NOT NULL AND search_term <> ''${extraWhere}`).join(' UNION ALL '),
+    params: tables.flatMap(() => [marketplaceId, from, to, ...extraParams]),
+  });
+
+  let chosen = (opts.terms ?? []).map((t) => wordsOf(t).join(' ')).filter(Boolean);
+  if (!chosen.length) {
+    const q = union(() => `${term} AS term, cost`);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT term, SUM(cost) AS spend FROM (${q.sql}) x GROUP BY term ORDER BY spend DESC, term ASC LIMIT ?`, [...q.params, opts.top]);
+    chosen = (rows as RowDataPacket[]).map((r) => String(r['term']));
+  }
+  const cols = (R: { sales: string; orders: string }) => `DATE_FORMAT(report_date, '%Y-%m') AS m, cost, ${R.sales} AS sales, ${R.orders} AS orders, clicks`;
+  const sum = 'SUM(cost) AS spend, SUM(sales) AS sales, SUM(orders) AS orders, SUM(clicks) AS clicks';
+  const all = union(cols);
+  const perTerm = chosen.length
+    ? union((R) => `${term} AS term, ${cols(R)}`, ` AND ${term} IN (${chosen.map(() => '?').join(', ')})`, chosen)
+    : null;
+  const [[allRows], termRows] = await Promise.all([
+    pool.query<RowDataPacket[]>(`SELECT m, ${sum} FROM (${all.sql}) x GROUP BY m ORDER BY m`, all.params),
+    perTerm
+      ? pool.query<RowDataPacket[]>(`SELECT term, m, ${sum} FROM (${perTerm.sql}) x GROUP BY term, m ORDER BY term, m`, perTerm.params).then(([r]) => r)
+      : Promise.resolve([] as RowDataPacket[]),
+  ]);
+  const view = (r: RowDataPacket): TrendMonth => {
+    const spend = Number(r['spend'] ?? 0), sales = Number(r['sales'] ?? 0), orders = Number(r['orders'] ?? 0), clicks = Number(r['clicks'] ?? 0);
+    const m = String(r['m']);
+    return {
+      month: m, spend: round2(spend), sales: round2(sales), orders, clicks, acos: acosOf(spend, sales),
+      cvr: clicks > 0 ? round2((orders / clicks) * 100) : null, partial: to < monthEnd(m),
+    };
+  };
+  const byTerm = new Map<string, TrendMonth[]>(chosen.map((t) => [t, []]));
+  for (const r of termRows as RowDataPacket[]) byTerm.get(String(r['term']))?.push(view(r));
+  return { from, to, terms: chosen.map((t) => ({ term: t, months: byTerm.get(t) ?? [] })), all_terms: (allRows as RowDataPacket[]).map(view) };
+}
+
+// ─── Match types side by side (#18) ──────────────────────────────────────────
+
+/** SQL: the comparison group of one SP targeting row. */
+const MATCH_GROUP_SQL = `CASE
+    WHEN UPPER(match_type) IN ('EXACT', 'PHRASE', 'BROAD') THEN LOWER(match_type)
+    WHEN UPPER(match_type) = 'TARGETING_EXPRESSION_PREDEFINED' THEN CONCAT('auto:', LOWER(COALESCE(targeting, '')))
+    WHEN UPPER(match_type) = 'TARGETING_EXPRESSION' AND LOWER(COALESCE(targeting, '')) LIKE 'category%' THEN 'category'
+    WHEN UPPER(match_type) = 'TARGETING_EXPRESSION' THEN 'product'
+    ELSE 'other' END`;
+
+export interface MatchTypeRow {
+  group: string; label: string; spend: number; sales: number; orders: number; clicks: number; impressions: number;
+  cpc: number | null; ctr: number | null; cvr: number | null; acos: number | null; roas: number | null; spend_share: number | null;
+}
+
+/**
+ * Sponsored Products keywords and targets compared by how they match: exact, phrase, broad,
+ * product (ASIN) targets, category targets and each automatic group.
+ */
+export async function matchTypeCompare(
+  dbName: string, marketplaceId: string, per: Period, opts: { spWindow?: AttributionWindow; campaignId?: string },
+): Promise<MatchTypeRow[]> {
+  const sp = spCols(opts.spWindow);
+  const params: unknown[] = [marketplaceId, per.from, per.to];
+  let campaign = '';
+  if (opts.campaignId) { campaign = ' AND campaign_id = ?'; params.push(opts.campaignId); }
+  const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+    `SELECT ${MATCH_GROUP_SQL} AS g, SUM(cost) AS spend, SUM(${sp.sales}) AS sales, SUM(${sp.orders}) AS orders,
+            SUM(clicks) AS clicks, SUM(impressions) AS impressions
+       FROM sp_targeting_report WHERE marketplace_id = ? AND report_date BETWEEN ? AND ?${campaign}
+      GROUP BY g ORDER BY spend DESC`, params);
+  const list = rows as RowDataPacket[];
+  const total = list.reduce((t, r) => t + Number(r['spend'] ?? 0), 0);
+  return list.map((r) => {
+    const spend = Number(r['spend'] ?? 0), sales = Number(r['sales'] ?? 0), orders = Number(r['orders'] ?? 0);
+    const clicks = Number(r['clicks'] ?? 0), impressions = Number(r['impressions'] ?? 0);
+    const g = String(r['g']);
+    return {
+      group: g, label: matchGroupLabel(g), spend: round2(spend), sales: round2(sales), orders, clicks, impressions,
+      cpc: clicks > 0 ? round2(spend / clicks) : null, ctr: impressions > 0 ? round2((clicks / impressions) * 100) : null,
+      cvr: clicks > 0 ? round2((orders / clicks) * 100) : null, acos: acosOf(spend, sales), roas: spend > 0 ? round2(sales / spend) : null,
+      spend_share: total > 0 ? round2((spend / total) * 100) : null,
+    };
+  });
 }

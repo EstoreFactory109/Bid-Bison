@@ -41,7 +41,7 @@ import { UNKNOWN_OUTCOME_PREFIX } from '../utils/amazon-retry.util.js';
 import { attributionOf, combineCoverage, coverageOf, pageInfo, spWindowOf, type Coverage } from '../utils/bmate-data-quality.util.js';
 import { spCols } from '../utils/attribution-window.util.js';
 import { SEARCH_TERM_REPORT } from '../utils/targeting-report.util.js';
-import { brandedSplit, ngramInsights, type NgramSort, type SearchTermAdType } from './search-insights.service.js';
+import { brandedSplit, matchTypeCompare, ngramInsights, searchTermTrend, type NgramSort, type SearchTermAdType } from './search-insights.service.js';
 import { normalizedSql } from '../repositories/keyword-entity.repository.js';
 import { searchTermTargeting } from './search-term-targeting.service.js';
 import { looksLikeTarget, targetLabel } from '../utils/target-label.util.js';
@@ -390,6 +390,35 @@ export const BMATE_TOOLS: ToolDef[] = [
         days: daysParam, start_date: startDateParam, end_date: endDateParam,
         extra_brands: { type: 'string', description: 'More brand names, comma separated.' },
         top: { type: 'integer', minimum: 0, maximum: 25, description: 'Top terms per side by spend. Default 10.' },
+        attribution: attributionParam,
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'search_term_trend',
+    description: 'Search terms month by month: spend, sales, orders, clicks, ACoS and conversion rate per calendar month for chosen terms (terms) or the period top terms by spend, with the month total of every search term beside them. The last month is marked partial when it is not over. Use it for "how did this term do over the last months" or seasonality. SP and SB together by default.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ad_type: { type: 'string', enum: ['SP', 'SB', 'ALL'], description: 'Default ALL (SP and SB).' },
+        terms: { type: 'array', items: { type: 'string' }, maxItems: 10, description: 'Search terms to follow. Left out = the top terms by spend.' },
+        months: { type: 'integer', minimum: 2, maximum: 18, description: 'Calendar months ending with the end_date month. Default 6.' },
+        end_date: endDateParam,
+        top: { type: 'integer', minimum: 1, maximum: 10, description: 'How many top terms when terms is left out. Default 5.' },
+        attribution: attributionParam,
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'match_type_compare',
+    description: 'Sponsored Products keywords and targets compared by how they match: exact, phrase and broad keywords, product (ASIN) targets, category targets and each automatic group (close match, loose match, substitutes, complements), with spend, sales, orders, CPC, CTR, conversion rate, ACoS, ROAS and share of spend. Optionally for one campaign.',
+    parameters: {
+      type: 'object',
+      properties: {
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
+        campaign_id: { type: 'string' },
         attribution: attributionParam,
       },
       additionalProperties: false,
@@ -1552,6 +1581,34 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
       currency: currencySymbolFor(ctx.marketplaceId),
       brands_used: r.brands_used.length ? r.brands_used : 'none found in the listings: ask the admin for the brand name and pass it as extra_brands',
       own_asins: r.own_asins, branded: r.branded, non_branded: r.non_branded,
+    };
+  },
+
+  async search_term_trend(ctx, a) {
+    const per = periodOf({ end_date: a['end_date'], days: 1 });
+    const adTypes: SearchTermAdType[] = a['ad_type'] === 'SP' ? ['SP'] : a['ad_type'] === 'SB' ? ['SB'] : ['SP', 'SB'];
+    const terms = Array.isArray(a['terms']) ? (a['terms'] as unknown[]).map(String).filter(Boolean).slice(0, 10) : undefined;
+    const r = await searchTermTrend(ctx.dbName, ctx.marketplaceId, per.to, {
+      adTypes, spWindow: spWindowOf(a['attribution']), terms,
+      months: clampInt(a['months'], 2, 18, 6), top: clampInt(a['top'], 1, 10, 5),
+    });
+    return {
+      period: `${r.from} to ${r.to}`, ad_types: adTypes, ...(await coverage(ctx, SEARCH_TERM_REPORT[adTypes[0]!].table, { from: r.from, to: r.to })),
+      attribution: attributionOf(adTypes.length === 1 ? adTypes[0]! : 'SP', a['attribution'], { from: r.from, to: r.to }),
+      currency: currencySymbolFor(ctx.marketplaceId),
+      note: 'A month before data_available_from has no data, it is not a month without sales.',
+      terms: r.terms, all_search_terms: r.all_terms,
+    };
+  },
+
+  async match_type_compare(ctx, a) {
+    const per = periodOf(a);
+    const rows = await matchTypeCompare(ctx.dbName, ctx.marketplaceId, per, {
+      spWindow: spWindowOf(a['attribution']), campaignId: a['campaign_id'] ? String(a['campaign_id']) : undefined,
+    });
+    return {
+      period: per.label, ...(await coverage(ctx, 'sp_targeting_report', per)), attribution: attributionOf('SP', a['attribution'], per),
+      currency: currencySymbolFor(ctx.marketplaceId), match_types: rows,
     };
   },
 
