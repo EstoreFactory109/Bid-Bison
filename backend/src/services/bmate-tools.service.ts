@@ -43,6 +43,8 @@ import { spCols } from '../utils/attribution-window.util.js';
 import { SEARCH_TERM_REPORT } from '../utils/targeting-report.util.js';
 import { brandedSplit, matchTypeCompare, ngramInsights, searchTermTrend, type NgramSort, type SearchTermAdType } from './search-insights.service.js';
 import { organicVsPaid } from './product-insights.service.js';
+import { budgetToday, type BudgetAdType } from './budget-today.service.js';
+import type { PaceLevel } from '../utils/budget-pace.util.js';
 import { normalizedSql } from '../repositories/keyword-entity.repository.js';
 import { searchTermTargeting } from './search-term-targeting.service.js';
 import { looksLikeTarget, targetLabel } from '../utils/target-label.util.js';
@@ -421,6 +423,20 @@ export const BMATE_TOOLS: ToolDef[] = [
         days: daysParam, start_date: startDateParam, end_date: endDateParam,
         campaign_id: { type: 'string' },
         attribution: attributionParam,
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'budget_today',
+    description: 'Live budgets today, read from Amazon now: for each enabled campaign, the share of its daily budget spent so far in the local day of the marketplace, and whether it is out of budget, will run out before midnight at the pace so far (with the time), near it (80%+), on pace, or has spent nothing. Also portfolios with a monthly or date-range budget cap and how much of it is used (report spend so far plus today). Use for "which campaigns are out of budget", "will anything run out today", "portfolio budgets". A read only.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ad_types: { type: 'array', items: { type: 'string', enum: ['SP', 'SB', 'SD'] }, description: 'Default all three.' },
+        levels: { type: 'array', items: { type: 'string', enum: ['out', 'will_run_out', 'near', 'ok', 'idle'] }, description: 'Only campaigns at these levels. Default all.' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+        offset: offsetParam,
       },
       additionalProperties: false,
     },
@@ -1626,6 +1642,21 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     return {
       period: per.label, ...(await coverage(ctx, 'sp_targeting_report', per)), attribution: attributionOf('SP', a['attribution'], per),
       currency: currencySymbolFor(ctx.marketplaceId), match_types: rows,
+    };
+  },
+
+  async budget_today(ctx, a) {
+    const limit = clampInt(a['limit'], 1, PAGE_MAX, 20);
+    const offset = clampInt(a['offset'], 0, MAX_OFFSET, 0);
+    const list = (v: unknown) => (Array.isArray(v) ? (v as unknown[]).map(String) : undefined);
+    const r = await budgetToday(ctx.dbName, ctx.marketplaceId, {
+      adTypes: list(a['ad_types']) as BudgetAdType[] | undefined, levels: list(a['levels']) as PaceLevel[] | undefined, limit, offset,
+    });
+    return {
+      currency: currencySymbolFor(ctx.marketplaceId), local_date: r.local_date, time_zone: r.time_zone, day_gone_pct: r.day_gone_pct,
+      counts: r.counts, result: pageInfo(offset, r.campaigns.length, r.total_matching), campaigns: r.campaigns,
+      portfolios: r.portfolios, unavailable: r.unavailable, not_answered: r.not_answered,
+      note: 'Campaign figures are the live budget usage from Amazon. Portfolio spend uses reports, which run a day or more behind, plus the live spend of today.',
     };
   },
 

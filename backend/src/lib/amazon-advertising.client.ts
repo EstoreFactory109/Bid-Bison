@@ -2035,6 +2035,34 @@ export class AmazonAdvertisingClient {
     return out;
   }
 
+  /**
+   * Today's budget usage per campaign: Amazon's % of the daily budget spent so far in the
+   * marketplace's day (`/sp|sb|sd/campaigns/budget/usage`, 100 ids per call, a read; verified on
+   * account 192, Nov 2026). Ids Amazon could not answer come back in `errors`.
+   */
+  async getBudgetUsage(
+    adType: 'SP' | 'SB' | 'SD', campaignIds: readonly string[],
+  ): Promise<{ usage: Array<{ campaignId: string; budget: number; usedPct: number; updatedAt: string | null }>; errors: Array<{ campaignId: string; reason: string }> }> {
+    const path = `/${adType.toLowerCase()}/campaigns/budget/usage`;
+    const usage: Array<{ campaignId: string; budget: number; usedPct: number; updatedAt: string | null }> = [];
+    const errors: Array<{ campaignId: string; reason: string }> = [];
+    for (let i = 0; i < campaignIds.length; i += 100) {
+      const ids = campaignIds.slice(i, i + 100);
+      const r = await this.post<{ success?: Array<Record<string, unknown>>; error?: Array<Record<string, unknown>> }>(path, { campaignIds: ids }, 'application/json');
+      for (const x of r?.success ?? []) {
+        usage.push({
+          campaignId: String(x['campaignId']), budget: Number(x['budget'] ?? 0), usedPct: Number(x['budgetUsagePercent'] ?? 0),
+          updatedAt: typeof x['usageUpdatedTimestamp'] === 'string' ? x['usageUpdatedTimestamp'] : null,
+        });
+      }
+      for (const x of r?.error ?? []) {
+        const idx = Number(x['index']);
+        errors.push({ campaignId: String(x['campaignId'] ?? ids[idx] ?? ''), reason: String(x['message'] ?? x['code'] ?? 'not answered') });
+      }
+    }
+    return { usage, errors };
+  }
+
   async getCampaignBidding(campaignId: string): Promise<{ campaignId: string; strategy: string | null; placementBidding: Array<{ placement: string; percentage: number }> }> {
     const r = await this.post<{ campaigns?: Array<Record<string, unknown>> }>(
       '/sp/campaigns/list',
