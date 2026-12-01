@@ -22,7 +22,7 @@ import {
   budgetStatusOf, campaignTargets, changeResultOf, effectiveTargetAcos, goalActual, goalInputsOf, goalStatusOf,
   lockReasonOf, modeOf, DEFAULT_GROWTH_STEP_PCT, DEFAULT_LOCK_DAYS,
 } from '../utils/autopilot-goal.util.js';
-import { addDays } from '../utils/time.util.js';
+import { addDays, ymd } from '../utils/time.util.js';
 import { round2 } from '../utils/number.util.js';
 import { logger } from '../utils/logger.js';
 import type {
@@ -32,6 +32,12 @@ import type { KpiSnapshot } from '../types/advertising.types.js';
 
 /** A campaign whose Autopilot strategy was set this recently is still being measured. */
 export const MEASURING_LOCK_DAYS = 6;
+/**
+ * Products listed per campaign, the ones with the most Sponsored Products spend first. A
+ * catch-all campaign can advertise hundreds; the long tail (no spend, often out of stock)
+ * says nothing about the campaign and would read as a stock problem.
+ */
+export const MAX_ASINS_PER_CAMPAIGN = 10;
 /** How far back the AI's last bid changes and their verdicts are read. */
 const LAST_CHANGE_LOOKBACK_DAYS = 28;
 const DAY = 86_400;
@@ -126,8 +132,11 @@ export async function buildV2Context(
   const effective = effectiveTargetAcos(g, acos30, tacos30);
   const actual = goalActual(g, { acos30d: acos30, acos7d: acos7, tacos30d: tacos30, tacos7d: tacos7, salesGrowthPct: growth });
   const goalStatus = goalStatusOf(g, actual.d30, effective.value);
-  const [y, m, d] = end.split('-').map(Number) as [number, number, number];
+  // The budget month is today's; the days of it already in the reports run to `end`.
+  const today = ymd(new Date(now * 1000));
+  const [y, m] = today.split('-').map(Number) as [number, number];
   const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const d = end >= `${today.slice(0, 8)}01` ? Number(end.slice(8, 10)) : 0;
   const budget = budgetStatusOf(settings.monthly_budget_cap ?? null, input.spendMtd, d, daysInMonth);
   if (store30 == null) notes.push('Total sales are not available, so TACoS cannot be judged');
 
@@ -153,7 +162,9 @@ export async function buildV2Context(
   const perCampaign = new Map<string, CampaignV2>();
   for (const c of input.campaigns) {
     const asins = asinsBy.get(c.campaignId) ?? [];
+    // Targets and locks read every product; the row lists the busiest few.
     const t = campaignTargets(asins, overrides, effective.value, g);
+    const listed = [...asins].sort((a, b) => (spSpend.get(b) ?? 0) - (spSpend.get(a) ?? 0) || a.localeCompare(b)).slice(0, MAX_ASINS_PER_CAMPAIGN);
     const recent = input.recent.get(c.campaignId);
     const placements = statsByPlacement.get(c.campaignId) ?? {};
     const mod = modifiers.get(c.campaignId) ?? null;
@@ -162,7 +173,7 @@ export async function buildV2Context(
     perCampaign.set(c.campaignId, {
       target_acos: t.target_acos, bid_ceiling: t.bid_ceiling, priority: t.priority,
       match_type: String(input.targeting.get(c.campaignId) ?? '').toUpperCase() === 'AUTO' ? 'AUTO' : null,
-      asins: asins.map((a) => ({ asin: a, ...(productView.get(a) ?? { stock_days: null, price: null, product_tacos: null }), priority: overrides.get(a)?.priority ?? null })),
+      asins: listed.map((a) => ({ asin: a, ...(productView.get(a) ?? { stock_days: null, price: null, product_tacos: null }), priority: overrides.get(a)?.priority ?? null })),
       cvr_30d: c.metrics.clicks > 0 ? round2((c.metrics.orders / c.metrics.clicks) * 100) : null,
       cvr_7d: recent && recent.clicks > 0 ? round2((recent.orders / recent.clicks) * 100) : null,
       cpc_30d: c.metrics.clicks > 0 ? round2(c.metrics.spend / c.metrics.clicks) : null,

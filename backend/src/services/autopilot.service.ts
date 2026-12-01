@@ -970,8 +970,9 @@ export const autopilotService = {
     // Prompt v2: the seller's goal, the month's spend, and what code knows about each campaign
     // (own target, products and their stock, placements, last AI change, locks). Every part of
     // it is best-effort; a part that cannot be read is left empty and noted, never fatal.
-    const monthStart = `${w30.end.slice(0, 8)}01`;
-    const spendMtd = await advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, monthStart, w30.end)
+    // The budget month is TODAY's month (on the 1st nothing of it is in the reports yet).
+    const monthStart = `${ymd(new Date(now * 1000)).slice(0, 8)}01`;
+    const spendMtd = w30.end < monthStart ? 0 : await advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, monthStart, w30.end)
       .then((b) => sumKpi([...flattenBuckets(b).values()].map((v) => v.kpi)).spend)
       .catch((err: Error) => { logger.warn(`autopilot: month-to-date spend not read: ${err.message}`); return 0; });
     const targeting = new Map<string, string>();
