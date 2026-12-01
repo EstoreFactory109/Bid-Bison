@@ -45,6 +45,12 @@ import { brandedSplit, matchTypeCompare, ngramInsights, searchTermTrend, type Ng
 import { organicVsPaid } from './product-insights.service.js';
 import { budgetToday, type BudgetAdType } from './budget-today.service.js';
 import { buildPpcAudit } from './ppc-audit.service.js';
+import { periodFigures } from './period-compare.service.js';
+import { profitService } from './profit.service.js';
+import { asinSalesChange } from './product-insights.service.js';
+import { salesHeatmapService } from './sales-heatmap.service.js';
+import { compareKpis, comparisonPeriod, type CompareAgainst, type PeriodKpis } from '../utils/period-compare.util.js';
+import { rollupHeatmap } from '../utils/sales-heatmap.util.js';
 import type { PaceLevel } from '../utils/budget-pace.util.js';
 import { normalizedSql } from '../repositories/keyword-entity.repository.js';
 import { searchTermTargeting } from './search-term-targeting.service.js';
@@ -172,6 +178,13 @@ async function coverage(ctx: ToolContext, table: string, per: { from: string; to
   return coverageFields(await sourceCoverage(ctx, table, per, { dateCol, countDays: dateCol === 'report_date' }), per);
 }
 
+/** True when a coverage() answer shows stored rows somewhere inside `per`. */
+function periodHasData(cov: Record<string, unknown>, per: { from: string; to: string }): boolean {
+  const c = cov['coverage'] as Coverage | undefined;
+  const from = c?.available?.from, through = c?.available?.through;
+  return !!from && !!through && from <= per.to && through >= per.from;
+}
+
 /** A row's sales: null when the report carried no figure at all (not the same as 0). */
 const salesOf = (v: unknown): number | null => (v == null ? null : r2(Number(v)));
 const acosOrNull = (spend: number, sales: number | null): number | null => (sales == null ? null : acos(spend, sales));
@@ -285,7 +298,7 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'read', name: 'list_keywords',
-    description: 'Keywords and targets with their current bid and numbers, for Sponsored Products (default), Sponsored Brands or Sponsored Display. Filter by campaign, text, or only those with spend but no sales. Returns keyword_id needed for bid changes.',
+    description: 'Keywords and targets with their current bid and numbers, for Sponsored Products (default), Sponsored Brands or Sponsored Display. Filter by campaign, text, only those with spend but no sales, at most N orders, at least N clicks, or a cost per click well above the account average (for "expensive keywords with almost no orders": cpc_above_average 1.5, max_orders 1, min_clicks 10). Returns keyword_id needed for bid changes.',
     parameters: {
       type: 'object',
       properties: {
@@ -294,7 +307,10 @@ export const BMATE_TOOLS: ToolDef[] = [
         campaign_id: { type: 'string' },
         text_contains: { type: 'string' },
         only_no_sales: { type: 'boolean', description: 'Only keywords that spent money without a sale.' },
-        sort_by: { type: 'string', enum: ['spend', 'sales', 'acos', 'orders', 'clicks'] },
+        max_orders: { type: 'integer', minimum: 0, description: 'Only keywords with at most this many orders.' },
+        min_clicks: { type: 'integer', minimum: 1, description: 'Only keywords with at least this many clicks.' },
+        cpc_above_average: { type: 'number', minimum: 1, maximum: 10, description: 'Only keywords whose cost per click is at least this multiple of the account average for this ad type and period (1.5 = 50% above).' },
+        sort_by: { type: 'string', enum: ['spend', 'sales', 'acos', 'orders', 'clicks', 'cpc'] },
         order: { type: 'string', enum: ['desc', 'asc'] },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
         offset: offsetParam,
@@ -424,6 +440,60 @@ export const BMATE_TOOLS: ToolDef[] = [
         days: daysParam, start_date: startDateParam, end_date: endDateParam,
         campaign_id: { type: 'string' },
         attribution: attributionParam,
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'profit_by_asin',
+    description: 'Profit after ads per product and for the account: store sales minus the seller unit cost (COGS) times units, minus Sponsored Products spend of that product, minus Amazon fees only when fee_pct is given (an estimate; Bid Bison has no Amazon fee data). Sponsored Brands and Display spend is taken off at account level only. Compared with the period before (a month-to-date period with the same days of last month). only=losing lists products that lose money after ads, only=missing_cogs lists products with sales but no unit cost (no profit is shown for them, and no account profit while any is missing). Unit costs are entered on the Profit page.',
+    parameters: {
+      type: 'object',
+      properties: {
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
+        fee_pct: { type: 'number', minimum: 1, maximum: 60, description: 'Average Amazon fee as % of sales, for an estimate. Leave out unless the admin gives it.' },
+        only: { type: 'string', enum: ['losing', 'missing_cogs'] },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+        offset: offsetParam,
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'compare_periods',
+    description: 'Compare a period with the same dates last year (default) or with the period just before it: ad spend, ad sales, ad orders, ACoS, store sales and TACoS side by side, also per ad type (SP, SB, SD), with the change of each. Use for "this November vs last November", "this week vs the same week last year", "last week vs the week before". Says when the earlier period has no stored data, which is not the same as zero sales.',
+    parameters: {
+      type: 'object',
+      properties: {
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
+        against: { type: 'string', enum: ['last_year', 'previous_period'], description: 'Default last_year.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'asin_sales_change',
+    description: 'Why one product sold more or less: its store sales, units, average price, Sponsored Products spend, ad sales, impressions and clicks, out-of-stock days and sales without ads in the period against the earlier period of the same length (or the same dates last year), with the likely reasons (stock-out, ads cut or stopped, ads shown less, price change, organic sales). It names what changed; it does not prove the cause.',
+    parameters: {
+      type: 'object',
+      properties: {
+        asin: { type: 'string', description: 'The product ASIN.' },
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
+        against: { type: 'string', enum: ['previous_period', 'last_year'], description: 'Default previous_period.' },
+        attribution: attributionParam,
+      },
+      required: ['asin'],
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'hourly_performance',
+    description: 'Performance by hour of day and by day of week in the marketplace local time: sales and orders per hour and per weekday, with ad cost and ACoS when the hourly ad data (Amazon Marketing Stream) exists, and the busiest slots. Without hourly ad data it uses order times (sales and orders only). Optional campaign_ids limit it to those campaigns.',
+    parameters: {
+      type: 'object',
+      properties: {
+        days: { type: 'integer', minimum: 14, maximum: 90, description: 'Default 60.' },
+        campaign_ids: { type: 'array', items: { type: 'string' }, maxItems: 50 },
       },
       additionalProperties: false,
     },
@@ -1354,32 +1424,52 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     const sp = spCols(spWindowOf(a['attribution']));
     const R = adType === 'SP' ? { ...base, sales: sp.sales, orders: sp.orders } : base;
     const by = String(a['sort_by'] ?? 'spend');
-    const col: Record<string, string> = { spend: 'spend', sales: 'sales', orders: 'orders', clicks: 'clicks', acos: 'acos_v' };
+    const col: Record<string, string> = { spend: 'spend', sales: 'sales', orders: 'orders', clicks: 'clicks', acos: 'acos_v', cpc: 'cpc_v' };
     const where = ['marketplace_id = ?', 'report_date BETWEEN ? AND ?', `${R.id} IS NOT NULL`];
     const params: unknown[] = [ctx.marketplaceId, per.from, per.to];
     if (a['campaign_id']) { where.push('campaign_id = ?'); params.push(String(a['campaign_id'])); }
+    const pool = getTenantPool(ctx.dbName);
     // A NULL sales sum (no figure in the report) is not "no sales": only a real 0 counts.
-    const having = a['only_no_sales'] ? 'HAVING spend > 0 AND sales = 0' : '';
+    const having: string[] = [];
+    const havingParams: unknown[] = [];
+    if (a['only_no_sales']) having.push('spend > 0 AND sales = 0');
+    if (a['max_orders'] != null) { having.push('orders IS NOT NULL AND orders <= ?'); havingParams.push(clampInt(a['max_orders'], 0, 1_000_000, 0)); }
+    if (a['min_clicks'] != null) { having.push('clicks >= ?'); havingParams.push(clampInt(a['min_clicks'], 1, 1_000_000, 1)); }
+    // The account's own average cost per click for this ad type and period (whole account, not
+    // the campaign filter), so "expensive" means expensive for this seller.
+    let accountAvgCpc: number | null = null;
+    const cpcMultiple = Number(a['cpc_above_average']);
+    if (Number.isFinite(cpcMultiple) && cpcMultiple >= 1) {
+      const [avg] = await pool.query<RowDataPacket[]>(
+        `SELECT SUM(cost) / NULLIF(SUM(clicks), 0) AS cpc FROM ${R.table} WHERE marketplace_id = ? AND report_date BETWEEN ? AND ?`,
+        [ctx.marketplaceId, per.from, per.to]);
+      accountAvgCpc = finiteOrNull(Number((avg as RowDataPacket[])[0]?.['cpc']));
+      if (accountAvgCpc != null && accountAvgCpc > 0) {
+        having.push('clicks > 0 AND spend / clicks >= ?');
+        havingParams.push(accountAvgCpc * Math.min(10, cpcMultiple));
+      }
+    }
     const textFilter = String(a['text_contains'] ?? '').trim();
     const limit = clampInt(a['limit'], 1, PAGE_MAX, 20);
     const offset = clampInt(a['offset'], 0, MAX_OFFSET, 0);
     const grouped = `SELECT ${R.id} AS keyword_id, ${R.label} AS label,
               SUM(cost) AS spend, SUM(${R.sales}) AS sales, SUM(${R.orders}) AS orders, SUM(clicks) AS clicks,
-              CASE WHEN SUM(${R.sales}) > 0 THEN SUM(cost) / SUM(${R.sales}) * 100 ELSE 999999 END AS acos_v
+              CASE WHEN SUM(${R.sales}) > 0 THEN SUM(cost) / SUM(${R.sales}) * 100 ELSE 999999 END AS acos_v,
+              CASE WHEN SUM(clicks) > 0 THEN SUM(cost) / SUM(clicks) ELSE 0 END AS cpc_v
          FROM ${R.table}
         WHERE ${where.join(' AND ')}
-        GROUP BY ${R.id} ${having}`;
+        GROUP BY ${R.id} ${having.length ? `HAVING ${having.join(' AND ')}` : ''}`;
+    const allParams = [...params, ...havingParams];
     // Text is matched after the names are looked up, so a text search scans a bounded set.
     const TEXT_SCAN = 2000;
-    const pool = getTenantPool(ctx.dbName);
     const [[rows], [tot]] = await Promise.all([
       pool.query<RowDataPacket[]>(
         `${grouped} ORDER BY ${col[by] ?? 'spend'} ${a['order'] === 'asc' ? 'ASC' : 'DESC'}, keyword_id ASC LIMIT ? OFFSET ?`,
-        [...params, textFilter ? TEXT_SCAN : limit, textFilter ? 0 : offset],
+        [...allParams, textFilter ? TEXT_SCAN : limit, textFilter ? 0 : offset],
       ),
       pool.query<RowDataPacket[]>(
         `SELECT COUNT(*) AS n, SUM(spend) AS spend, SUM(sales) AS sales, SUM(orders) AS orders, SUM(clicks) AS clicks, SUM(sales IS NULL) AS no_sales FROM (${grouped}) x`,
-        params,
+        allParams,
       ),
     ]);
     const ids = (rows as RowDataPacket[]).map((r) => String(r['keyword_id']));
@@ -1409,7 +1499,8 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     }
     return {
       period: per.label, ...(await coverage(ctx, R.table, per)), attribution: attributionOf(adType as 'SP' | 'SB' | 'SD', a['attribution'], per),
-      currency: currencySymbolFor(ctx.marketplaceId), result, totals_all_matching: totals, keywords: out,
+      currency: currencySymbolFor(ctx.marketplaceId), result, totals_all_matching: totals,
+      ...(accountAvgCpc != null ? { account_avg_cpc: r2(accountAvgCpc) } : {}), keywords: out,
     };
   },
 
@@ -1648,6 +1739,83 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     return {
       period: per.label, ...(await coverage(ctx, 'sp_targeting_report', per)), attribution: attributionOf('SP', a['attribution'], per),
       currency: currencySymbolFor(ctx.marketplaceId), match_types: rows,
+    };
+  },
+
+  async profit_by_asin(ctx, a) {
+    const per = periodOf(a);
+    const fee = Number(a['fee_pct']);
+    const r = await profitService.report(ctx.dbName, ctx.marketplaceId, { from: per.from, to: per.to }, { feePct: Number.isFinite(fee) ? fee : null });
+    const rows = a['only'] === 'losing' ? r.rows.filter((x) => x.loses_money_after_ads)
+      : a['only'] === 'missing_cogs' ? r.rows.filter((x) => x.missing_cogs && x.sales > 0) : r.rows;
+    const limit = clampInt(a['limit'], 1, PAGE_MAX, 20);
+    const offset = clampInt(a['offset'], 0, MAX_OFFSET, 0);
+    return {
+      period: per.label, currency: r.currency, compared_with: r.compared_with, fee_pct: r.fee_pct,
+      totals: r.totals, previous_totals: r.previous, notes: r.notes,
+      result: pageInfo(offset, rows.slice(offset, offset + limit).length, rows.length),
+      products: rows.slice(offset, offset + limit).map(({ image: _image, ...x }) => x),
+    };
+  },
+
+  async compare_periods(ctx, a) {
+    const per = periodOf(a);
+    const against: CompareAgainst = a['against'] === 'previous_period' ? 'previous_period' : 'last_year';
+    const earlier = comparisonPeriod(per, against);
+    const [now, before, coverNow, coverBefore, ordersBefore] = await Promise.all([
+      periodFigures(ctx.dbName, ctx.marketplaceId, per),
+      periodFigures(ctx.dbName, ctx.marketplaceId, earlier),
+      coverage(ctx, 'sp_targeting_report', per),
+      coverage(ctx, 'sp_targeting_report', earlier),
+      coverage(ctx, 'order_report_data', earlier, 'purchase_date_n'),
+    ]);
+    const types = ['SP', 'SB', 'SD'] as const;
+    // A period the stored reports do not reach has no figures: unknown, never 0.
+    const adsMissing = !periodHasData(coverBefore, earlier);
+    const storeMissing = !periodHasData(ordersBefore, earlier);
+    const unknown = (k: PeriodKpis): PeriodKpis => ({ spend: Number.NaN, sales: Number.NaN, orders: Number.NaN, store_sales: k.store_sales });
+    const beforeKpis: PeriodKpis = { ...(adsMissing ? unknown(before) : before), store_sales: storeMissing ? null : before.store_sales };
+    const clean = (rows: ReturnType<typeof compareKpis>) => rows.map((r) => ({ ...r, before: r.before != null && Number.isFinite(r.before) ? r.before : null }));
+    return {
+      period: per.label, compared_with: { ...earlier, against }, currency: currencySymbolFor(ctx.marketplaceId),
+      ...(adsMissing || storeMissing ? {
+        earlier_period_note: `No stored ${[adsMissing ? 'advertising reports' : '', storeMissing ? 'orders' : ''].filter(Boolean).join(' or ')} for ${earlier.from} to ${earlier.to}: those figures are unknown, not zero.`,
+      } : {}),
+      comparison: clean(compareKpis(now, beforeKpis)),
+      by_ad_type: types.map((t) => ({
+        ad_type: t,
+        rows: clean(compareKpis({ ...now.by_ad_type[t], store_sales: null }, adsMissing ? unknown(before) : { ...before.by_ad_type[t], store_sales: null }))
+          .filter((r) => !r.metric.startsWith('store') && !r.metric.startsWith('tacos')),
+      })),
+      data_now: coverNow, data_earlier: coverBefore, orders_data_earlier: ordersBefore,
+      note: 'Ad figures come from the campaign reports (SP 7-day, SB and SD 14-day attribution); the newest days can still be settling.',
+    };
+  },
+
+  async asin_sales_change(ctx, a) {
+    const asin = String(a['asin'] ?? '').trim();
+    if (!/^[A-Za-z0-9]{10}$/.test(asin)) return { error: 'Give a 10-character ASIN.' };
+    const per = periodOf(a);
+    const against: CompareAgainst = a['against'] === 'last_year' ? 'last_year' : 'previous_period';
+    const r = await asinSalesChange(ctx.dbName, ctx.marketplaceId, asin, { from: per.from, to: per.to }, against, spWindowOf(a['attribution']));
+    return {
+      period_label: per.label, currency: currencySymbolFor(ctx.marketplaceId), ...r,
+      ...(r.reasons.length ? {} : { reasons_note: 'No figure moved enough to name a reason (20% for ads and sales, 5% for price).' }),
+      note: 'Ad figures are Sponsored Products for this product only; Sponsored Brands and Display are not split by product.',
+    };
+  },
+
+  async hourly_performance(ctx, a) {
+    const ids = Array.isArray(a['campaign_ids']) ? (a['campaign_ids'] as unknown[]).map(String) : undefined;
+    const h = await salesHeatmapService.heatmap(ctx.userId, { marketplaceId: ctx.marketplaceId, campaignIds: ids, days: clampInt(a['days'], 14, 90, 60) });
+    const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const roll = rollupHeatmap(h.cells);
+    return {
+      source: h.source, source_note: h.source === 'ads' ? 'Hourly ad data (Amazon Marketing Stream).' : 'Order times from the orders report: sales and orders only, no ad cost.',
+      timezone: h.timezone, currency: h.currency, start_date: h.start_date, end_date: h.end_date,
+      total_sales: h.total_sales, total_orders: h.total_orders, enough_data: h.enough,
+      busiest: h.peaks.map((p) => ({ day: DAYS[p.dow], hour: p.hour, vs_average: p.ratio })),
+      by_hour: roll.by_hour, by_weekday: roll.by_weekday,
     };
   },
 

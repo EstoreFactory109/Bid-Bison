@@ -155,3 +155,26 @@ export function buildHeatmap(points: HeatPoint[], tz: string): Heatmap {
     peaks: peaks.slice(0, PEAK_LIST_SIZE),
   };
 }
+
+export interface SlotTotals { sales: number; orders: number; cost: number; clicks: number; acos: number | null }
+
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
+
+/**
+ * The grid summed by hour of day (24 rows, every weekday together) and by weekday (7 rows,
+ * every hour together), for "performance by hour and day of week" (Aakaar list #39). Cost and
+ * ACoS are there only when the grid came from ad data; order-based grids carry no cost.
+ */
+export function rollupHeatmap(cells: HeatCell[][]): { by_hour: Array<SlotTotals & { hour: number }>; by_weekday: Array<SlotTotals & { day: string }> } {
+  const add = (rows: HeatCell[]): SlotTotals => {
+    const t = rows.reduce((s, c) => ({ sales: s.sales + c.sales, orders: s.orders + c.orders, cost: s.cost + c.cost, clicks: s.clicks + c.clicks }), { sales: 0, orders: 0, cost: 0, clicks: 0 });
+    return {
+      sales: Math.round(t.sales * 100) / 100, orders: t.orders, cost: Math.round(t.cost * 100) / 100, clicks: t.clicks,
+      acos: t.cost > 0 && t.sales > 0 ? Math.round((t.cost / t.sales) * 10000) / 100 : null,
+    };
+  };
+  return {
+    by_hour: Array.from({ length: 24 }, (_, h) => ({ hour: h, ...add(cells.map((day) => day[h]!).filter(Boolean)) })),
+    by_weekday: cells.map((day, d) => ({ day: DAY_NAMES[d] ?? String(d), ...add(day) })),
+  };
+}

@@ -11,6 +11,7 @@ import emailLogs from "./email-logs";
 import aiHealth from "./ai-health";
 import bMate from "./b-mate";
 import history from "./history";
+import profit from "./profit";
 import masterTable from "./master-table";
 import productAnalytics from "./product-analytics";
 import productDetails from "./product-details";
@@ -53,6 +54,7 @@ const getSidebarPayload = () => {
       // ...targetingReport,
       ...advertisementReport,
       ...history,
+      ...profit,
       ...(isManagerSession ? [] : setting),
       ...bookACall,
       ...(isSwitchUser ? applicationLogs : []),

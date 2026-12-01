@@ -32,6 +32,7 @@ const KeywordSearchTermsReport = React.lazy(() => import("../modules/pages/targe
 const ProductTargetSearchterm = React.lazy(() => import("../modules/pages/targeting-report/product-target-search-term"));
 const SamplePreview = React.lazy(() => import("../modules/pages/sample-preview"));
 const History = React.lazy(() => import("../modules/pages/history/history"));
+const Profit = React.lazy(() => import("../modules/pages/profit/profit"));
 // Admin-only (shown in "Login as user" sessions; the API refuses anyone else).
 const BMate = React.lazy(() => import("../modules/pages/b-mate/b-mate"));
 
@@ -201,6 +202,11 @@ export default [
   {
     path: "/history",
     component: <History />,
+    exact: true,
+  },
+  {
+    path: "/profit",
+    component: <Profit />,
     exact: true,
   },
   {

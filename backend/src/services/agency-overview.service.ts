@@ -16,6 +16,7 @@ import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { addDays, todayYmd } from '../utils/time.util.js';
 import { round2 } from '../utils/number.util.js';
 import { acosPct, type AuditKpi } from '../utils/ppc-audit.util.js';
+import { priorPeriod } from '../utils/period-compare.util.js';
 import { attentionOf, toUsd, type Attention } from '../utils/agency-overview.util.js';
 import { adTotals } from './autopilot-insights.service.js';
 import { agencyBroadcastService, USD_EXCHANGE_RATES } from './agency-broadcast.service.js';
@@ -101,7 +102,7 @@ export const agencyOverviewService = {
       const today = todayYmd();
       const to = addDays(today, -1);
       const per = { from: addDays(to, -(n - 1)), to };
-      const prior = { from: addDays(per.from, -n), to: addDays(per.from, -1) };
+      const prior = priorPeriod(per);
 
       const clients = await agencyBroadcastService.getClients(agencyId);
       const [rates, statusRows] = await Promise.all([

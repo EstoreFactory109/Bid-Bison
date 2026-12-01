@@ -11,7 +11,7 @@ import { currentAttributionWindow } from '../utils/attribution-window.util.js';
 import { wasteMinClicks } from '../utils/ai-raise.util.js';
 import { auditFindings, acosPct, type AuditFinding, type AuditKpi } from '../utils/ppc-audit.util.js';
 import { currencySymbolFor, getMarketplaceById } from '../utils/marketplace.data.js';
-import { addDays } from '../utils/time.util.js';
+import { periodDays, priorPeriod } from '../utils/period-compare.util.js';
 import { round2 } from '../utils/number.util.js';
 import { logger } from '../utils/logger.js';
 import { userRepository } from '../repositories/user.repository.js';
@@ -62,11 +62,6 @@ async function section<T>(name: string, unavailable: PpcAudit['unavailable'], fn
   }
 }
 
-/** Days in an inclusive period. */
-export function periodDays(p: AuditPeriod): number {
-  return Math.round((Date.parse(`${p.to}T00:00:00Z`) - Date.parse(`${p.from}T00:00:00Z`)) / 86_400_000) + 1;
-}
-
 const TOP_CAMPAIGNS = 10;
 const WORST_CAMPAIGNS = 5;
 const TOP_WASTED = 10;
@@ -79,7 +74,7 @@ export async function buildPpcAudit(
 ): Promise<PpcAudit> {
   const days = periodDays(per);
   if (days < 1 || days > AUDIT_MAX_DAYS) throw new Error(`The audit reads 1 to ${AUDIT_MAX_DAYS} days.`);
-  const prior: AuditPeriod = { from: addDays(per.from, -days), to: addDays(per.from, -1) };
+  const prior: AuditPeriod = priorPeriod(per);
   const unavailable: PpcAudit['unavailable'] = [];
   const symbol = currencySymbolFor(marketplaceId);
   const money = makeCurrencyFmt(symbol, getMarketplaceById(marketplaceId)?.currency_code ?? '');
