@@ -12,6 +12,7 @@ import { aiCheckSchemaService } from './user-db-migration.service.js';
 import { CHECK_EVERY_DAYS, MIN_VERDICTS_FOR_RATE, checkLine, nextAiCheckAt, resultsLine, successRate } from '../utils/ai-check.util.js';
 import { lastScheduledCheckAt, loadKeywordLocks } from './ai-check.service.js';
 import { autopilotInsightsService } from './autopilot-insights.service.js';
+import { autoSources, dayCountsOf, dayCountsSql, movedTermsLine } from '../utils/change-day-counts.util.js';
 import { aiImpactService } from './ai-impact.service.js';
 import { logger } from '../utils/logger.js';
 import { nowSec } from '../utils/time.util.js';
@@ -90,12 +91,11 @@ export interface DecisionRow {
 
 const RUNNING_STALE_SECONDS = 2 * 3600;
 const DAY = 86_400;
-/** Automated History rows: everything Bid Bison did, not the seller. */
-const AUTO_SOURCES = `source IN ('rule','autopilot','harvest','stock_guard')`;
 
 export interface TimelineItem {
   at: number;
-  kind: 'check' | 'results' | 'found' | 'blocked' | 'failed';
+  /** `moved`: selling search terms moved from automatic to manual campaigns (not waste). */
+  kind: 'check' | 'results' | 'found' | 'blocked' | 'moved' | 'failed';
   title: string;
   check_id: number | null;
 }
@@ -296,12 +296,13 @@ export const aiActivityService = {
                 SUM(verdict = 'worked') AS worked, SUM(verdict = 'flat') AS flat, SUM(verdict = 'worse') AS worse
            FROM bid_outcomes WHERE marketplace_id = ? AND created_at >= ?
           GROUP BY DATE(FROM_UNIXTIME(created_at)) ORDER BY d DESC LIMIT ?`, [marketplaceId, since, lim]).catch(() => empty),
+      // Each line carries the time of ITS rows (added_at / blocked_at / moved_at), not the day's
+      // last change: a 06:21 block used to show at 12:21, the time of that day's bid check.
       pool.query<RowDataPacket[]>(
-        `SELECT DATE(FROM_UNIXTIME(created_at)) AS d, MAX(created_at) AS at,
-                SUM(field = 'created' AND entity_type IN ('keyword','target')) AS added,
-                SUM(field = 'created' AND entity_type LIKE 'negative%') AS blocked
-           FROM change_events WHERE marketplace_id = ? AND ${AUTO_SOURCES} AND created_at >= ?
-          GROUP BY DATE(FROM_UNIXTIME(created_at)) ORDER BY d DESC LIMIT ?`, [marketplaceId, since, lim]).catch(() => empty),
+        `SELECT DATE(FROM_UNIXTIME(ce.created_at)) AS d, ${dayCountsSql('ce')}
+           FROM change_events ce WHERE ce.marketplace_id = ? AND ${autoSources('ce')} AND ce.created_at >= ?
+             AND ce.field = 'created'
+          GROUP BY DATE(FROM_UNIXTIME(ce.created_at)) ORDER BY d DESC LIMIT ?`, [marketplaceId, since, lim]).catch(() => empty),
       pool.query<RowDataPacket[]>(
         `SELECT created_at, \`trigger\` FROM ai_check_runs WHERE marketplace_id = ? AND status = 'failed' AND created_at >= ?
           ORDER BY id DESC LIMIT ?`, [marketplaceId, since, lim]).catch(() => empty),
@@ -332,10 +333,11 @@ export const aiActivityService = {
       if (o.worked + o.flat + o.worse > 0) items.push({ at: Number(r['at']), kind: 'results', check_id: null, title: resultsLine(o) });
     }
     for (const r of found[0]) {
-      const added = Number(r['added']) || 0;
-      const blocked = Number(r['blocked']) || 0;
-      if (added) items.push({ at: Number(r['at']), kind: 'found', check_id: null, title: `Found ${added} new profitable keyword${added === 1 ? '' : 's'} and added ${added === 1 ? 'it' : 'them'} to your campaigns.` });
-      if (blocked) items.push({ at: Number(r['at']), kind: 'blocked', check_id: null, title: `Blocked ${blocked} search term${blocked === 1 ? '' : 's'} that kept spending without selling.` });
+      const c = dayCountsOf(r);
+      const at = (k: string): number => Number(r[k]) || 0;
+      if (c.added) items.push({ at: at('added_at'), kind: 'found', check_id: null, title: `Found ${c.added} new profitable keyword${c.added === 1 ? '' : 's'} and added ${c.added === 1 ? 'it' : 'them'} to your campaigns.` });
+      if (c.moved) items.push({ at: at('moved_at'), kind: 'moved', check_id: null, title: movedTermsLine(c.moved) });
+      if (c.blocked) items.push({ at: at('blocked_at'), kind: 'blocked', check_id: null, title: `Blocked ${c.blocked} search term${c.blocked === 1 ? '' : 's'} that kept spending without selling.` });
     }
     return items.sort((a, b) => b.at - a.at).slice(0, lim);
   },

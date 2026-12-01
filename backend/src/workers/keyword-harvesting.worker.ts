@@ -66,7 +66,7 @@ import type { SpAsinTargetItem, SpNegativeAsinTargetItem } from '../lib/amazon-a
 import { changeEventService, type ChangeEventInput } from '../services/change-event.service.js';
 import { safeJson } from '../utils/json.util.js';
 import { todayYmd as today, ymd } from '../utils/time.util.js';
-import { negateLogSql, HARVEST_NO_DESTINATION_KIND, noDestinationMessage } from '../utils/harvest-log.util.js';
+import { negateLogSql, HARVEST_NO_DESTINATION_KIND, noDestinationMessage, exactTermSql } from '../utils/harvest-log.util.js';
 import { emptyHarvestDestinationIndex, pickHarvestDestination } from '../utils/harvest-destination.util.js';
 import type { CreateNegativeKeywordItem } from '../types/advertising.types.js';
 import {
@@ -427,10 +427,13 @@ export async function executeHarvestRule(
   const harvestedToday = await alreadyHarvestedToday(pool, ruleId, data.marketplaceId);
 
   // ── Fetch search term metrics per campaign ──
+  // Grouped on the term's exact text (exactTermSql): the default collation is
+  // accent-insensitive, so "pokémon cards" and "pokemon cards" were one group, judged on both
+  // spellings' numbers, with one spelling picked at random to add and block (That Mouse, Dec 2026).
   const campaignPh = campaignIds.map(() => '?').join(',');
   const [stRows] = await pool.query<RowDataPacket[]>(
     `SELECT
-       search_term, MAX(keyword) AS keyword, MAX(keyword_id) AS keyword_id,
+       MIN(search_term) AS search_term, MAX(keyword) AS keyword, MAX(keyword_id) AS keyword_id,
        campaign_id, MAX(campaign_name) AS campaign_name,
        MAX(ad_group_id) AS ad_group_id, MAX(ad_group_name) AS ad_group_name,
        IFNULL(SUM(impressions),0) AS impressions,
@@ -447,7 +450,7 @@ export async function executeHarvestRule(
      WHERE marketplace_id = ? AND campaign_id IN (${campaignPh})
        AND report_date BETWEEN ? AND ?
        AND search_term IS NOT NULL AND search_term != ''
-     GROUP BY search_term, campaign_id
+     GROUP BY ${exactTermSql('search_term')}, campaign_id
      HAVING SUM(impressions) > 0`,
     [data.marketplaceId, ...campaignIds, start, end],
   ).catch(() => [[] as RowDataPacket[], null]);

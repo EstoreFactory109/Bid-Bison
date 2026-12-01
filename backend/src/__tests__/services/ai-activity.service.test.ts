@@ -37,7 +37,7 @@ describe('timeline', () => {
       ]],
       ['COUNT(*) AS n FROM ai_check_runs', [{ n: 14 }]],
       ['FROM bid_outcomes', [{ d: '2026-10-12', at: 2000, worked: 3, flat: 1, worse: 0 }]],
-      ['FROM change_events', [{ d: '2026-10-11', at: 2500, added: 2, blocked: 0 }]],
+      ['FROM change_events', [{ d: '2026-10-11', added: 2, added_at: 2500, blocked: 0 }]],
     ]);
     const items = await aiActivityService.timeline('esf_db_x', 'MP1', 40);
     expect(items.map((i) => i.kind)).toEqual(['check', 'found', 'results', 'check']);
@@ -45,6 +45,18 @@ describe('timeline', () => {
     expect(items[0]!.check_id).toBe(9);
     expect(items[3]!.title.startsWith('Check #13')).toBe(true);
     expect(items[1]!.title).toBe('Found 2 new profitable keywords and added them to your campaigns.');
+  });
+
+  it('gives each line the time of its own rows, and says a move is a move (That Mouse, Dec 2026)', async () => {
+    // Moved at 06:21 UTC; that day's last automated change was the 12:21 bid check.
+    answer([['FROM change_events', [{ d: '2026-11-30', added: 1, added_at: 1796019664, moved: 1, moved_at: 1796019664, blocked: 2, blocked_at: 1796019600 }]]]);
+    const items = await aiActivityService.timeline('esf_db_x', 'MP1', 40);
+    expect(items.map((i) => [i.kind, i.at])).toEqual([['moved', 1796019664], ['blocked', 1796019600]]);
+    expect(items[0]!.title).toBe('Moved 1 selling search term from automatic campaigns to manual campaigns '
+      + '(added as a keyword there and blocked in the automatic campaign, so the two do not compete).');
+    expect(items[1]!.title).toBe('Blocked 2 search terms that kept spending without selling.');
+    const sql = String(query.mock.calls.find(([q]) => String(q).includes('FROM change_events'))?.[0]);
+    expect(sql).not.toMatch(/MAX\(ce\.created_at\) AS at/);
   });
 
   it('writes no line for a day with nothing in it', async () => {

@@ -30,7 +30,8 @@ import { isBreakerPause, monthKeyOf, safetyClearsAt, safetyMarkOf } from '../uti
 import type { AutopilotSettings } from '../types/autopilot.types.js';
 import { ymd } from '../utils/time.util.js';
 import { round2 as r2 } from '../utils/number.util.js';
-import { HARVEST_NO_DESTINATION_KIND, noDestinationMessage } from '../utils/harvest-log.util.js';
+import { HARVEST_NO_DESTINATION_KIND, noDestinationMessage, exactTermSql, movedTermBlockSql } from '../utils/harvest-log.util.js';
+import { autoSources, dayCountsOf, dayCountsSql, plural, type DayCounts } from '../utils/change-day-counts.util.js';
 
 const DAY = 86_400;
 
@@ -240,8 +241,7 @@ export interface Outcomes {
   performance: Awaited<ReturnType<typeof changeHistoryService.getPerformance>> | null;
 }
 
-/** Automated History rows: everything Bid Bison did, not the seller. */
-const AUTO_SOURCES = `source IN ('rule','autopilot','harvest','stock_guard')`;
+const AUTO_SOURCES = autoSources();
 
 /** Ad spend, sales and orders of every campaign (SP+SB+SD) over [from, to]; zeros when unreadable. */
 export async function adTotals(dbName: string, marketplaceId: string, from: string, to: string): Promise<{ spend: number; sales: number; orders: number }> {
@@ -339,11 +339,15 @@ export const autopilotInsightsService = {
     // Search terms Bid Bison blocked in the last 90 days (negative keywords and negative
     // ASINs), one row per term AND campaign, each with the day it was blocked there. A term
     // blocked in one campaign is judged on that campaign only: it may sell in another.
+    // Terms MOVED to a manual campaign (blocked in the automatic ad group they sold in) are
+    // left out: they were selling, so blocking them stopped no waste. Terms are compared with
+    // their accents (exactTermSql): "pokémon" and "pokemon" are two searches.
     const [negRows] = await pool.query<RowDataPacket[]>(
-      `SELECT LOWER(entity_label) AS term, campaign_id, MIN(created_at) AS at FROM change_events
-        WHERE marketplace_id = ? AND entity_type IN ('negative_keyword','negative_target') AND field = 'created'
-          AND ${AUTO_SOURCES} AND created_at >= ? AND created_at < ? AND entity_label IS NOT NULL AND campaign_id IS NOT NULL
-        GROUP BY LOWER(entity_label), campaign_id LIMIT 500`,
+      `SELECT MIN(LOWER(ce.entity_label)) AS term, ce.campaign_id, MIN(ce.created_at) AS at FROM change_events ce
+        WHERE ce.marketplace_id = ? AND ce.entity_type IN ('negative_keyword','negative_target') AND ce.field = 'created'
+          AND ${autoSources('ce')} AND ce.created_at >= ? AND ce.created_at < ? AND ce.entity_label IS NOT NULL AND ce.campaign_id IS NOT NULL
+          AND NOT ${movedTermBlockSql('ce')}
+        GROUP BY ${exactTermSql('ce.entity_label')}, ce.campaign_id LIMIT 500`,
       [marketplaceId, since, until],
     ).catch(() => [[] as RowDataPacket[], null] as const);
     const negs = (negRows as RowDataPacket[]).map((r) => ({
@@ -353,13 +357,13 @@ export const autopilotInsightsService = {
     if (negs.length) {
       const derived = negs.map(() => 'SELECT ? AS t, ? AS c, ? AS d').join(' UNION ALL ');
       const [spent] = await pool.query<RowDataPacket[]>(
-        `SELECT x.t AS term, x.c AS campaign_id,
+        `SELECT MIN(x.t) AS term, x.c AS campaign_id,
                 COALESCE(SUM(s.cost), 0) AS spent, COALESCE(SUM(s.sales14d), 0) AS sold
            FROM (${derived}) x
            JOIN sp_search_term_report s
-             ON s.marketplace_id = ? AND s.campaign_id = x.c AND LOWER(s.search_term) = x.t
+             ON s.marketplace_id = ? AND s.campaign_id = x.c AND ${exactTermSql('s.search_term')} = ${exactTermSql('x.t')}
             AND s.report_date >= DATE_SUB(x.d, INTERVAL 30 DAY) AND s.report_date < x.d
-          GROUP BY x.t, x.c`,
+          GROUP BY ${exactTermSql('x.t')}, x.c`,
         [...negs.flatMap((x) => [x.t, x.c, x.d]), marketplaceId],
       ).catch(() => [[] as RowDataPacket[], null] as const);
       wasted = wastedSpend(spent as RowDataPacket[]);
@@ -441,31 +445,24 @@ export const autopilotInsightsService = {
     const events = await autopilotRepository.listEvents(dbName, marketplaceId, limit);
     const since = Math.floor(Date.now() / 1000) - 60 * DAY;
     const [days] = await pool.query<RowDataPacket[]>(
-      `SELECT DATE(FROM_UNIXTIME(created_at)) AS d, MAX(created_at) AS at,
-              SUM(field = 'bid' AND CAST(new_value AS DECIMAL(12,2)) > CAST(old_value AS DECIMAL(12,2))) AS up,
-              SUM(field = 'bid' AND CAST(new_value AS DECIMAL(12,2)) < CAST(old_value AS DECIMAL(12,2))) AS down,
-              SUM(field = 'budget') AS budgets,
-              SUM(field = 'created' AND entity_type IN ('keyword','target')) AS added,
-              SUM(field = 'created' AND entity_type LIKE 'negative%') AS blocked,
-              SUM(field = 'state' AND new_value = 'PAUSED') AS paused,
-              SUM(field = 'state' AND new_value = 'ENABLED') AS resumed
-         FROM change_events
-        WHERE marketplace_id = ? AND ${AUTO_SOURCES} AND created_at >= ?
-        GROUP BY DATE(FROM_UNIXTIME(created_at))
+      `SELECT DATE(FROM_UNIXTIME(ce.created_at)) AS d, MAX(ce.created_at) AS at,
+              ${dayCountsSql('ce')}
+         FROM change_events ce
+        WHERE ce.marketplace_id = ? AND ${autoSources('ce')} AND ce.created_at >= ?
+        GROUP BY DATE(FROM_UNIXTIME(ce.created_at))
         ORDER BY d DESC LIMIT ?`,
       [marketplaceId, since, limit],
     ).catch(() => [[] as RowDataPacket[], null] as const);
 
-    const daily = (days as RowDataPacket[]).map((r) => ({
-      at: Number(r['at']),
-      kind: 'changes',
-      plan_id: null,
-      message: dailySummary({
-        up: Number(r['up'] ?? 0), down: Number(r['down'] ?? 0), budgets: Number(r['budgets'] ?? 0),
-        added: Number(r['added'] ?? 0), blocked: Number(r['blocked'] ?? 0),
-        paused: Number(r['paused'] ?? 0), resumed: Number(r['resumed'] ?? 0),
-      }),
-    })).filter((d) => d.message);
+    const daily = (days as RowDataPacket[]).map((r) => {
+      const day = dayCountsOf(r);
+      return {
+        at: Number(r['at']),
+        kind: 'changes',
+        plan_id: null,
+        message: dailySummary(day),
+      };
+    }).filter((d) => d.message);
 
     return [...events.map((e) => ({ at: e.created_at, kind: e.kind, message: e.message, plan_id: e.plan_id })), ...daily]
       .sort((a, b) => b.at - a.at)
@@ -488,18 +485,26 @@ export function wastedSpend(rows: Array<Record<string, unknown>>): number {
 }
 
 /** "Raised 12 bids, lowered 30, added 4 keywords" — one day of Bid Bison's work. Pure. */
-export function dailySummary(c: { up: number; down: number; budgets: number; added: number; blocked: number; paused: number; resumed: number }): string {
+export function dailySummary(c: DayCounts): string {
   const parts: string[] = [];
-  if (c.up) parts.push(`raised ${c.up} bid${c.up === 1 ? '' : 's'}`);
-  if (c.down) parts.push(`lowered ${c.down} bid${c.down === 1 ? '' : 's'}`);
-  if (c.budgets) parts.push(`changed ${c.budgets} budget${c.budgets === 1 ? '' : 's'}`);
-  if (c.added) parts.push(`added ${c.added} keyword${c.added === 1 ? '' : 's'}`);
-  if (c.blocked) parts.push(`blocked ${c.blocked} search term${c.blocked === 1 ? '' : 's'}`);
-  if (c.paused) parts.push(`paused ${c.paused}`);
+  if (c.up) parts.push(`raised ${plural(c.up, 'bid', 'bids')}`);
+  if (c.down) parts.push(`lowered ${plural(c.down, 'bid', 'bids')}`);
+  if (c.budgets) parts.push(`changed ${plural(c.budgets, 'budget', 'budgets')}`);
+  if (c.added) parts.push(`added ${plural(c.added, 'keyword', 'keywords')}`);
+  if (c.moved) parts.push(`moved ${plural(c.moved, 'selling search term', 'selling search terms')} to manual campaigns`);
+  if (c.blocked) parts.push(`blocked ${plural(c.blocked, 'search term', 'search terms')}`);
+  const p = c.paused;
+  const pausedParts = [
+    p.campaigns ? plural(p.campaigns, 'campaign', 'campaigns') : '',
+    p.ad_groups ? plural(p.ad_groups, 'ad group', 'ad groups') : '',
+    p.keywords ? plural(p.keywords, 'keyword', 'keywords') : '',
+    p.product_ads ? plural(p.product_ads, 'product ad', 'product ads') : '',
+    p.other ? plural(p.other, 'other item', 'other items') : '',
+  ].filter(Boolean);
+  if (pausedParts.length) parts.push(`paused ${pausedParts.join(', ')}`);
   if (c.resumed) parts.push(`switched ${c.resumed} back on`);
   if (!parts.length) return '';
-  const s = parts.join(', ');
-  return `Bid Bison ${s}.`;
+  return `Bid Bison ${parts.join(', ')}.`;
 }
 
 // Re-exported for the controller, so it needs one import for everything on the page.

@@ -28,7 +28,7 @@ import {
   getPreferredMarketplaceId,
 } from "../../../config";
 import { DEMO_MARKETPLACE } from "../autopilot/lib/demo";
-import { dayHeading, describe, effectLine, VERDICT_LOOK, verdictKey, type ChangeKind, type HistoryItem } from "./lib/describe";
+import { dayHeading, dayParam, describe, effectLine, VERDICT_LOOK, verdictKey, type ChangeKind, type HistoryItem } from "./lib/describe";
 import UndoModal from "./lib/undo-modal";
 import AccountActivity, { type ActivityItem } from "./lib/account-activity";
 
@@ -114,8 +114,10 @@ export default function History() {
   });
   // Newest first by default; "Oldest first" reads the account's story from the start.
   const [order, setOrder] = useState<"newest" | "oldest">("newest");
-  const [when, setWhen] = useState<When>("30d");
-  const [picked, setPicked] = useState<[Dayjs, Dayjs] | null>(null);
+  // ?day=YYYY-MM-DD (a timeline line on the Autopilot page) opens that one day.
+  const [linkedDay] = useState(() => { try { return dayParam(window.location.search); } catch { return null; } });
+  const [when, setWhen] = useState<When>(linkedDay ? "pick" : "30d");
+  const [picked, setPicked] = useState<[Dayjs, Dayjs] | null>(linkedDay ? [dayjs(linkedDay), dayjs(linkedDay)] : null);
   // "Pick a date" opens the calendar straight away; one click, not two.
   const [pickerOpen, setPickerOpen] = useState(false);
   const [searchInput, setSearchInput] = useState("");
