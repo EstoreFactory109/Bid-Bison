@@ -15,3 +15,13 @@ export const numberWithCommas = (x) => {
  */
 export const formatMoney = (n: number, currency: string): string =>
   `${currency}${n.toLocaleString(undefined, { maximumFractionDigits: n < 100 ? 2 : 0 })}`;
+
+/**
+ * Currency sign + amount, always two decimals and thousands separators, no space
+ * ("£35.00", "$1,234.50", "-$3.10").
+ */
+export const formatMoneyCents = (n: number, currency: string): string => {
+  const v = Number.isFinite(n) ? n : 0;
+  const body = Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `${Math.round(v * 100) < 0 ? "-" : ""}${currency}${body}`;
+};

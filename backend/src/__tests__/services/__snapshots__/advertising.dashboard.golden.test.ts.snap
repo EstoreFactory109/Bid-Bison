@@ -649,7 +649,7 @@ exports[`dashboard golden (7d attribution) > cards / all 1`] = `
         "all_sales_total": 50,
       },
       "total_acos": {
-        "Exact": 136,
+        "Exact": 34,
       },
       "total_ad_sales": {
         "Exact": 50,
@@ -658,7 +658,7 @@ exports[`dashboard golden (7d attribution) > cards / all 1`] = `
         "Exact": 17,
       },
       "total_roas": {
-        "Exact": 11.76,
+        "Exact": 2.94,
       },
       "total_sales": {
         "Exact": 50,
@@ -701,7 +701,7 @@ exports[`dashboard golden (7d attribution) > cards / all 1`] = `
         "all_sales_total": 50,
       },
       "total_acos": {
-        "Exact": 136,
+        "Exact": 34,
       },
       "total_ad_sales": {
         "Exact": 50,
@@ -710,7 +710,7 @@ exports[`dashboard golden (7d attribution) > cards / all 1`] = `
         "Exact": 17,
       },
       "total_roas": {
-        "Exact": 11.76,
+        "Exact": 2.94,
       },
       "total_sales": {
         "Exact": 50,
@@ -938,7 +938,7 @@ exports[`dashboard golden (7d attribution) > cards / match_types 1`] = `
         "all_sales_total": 50,
       },
       "total_acos": {
-        "Exact": 136,
+        "Exact": 34,
       },
       "total_ad_sales": {
         "Exact": 50,
@@ -947,7 +947,7 @@ exports[`dashboard golden (7d attribution) > cards / match_types 1`] = `
         "Exact": 17,
       },
       "total_roas": {
-        "Exact": 11.76,
+        "Exact": 2.94,
       },
       "total_sales": {
         "Exact": 50,
@@ -990,7 +990,7 @@ exports[`dashboard golden (7d attribution) > cards / match_types 1`] = `
         "all_sales_total": 50,
       },
       "total_acos": {
-        "Exact": 136,
+        "Exact": 34,
       },
       "total_ad_sales": {
         "Exact": 50,
@@ -999,7 +999,7 @@ exports[`dashboard golden (7d attribution) > cards / match_types 1`] = `
         "Exact": 17,
       },
       "total_roas": {
-        "Exact": 11.76,
+        "Exact": 2.94,
       },
       "total_sales": {
         "Exact": 50,
@@ -1195,7 +1195,7 @@ exports[`dashboard golden (7d attribution) > cards / profile 1`] = `
         "all_sales_total": 50,
       },
       "total_acos": {
-        "Exact": 136,
+        "Exact": 34,
       },
       "total_ad_sales": {
         "Exact": 50,
@@ -1204,7 +1204,7 @@ exports[`dashboard golden (7d attribution) > cards / profile 1`] = `
         "Exact": 17,
       },
       "total_roas": {
-        "Exact": 11.76,
+        "Exact": 2.94,
       },
       "total_sales": {
         "Exact": 50,
@@ -1247,7 +1247,7 @@ exports[`dashboard golden (7d attribution) > cards / profile 1`] = `
         "all_sales_total": 50,
       },
       "total_acos": {
-        "Exact": 136,
+        "Exact": 34,
       },
       "total_ad_sales": {
         "Exact": 50,
@@ -1256,7 +1256,7 @@ exports[`dashboard golden (7d attribution) > cards / profile 1`] = `
         "Exact": 17,
       },
       "total_roas": {
-        "Exact": 11.76,
+        "Exact": 2.94,
       },
       "total_sales": {
         "Exact": 50,
@@ -1436,7 +1436,7 @@ exports[`dashboard golden (7d attribution) > cards / sb_sd 1`] = `
         "all_sales_total": 25,
       },
       "total_acos": {
-        "Exact": 68,
+        "Exact": 34,
       },
       "total_ad_sales": {
         "Exact": 25,
@@ -1445,7 +1445,7 @@ exports[`dashboard golden (7d attribution) > cards / sb_sd 1`] = `
         "Exact": 8.5,
       },
       "total_roas": {
-        "Exact": 5.88,
+        "Exact": 2.94,
       },
       "total_sales": {
         "Exact": 25,
@@ -1488,7 +1488,7 @@ exports[`dashboard golden (7d attribution) > cards / sb_sd 1`] = `
         "all_sales_total": 25,
       },
       "total_acos": {
-        "Exact": 68,
+        "Exact": 34,
       },
       "total_ad_sales": {
         "Exact": 25,
@@ -1497,7 +1497,7 @@ exports[`dashboard golden (7d attribution) > cards / sb_sd 1`] = `
         "Exact": 8.5,
       },
       "total_roas": {
-        "Exact": 5.88,
+        "Exact": 2.94,
       },
       "total_sales": {
         "Exact": 25,
@@ -4243,7 +4243,7 @@ exports[`dashboard golden (14d attribution) > cards / all 1`] = `
         "all_sales_total": 50,
       },
       "total_acos": {
-        "Exact": 136,
+        "Exact": 34,
       },
       "total_ad_sales": {
         "Exact": 50,
@@ -4252,7 +4252,7 @@ exports[`dashboard golden (14d attribution) > cards / all 1`] = `
         "Exact": 17,
       },
       "total_roas": {
-        "Exact": 11.76,
+        "Exact": 2.94,
       },
       "total_sales": {
         "Exact": 50,
@@ -4295,7 +4295,7 @@ exports[`dashboard golden (14d attribution) > cards / all 1`] = `
         "all_sales_total": 50,
       },
       "total_acos": {
-        "Exact": 136,
+        "Exact": 34,
       },
       "total_ad_sales": {
         "Exact": 50,
@@ -4304,7 +4304,7 @@ exports[`dashboard golden (14d attribution) > cards / all 1`] = `
         "Exact": 17,
       },
       "total_roas": {
-        "Exact": 11.76,
+        "Exact": 2.94,
       },
       "total_sales": {
         "Exact": 50,
@@ -4532,7 +4532,7 @@ exports[`dashboard golden (14d attribution) > cards / match_types 1`] = `
         "all_sales_total": 50,
       },
       "total_acos": {
-        "Exact": 136,
+        "Exact": 34,
       },
       "total_ad_sales": {
         "Exact": 50,
@@ -4541,7 +4541,7 @@ exports[`dashboard golden (14d attribution) > cards / match_types 1`] = `
         "Exact": 17,
       },
       "total_roas": {
-        "Exact": 11.76,
+        "Exact": 2.94,
       },
       "total_sales": {
         "Exact": 50,
@@ -4584,7 +4584,7 @@ exports[`dashboard golden (14d attribution) > cards / match_types 1`] = `
         "all_sales_total": 50,
       },
       "total_acos": {
-        "Exact": 136,
+        "Exact": 34,
       },
       "total_ad_sales": {
         "Exact": 50,
@@ -4593,7 +4593,7 @@ exports[`dashboard golden (14d attribution) > cards / match_types 1`] = `
         "Exact": 17,
       },
       "total_roas": {
-        "Exact": 11.76,
+        "Exact": 2.94,
       },
       "total_sales": {
         "Exact": 50,
@@ -4789,7 +4789,7 @@ exports[`dashboard golden (14d attribution) > cards / profile 1`] = `
         "all_sales_total": 50,
       },
       "total_acos": {
-        "Exact": 136,
+        "Exact": 34,
       },
       "total_ad_sales": {
         "Exact": 50,
@@ -4798,7 +4798,7 @@ exports[`dashboard golden (14d attribution) > cards / profile 1`] = `
         "Exact": 17,
       },
       "total_roas": {
-        "Exact": 11.76,
+        "Exact": 2.94,
       },
       "total_sales": {
         "Exact": 50,
@@ -4841,7 +4841,7 @@ exports[`dashboard golden (14d attribution) > cards / profile 1`] = `
         "all_sales_total": 50,
       },
       "total_acos": {
-        "Exact": 136,
+        "Exact": 34,
       },
       "total_ad_sales": {
         "Exact": 50,
@@ -4850,7 +4850,7 @@ exports[`dashboard golden (14d attribution) > cards / profile 1`] = `
         "Exact": 17,
       },
       "total_roas": {
-        "Exact": 11.76,
+        "Exact": 2.94,
       },
       "total_sales": {
         "Exact": 50,
@@ -5030,7 +5030,7 @@ exports[`dashboard golden (14d attribution) > cards / sb_sd 1`] = `
         "all_sales_total": 25,
       },
       "total_acos": {
-        "Exact": 68,
+        "Exact": 34,
       },
       "total_ad_sales": {
         "Exact": 25,
@@ -5039,7 +5039,7 @@ exports[`dashboard golden (14d attribution) > cards / sb_sd 1`] = `
         "Exact": 8.5,
       },
       "total_roas": {
-        "Exact": 5.88,
+        "Exact": 2.94,
       },
       "total_sales": {
         "Exact": 25,
@@ -5082,7 +5082,7 @@ exports[`dashboard golden (14d attribution) > cards / sb_sd 1`] = `
         "all_sales_total": 25,
       },
       "total_acos": {
-        "Exact": 68,
+        "Exact": 34,
       },
       "total_ad_sales": {
         "Exact": 25,
@@ -5091,7 +5091,7 @@ exports[`dashboard golden (14d attribution) > cards / sb_sd 1`] = `
         "Exact": 8.5,
       },
       "total_roas": {
-        "Exact": 5.88,
+        "Exact": 2.94,
       },
       "total_sales": {
         "Exact": 25,
