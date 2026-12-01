@@ -46,6 +46,25 @@ import AccountActivity, { type ActivityItem } from "./lib/account-activity";
 
 type Who = "all" | "you" | "auto" | "autopilot" | "outside";
 type When = "today" | "7d" | "30d" | "all" | "pick";
+/** Type of change (`GET /history?kind=`, backend utils/history-kind.util.ts). */
+type Kind = "all" | "bid" | "budget" | "added" | "negative" | "state" | "placement" | "strategy" | "schedule" | "other";
+
+const KIND_OPTIONS: Array<{ label: string; value: Kind }> = [
+  { label: "All types of change", value: "all" },
+  { label: "Bids", value: "bid" },
+  { label: "Budgets", value: "budget" },
+  { label: "Keywords and products added", value: "added" },
+  { label: "Search terms blocked, negatives", value: "negative" },
+  { label: "Paused or turned on", value: "state" },
+  { label: "Placements and reach", value: "placement" },
+  { label: "Strategies and rules", value: "strategy" },
+  { label: "Day-parting schedules", value: "schedule" },
+  { label: "Other changes", value: "other" },
+];
+
+/** "a", "a or b", "a, b or c". */
+const orList = (parts: string[]): string =>
+  parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} or ${parts[parts.length - 1]}`;
 
 const WHO_OPTIONS = [
   { label: "Everyone", value: "all" },
@@ -119,6 +138,11 @@ export default function History() {
   // "Pick a date" opens the calendar straight away; one click, not two.
   const [pickerOpen, setPickerOpen] = useState(false);
   const [searchInput, setSearchInput] = useState("");
+  // ?kind=negative opens one type of change.
+  const [kind, setKind] = useState<Kind>(() => {
+    const k = new URLSearchParams(window.location.search).get("kind");
+    return KIND_OPTIONS.some((o) => o.value === k) ? (k as Kind) : "all";
+  });
   // Opened from a strategy's "See every change it made": only that strategy's changes.
   const [ruleFilter, setRuleFilter] = useState<{ id: number; name: string } | null>(() => {
     try {
@@ -176,6 +200,7 @@ export default function History() {
       ...(win.until != null ? { until: win.until } : {}),
       ...(search ? { q: search } : {}),
       ...(ruleFilter ? { rule_id: ruleFilter.id } : {}),
+      ...(kind !== "all" ? { kind } : {}),
       order,
       page: nextPage,
     }, true);
@@ -192,7 +217,7 @@ export default function History() {
       // No changes at all for the plain view: show the account's activity instead. Not for a
       // narrowed view (a search, "Me" only, one strategy) — there "nothing matches" is the answer.
       if (nextPage === 1) {
-        const plainView = !rows.length && who === "all" && !search && !ruleFilter && !isDemoMode()
+        const plainView = !rows.length && who === "all" && kind === "all" && !search && !ruleFilter && !isDemoMode()
           && !(when === "pick" && !picked);
         if (!plainView) {
           setActivity(null);
@@ -220,7 +245,22 @@ export default function History() {
   useEffect(() => {
     void load(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [marketplaceId, who, when, search, picked, ruleFilter, order]);
+  }, [marketplaceId, who, when, search, picked, ruleFilter, order, kind]);
+
+  // Suggests only the filters that are narrowing the list now (it used to say "Try Everyone and
+  // All" with both already picked).
+  const nothingMatches = (): string => {
+    const tries = [
+      who !== "all" && "“Everyone”",
+      when !== "all" && "“All” dates",
+      kind !== "all" && "“All types of change”",
+      ruleFilter && "removing the strategy filter",
+      search && "another search",
+    ].filter(Boolean) as string[];
+    return search
+      ? `Nothing matches “${search}”. Try ${orList(tries)}.`
+      : `Nothing matches. Try ${orList(tries)}.`;
+  };
 
   // Rows grouped under Today / Yesterday / a date, keeping the newest-first order.
   const groups = useMemo(() => {
@@ -315,6 +355,14 @@ export default function History() {
                 ]}
               />
             )}
+            <Select
+              size="large"
+              value={kind}
+              onChange={(v) => setKind(v)}
+              style={{ width: 260 }}
+              aria-label="Type of change"
+              options={KIND_OPTIONS}
+            />
             <Input.Search
               size="large"
               allowClear
@@ -336,8 +384,8 @@ export default function History() {
                 <span className="fs-6">
                   {when === "pick" && !picked
                     ? "Pick a day above, for one day, click the same date twice."
-                    : search || who !== "all" || when !== "all"
-                    ? "Nothing matches. Try “Everyone” and “All”."
+                    : search || who !== "all" || when !== "all" || kind !== "all" || ruleFilter
+                    ? nothingMatches()
                     : "Nothing has changed yet. When you or Bid Bison change your ads, it shows up here."}
                 </span>
               }

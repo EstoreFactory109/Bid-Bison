@@ -54,4 +54,16 @@ describe('changeEventRepository.list', () => {
     await changeEventRepository.list('db', { ...base, who: 'outside' });
     expect(String(query.mock.calls[0]![0])).toMatch(/source = 'outside'/);
   });
+
+  it('filters by type of change', async () => {
+    await changeEventRepository.listGroups('db', { ...base, kind: 'negative' });
+    expect(String(query.mock.calls[0]![0])).toMatch(/entity_type IN \('negative_keyword','negative_target'\)/);
+  });
+
+  it('a search for a change-type word also finds changes of that type', async () => {
+    await changeEventRepository.listGroups('db', { ...base, search: 'blocked' });
+    const [sql, params] = query.mock.calls[0]!;
+    expect(sql).toMatch(/ad_group_name LIKE \? OR entity_type IN \('negative_keyword','negative_target'\)\)/);
+    expect(params).toEqual(['M1', '%blocked%', '%blocked%', '%blocked%', 51, 0]);
+  });
 });

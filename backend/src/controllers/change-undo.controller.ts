@@ -15,6 +15,7 @@ import { changeUndoService, UndoRefused } from '../services/change-undo.service.
 import type { HistoryWho } from '../repositories/change-event.repository.js';
 import { logger } from '../utils/logger.js';
 import { clientErrorMessage } from '../utils/client-error.util.js';
+import { isHistoryKind } from '../utils/history-kind.util.js';
 
 async function tenantDb(req: Request): Promise<string> {
   const user = await userRepository.findById(Number(req.user!.id));
@@ -71,6 +72,7 @@ export const changeUndoController = {
         search: String(req.query['q'] ?? ''),
         page: Number(req.query['page'] ?? 1),
         order: req.query['order'] === 'oldest' ? 'oldest' : 'newest',
+        kind: isHistoryKind(req.query['kind']) ? req.query['kind'] : null,
       });
       res.json({ success: true, message: 'OK', data });
     } catch (err) {
