@@ -29,6 +29,8 @@ const ICON: Record<string, string> = {
   safety_raises_stopped: "🛡️", safety_cleared: "✅",
   // Campaigns left to a Rule Book bid rule the seller switched on (one strategy per lever).
   left_out_rule_book: "📘",
+  // Prompt v2: things the plan says advertising cannot fix (stock, conversion, budget vs goal).
+  needs_person: "🙋",
 };
 
 const timeOf = (unix: number): string =>

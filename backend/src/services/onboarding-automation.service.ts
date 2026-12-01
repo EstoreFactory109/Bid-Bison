@@ -26,6 +26,8 @@ import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { autopilotService, defaultBidLimits, normalizeAsins } from './autopilot.service.js';
 import { validateSettings } from '../utils/autopilot-guard.util.js';
+import { goalProblems, normalizeGoalInput, type GoalFields } from '../utils/autopilot-goal.util.js';
+import type { AutopilotSettings } from '../types/autopilot.types.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { STOCK_RULE_NAME } from '../constants/automation-rule-names.js';
 import { getTenantPool } from '../lib/tenant-db.js';
@@ -47,7 +49,7 @@ export const AUTOMATION_CONSENT_VERSION = '2026-10-beta-1';
 /** How long a dismissed prompt stays away. Long enough not to nag, short enough to return. */
 export const PROMPT_SNOOZE_SECONDS = 24 * 60 * 60;
 
-export interface AutomationChoiceInput {
+export interface AutomationChoiceInput extends Partial<GoalFields> {
   choice: 'auto' | 'manual';
   marketplace_id?: string;
   accepted_beta_terms?: boolean;
@@ -184,6 +186,14 @@ export const onboardingAutomationService = {
     }
     const check = validateSettings(merged, getBidLimits(marketplaceId));
     if (!check.ok) throw new Error(check.errors.join(' '));
+    // Prompt v2: the seller's goal and rules, cleaned and checked like Change settings does.
+    const goal = normalizeGoalInput(input as Partial<AutopilotSettings>);
+    if (goal.errors.length) throw new Error(goal.errors.join(' '));
+    const goalCheck = goalProblems({
+      goal_type: goal.patch.goal_type ?? 'ACOS', goal_value: goal.patch.goal_value ?? null,
+      growth_max_acos: goal.patch.growth_max_acos ?? null, break_even_acos: merged.break_even_acos,
+    });
+    if (goalCheck.length) throw new Error(goalCheck.join(' '));
 
     // Settings first. If the stock rule fails afterwards the account still has working bid
     // automation and a warning, rather than an answer recorded against nothing.
@@ -200,6 +210,7 @@ export const onboardingAutomationService = {
       harvest_max_acos_multiple:   input.harvest_max_acos_multiple ?? null,
       negation_min_clicks_no_sale: input.negation_min_clicks_no_sale ?? null,
       negation_match_type:         input.negation_match_type ?? null,
+      ...goal.patch,
     });
 
     let stockRuleId: number | null = null;

@@ -1181,6 +1181,17 @@ export const autopilotService = {
       error:          aiError,
     });
 
+    // Prompt v2: what advertising cannot fix goes in the diary too, so a seller on "Do it for
+    // me" (who never opens the plan review) still sees it on the Autopilot page.
+    const flags = validated.plan?.flags ?? [];
+    if (flags.length) {
+      await autopilotRepository.addEvent(dbName, {
+        marketplace_id: marketplaceId, kind: 'needs_person', plan_id: planId,
+        message: `${flags.length} thing${flags.length === 1 ? '' : 's'} for you to look at: ${flags.slice(0, 2).map((f) => f.message).join(' ')}`,
+        detail: { flags },
+      });
+    }
+
     // Delete the INACTIVE masters left behind by any earlier plan that was staged and never
     // approved, BEFORE marking those plans superseded.
     //

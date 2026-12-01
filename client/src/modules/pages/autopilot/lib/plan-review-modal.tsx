@@ -172,6 +172,20 @@ const PlanReviewModal = ({
         <div>
           {parsed?.summary && <div className="fs-6 mb-4">{parsed.summary}</div>}
 
+          {/* Prompt v2: what advertising cannot fix, for a person to look at. */}
+          {Array.isArray(parsed?.flags) && parsed.flags.length > 0 && (
+            <div className="rounded border border-warning bg-light-warning px-4 py-3 mb-4">
+              <div className="fw-bold fs-7 mb-2">Needs a person ({parsed.flags.length})</div>
+              <ul className="mb-0 ps-4 fs-7">
+                {parsed.flags.map((f: any, i: number) => (
+                  <li key={i}>
+                    {f.asin ? <b>{f.asin}: </b> : null}{String(f.message ?? "")}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           <div className="fw-bold fs-7 mb-2">
             Strategy assignments ({parsed?.assignments?.length ?? 0})
           </div>
