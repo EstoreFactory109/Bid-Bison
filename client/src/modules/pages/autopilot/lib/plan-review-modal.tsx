@@ -3,6 +3,7 @@ import React, { useEffect, useState } from "react";
 import { httpClient } from "../../../../core/api/httpClient";
 import { isDemoMode } from "../../../../core/demo/demo-mode";
 import { DisplayNotification } from "../../../../config";
+import PlanLevers from "./plan-levers";
 
 /**
  * Plan review — what Autopilot proposes, and the two buttons that resolve it.
@@ -185,6 +186,8 @@ const PlanReviewModal = ({
               </ul>
             </div>
           )}
+
+          <PlanLevers planId={planId} plan={parsed} status={plan?.status} onCreated={() => void load()} />
 
           <div className="fw-bold fs-7 mb-2">
             Strategy assignments ({parsed?.assignments?.length ?? 0})

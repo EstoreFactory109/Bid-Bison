@@ -5,7 +5,7 @@
  * priority / clearing. Code turns the goal into the ACoS the engine works to; the server
  * checks every field again (utils/autopilot-goal.util.ts).
  */
-import { Button, Checkbox, Collapse, DatePicker, Input, InputNumber, Select, Table } from "antd";
+import { Button, Checkbox, Collapse, DatePicker, Input, InputNumber, Select, Switch, Table } from "antd";
 import dayjs from "dayjs";
 import { useEffect, useMemo, useState } from "react";
 import ProductMultiSelect from "../../../../component/product-multi-select";
@@ -26,11 +26,20 @@ export interface GoalValue {
   product_overrides: ProductOverride[];
   lock_days: number;
   growth_step_pct: number;
+  // Phase 2 levers (off by default)
+  allow_budget_changes: boolean;
+  allow_placement_changes: boolean;
+  allow_new_campaigns: boolean;
+  max_budget_step_pct: number;
+  max_placement_step_pct: number;
+  new_campaign_daily_budget: number | null;
 }
 
 export const emptyGoal = (): GoalValue => ({
   goal_type: "ACOS", goal_value: null, growth_max_acos: null, client_notes: "", upcoming_events: [],
   do_not_advertise: [], protected_campaigns: [], product_overrides: [], lock_days: 3, growth_step_pct: 10,
+  allow_budget_changes: false, allow_placement_changes: false, allow_new_campaigns: false,
+  max_budget_step_pct: 20, max_placement_step_pct: 20, new_campaign_daily_budget: null,
 });
 
 /** The saved settings as the step's value. */
@@ -46,6 +55,12 @@ export const goalFromSettings = (st: any): GoalValue => ({
   product_overrides: Array.isArray(st?.product_overrides) ? st.product_overrides : [],
   lock_days: st?.lock_days ?? 3,
   growth_step_pct: st?.growth_step_pct ?? 10,
+  allow_budget_changes: st?.allow_budget_changes === true,
+  allow_placement_changes: st?.allow_placement_changes === true,
+  allow_new_campaigns: st?.allow_new_campaigns === true,
+  max_budget_step_pct: st?.max_budget_step_pct ?? 20,
+  max_placement_step_pct: st?.max_placement_step_pct ?? 20,
+  new_campaign_daily_budget: st?.new_campaign_daily_budget ?? null,
 });
 
 /** What the saved request carries for the goal. */
@@ -60,6 +75,12 @@ export const goalPayload = (g: GoalValue) => ({
   product_overrides: g.product_overrides,
   lock_days: g.lock_days,
   growth_step_pct: g.growth_step_pct,
+  allow_budget_changes: g.allow_budget_changes,
+  allow_placement_changes: g.allow_placement_changes,
+  allow_new_campaigns: g.allow_new_campaigns,
+  max_budget_step_pct: g.max_budget_step_pct,
+  max_placement_step_pct: g.max_placement_step_pct,
+  new_campaign_daily_budget: g.new_campaign_daily_budget,
 });
 
 /** The first thing stopping this step (the server checks the rest). */
@@ -230,6 +251,50 @@ export default function GoalStep({
                 <div>
                   <Label hint="When the goal is met and budget is left, total spend may rise this much a month.">Growth step</Label>
                   <InputNumber min={0} max={50} addonAfter="%" value={value.growth_step_pct} onChange={(v) => set("growth_step_pct", v == null ? 10 : Number(v))} />
+                </div>
+              </div>
+            </>
+          ),
+        }, {
+          key: "levers",
+          label: "More than bids: budgets, placements, new campaigns (optional)",
+          children: (
+            <>
+              <div className="text-muted fs-7 mb-3">
+                Off by default. Each change still has to pass Autopilot's checks (your goal, the monthly budget, the largest step below),
+                and a new campaign is never created without your OK in the plan.
+              </div>
+              <div className="d-flex align-items-start gap-3 mb-3">
+                <Switch checked={value.allow_budget_changes} onChange={(v) => set("allow_budget_changes", v)} className="mt-1" />
+                <div>
+                  <div className="fw-semibold">Change daily budgets</div>
+                  <div className="text-muted fs-8">Raise winners that run out of budget, lower ones far over target. While a monthly budget is set, the monthly pacer looks after budgets instead.</div>
+                  {value.allow_budget_changes && (
+                    <InputNumber className="mt-2" min={1} max={100} addonBefore="Largest step" addonAfter="%" value={value.max_budget_step_pct}
+                      onChange={(v) => set("max_budget_step_pct", v == null ? 20 : Number(v))} />
+                  )}
+                </div>
+              </div>
+              <div className="d-flex align-items-start gap-3 mb-3">
+                <Switch checked={value.allow_placement_changes} onChange={(v) => set("allow_placement_changes", v)} className="mt-1" />
+                <div>
+                  <div className="fw-semibold">Change placement modifiers</div>
+                  <div className="text-muted fs-8">Top of search, rest of search and product pages, on Sponsored Products campaigns with enough clicks.</div>
+                  {value.allow_placement_changes && (
+                    <InputNumber className="mt-2" min={1} max={100} addonBefore="Largest step" addonAfter="points" value={value.max_placement_step_pct}
+                      onChange={(v) => set("max_placement_step_pct", v == null ? 20 : Number(v))} />
+                  )}
+                </div>
+              </div>
+              <div className="d-flex align-items-start gap-3">
+                <Switch checked={value.allow_new_campaigns} onChange={(v) => set("allow_new_campaigns", v)} className="mt-1" />
+                <div>
+                  <div className="fw-semibold">Propose new campaigns</div>
+                  <div className="text-muted fs-8">For products in stock with no campaign, and for search terms that sell in automatic campaigns but have no manual campaign. You approve each one.</div>
+                  {value.allow_new_campaigns && (
+                    <InputNumber className="mt-2" min={0.01} addonBefore="Daily budget up to" addonAfter={currencySign} placeholder="Your usual budget"
+                      value={value.new_campaign_daily_budget} onChange={(v) => set("new_campaign_daily_budget", v == null ? null : Number(v))} />
+                  )}
                 </div>
               </div>
             </>

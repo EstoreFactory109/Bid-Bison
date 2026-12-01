@@ -653,6 +653,9 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
   // The skips below mirror the loop above exactly, and deliberately raise no rejections: a
   // rejection records something that was PROPOSED and refused, and nothing here was ever
   // proposed. A campaign with no safe deterministic answer is simply left alone.
+  const leverTargets = new Set(ctx.levers
+    ? [...(plan.budget_changes ?? []), ...(plan.placement_changes ?? [])].map((x) => x.campaignId)
+    : []);
   if (ctx.fillCoverage) {
     for (const c of ctx.campaigns) {
       if (seen.has(c.campaignId)) continue;
@@ -660,6 +663,10 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
       if (manuallyManaged.has(c.campaignId)) continue;
       if (ruleManaged.has(c.campaignId)) continue;
       if (c.locked) continue;
+      // Prompt v2 Phase 2: the planner chose a budget or placement change for this campaign
+      // instead of a new strategy; filling one in would make that change unmeasurable (and
+      // the lever check would drop it).
+      if (leverTargets.has(c.campaignId)) continue;
       if (c.state !== 'ENABLED') continue;
 
       const key = c.fallbackPresetKey;

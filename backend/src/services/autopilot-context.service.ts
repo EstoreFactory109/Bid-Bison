@@ -65,8 +65,12 @@ const MAX_ORPHANS = 50;
 /** A winner has this many orders in 30 days and an ACoS at most this multiple of target. */
 const ORPHAN_MIN_ORDERS = 2;
 const ORPHAN_MAX_ACOS_MULTIPLE = 1.2;
-/** How long the in-stock-without-a-campaign list may take (it reads Amazon's ad list). */
-const UNCOVERED_WAIT_MS = 15_000;
+/**
+ * How long the in-stock-without-a-campaign list may take (it reads Amazon's ad list; a large
+ * account takes about a minute the first time, then it is cached 6 h). Planning runs in the
+ * background, so waiting is fine; still pending = the list is left out with a note.
+ */
+const UNCOVERED_WAIT_MS = 60_000;
 
 /** The account's median campaign daily budget: the default cap for a proposed campaign. */
 function medianBudget(campaigns: AutopilotCampaignSnapshot[]): number | null {
@@ -106,8 +110,8 @@ async function growthLists(
     const sold = daily.reduce((t, r) => t + (Number(r.units) || 0), 0);
     return {
       asin: p.asin, title: p.title ? p.title.slice(0, 80) : null, stock: p.stock,
-      // No recent sales = the stock lasts; listed as 999 so "30+ days" is true.
-      stock_days: d.ok ? (d.infinite ? 999 : Math.round(d.daysRemaining)) : null,
+      // No sales in 30 days with stock on hand = the stock lasts (999, so "30+ days" is true).
+      stock_days: d.ok ? (d.infinite ? 999 : Math.round(d.daysRemaining)) : sold === 0 ? 999 : null,
       price: price != null ? round2(price) : null, sales_30d: price != null ? round2(sold * price) : null,
     };
   }).sort((a, b) => (b.sales_30d ?? 0) - (a.sales_30d ?? 0)).slice(0, MAX_UNCOVERED);
