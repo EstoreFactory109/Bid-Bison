@@ -61,3 +61,46 @@ describe('switchedAdminMiddleware', () => {
     expect(res.statusCode).toBe(403);
   });
 });
+
+describe('bmateAccessMiddleware', () => {
+  beforeEach(() => vi.mocked(userRepository.findById).mockReset());
+
+  async function runAccess(req: Record<string, unknown>) {
+    vi.resetModules();
+    vi.doMock('../../middleware/agency-status.middleware.js', () => ({
+      agencyStatusMiddleware: vi.fn(async (_q: unknown, _r: unknown, n: () => unknown) => { await n(); }),
+    }));
+    vi.doMock('../../middleware/subscription-status.middleware.js', () => ({
+      subscriptionStatusMiddleware: vi.fn(async (_q: unknown, r: { status(c: number): { json(b: unknown): void } }, n: () => unknown) => {
+        if (req['locked']) { r.status(403).json({ code: 'SUBSCRIPTION_REQUIRED' }); return; }
+        await n();
+      }),
+    }));
+    vi.doMock('../../repositories/user.repository.js', () => ({ userRepository }));
+    const { bmateAccessMiddleware } = await import('../../middleware/switched-admin.middleware.js');
+    const res = { statusCode: 200, status(c: number) { this.statusCode = c; return this; }, json: vi.fn() };
+    const next = vi.fn();
+    await bmateAccessMiddleware(req as never, res as never, next);
+    return { res, next };
+  }
+
+  it('lets a seller in their own account through the data-page gates', async () => {
+    vi.mocked(userRepository.findById).mockResolvedValue({ id: 593, user_type: 3 } as never);
+    const { next } = await runAccess({ impersonated: false, user: { id: '593' } });
+    expect(next).toHaveBeenCalled();
+  });
+
+  it('refuses a seller whose subscription is locked', async () => {
+    vi.mocked(userRepository.findById).mockResolvedValue({ id: 593, user_type: 3 } as never);
+    const { res, next } = await runAccess({ impersonated: false, locked: true, user: { id: '593' } });
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('refuses an agency login', async () => {
+    vi.mocked(userRepository.findById).mockResolvedValue({ id: 7, user_type: 2 } as never);
+    const { res, next } = await runAccess({ impersonated: false, user: { id: '7' } });
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(403);
+  });
+});

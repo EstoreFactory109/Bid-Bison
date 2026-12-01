@@ -509,17 +509,17 @@ describe('deleting a chat', () => {
     q.mockResolvedValueOnce([[{ id: 7, user_id: 192, deleted_at: null }]])
       .mockResolvedValueOnce([{ affectedRows: 1 }])
       .mockResolvedValueOnce([{ affectedRows: 2 }]);
-    expect(await bmateService.deleteConversation(7, 192)).toEqual({ id: 7, cancelled: 2 });
+    expect(await bmateService.deleteConversation(7, 192, 1)).toEqual({ id: 7, cancelled: 2 });
     expect(String(q.mock.calls[1]![0])).toMatch(/SET deleted_at = \?/);
     expect(String(q.mock.calls[2]![0])).toMatch(/status = 'cancelled'.*status IN \('pending', 'question'\)/s);
 
     q.mockReset();
     q.mockResolvedValueOnce([[{ id: 7, user_id: 593, deleted_at: null }]]);
-    await expect(bmateService.deleteConversation(7, 192)).rejects.toThrow(/not found/);
+    await expect(bmateService.deleteConversation(7, 192, 1)).rejects.toThrow(/not found/);
 
     q.mockReset();
     q.mockResolvedValueOnce([[{ id: 7, user_id: 192, deleted_at: 123 }]]);
-    await expect(bmateService.getConversation(7, 192)).rejects.toThrow(/not found/);
+    await expect(bmateService.getConversation(7, 192, 1)).rejects.toThrow(/not found/);
   });
 
   it('still lists chats before the schema sync adds deleted_at', async () => {
@@ -529,7 +529,41 @@ describe('deleting a chat', () => {
     q.mockReset();
     q.mockRejectedValueOnce(Object.assign(new Error('Unknown column'), { code: 'ER_BAD_FIELD_ERROR' }))
       .mockResolvedValueOnce([[{ id: 1 }]]);
-    expect(await bmateService.listConversations(192)).toEqual([{ id: 1 }]);
+    expect(await bmateService.listConversations(192, 1)).toEqual([{ id: 1 }]);
+  });
+
+  it('a seller lists only the chats they started; staff list every chat of the account', async () => {
+    const { pool } = await import('../../config/db.js');
+    const { bmateService } = await import('../../services/bmate.service.js');
+    const q = pool.query as unknown as ReturnType<typeof vi.fn>;
+    q.mockReset();
+    q.mockResolvedValue([[]]);
+    await bmateService.listConversations(192, 192);
+    expect(String(q.mock.calls[0]![0])).toContain('admin_id = ?');
+    expect(q.mock.calls[0]![1]).toEqual([192, 192]);
+    q.mockClear();
+    await bmateService.listConversations(192, 1);
+    expect(String(q.mock.calls[0]![0])).not.toContain('admin_id = ?');
+  });
+
+  it('a seller cannot open a chat staff started in their account', async () => {
+    const { pool } = await import('../../config/db.js');
+    const { bmateService } = await import('../../services/bmate.service.js');
+    const q = pool.query as unknown as ReturnType<typeof vi.fn>;
+    q.mockReset();
+    q.mockResolvedValueOnce([[{ id: 7, user_id: 192, admin_id: 1, deleted_at: null }]]);
+    await expect(bmateService.getConversation(7, 192, 192)).rejects.toThrow(/not found/);
+  });
+});
+
+describe('bmateSystemPrompt audience', () => {
+  it('speaks to staff by default and to the seller when the seller is talking', async () => {
+    const { bmateSystemPrompt } = await import('../../services/bmate.service.js');
+    const base = { sellerName: 'Shop', marketplaceName: 'US', currency: '$', today: '2026-12-01' };
+    expect(bmateSystemPrompt(base)).toContain('Bid Bison ADMIN (staff)');
+    const seller = bmateSystemPrompt({ ...base, seller: true });
+    expect(seller).toContain('talking to the seller who owns this account');
+    expect(seller).not.toContain('Bid Bison ADMIN (staff)');
   });
 });
 

@@ -1,11 +1,10 @@
 import { Button, Checkbox, Dropdown, Empty, Input, Modal, Select, Tag, Tooltip } from "antd";
 import { ArrowRightOutlined, ArrowUpOutlined, CheckOutlined, PushpinFilled, CloseOutlined, DeleteOutlined, DownloadOutlined, LoadingOutlined, MenuFoldOutlined, MenuUnfoldOutlined, MoreOutlined, PlusOutlined, QuestionCircleOutlined, RobotOutlined, UserOutlined } from "@ant-design/icons";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Link, Navigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { httpClient } from "../../../core/api/httpClient";
 import { API_BASE_URL } from "../../../core/api/endpointConfig";
 import { getAuthToken } from "../../../core/auth/tokenStorage";
-import { isAdminSession } from "../../../core/auth/adminSession";
 import BetaBadge from "../../../component/beta-badge";
 import ProductMultiSelect, { type PickerProduct } from "../../../component/product-multi-select";
 import { DisplayNotification } from "../../../config";
@@ -13,10 +12,10 @@ import { isFinished, progressLine, useTaskPolling, type BmateTask } from "./task
 import { SmallChangesSwitch } from "./small-changes-setting";
 
 /**
- * B Mate, the admin-only AI assistant for the seller account being viewed.
+ * B Mate, the AI assistant for the seller account being viewed.
  *
- * Shown only when an admin is inside a seller's account through "Login as user" (the sidebar
- * hides it otherwise, and the API refuses anyone else). Pick a marketplace, then ask in plain
+ * Used by the seller in their own account and by Bid Bison staff inside it (an admin through
+ * "Login as user", or an account manager). A seller sees only their own chats. Pick a marketplace, then ask in plain
  * words: "How are sales this month?",
  * "Which keywords waste money?", "Raise bids on my best keywords", "Build a campaign for
  * these products". B Mate looks things up in the account and asks follow-up questions
@@ -218,9 +217,7 @@ function useFitHeight(ref: RefObject<HTMLDivElement>): number {
 }
 
 export default function BMate() {
-  // Opened by URL outside an admin's "Login as user" session (e.g. an agency in its client):
-  // nothing to show, and the API would refuse anyway.
-  if (!isAdminSession()) return <Navigate to="/dashboard" replace />;
+  // Open to the seller and to Bid Bison staff inside the account (since 1 Dec 2026).
   return <BMateChat />;
 }
 

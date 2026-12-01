@@ -7,11 +7,11 @@
  */
 import { Router } from 'express';
 import { authMiddleware } from '../middleware/auth.middleware.js';
-import { switchedAdminMiddleware } from '../middleware/switched-admin.middleware.js';
+import { bmateAccessMiddleware } from '../middleware/switched-admin.middleware.js';
 import { bmateController } from '../controllers/bmate.controller.js';
 
 const router = Router();
-const guard = [authMiddleware, switchedAdminMiddleware] as const;
+const guard = [authMiddleware, bmateAccessMiddleware] as const;
 
 router.get('/bmate/marketplaces',           ...guard, (req, res) => bmateController.marketplaces(req, res));
 router.get('/bmate/settings',               ...guard, (req, res) => bmateController.settings(req, res));
