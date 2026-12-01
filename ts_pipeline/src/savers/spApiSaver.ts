@@ -1,6 +1,7 @@
 import mysql from 'mysql2/promise';
 import { logger } from '../utils/logger';
 import { marketplaceDate } from '../utils/marketplaceTimezone';
+import { isForeignSalesChannel, foreignSalesChannels } from '../utils/salesChannel';
 import { fetchCatalogItems } from '../api/spApi';
 import type { SpCredentials } from '../types';
 import { toSql, getTableColumns, safeRollback } from '../utils/sql';
@@ -91,7 +92,17 @@ export async function saveTsv(
 
   const now = Math.floor(Date.now() / 1000);
 
-  const enriched = rows.map(r => {
+  // Orders sold on ANOTHER marketplace's store (a unified account's report carries the
+  // whole region: Amazon.ca / .com.mx orders in a US report) are not this marketplace's
+  // sales; summed here they added CAD and MXN prices as dollars to Total Sales. They are
+  // still used below to clear what an earlier save stored for them.
+  const isOrders = table === 'order_report_data';
+  const keep = isOrders ? rows.filter(r => !isForeignSalesChannel(r.sales_channel, marketplaceId)) : rows;
+  if (keep.length < rows.length) {
+    logger.info(`saveTsv: ${rows.length - keep.length} of ${rows.length} order lines left out of marketplace ${marketplaceId}: sold on another Amazon store`);
+  }
+
+  const enriched = keep.map(r => {
     const base: Record<string, unknown> = {
       ...r,
       system_event_process_id: eventId,
@@ -140,10 +151,11 @@ export async function saveTsv(
   // Only insert columns that actually exist in the table — future-proofs against
   // Amazon adding new fields to a report without us updating the schema first.
   const existingCols = await getTableColumns(conn, table, 'empty');
-  const allCols      = Object.keys(enriched[0]);
+  const allCols      = enriched.length ? Object.keys(enriched[0]) : [];
   const cols         = allCols.filter(c => existingCols.has(c));
 
-  if (!cols.length) {
+  // A batch of only other stores' orders still runs the deletes below (nothing to insert).
+  if (enriched.length && !cols.length) {
     logger.warn(`saveTsv: no matching columns for table ${table} — skipping insert`);
     return;
   }
@@ -204,6 +216,19 @@ export async function saveTsv(
              AND amazon_order_id IN (${chunk.map(() => '?').join(',')})`,
           [marketplaceId, ...chunk],
         );
+      }
+
+      // Self-healing cleanup of earlier saves, whole table: lines of another store stored
+      // under this marketplace before the filter above existed (any date, not only this
+      // batch's), so history is corrected on the account's next orders save.
+      const foreign = foreignSalesChannels(marketplaceId);
+      const [cleared] = await conn.execute<mysql.ResultSetHeader>(
+        `DELETE FROM \`order_report_data\`
+         WHERE marketplace_id = ? AND sales_channel IN (${foreign.map(() => '?').join(',')})`,
+        [marketplaceId, ...foreign],
+      );
+      if (cleared.affectedRows) {
+        logger.info(`saveTsv: removed ${cleared.affectedRows} stored order lines of other Amazon stores from marketplace ${marketplaceId}`);
       }
     }
 

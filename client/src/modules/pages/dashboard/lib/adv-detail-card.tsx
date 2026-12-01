@@ -1,6 +1,6 @@
 import React from "react";
 import { NumberWithCommas } from "../../../../config";
-import { Skeleton } from "antd";
+import { Skeleton, Tooltip } from "antd";
 import { Icon } from "@iconify/react/dist/iconify.js";
 
 export default function (props) {
@@ -722,7 +722,10 @@ export default function (props) {
                         <div>
                           <div>
                             <label className="fw-semibold fs-5 text-gray-600">
-                              Total Sales
+                              Total Sales{" "}
+                              <Tooltip title="Ordered product sales in this marketplace, as in Seller Central Business Reports: item prices of every order placed in these dates, cancelled orders left out. Tax, shipping and gift wrap are not included.">
+                                <i className="ki-outline ki-information-5 fs-6 text-gray-500 cursor-pointer" />
+                              </Tooltip>
                             </label>
                           </div>
                           <div>
