@@ -36,6 +36,59 @@ export interface ProductOverride {
 
 export interface UpcomingEvent { name: string; start: string; end: string }   // YYYY-MM-DD
 
+export type GoalStatus = 'MET' | 'CLOSE' | 'MISSED';
+export type BudgetStatus = 'UNDER' | 'ON_PACE' | 'OVER' | 'NO_LIMIT';
+export type AccountMode = 'PROTECT' | 'HOLD' | 'GROW';
+export type LockReason = 'OUTSIDE_CHANGE' | 'PROTECTED' | 'DO_NOT_ADVERTISE' | 'MEASURING';
+export type ChangeResult = 'WORKED' | 'NO_DIFFERENCE' | 'WORSE' | 'MEASURING';
+
+/** Prompt v2, account block: computed by code (utils/autopilot-goal.util.ts), read by the planner. */
+export interface PlanGoalBlock {
+  goalType:            GoalType;
+  goalValue:           number | null;
+  effectiveTargetAcos: number;
+  /** Why the target fell back (no TACoS data...), or null. */
+  targetNote:          string | null;
+  goalActual30d:       number | null;
+  goalActual7d:        number | null;
+  goalStatus:          GoalStatus;
+  monthlyBudget:       number | null;
+  spendMtd:            number;
+  daysLeft:            number;
+  projectedMonthSpend: number | null;
+  budgetStatus:        BudgetStatus;
+  mode:                AccountMode;
+  /** Store sales (orders report) and ad sales, last 30 days; TACoS %. Null = not known. */
+  totalSales30d:       number | null;
+  adSales30d:          number;
+  tacos30d:            number | null;
+  growthStepPct:       number;
+  lockDays:            number;
+  clientNotes:         string | null;
+  upcomingEvents:      UpcomingEvent[];
+  doNotAdvertise:      string[];
+  /** Phase 2 levers: false until the engine can act on them. */
+  allowBudgetChanges:    boolean;
+  allowPlacementChanges: boolean;
+  allowNewCampaigns:     boolean;
+}
+
+/** Prompt v2, per campaign: what code knows about it beyond the 30-day numbers. */
+export interface CampaignV2 {
+  target_acos:   number;
+  bid_ceiling:   number | null;
+  priority:      ProductPriority | null;
+  match_type:    string | null;
+  asins:         Array<{ asin: string; stock_days: number | null; price: number | null; product_tacos: number | null; priority: ProductPriority | null }>;
+  cvr_30d:       number | null;
+  cvr_7d:        number | null;
+  cpc_30d:       number | null;
+  out_of_budget_days_7d: number | null;
+  placements:    Array<{ placement: 'TOP' | 'REST' | 'PRODUCT_PAGE'; clicks: number; spend: number; sales: number; acos: number | null; modifier: number | null }>;
+  last_ai_change: { at: string; raised: number; lowered: number; result: ChangeResult } | null;
+  locked:        LockReason | null;
+}
+
 /** A row of `autopilot_settings`, as the service sees it. */
 export interface AutopilotSettings {
   id?:                  number;
@@ -135,6 +188,8 @@ export interface AutopilotCampaignSnapshot {
   currentStrategy: { presetKey: string; appliedAt: number } | null;
   /** Deferred to Phase 3 — always null for now. It is what makes the loop self-correcting. */
   lastPlanOutcome: { acosBefore: number; acosAfter: number } | null;
+  /** Prompt v2 fields; absent on snapshots stored before v2. */
+  v2?: CampaignV2;
 }
 
 export interface AutopilotSnapshot {
@@ -150,6 +205,8 @@ export interface AutopilotSnapshot {
   dateRange: { start: string; end: string };
   account:   KpiSnapshot;
   campaigns: AutopilotCampaignSnapshot[];
+  /** Prompt v2 account block; absent on snapshots stored before v2. */
+  goal?:     PlanGoalBlock;
 }
 
 export interface PlanAssignment {
@@ -179,12 +236,22 @@ export interface PlanNegation {
   matchType:       'NEGATIVE_EXACT' | 'NEGATIVE_PHRASE';
 }
 
+/** Prompt v2: something advertising cannot fix, for a person. */
+export interface PlanFlag {
+  campaignId: string | null;
+  asin:       string | null;
+  type:       string;
+  message:    string;
+}
+
 export interface AutopilotPlan {
   summary:     string;
   assignments: PlanAssignment[];
   harvesting:  PlanHarvesting;
   negation:    PlanNegation;
   notes:       string[];
+  /** Prompt v2; absent on plans made before it. */
+  flags?:      PlanFlag[];
 }
 
 export const REJECTION_CODES = [
@@ -194,6 +261,7 @@ export const REJECTION_CODES = [
   'CAMPAIGN_NOT_ELIGIBLE',
   'CAMPAIGN_MANUALLY_MANAGED',
   'CAMPAIGN_RULE_MANAGED',
+  'CAMPAIGN_LOCKED',
   'CONTRADICTS_METRICS',
   'UNKNOWN_PRESET',
   'AD_TYPE_MISMATCH',
@@ -239,6 +307,10 @@ export interface GuardContext {
      * and the plan can never come out worse than thresholds alone would have produced.
      */
     fallbackPresetKey:      string | null;
+    /** Prompt v2: why the campaign must be left alone (outside change, protected...), or null. */
+    locked?:                string | null;
+    /** Prompt v2: this campaign's own target ACoS (product rules); else the account's. PERCENT. */
+    targetAcos?:            number;
   }>;
   /** PERCENT. The account's target, which every contradiction is measured against. */
   targetAcos:          number;

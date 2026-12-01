@@ -271,6 +271,8 @@ export function contradictsMetrics(
 }
 const SECONDS_PER_DAY = 86_400;
 const MAX_REASON_LENGTH = 200;
+/** Prompt v2 flags kept per plan at most. */
+const MAX_FLAGS = 50;
 
 const AssignmentSchema = z.object({
   campaignId: z.string().min(1),
@@ -297,6 +299,12 @@ export const AutopilotPlanSchema = z.object({
     matchType:       z.enum(['NEGATIVE_EXACT', 'NEGATIVE_PHRASE']).default('NEGATIVE_EXACT'),
   }).default({ enabled: false, minClicksNoSale: 15, matchType: 'NEGATIVE_EXACT' }),
   notes: z.array(z.string()).default([]),
+  flags: z.array(z.object({
+    campaignId: z.string().nullable().default(null),
+    asin:       z.string().nullable().default(null),
+    type:       z.string().default('other'),
+    message:    z.string().default(''),
+  })).default([]),
 });
 
 /**
@@ -572,14 +580,22 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
     // dropped. Dropping would leave the campaign unmanaged, which is a worse outcome than
     // the thresholds' own answer — and the thresholds are the floor this feature promises
     // never to fall below.
-    const contradiction = contradictsMetrics(a.presetKey, campaign, ctx.targetAcos);
+    // Prompt v2: a locked campaign (changed outside Autopilot, protected, not to be
+    // advertised, or still being measured) is left out of the plan, whatever was proposed.
+    if (campaign.locked) {
+      rejections.push({ code: 'CAMPAIGN_LOCKED', campaignId: a.campaignId, detail: `Locked (${campaign.locked}): left as it is.` });
+      continue;
+    }
+
+    const rowTarget = campaign.targetAcos ?? ctx.targetAcos;
+    const contradiction = contradictsMetrics(a.presetKey, campaign, rowTarget);
     if (contradiction) {
       const fallback = campaign.fallbackPresetKey;
       const usable = fallback
         && fallback !== a.presetKey
         && getPresetByKey(fallback)
         && (getPresetByKey(fallback)?.adType ?? 'SPONSORED_PRODUCTS') === campaign.adType
-        && !contradictsMetrics(fallback, campaign, ctx.targetAcos);
+        && !contradictsMetrics(fallback, campaign, rowTarget);
 
       rejections.push({
         code: 'CONTRADICTS_METRICS',
@@ -624,6 +640,7 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
       if (excluded.has(c.campaignId)) continue;
       if (manuallyManaged.has(c.campaignId)) continue;
       if (ruleManaged.has(c.campaignId)) continue;
+      if (c.locked) continue;
       if (c.state !== 'ENABLED') continue;
 
       const key = c.fallbackPresetKey;
@@ -687,7 +704,7 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
 
   // Harvesting may only target campaigns the planner actually saw, and only live ones —
   // harvesting a keyword into a paused campaign spends the API call for nothing.
-  const eligibleHarvest = (id: string) => byId.has(id) && !excluded.has(id) && byId.get(id)?.state === 'ENABLED';
+  const eligibleHarvest = (id: string) => byId.has(id) && !excluded.has(id) && byId.get(id)?.state === 'ENABLED' && !byId.get(id)?.locked;
   const unknownHarvest = harvesting.campaignIds.filter((id) => !eligibleHarvest(id));
   if (unknownHarvest.length) {
     for (const id of unknownHarvest) {
@@ -704,6 +721,12 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
       harvesting,
       negation,
       notes: plan.notes,
+      // Prompt v2 flags: kept only for campaigns the planner saw (or none), at most MAX_FLAGS,
+      // messages trimmed. A flag changes nothing; it is for a person to read.
+      flags: (plan.flags ?? [])
+        .filter((f) => f.message.trim() && (!f.campaignId || byId.has(f.campaignId)))
+        .slice(0, MAX_FLAGS)
+        .map((f) => ({ ...f, message: f.message.trim().slice(0, MAX_REASON_LENGTH * 2) })),
     },
     rejections,
   };

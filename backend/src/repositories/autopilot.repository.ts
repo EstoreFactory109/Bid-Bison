@@ -906,6 +906,85 @@ export const autopilotRepository = {
    * product ads and the Sponsored Products advertised-product report (which also covers ads
    * the product-ad sync has not reached yet).
    */
+  /** The ASINs each campaign advertises (synced product ads + advertised-product report). Never throws. */
+  async asinsByCampaign(dbName: string, marketplaceId: string, campaignIds: string[]): Promise<Map<string, string[]>> {
+    const out = new Map<string, string[]>();
+    for (const r of await productAdRows(getTenantPool(dbName), marketplaceId, 'campaign_id', campaignIds)) {
+      const list = out.get(r.campaign_id) ?? [];
+      if (!list.includes(r.asin)) list.push(r.asin);
+      out.set(r.campaign_id, list);
+    }
+    return out;
+  },
+
+  /**
+   * Prompt v2: campaigns a person or another tool changed since `sinceSec` (History sources
+   * you / bmate / outside, not undone): their campaign must be left alone for the lock days.
+   */
+  async campaignsChangedOutside(dbName: string, marketplaceId: string, sinceSec: number): Promise<Set<string>> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT DISTINCT campaign_id FROM change_events
+        WHERE marketplace_id = ? AND source IN ('you', 'bmate', 'outside') AND status <> 'undone'
+          AND created_at >= ? AND campaign_id IS NOT NULL AND campaign_id <> ''`,
+      [marketplaceId, sinceSec]);
+    return new Set((rows as RowDataPacket[]).map((r) => String(r['campaign_id'])));
+  },
+
+  /**
+   * Prompt v2 memory: per campaign, the newest AI check (since `sinceSec`) that raised or
+   * lowered bids there, and the verdicts recorded since for the keywords the AI changed.
+   */
+  async lastAiChanges(dbName: string, marketplaceId: string, sinceSec: number): Promise<Map<string, { at: number; raised: number; lowered: number; worked: number; flat: number; worse: number }>> {
+    const pool = getTenantPool(dbName);
+    const [[changes], [verdicts]] = await Promise.all([
+      pool.query<RowDataPacket[]>(
+        `SELECT d.campaign_id, MAX(r.created_at) AS at, SUM(d.action = 'raise') AS raised, SUM(d.action = 'lower') AS lowered
+           FROM bid_decisions d JOIN ai_check_runs r ON r.id = d.check_id
+          WHERE d.marketplace_id = ? AND d.action IN ('raise', 'lower') AND r.created_at >= ? AND d.campaign_id IS NOT NULL
+          GROUP BY d.campaign_id`, [marketplaceId, sinceSec]),
+      pool.query<RowDataPacket[]>(
+        `SELECT k.campaign_id, o.verdict, COUNT(*) AS n
+           FROM bid_outcomes o
+           JOIN (SELECT DISTINCT entity_id, campaign_id FROM bid_decisions
+                  WHERE marketplace_id = ? AND action IN ('raise', 'lower') AND campaign_id IS NOT NULL) k ON k.entity_id = o.entity_id
+          WHERE o.marketplace_id = ? AND o.created_at >= ?
+          GROUP BY k.campaign_id, o.verdict`, [marketplaceId, marketplaceId, sinceSec]),
+    ]);
+    const out = new Map<string, { at: number; raised: number; lowered: number; worked: number; flat: number; worse: number }>();
+    for (const r of changes as RowDataPacket[]) {
+      out.set(String(r['campaign_id']), { at: Number(r['at'] ?? 0), raised: Number(r['raised'] ?? 0), lowered: Number(r['lowered'] ?? 0), worked: 0, flat: 0, worse: 0 });
+    }
+    for (const r of verdicts as RowDataPacket[]) {
+      const e = out.get(String(r['campaign_id']));
+      const v = String(r['verdict']);
+      if (e && (v === 'worked' || v === 'flat' || v === 'worse')) e[v] += Number(r['n'] ?? 0);
+    }
+    return out;
+  },
+
+  /** Sponsored Products daily spend and budget per campaign over [start, end], for "ran out of budget" days. */
+  async spBudgetDays(dbName: string, marketplaceId: string, start: string, end: string): Promise<Map<string, Array<{ cost: number; budget: number | null }>>> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT campaign_id, report_date, SUM(cost) AS cost, MAX(campaign_budget_amount) AS budget FROM sp_campaigns_report
+        WHERE marketplace_id = ? AND report_date BETWEEN ? AND ? GROUP BY campaign_id, report_date`,
+      [marketplaceId, start, end]);
+    const out = new Map<string, Array<{ cost: number; budget: number | null }>>();
+    for (const r of rows as RowDataPacket[]) {
+      const id = String(r['campaign_id']);
+      out.set(id, [...(out.get(id) ?? []), { cost: Number(r['cost']) || 0, budget: r['budget'] == null ? null : Number(r['budget']) }]);
+    }
+    return out;
+  },
+
+  /** Sponsored Products spend per advertised ASIN over [start, end]. */
+  async spSpendByAsin(dbName: string, marketplaceId: string, start: string, end: string): Promise<Map<string, number>> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT UPPER(advertised_asin) AS asin, SUM(cost) AS spend FROM sp_advertised_product_report
+        WHERE marketplace_id = ? AND report_date BETWEEN ? AND ? AND advertised_asin IS NOT NULL AND advertised_asin <> ''
+        GROUP BY UPPER(advertised_asin)`, [marketplaceId, start, end]);
+    return new Map((rows as RowDataPacket[]).map((r) => [String(r['asin']), Number(r['spend'] ?? 0)]));
+  },
+
   async campaignsAdvertising(dbName: string, marketplaceId: string, asins: string[]): Promise<string[]> {
     const rows = await productAdRows(getTenantPool(dbName), marketplaceId, 'asin', asins);
     return [...new Set(rows.map((r) => r.campaign_id))];

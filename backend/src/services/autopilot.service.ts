@@ -28,9 +28,10 @@ import { activeBidRuleCampaigns, removeFromStrategy, rulePresetService } from '.
 import { safeJson } from '../utils/json.util.js';
 import { aiProvider } from '../lib/ai-provider.js';
 import { autopilotQueue } from '../lib/queue.js';
-import { validatePlan, validateSettings, normalizeAdType } from '../utils/autopilot-guard.util.js';
+import { parsePlan, validatePlan, validateSettings, normalizeAdType } from '../utils/autopilot-guard.util.js';
+import type { AiMessage } from '../types/advertising.types.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
-import { buildAutopilotMessages, buildFallbackPlan, fallbackPresetFor } from '../utils/autopilot-prompt.util.js';
+import { buildAutopilotBatches, buildFallbackPlan, fallbackPresetFor, mergeBatchPlans } from '../utils/autopilot-prompt.util.js';
 import { getPresetByKey } from '../config/rule-presets.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
@@ -95,6 +96,7 @@ export const NO_DATA_ERROR = 'NO_DATA: Waiting for your Amazon advertising data 
 
 // normalizeAsins lives in utils/autopilot-goal.util.ts (pure); re-exported here for existing importers.
 import { goalProblems, normalizeAsins, normalizeGoalInput } from '../utils/autopilot-goal.util.js';
+import { buildV2Context } from './autopilot-context.service.js';
 export { normalizeAsins };
 
 /** The account's last 30 days, for the default bid ceiling (autopilotService.bidStats). */
@@ -456,9 +458,12 @@ export function guardContextFrom(
       ageDays:                c.ageDays,
       // Computed here, not inside the guard: the guard must not depend on the planner,
       // or the two would be free to disagree about what the deterministic answer is.
-      fallbackPresetKey:      fallbackPresetFor(c, settings.target_acos ?? 0)?.presetKey ?? null,
+      fallbackPresetKey:      fallbackPresetFor(c, c.v2?.target_acos ?? snapshot.settings.targetAcos)?.presetKey ?? null,
+      locked:                 c.v2?.locked ?? null,
+      ...(c.v2 ? { targetAcos: c.v2.target_acos } : {}),
     })),
-    targetAcos:          settings.target_acos ?? 0,
+    // The goal's effective target (prompt v2); the seller's target ACoS on older snapshots.
+    targetAcos:          snapshot.settings.targetAcos,
     excludedCampaignIds: settings.excluded_campaigns,
     manuallyManagedCampaignIds: manuallyManaged,
     ruleManagedCampaignIds: ruleManaged,
@@ -962,6 +967,28 @@ export const autopilotService = {
       });
     }
 
+    // Prompt v2: the seller's goal, the month's spend, and what code knows about each campaign
+    // (own target, products and their stock, placements, last AI change, locks). Every part of
+    // it is best-effort; a part that cannot be read is left empty and noted, never fatal.
+    const monthStart = `${w30.end.slice(0, 8)}01`;
+    const spendMtd = await advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, monthStart, w30.end)
+      .then((b) => sumKpi([...flattenBuckets(b).values()].map((v) => v.kpi)).spend)
+      .catch((err: Error) => { logger.warn(`autopilot: month-to-date spend not read: ${err.message}`); return 0; });
+    const targeting = new Map<string, string>();
+    for (const [id, row] of metaById) targeting.set(id, String(row['targeting_settings'] ?? ''));
+    const v2 = await buildV2Context(dbName, marketplaceId, settings, {
+      campaigns,
+      recent: new Map([...mRecent].map(([id, e]) => [id, e.kpi])),
+      account30: sumKpi(campaigns.map((c) => c.metrics)),
+      account7: sumKpi([...mRecent].filter(([id]) => !inScope || inScope.has(id)).map(([, e]) => e.kpi)),
+      spendMtd, targeting, end: w30.end, now,
+    });
+    for (const c of campaigns) {
+      const extra = v2.perCampaign.get(c.campaignId);
+      if (extra) c.v2 = extra;
+    }
+    if (v2.notes.length) logger.info(`autopilot: plan data gaps userId=${userId} mkt=${marketplaceId}: ${v2.notes.join('; ')}`);
+
     const snapshot: AutopilotSnapshot = {
       marketplaceId,
       // The real marketplace currency, not a hardcoded USD. Bid floor and ceiling are
@@ -972,7 +999,8 @@ export const autopilotService = {
       // next to the seller's bid floor and ceiling; saying we do not know is at least true.
       currency: getMarketplaceById(marketplaceId)?.currency_code ?? 'unknown currency',
       settings: {
-        targetAcos:     settings.target_acos ?? 0,
+        // Prompt v2: the ACoS the goal works out to (ROAS 3 -> 33.3%); the seller's target for ACOS.
+        targetAcos:     v2.goal.effectiveTargetAcos,
         breakEven:      settings.break_even_acos,
         bidFloor:       settings.bid_floor,
         bidCeiling:     settings.bid_ceiling,
@@ -981,6 +1009,7 @@ export const autopilotService = {
       dateRange: w30,
       account:   sumKpi(campaigns.map((c) => c.metrics)),
       campaigns,
+      goal:      v2.goal,
     };
 
     const breaker = breakerKpis(mRecent, mPrior, (id) => ageDaysFrom(metaById.get(id)?.['start_date'], now));
@@ -1071,46 +1100,53 @@ export const autopilotService = {
       aiError = 'AI provider not configured, used rule-based planner.';
       planCandidate = buildFallbackPlan(snapshot);
     } else {
-      const { systemPrompt, messages, jsonSchema } = buildAutopilotMessages(snapshot);
+      // Prompt v2: every live campaign, one request per batch of 100 (highest spend first),
+      // the answers merged into ONE plan and checked by the guard once. A batch whose reply
+      // stays unusable after one corrective retry is dropped: its campaigns get the guard's
+      // deterministic choice (fillCoverage), and the plan says so in its notes.
+      const batches = buildAutopilotBatches(snapshot);
       try {
-        const result = await aiProvider.complete(messages, { systemPrompt, jsonSchema, maxTokens: PLAN_MAX_TOKENS, temperature: PLAN_TEMPERATURE, effort: 'medium' });
-        rawContent   = result.content;
-        model        = result.model;
-        inputTokens  = result.usage?.inputTokens ?? null;
-        outputTokens = result.usage?.outputTokens ?? null;
-
-        const ctx = guardContextFrom(snapshot, settings, now, manuallyManaged, ruleManaged);
-        const firstPass = validatePlan(result.content, ctx);
-
-        if (firstPass.ok) {
-          source = 'ai';
-          planCandidate = firstPass.plan;
-          validated = firstPass;
-        } else {
-          // One corrective retry, carrying the model's own bad reply back as the assistant
-          // turn. Without it "your previous reply" refers to nothing the model can see, and
-          // the correction is just the original request repeated. A second failure means
-          // the fallback is the right answer.
-          const retry = await aiProvider.complete(
-            [
-              ...messages,
+        const raws: string[] = [];
+        const parsed: AutopilotPlan[] = [];
+        const dropped: string[] = [];
+        for (const [i, b] of batches.entries()) {
+          const ask = (msgs: AiMessage[]) => aiProvider.complete(msgs, { systemPrompt: b.systemPrompt, jsonSchema: b.jsonSchema, maxTokens: PLAN_MAX_TOKENS, temperature: PLAN_TEMPERATURE, effort: 'medium' });
+          let result = await ask(b.messages);
+          model = result.model;
+          inputTokens  = (inputTokens ?? 0) + (result.usage?.inputTokens ?? 0);
+          outputTokens = (outputTokens ?? 0) + (result.usage?.outputTokens ?? 0);
+          let p = parsePlan(result.content);
+          if (!p.ok) {
+            // The model's own bad reply goes back as the assistant turn, so "that reply" refers
+            // to something it can see.
+            result = await ask([
+              ...b.messages,
               { role: 'assistant', content: result.content.slice(0, 2000) },
-              { role: 'user', content: `That reply was rejected: ${firstPass.rejections[0]?.detail ?? 'it was not valid JSON'}. Reply with the plan JSON only, matching the schema exactly.` },
-            ],
-            { systemPrompt, jsonSchema, maxTokens: PLAN_MAX_TOKENS, temperature: PLAN_TEMPERATURE, effort: 'medium' },
-          );
-          rawContent   = retry.content;
-          model        = retry.model;
-          inputTokens  = (inputTokens ?? 0) + (retry.usage?.inputTokens ?? 0);
-          outputTokens = (outputTokens ?? 0) + (retry.usage?.outputTokens ?? 0);
+              { role: 'user', content: `That reply was rejected: ${p.error}. Reply with the plan JSON only, matching the schema exactly.` },
+            ]);
+            model = result.model;
+            inputTokens  = (inputTokens ?? 0) + (result.usage?.inputTokens ?? 0);
+            outputTokens = (outputTokens ?? 0) + (result.usage?.outputTokens ?? 0);
+            p = parsePlan(result.content);
+          }
+          raws.push(result.content);
+          if (p.ok) parsed.push(p.plan); else dropped.push(`batch ${i + 1} of ${batches.length}: ${p.error}`);
+        }
+        rawContent = raws.length === 1 ? raws[0]! : JSON.stringify(raws);
 
-          const secondPass = validatePlan(retry.content, ctx);
-          if (secondPass.ok) {
+        if (!parsed.length) {
+          aiError = `AI plan rejected twice (${dropped[0] ?? 'unknown'}), used rule-based planner.`;
+          planCandidate = buildFallbackPlan(snapshot);
+        } else {
+          const ctx = guardContextFrom(snapshot, settings, now, manuallyManaged, ruleManaged);
+          const pass = validatePlan(mergeBatchPlans(parsed), ctx);
+          if (pass.ok) {
             source = 'ai';
-            planCandidate = secondPass.plan;
-            validated = secondPass;
+            if (dropped.length) pass.plan!.notes.push(`${dropped.length} of ${batches.length} batches were not usable; their campaigns got the rule-based choice.`);
+            planCandidate = pass.plan;
+            validated = pass;
           } else {
-            aiError = `AI plan rejected twice (${secondPass.rejections[0]?.detail ?? 'unknown'}), used rule-based planner.`;
+            aiError = `AI plan rejected (${pass.rejections[0]?.detail ?? 'unknown'}), used rule-based planner.`;
             planCandidate = buildFallbackPlan(snapshot);
           }
         }
@@ -1404,14 +1440,23 @@ export const autopilotService = {
 
     const plan = JSON.parse(row.validated_plan) as AutopilotPlan;
 
-    const byPreset = new Map<string, Array<{ campaign_id: string; campaign_name: string }>>();
     const snapshot = row.snapshot ? (JSON.parse(row.snapshot) as AutopilotSnapshot) : null;
-    const nameById = new Map((snapshot?.campaigns ?? []).map((c) => [c.campaignId, c.campaignName]));
+    const byId = new Map((snapshot?.campaigns ?? []).map((c) => [c.campaignId, c]));
+    // The ACoS the goal works out to (prompt v2); the seller's target on older snapshots.
+    const accountTarget = snapshot?.goal?.effectiveTargetAcos ?? settings.target_acos ?? 0;
 
+    // One strategy per (preset, target, bid cap): campaigns whose products carry the seller's
+    // own target or bid cap (prompt v2 product rules) get a strategy of their own, so the
+    // engine works each to its own figures. Without product rules this is one per preset.
+    const groups = new Map<string, { presetKey: string; target: number; ceiling: number | null; campaigns: Array<{ campaign_id: string; campaign_name: string }> }>();
     for (const a of plan.assignments) {
-      const list = byPreset.get(a.presetKey) ?? [];
-      list.push({ campaign_id: a.campaignId, campaign_name: nameById.get(a.campaignId) ?? a.campaignId });
-      byPreset.set(a.presetKey, list);
+      const c = byId.get(a.campaignId);
+      const target = c?.v2?.target_acos ?? accountTarget;
+      const ceiling = c?.v2?.bid_ceiling != null && settings.bid_ceiling != null ? Math.min(c.v2.bid_ceiling, settings.bid_ceiling) : (c?.v2?.bid_ceiling ?? null);
+      const key = `${a.presetKey}|${target}|${ceiling ?? ''}`;
+      const g = groups.get(key) ?? { presetKey: a.presetKey, target, ceiling, campaigns: [] };
+      g.campaigns.push({ campaign_id: a.campaignId, campaign_name: c?.campaignName ?? a.campaignId });
+      groups.set(key, g);
     }
 
     // NOTHING LIVE CHANGES HERE. Superseding the strategies a campaign is currently running
@@ -1426,18 +1471,24 @@ export const autopilotService = {
     //
     // Staging writes only INACTIVE rows, which the rule engine never sweeps. It is inert.
     const appliedIds: number[] = [];
-    for (const [presetKey, campaigns] of byPreset) {
+    for (const { presetKey, target, ceiling, campaigns } of groups.values()) {
       const preset = getPresetByKey(presetKey);
       if (!preset) continue;
+      // A product's own bid cap below the account floor: the floor comes down under it (half
+      // the cap, never under Amazon's minimum) so the strategy's limits stay valid.
+      const minBid = getBidLimits(row.marketplace_id).minBid ?? 0.02;
+      const floor = ceiling != null && settings.bid_floor != null && ceiling <= settings.bid_floor
+        ? Math.max(minBid, Math.round((ceiling / 2) * 100) / 100)
+        : settings.bid_floor;
       try {
         const result = await rulePresetService.bulkApplyPreset(userId, {
           preset_key:     presetKey,
           marketplace_id: row.marketplace_id,
           campaigns,
-          target_acos:    settings.target_acos ?? 0,
+          target_acos:    target,
           ...(settings.break_even_acos != null ? { break_even: settings.break_even_acos } : {}),
-          bid_floor:      settings.bid_floor,
-          bid_ceiling:    settings.bid_ceiling,
+          bid_floor:      floor,
+          bid_ceiling:    ceiling ?? settings.bid_ceiling,
           // Always INACTIVE here. `auto` mode activates in a separate, explicit step so
           // the circuit breaker gets a chance to run between staging and activation.
           activate:       false,

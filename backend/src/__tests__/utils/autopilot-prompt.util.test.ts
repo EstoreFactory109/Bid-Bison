@@ -22,7 +22,11 @@ import {
   summarizeSnapshotForPrompt,
   planJsonSchema,
   MAX_PROMPT_CAMPAIGNS,
+  MAX_PLAN_BATCHES,
   condenseName,
+  buildAutopilotBatches,
+  autopilotSystemPrompt,
+  mergeBatchPlans,
 } from '../../utils/autopilot-prompt.util.js';
 import { PRESET_KEYS, validatePlan } from '../../utils/autopilot-guard.util.js';
 import type {
@@ -219,21 +223,31 @@ describe('selectPromptCampaigns, only live campaigns compete for a slot', () => 
     ]);
     const { messages } = buildAutopilotMessages(snap);
     const text = messages.map((m) => String(m.content)).join(' ');
-    expect(text).toContain('Campaigns (1 of 1 live');
+    expect(text).toContain('batch 1 of 1 (1 of 1 live');
   });
 });
 
 describe('snapshot summarisation', () => {
-  it('caps the campaign list and keeps the highest spenders', () => {
+  it('sends every live campaign, highest spend first, in batches of MAX_PROMPT_CAMPAIGNS (prompt v2)', () => {
     const many = Array.from({ length: 150 }, (_, i) =>
       campaign({ campaignId: `c${i}`, metrics: kpi({ spend: i }) }));
-    const selected = selectPromptCampaigns(snapshot(many));
-
-    // Derived from the constant, so raising the cap does not require editing an
-    // assertion that was only ever restating it.
-    expect(selected).toHaveLength(MAX_PROMPT_CAMPAIGNS);
+    const snap = snapshot(many);
+    const selected = selectPromptCampaigns(snap);
+    expect(selected).toHaveLength(150);
     expect(selected[0]?.campaignId).toBe('c149');
-    expect(selected.at(-1)?.campaignId).toBe(`c${150 - MAX_PROMPT_CAMPAIGNS}`);
+
+    const batches = buildAutopilotBatches(snap);
+    expect(batches).toHaveLength(2);
+    expect(String(batches[0]!.messages[0]!.content)).toContain(`batch 1 of 2 (${MAX_PROMPT_CAMPAIGNS} of 150 live`);
+    expect(String(batches[1]!.messages[0]!.content)).toContain(`batch 2 of 2 (${150 - MAX_PROMPT_CAMPAIGNS} of 150 live`);
+    // Same system prompt for every batch.
+    expect(batches[1]!.systemPrompt).toBe(batches[0]!.systemPrompt);
+  });
+
+  it('stops at MAX_PLAN_BATCHES batches', () => {
+    const huge = Array.from({ length: MAX_PROMPT_CAMPAIGNS * MAX_PLAN_BATCHES + 5 }, (_, i) =>
+      campaign({ campaignId: `c${i}`, metrics: kpi({ spend: i }) }));
+    expect(buildAutopilotBatches(snapshot(huge))).toHaveLength(MAX_PLAN_BATCHES);
   });
 
   it('emits one row per selected campaign', () => {
@@ -471,5 +485,83 @@ describe('buildFallbackPlan ALWAYS survives the guard, the invariant that makes 
     const ids = buildFallbackPlan(snap).assignments.map((a) => a.campaignId);
     expect(ids).toHaveLength(80);
     expect(ids).not.toContain('paused');
+  });
+});
+
+
+describe('prompt v2', () => {
+  const goal = {
+    goalType: 'ROAS' as const, goalValue: 3, effectiveTargetAcos: 33.3, targetNote: null,
+    goalActual30d: 3.4, goalActual7d: 2.9, goalStatus: 'MET' as const,
+    monthlyBudget: 2000, spendMtd: 500, daysLeft: 20, projectedMonthSpend: 1500, budgetStatus: 'UNDER' as const, mode: 'GROW' as const,
+    totalSales30d: null, adSales30d: 20000, tacos30d: null, growthStepPct: 10, lockDays: 3,
+    clientNotes: 'client wants more sales', upcomingEvents: [{ name: 'BFCM', start: '2026-11-27', end: '2026-12-01' }],
+    doNotAdvertise: ['B0DDDDDDDD'], allowBudgetChanges: false, allowPlacementChanges: false, allowNewCampaigns: false,
+  };
+  const v2 = (over: Record<string, unknown> = {}) => ({
+    target_acos: 33.3, bid_ceiling: null, priority: null, match_type: null, asins: [], cvr_30d: 10, cvr_7d: 8, cpc_30d: 0.5,
+    out_of_budget_days_7d: 0, placements: [], last_ai_change: null, locked: null, ...over,
+  });
+
+  it('puts the goal, mode, notes and events in the system prompt', () => {
+    const text = autopilotSystemPrompt({ ...snapshot([]), goal });
+    expect(text).toContain('Goal: ROAS = 3x');
+    expect(text).toContain('about 33.3% ACoS');
+    expect(text).toContain('ACCOUNT MODE: GROW');
+    expect(text).toContain('Seller notes: client wants more sales');
+    expect(text).toContain('BFCM (2026-11-27 to 2026-12-01)');
+    expect(text).toContain('TACoS null');
+    expect(text).toContain('B0DDDDDDDD');
+  });
+
+  it('leaves the Phase 2 sections out while their switches are off', () => {
+    const text = autopilotSystemPrompt({ ...snapshot([]), goal });
+    expect(text).not.toContain('BUDGET MOVES');
+    expect(text).not.toContain('NEW CAMPAIGNS');
+    expect(text).toContain('3. flag what advertising cannot fix.');
+  });
+
+  it('shows the row target, lock and last change in the table, and asks for flags', () => {
+    const c = campaign({ campaignId: 'L1', v2: v2({ target_acos: 15, locked: 'OUTSIDE_CHANGE', last_ai_change: { at: '2026-11-20', raised: 2, lowered: 5, result: 'WORSE' } }) as never });
+    const table = summarizeSnapshotForPrompt({ ...snapshot([c]), goal });
+    expect(table).toContain('15%');
+    expect(table).toContain('OUTSIDE_CHANGE');
+    expect(table).toContain('lowered 5 raised 2: WORSE');
+    expect(JSON.stringify(planJsonSchema().schema)).toContain('flags');
+  });
+
+  it('the rule-based plan leaves locked campaigns out and uses each row target', () => {
+    const plan = buildFallbackPlan({ ...snapshot([
+      campaign({ campaignId: 'locked', v2: v2({ locked: 'PROTECTED' }) as never }),
+      // 20% ACoS: scale against its own 40% target (0.7 x 40 = 28), not the account 30%.
+      campaign({ campaignId: 'own', metrics: kpi({ acos: 20, orders: 20 }), v2: v2({ target_acos: 40 }) as never }),
+    ]), goal });
+    expect(plan.assignments.map((a) => a.campaignId)).toEqual(['own']);
+    expect(plan.assignments[0]!.presetKey).toBe('scale_winners');
+    expect(plan.flags).toEqual([]);
+  });
+
+  it('merges the batches into one plan', () => {
+    const base = { summary: '', assignments: [], harvesting: { enabled: false, campaignIds: [], minClicks: 10, maxAcosMultiple: 1 }, negation: { enabled: true, minClicksNoSale: 20, matchType: 'NEGATIVE_EXACT' as const }, notes: [], flags: [] };
+    const merged = mergeBatchPlans([
+      { ...base, summary: 'first', assignments: [{ campaignId: 'a', presetKey: 'maintain_acos', reason: '', confidence: 'medium' }], notes: ['n'] },
+      { ...base, summary: 'second', assignments: [{ campaignId: 'b', presetKey: 'reduce_acos', reason: '', confidence: 'low' }],
+        harvesting: { enabled: true, campaignIds: ['b'], minClicks: 15, maxAcosMultiple: 1.2 }, notes: ['n'], flags: [{ campaignId: 'b', asin: null, type: 'stock', message: 'low' }] },
+    ]);
+    expect(merged.summary).toBe('first');
+    expect(merged.assignments.map((x) => x.campaignId)).toEqual(['a', 'b']);
+    expect(merged.harvesting).toEqual({ enabled: true, campaignIds: ['b'], minClicks: 15, maxAcosMultiple: 1.2 });
+    expect(merged.negation.minClicksNoSale).toBe(20);
+    expect(merged.notes).toEqual(['n']);
+    expect(merged.flags).toHaveLength(1);
+  });
+
+  it('the guard rejects a locked campaign and does not fill it in', () => {
+    const snap = { ...snapshot([campaign({ campaignId: 'x', v2: v2({ locked: 'MEASURING' }) as never })]), goal };
+    const ctx = ctxFrom(snap);
+    ctx.campaigns[0]!.locked = 'MEASURING';
+    const r = validatePlan({ ...mergeBatchPlans([]), assignments: [{ campaignId: 'x', presetKey: 'maintain_acos', reason: 'r', confidence: 'medium' }] }, { ...ctx, fillCoverage: true });
+    expect(r.plan?.assignments ?? []).toEqual([]);
+    expect(r.rejections.map((x) => x.code)).toContain('CAMPAIGN_LOCKED');
   });
 });

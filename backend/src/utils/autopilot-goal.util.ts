@@ -13,13 +13,11 @@
  */
 import {
   GOAL_TYPES,
-  type AutopilotSettings, type GoalType, type ProductOverride, type ProductPriority, type UpcomingEvent,
+  type AccountMode, type AutopilotSettings, type BudgetStatus, type ChangeResult, type GoalStatus, type GoalType,
+  type LockReason, type ProductOverride, type ProductPriority, type UpcomingEvent,
 } from '../types/autopilot.types.js';
 
-export type GoalStatus = 'MET' | 'CLOSE' | 'MISSED';
-export type BudgetStatus = 'UNDER' | 'ON_PACE' | 'OVER' | 'NO_LIMIT';
-export type AccountMode = 'PROTECT' | 'HOLD' | 'GROW';
-export type LockReason = 'OUTSIDE_CHANGE' | 'PROTECTED' | 'DO_NOT_ADVERTISE' | 'MEASURING';
+export type { AccountMode, BudgetStatus, GoalStatus, LockReason };
 
 /** Within this share of the goal (on the wrong side) counts as CLOSE, %. */
 export const CLOSE_BAND_PCT = 10;
@@ -284,4 +282,16 @@ export function lockReasonOf(
   if (ctx.outsideChanged.has(campaignId)) return 'OUTSIDE_CHANGE';
   if (ctx.measuring.has(campaignId)) return 'MEASURING';
   return null;
+}
+
+/**
+ * The result of the AI's last bid changes on a campaign, from the verdicts recorded so far:
+ * none yet = MEASURING; more judged worse than worked = WORSE; more worked than worse and at
+ * least as many as "no real change" = WORKED; else NO_DIFFERENCE.
+ */
+export function changeResultOf(v: { worked: number; flat: number; worse: number }): ChangeResult {
+  if (v.worked + v.flat + v.worse === 0) return 'MEASURING';
+  if (v.worse > v.worked) return 'WORSE';
+  if (v.worked > v.worse && v.worked >= v.flat) return 'WORKED';
+  return 'NO_DIFFERENCE';
 }

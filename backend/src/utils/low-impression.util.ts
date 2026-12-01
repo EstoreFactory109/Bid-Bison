@@ -26,11 +26,16 @@ export const BUDGET_CHECK_DAYS = 7;
 
 /** Daily spend against the day's budget, for one campaign. */
 export function isBudgetLimited(days: ReadonlyArray<{ cost: number; budget: number | null }>): boolean {
+  return budgetLimitedDays(days) >= BUDGET_LIMITED_DAYS;
+}
+
+/** Days on which the campaign spent BUDGET_LIMITED_SHARE or more of that day's budget. */
+export function budgetLimitedDays(days: ReadonlyArray<{ cost: number; budget: number | null }>): number {
   let limited = 0;
   for (const d of days) {
     if (d.budget != null && d.budget > 0 && d.cost >= d.budget * BUDGET_LIMITED_SHARE) limited++;
   }
-  return limited >= BUDGET_LIMITED_DAYS;
+  return limited;
 }
 
 export interface LowImpressionInput {
