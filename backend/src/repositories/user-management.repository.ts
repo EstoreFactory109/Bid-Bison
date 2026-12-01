@@ -1,10 +1,12 @@
-import { asc, desc, and, eq, gte, inArray, isNotNull, isNull, like, lte, ne, notInArray, or, sql } from 'drizzle-orm';
+import { asc, desc, and, eq, gte, inArray, isNotNull, isNull, lte, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
+import type { AnyMySqlColumn } from 'drizzle-orm/mysql-core';
 import { db } from '../config/db.js';
 import { agencySellerMapping, users } from '../db/schema.js';
 import type { User } from '../models/user.model.js';
 import { parseUserId } from '../lib/user-id.js';
 import { userRepository } from './user.repository.js';
 import { INTERNAL_USER_TYPES, USER_TYPE, userTypeFromBody } from '../constants/user-types.js';
+import { SEARCH_SEPARATORS, likeContains, normaliseSearch, squashSeparators } from '../utils/search-text.util.js';
 
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
@@ -21,6 +23,38 @@ const NOT_AGENCY_CLIENT = sql`${users.id} NOT IN (
     JOIN users a ON a.id = m.agency_id AND a.deleted_at IS NULL AND a.user_type = ${USER_TYPE.ROLE_USER}
    WHERE m.seller_id IS NOT NULL AND m.seller_id <> 0)`;
 function clampSize(s: number): number { return Math.min(Math.max(1, s), MAX_PAGE_SIZE); }
+
+/** Columns the admin Manage Users search reads: name, email, phone, campaign and every brand. */
+const ADMIN_SEARCH_COLUMNS = [
+  users.name, users.email, users.contact_no, users.acq_campaign,
+  users.seller_name, users.company_name, users.brand_names,
+];
+/** The agency's own client list: name, email and brand. */
+const AGENCY_CLIENT_SEARCH_COLUMNS = [
+  users.name, users.email, users.seller_name, users.company_name, users.brand_names,
+];
+
+/** `column` with the search separators removed, the SQL side of `squashSeparators`. */
+function squashedColumn(column: AnyMySqlColumn): SQL {
+  return SEARCH_SEPARATORS.reduce<SQL>((expr, sep) => sql`REPLACE(${expr}, ${sep}, '')`, sql`${column}`);
+}
+
+/**
+ * The typed text, as one phrase (spaces included, LIKE wildcards escaped), found in any of
+ * `columns`; also with spaces, hyphens and underscores ignored on both sides, so "sleep mate"
+ * finds "Sleep-Mate" and "that mouse" finds "ThatMouse". Undefined for an empty search.
+ */
+export function searchCondition(raw: string | undefined, columns: AnyMySqlColumn[]): SQL | undefined {
+  const term = normaliseSearch(raw);
+  if (!term) return undefined;
+  const phrase = likeContains(term);
+  const squashed = squashSeparators(term);
+  const squashedPattern = squashed ? likeContains(squashed) : null;
+  return or(...columns.flatMap((col) => [
+    sql`${col} LIKE ${phrase}`,
+    ...(squashedPattern ? [sql`${squashedColumn(col)} LIKE ${squashedPattern}`] : []),
+  ]));
+}
 
 export interface CreateUserData {
   name: string;
@@ -146,16 +180,8 @@ export const userManagementRepository = {
     if (opts.userType !== undefined) {
       conditions.push(eq(users.user_type, opts.userType));
     }
-    if (opts.search) {
-      conditions.push(
-        or(
-          like(users.name,       `%${opts.search}%`),
-          like(users.email,      `%${opts.search}%`),
-          like(users.contact_no, `%${opts.search}%`),
-          like(users.acq_campaign, `%${opts.search}%`),
-        )!,
-      );
-    }
+    const searchCond = searchCondition(opts.search, ADMIN_SEARCH_COLUMNS);
+    if (searchCond) conditions.push(searchCond);
     if (opts.stripeStatus && opts.stripeStatus !== 'all') {
       if (opts.stripeStatus === 'autopilot') {
         // 'Autopilot' chip: Autopilot set up and switched on (auto or ask-first, not paused).
@@ -223,16 +249,8 @@ export const userManagementRepository = {
     if (opts.userType !== undefined) {
       conditions.push(eq(users.user_type, opts.userType));
     }
-    if (opts.search) {
-      conditions.push(
-        or(
-          like(users.name,       `%${opts.search}%`),
-          like(users.email,      `%${opts.search}%`),
-          like(users.contact_no, `%${opts.search}%`),
-          like(users.acq_campaign, `%${opts.search}%`),
-        )!,
-      );
-    }
+    const searchCond = searchCondition(opts.search, ADMIN_SEARCH_COLUMNS);
+    if (searchCond) conditions.push(searchCond);
     if (opts.stripeStatus && opts.stripeStatus !== 'all') {
       if (opts.stripeStatus === 'autopilot') {
         conditions.push(inArray(users.autopilot_status, ['auto', 'suggest']));
@@ -315,6 +333,14 @@ export const userManagementRepository = {
              products_count           = ${snap?.products_count ?? null},
              sales_snapshot_at        = ${at}
        WHERE id = ${id}`);
+  },
+
+  /**
+   * Stores the account's connected brand names for the search. Raw SQL so updated_at (the
+   * list's default sort) does not move.
+   */
+  async setBrandNames(id: number, names: string | null): Promise<void> {
+    await db.execute(sql`UPDATE users SET brand_names = ${names} WHERE id = ${id}`);
   },
 
   async hasAnySalesSnapshot(): Promise<boolean> {
@@ -428,14 +454,8 @@ export const userManagementRepository = {
     const offset = (page - 1) * size;
 
     const conditions = [inArray(users.id, nums), isNull(users.deleted_at)];
-    if (opts.search) {
-      conditions.push(
-        or(
-          like(users.name,  `%${opts.search}%`),
-          like(users.email, `%${opts.search}%`),
-        )!,
-      );
-    }
+    const searchCond = searchCondition(opts.search, AGENCY_CLIENT_SEARCH_COLUMNS);
+    if (searchCond) conditions.push(searchCond);
     const where = and(...conditions);
 
     const [data, countRows] = await Promise.all([

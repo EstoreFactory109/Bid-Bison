@@ -1,5 +1,6 @@
 import type { ResultSetHeader, RowDataPacket } from 'mysql2';
 import { pool } from '../config/db.js';
+import { likeContains } from '../utils/search-text.util.js';
 
 /** Main-DB `email_logs` — see db/schema.ts. */
 
@@ -39,10 +40,6 @@ export interface EmailLogListRow {
   sent_at: number;
 }
 
-/** LIKE pattern for a user-typed search term, with its wildcards escaped. */
-function likePattern(term: string): string {
-  return `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-}
 
 export const emailLogRepository = {
   /** Writes one row; user_id is looked up from the recipient address. */
@@ -91,7 +88,7 @@ export const emailLogRepository = {
     const where: string[] = [];
     const args: unknown[] = [];
     if (f.search) {
-      const p = likePattern(f.search);
+      const p = likeContains(f.search);
       where.push('(l.email_name LIKE ? OR l.subject LIKE ? OR l.recipient LIKE ? OR u.name LIKE ?)');
       args.push(p, p, p, p);
     }
