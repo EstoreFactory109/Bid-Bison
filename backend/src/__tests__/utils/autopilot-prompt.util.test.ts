@@ -565,3 +565,63 @@ describe('prompt v2', () => {
     expect(r.rejections.map((x) => x.code)).toContain('CAMPAIGN_LOCKED');
   });
 });
+
+
+describe('prompt v2 phase 2', () => {
+  const goal = {
+    goalType: 'ACOS' as const, goalValue: 25, effectiveTargetAcos: 25, targetNote: null,
+    goalActual30d: 20, goalActual7d: 21, goalStatus: 'MET' as const,
+    monthlyBudget: null, spendMtd: 500, daysLeft: 20, projectedMonthSpend: 1500, budgetStatus: 'NO_LIMIT' as const, mode: 'GROW' as const,
+    totalSales30d: 50000, adSales30d: 20000, tacos30d: 10, growthStepPct: 10, lockDays: 3,
+    clientNotes: null, upcomingEvents: [], doNotAdvertise: [],
+    allowBudgetChanges: true, allowPlacementChanges: true, allowNewCampaigns: true,
+    maxBudgetStepPct: 20, maxPlacementStepPct: 15, newCampaignDailyBudget: 30,
+    uncoveredProducts: [{ asin: 'B0UNCOVER1', title: 'New thing', stock: 200, stock_days: 60, price: 25, sales_30d: 900 }],
+    orphanWinners: [{ term: 'jeep soft top', is_asin: false, source_campaign_id: 'auto1', asin: 'B0PRODUCT1', clicks: 40, orders: 5, acos: 15 }],
+  };
+
+  it('adds the lever sections and lists the growth lists in batch 1 only', () => {
+    const many = Array.from({ length: 150 }, (_, i) => campaign({ campaignId: `c${i}`, metrics: kpi({ spend: i }) }));
+    const snap = { ...snapshot(many), goal };
+    const text = autopilotSystemPrompt(snap);
+    expect(text).toContain('BUDGET MOVES (budget_changes)');
+    expect(text).toContain('One step is at most 15 percentage points');
+    expect(text).toContain('Daily budget at most 30');
+    const [b1, b2] = buildAutopilotBatches(snap);
+    expect(String(b1!.messages[0]!.content)).toContain('B0UNCOVER1');
+    expect(String(b1!.messages[0]!.content)).toContain('jeep soft top');
+    expect(String(b2!.messages[0]!.content)).not.toContain('B0UNCOVER1');
+    expect(String(b2!.messages[0]!.content)).toContain('leave new_campaigns empty');
+  });
+
+  it('says why budget moves are off while a monthly cap is paced', () => {
+    const text = autopilotSystemPrompt({ ...snapshot([]), goal: { ...goal, allowBudgetChanges: false, leverNote: 'Budget changes are left to the monthly budget pacer while a monthly cap is set.' } });
+    expect(text).not.toContain('BUDGET MOVES');
+    expect(text).toContain('monthly budget pacer');
+  });
+
+  it('the guard checks the levers against the final assignments', () => {
+    const c = campaign({ campaignId: 'a', currentStrategy: { presetKey: 'maintain_acos', appliedAt: 0 } });
+    const snap = { ...snapshot([c]), goal };
+    const ctx = ctxFrom(snap);
+    ctx.campaigns[0]!.dailyBudget = 100;
+    const levers = {
+      mode: 'GROW' as const, allowBudget: true, allowPlacement: true, allowNew: true, maxBudgetStepPct: 20, maxPlacementStepPct: 20,
+      growthStepPct: 10, monthlyBudget: null, projectedMonthSpend: null, daysLeft: 20, spend30: 3000, raisesStopped: false,
+      minDailyBudget: 1, newCampaignDailyBudget: 30, doNotAdvertise: new Set<string>(), stockDays: new Map<string, number | null>(),
+      uncovered: new Set<string>(), orphans: new Map(),
+    };
+    // Strategy changes on "a": its budget move is refused (one change per campaign).
+    const changed = validatePlan({ ...mergeBatchPlans([]), assignments: [{ campaignId: 'a', presetKey: 'scale_winners', reason: 'r', confidence: 'high' }],
+      budget_changes: [{ campaignId: 'a', newDailyBudget: 110, reason: 'r' }] }, { ...ctx, fillCoverage: false, levers });
+    expect(changed.plan?.budget_changes).toEqual([]);
+    // Strategy kept: the budget move stands.
+    const kept = validatePlan({ ...mergeBatchPlans([]), assignments: [{ campaignId: 'a', presetKey: 'maintain_acos', reason: 'r', confidence: 'high' }],
+      budget_changes: [{ campaignId: 'a', newDailyBudget: 110, reason: 'r' }] }, { ...ctx, fillCoverage: false, levers });
+    expect(kept.plan?.budget_changes).toEqual([{ campaignId: 'a', newDailyBudget: 110, reason: 'r' }]);
+    // No lever context: everything dropped with LEVER_OFF.
+    const off = validatePlan({ ...mergeBatchPlans([]), budget_changes: [{ campaignId: 'a', newDailyBudget: 110, reason: 'r' }] }, { ...ctx, fillCoverage: false });
+    expect(off.plan?.budget_changes).toEqual([]);
+    expect(off.rejections.map((x) => x.code)).toContain('LEVER_OFF');
+  });
+});

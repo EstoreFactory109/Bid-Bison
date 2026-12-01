@@ -106,6 +106,9 @@ router.get('/autopilot/plans/:id', authMiddleware, (req, res) =>
 router.post('/autopilot/plans/:id/activate', authMiddleware, (req, res) =>
   autopilotController.activatePlan(req, res),
 );
+router.post('/autopilot/plans/:id/new-campaigns/:index/create', authMiddleware, (req, res) =>
+  autopilotController.createProposedCampaign(req, res),
+);
 router.post('/autopilot/plans/:id/discard', authMiddleware, (req, res) =>
   autopilotController.discardPlan(req, res),
 );

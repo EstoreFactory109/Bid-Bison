@@ -310,7 +310,7 @@ export const autopilotController = {
       const data = await autopilotService.activatePlan(req.user!.id, Number(req.params['id']));
       // Activation can partially or wholly fail (Amazon rejects, a master vanished). Saying
       // "Plan applied" regardless is the one thing a feature built on trust cannot do.
-      if (data.activated === 0) {
+      if (data.activated === 0 && data.expected > 0) {
         res.status(502).json({
           success: false,
           message: 'No strategy could be activated. Your previous strategies were left running.',
@@ -321,6 +321,22 @@ export const autopilotController = {
       res.status(200).json({ success: true, message: 'Plan applied.', data });
     } catch (err) {
       fail(res, err, 'activatePlan', req.correlationId);
+    }
+  },
+
+  // POST /api/v1/autopilot/plans/:id/new-campaigns/:index/create  (prompt v2 Phase 2: one click, one campaign)
+  async createProposedCampaign(req: Request, res: Response): Promise<void> {
+    try {
+      const planId = Number(req.params['id']);
+      const index = Number(req.params['index']);
+      if (!Number.isInteger(planId) || !Number.isInteger(index) || index < 0) {
+        res.status(400).json({ success: false, message: 'A plan id and a proposal number are required.' });
+        return;
+      }
+      const data = await autopilotService.createProposedCampaign(req.user!.id, planId, index);
+      res.status(201).json({ success: true, message: 'Campaign created.', data });
+    } catch (err) {
+      fail(res, err, 'createProposedCampaign', req.correlationId);
     }
   },
 

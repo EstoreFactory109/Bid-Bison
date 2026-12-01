@@ -28,7 +28,10 @@ import { activeBidRuleCampaigns, removeFromStrategy, rulePresetService } from '.
 import { safeJson } from '../utils/json.util.js';
 import { aiProvider } from '../lib/ai-provider.js';
 import { autopilotQueue } from '../lib/queue.js';
-import { parsePlan, validatePlan, validateSettings, normalizeAdType } from '../utils/autopilot-guard.util.js';
+import { parsePlan, raisesStoppedFrom, validatePlan, validateSettings, normalizeAdType } from '../utils/autopilot-guard.util.js';
+import type { LeverContext } from '../utils/autopilot-levers.util.js';
+import { autopilotLeversService, type LeverOutcome } from './autopilot-levers.service.js';
+import { minDailyBudget } from '../utils/bid-limits.util.js';
 import type { AiMessage } from '../types/advertising.types.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { buildAutopilotBatches, buildFallbackPlan, fallbackPresetFor, mergeBatchPlans } from '../utils/autopilot-prompt.util.js';
@@ -95,7 +98,7 @@ export const NO_DATA_MAX_ATTEMPTS = 28;
 export const NO_DATA_ERROR = 'NO_DATA: Waiting for your Amazon advertising data to arrive.';
 
 // normalizeAsins lives in utils/autopilot-goal.util.ts (pure); re-exported here for existing importers.
-import { goalProblems, normalizeAsins, normalizeGoalInput } from '../utils/autopilot-goal.util.js';
+import { DEFAULT_MAX_STEP_PCT, goalProblems, normalizeAsins, normalizeGoalInput } from '../utils/autopilot-goal.util.js';
 import { buildV2Context } from './autopilot-context.service.js';
 export { normalizeAsins };
 
@@ -461,7 +464,10 @@ export function guardContextFrom(
       fallbackPresetKey:      fallbackPresetFor(c, c.v2?.target_acos ?? snapshot.settings.targetAcos)?.presetKey ?? null,
       locked:                 c.v2?.locked ?? null,
       ...(c.v2 ? { targetAcos: c.v2.target_acos } : {}),
+      dailyBudget:            c.dailyBudget,
+      placements:             Object.fromEntries((c.v2?.placements ?? []).map((p) => [p.placement, { clicks: p.clicks, modifier: p.modifier }])),
     })),
+    levers:              leverContextFrom(snapshot, settings, now),
     // The goal's effective target (prompt v2); the seller's target ACoS on older snapshots.
     targetAcos:          snapshot.settings.targetAcos,
     excludedCampaignIds: settings.excluded_campaigns,
@@ -475,6 +481,35 @@ export function guardContextFrom(
     bidFloor:            settings.bid_floor,
     bidCeiling:          settings.bid_ceiling,
     now,
+  };
+}
+
+/**
+ * What the Phase 2 lever checks need, from the snapshot's goal block (prompt v2). Undefined on
+ * a snapshot without one, which turns every lever off.
+ */
+function leverContextFrom(snapshot: AutopilotSnapshot, settings: AutopilotSettings, now: number): LeverContext | undefined {
+  const g = snapshot.goal;
+  if (!g) return undefined;
+  const stockDays = new Map<string, number | null>();
+  for (const c of snapshot.campaigns) for (const a of c.v2?.asins ?? []) stockDays.set(a.asin, a.stock_days);
+  for (const p of g.uncoveredProducts ?? []) stockDays.set(p.asin, p.stock_days);
+  const orphans = new Map<string, { terms: Set<string>; asins: Set<string> }>();
+  for (const o of g.orphanWinners ?? []) {
+    if (!o.asin) continue;
+    const e = orphans.get(o.asin) ?? { terms: new Set<string>(), asins: new Set<string>() };
+    if (o.is_asin) e.asins.add(o.term.toUpperCase()); else e.terms.add(o.term.toLowerCase());
+    orphans.set(o.asin, e);
+  }
+  const minBudget = minDailyBudget(snapshot.marketplaceId);
+  return {
+    mode: g.mode, allowBudget: g.allowBudgetChanges, allowPlacement: g.allowPlacementChanges, allowNew: g.allowNewCampaigns,
+    maxBudgetStepPct: g.maxBudgetStepPct ?? DEFAULT_MAX_STEP_PCT, maxPlacementStepPct: g.maxPlacementStepPct ?? DEFAULT_MAX_STEP_PCT,
+    growthStepPct: g.growthStepPct, monthlyBudget: g.monthlyBudget, projectedMonthSpend: g.projectedMonthSpend, daysLeft: g.daysLeft,
+    spend30: snapshot.account.spend ?? 0, raisesStopped: raisesStoppedFrom(settings, now), minDailyBudget: minBudget,
+    newCampaignDailyBudget: g.newCampaignDailyBudget ?? minBudget * 10,
+    doNotAdvertise: new Set(g.doNotAdvertise), stockDays,
+    uncovered: new Set((g.uncoveredProducts ?? []).map((p) => p.asin)), orphans,
   };
 }
 
@@ -978,6 +1013,7 @@ export const autopilotService = {
     const targeting = new Map<string, string>();
     for (const [id, row] of metaById) targeting.set(id, String(row['targeting_settings'] ?? ''));
     const v2 = await buildV2Context(dbName, marketplaceId, settings, {
+      userId,
       campaigns,
       recent: new Map([...mRecent].map(([id, e]) => [id, e.kpi])),
       account30: sumKpi(campaigns.map((c) => c.metrics)),
@@ -1209,7 +1245,9 @@ export const autopilotService = {
       `userId=${userId} mkt=${marketplaceId}`,
     );
 
-    if (!validated.ok || !validated.plan || validated.plan.assignments.length === 0) {
+    // Prompt v2 Phase 2: budget moves, placement changes and proposed campaigns are actions too.
+    const leverItems = (validated.plan?.budget_changes?.length ?? 0) + (validated.plan?.placement_changes?.length ?? 0) + (validated.plan?.new_campaigns?.length ?? 0);
+    if (!validated.ok || !validated.plan || (validated.plan.assignments.length === 0 && leverItems === 0)) {
       await this.recordEmptyPlan(userId, dbName, marketplaceId, planId, {
         campaignsWithData, inScope: snapshot.campaigns.length,
         scoped: (settings.included_asins?.length ?? 0) > 0, attempt,
@@ -1612,7 +1650,7 @@ export const autopilotService = {
    * The gap is deliberately the short way round: a campaign is briefly unmanaged between
    * the two calls, rather than unmanaged for however long a staged plan sits unapproved.
    */
-  async activatePlan(userId: string, planId: number, dbNameHint?: string): Promise<{ id: number; activated: number; superseded: number }> {
+  async activatePlan(userId: string, planId: number, dbNameHint?: string): Promise<{ id: number; activated: number; superseded: number; expected: number; levers?: LeverOutcome }> {
     const dbName = dbNameHint ?? (await requireDb(userId)).dbName;
     const row = await autopilotRepository.getPlanById(dbName, planId);
     if (!row) throw new Error('Plan not found');
@@ -1623,6 +1661,14 @@ export const autopilotService = {
       : { assignments: [] as AutopilotPlan['assignments'] } as AutopilotPlan;
     const targeted = new Set(plan.assignments.map((a) => a.campaignId));
     const newMasters = new Set(row.applied_master_ids);
+
+    // A plan with no strategies (only budget / placement / campaign items, prompt v2 Phase 2)
+    // must not supersede the strategies that are running: there is nothing to replace them with.
+    if (!row.applied_master_ids.length) {
+      const levers = await autopilotLeversService.applyPlanLevers(userId, dbName, row.marketplace_id, planId, plan);
+      await autopilotRepository.updatePlan(dbName, planId, { status: 'applied', applied_at: nowSec() });
+      return { id: planId, activated: 0, superseded: 0, expected: 0, levers };
+    }
 
     const superseded: number[] = [];
     const [existing, owned] = await Promise.all([
@@ -1683,7 +1729,7 @@ export const autopilotService = {
         error: 'No strategy could be activated; the previous strategies were restored.',
       });
       logger.error(`autopilot: activation failed entirely plan=${planId} userId=${userId}, restored ${superseded.length} strategy(ies)`);
-      return { id: planId, activated: 0, superseded: 0 };
+      return { id: planId, activated: 0, superseded: 0, expected: row.applied_master_ids.length };
     }
 
     await autopilotRepository.updatePlan(dbName, planId, {
@@ -1697,9 +1743,25 @@ export const autopilotService = {
       detail: { strategies: activated, campaigns: targeted.size },
       message: `Autopilot started ${activated} strategy(ies) on ${targeted.size} campaign(s). Bid changes begin with the next AI check (every 48 hours).`,
     });
+    // Prompt v2 Phase 2: the plan's budget moves and placement changes (practice unless
+    // AUTOPILOT_LEVERS_LIVE), and a diary line for proposed campaigns waiting for an OK.
+    const levers = await autopilotLeversService.applyPlanLevers(userId, dbName, row.marketplace_id, planId, plan)
+      .catch((err: Error) => { logger.warn(`autopilot: levers not applied plan=${planId}: ${err.message}`); return undefined; });
     // Lifecycle emails: automation may have completed "card on file + automation on".
-    void lifecycleActivationService.activationChanged(userId);
-    return { id: planId, activated, superseded: superseded.length };
+    void lifecycleActivationService.activationChanged(userId).catch((err: Error) => logger.warn(`autopilot: lifecycle update failed: ${err.message}`));
+    return { id: planId, activated, superseded: superseded.length, expected: row.applied_master_ids.length, ...(levers ? { levers } : {}) };
+  },
+
+  /**
+   * Prompt v2 Phase 2: creates proposed campaign `index` of a plan, after the seller's click.
+   * The start bid is the account's own 30-day cost per click (inside the bid limits).
+   */
+  async createProposedCampaign(userId: string, planId: number, index: number): Promise<{ campaign_id: string }> {
+    const { dbName } = await requireDb(userId);
+    const row = await autopilotRepository.getPlanById(dbName, planId);
+    if (!row) throw new Error('Plan not found.');
+    const stats = await this.bidStats(dbName, row.marketplace_id).catch(() => null);
+    return autopilotLeversService.createProposedCampaign(userId, dbName, planId, index, stats?.cpc ?? null);
   },
 
   /** Rejects a staged plan: delete what it created, restore what it superseded. */

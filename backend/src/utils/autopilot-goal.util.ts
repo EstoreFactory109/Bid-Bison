@@ -30,6 +30,8 @@ export const GROWTH_ACOS_OF_BREAK_EVEN = 0.9;
 export const UNDER_PACE_PCT = 90;
 export const DEFAULT_LOCK_DAYS = 3;
 export const DEFAULT_GROWTH_STEP_PCT = 10;
+/** Largest single budget change (% of the budget) and placement change (points), by default. */
+export const DEFAULT_MAX_STEP_PCT = 20;
 
 const MAX_OVERRIDES = 500;
 const MAX_EVENTS = 20;
@@ -54,7 +56,9 @@ export function normalizeAsins(raw: unknown): string[] {
 
 export type GoalFields = Pick<AutopilotSettings,
   'goal_type' | 'goal_value' | 'growth_max_acos' | 'client_notes' | 'upcoming_events' | 'do_not_advertise'
-  | 'protected_campaigns' | 'product_overrides' | 'lock_days' | 'growth_step_pct'>;
+  | 'protected_campaigns' | 'product_overrides' | 'lock_days' | 'growth_step_pct'
+  | 'allow_budget_changes' | 'allow_placement_changes' | 'allow_new_campaigns' | 'max_budget_step_pct'
+  | 'max_placement_step_pct' | 'new_campaign_daily_budget'>;
 
 const num = (v: unknown): number | null => (v == null || v === '' ? null : Number(v));
 
@@ -123,6 +127,21 @@ export function normalizeGoalInput(input: Partial<AutopilotSettings>): { patch: 
     const v = num(input.lock_days);
     if (v == null || !Number.isInteger(v) || v < 0 || v > 14) errors.push('Lock days must be a whole number from 0 to 14.');
     else patch.lock_days = v;
+  }
+  for (const k of ['allow_budget_changes', 'allow_placement_changes', 'allow_new_campaigns'] as const) {
+    if (input[k] !== undefined) patch[k] = input[k] === true;
+  }
+  for (const k of ['max_budget_step_pct', 'max_placement_step_pct'] as const) {
+    if (input[k] === undefined) continue;
+    const v = num(input[k]);
+    if (v == null || !Number.isFinite(v) || v < 1 || v > 100) errors.push('The largest single step must be from 1 to 100.');
+    else patch[k] = v;
+  }
+  if (input.new_campaign_daily_budget !== undefined) {
+    const v = num(input.new_campaign_daily_budget);
+    if (v == null) patch.new_campaign_daily_budget = null;
+    else if (!Number.isFinite(v) || v <= 0) errors.push('The daily budget for a new campaign must be above 0.');
+    else patch.new_campaign_daily_budget = v;
   }
   if (input.growth_step_pct !== undefined) {
     const v = num(input.growth_step_pct);

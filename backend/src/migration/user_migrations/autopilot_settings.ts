@@ -125,6 +125,14 @@ export const autopilotSettings = mysqlTable(
     lock_days:           int('lock_days').default(3),
     // GROW mode: how much total spend may rise in a month, %.
     growth_step_pct:     float('growth_step_pct').default(10),
+    // Prompt v2 Phase 2 levers, off by default. Amazon is only changed with
+    // AUTOPILOT_LEVERS_LIVE=true; new campaigns always wait for a person's click.
+    allow_budget_changes:      tinyint('allow_budget_changes').default(0),
+    allow_placement_changes:   tinyint('allow_placement_changes').default(0),
+    allow_new_campaigns:       tinyint('allow_new_campaigns').default(0),
+    max_budget_step_pct:       float('max_budget_step_pct').default(20),
+    max_placement_step_pct:    float('max_placement_step_pct').default(20),
+    new_campaign_daily_budget: float('new_campaign_daily_budget'),
     created_at:          bigint('created_at', { mode: 'number' }),
     updated_at:          bigint('updated_at', { mode: 'number' }),
   },

@@ -67,10 +67,39 @@ export interface PlanGoalBlock {
   clientNotes:         string | null;
   upcomingEvents:      UpcomingEvent[];
   doNotAdvertise:      string[];
-  /** Phase 2 levers: false until the engine can act on them. */
+  /** Phase 2 levers, from the seller's switches (budget changes stay off while a monthly cap is paced). */
   allowBudgetChanges:    boolean;
   allowPlacementChanges: boolean;
   allowNewCampaigns:     boolean;
+  /** Why a lever the seller switched on is off for this plan, or null. */
+  leverNote?:            string | null;
+  maxBudgetStepPct?:     number;
+  maxPlacementStepPct?:  number;
+  newCampaignDailyBudget?: number | null;
+  /** Growth lists, sent only while new campaigns are allowed. */
+  uncoveredProducts?:    UncoveredProduct[];
+  orphanWinners?:        OrphanWinner[];
+}
+
+/** An in-stock product with no campaign at all. */
+export interface UncoveredProduct { asin: string; title: string | null; stock: number; stock_days: number | null; price: number | null; sales_30d: number | null }
+
+/** A search term or ASIN that sold in an automatic campaign with no manual campaign for its product. */
+export interface OrphanWinner { term: string; is_asin: boolean; source_campaign_id: string; asin: string | null; clicks: number; orders: number; acos: number | null }
+
+/** Prompt v2 Phase 2 outputs (checked by utils/autopilot-levers.util.ts). */
+export type PlacementName = 'TOP' | 'REST' | 'PRODUCT_PAGE';
+export interface PlanBudgetChange { campaignId: string; newDailyBudget: number; reason: string }
+export interface PlanPlacementChange { campaignId: string; placement: PlacementName; newModifier: number; reason: string }
+export interface PlanNewCampaign {
+  asin: string;
+  type: 'EXACT' | 'PRODUCT_TARGET' | 'AUTO';
+  seeds: string[];
+  dailyBudget: number;
+  reason: string;
+  /** Set once a person approved it and Amazon created it. */
+  created_campaign_id?: string | null;
+  created_at?: number | null;
 }
 
 /** Prompt v2, per campaign: what code knows about it beyond the 30-day numbers. */
@@ -151,6 +180,17 @@ export interface AutopilotSettings {
   lock_days?:           number;
   /** GROW mode: how much total spend may rise in a month, %. */
   growth_step_pct?:     number;
+  // ── Prompt v2 Phase 2: the levers beyond bid strategies (off by default) ──
+  allow_budget_changes?:      boolean;
+  allow_placement_changes?:   boolean;
+  /** Also a client rule: "no new campaigns". */
+  allow_new_campaigns?:       boolean;
+  /** Largest single budget change, % of the current daily budget. */
+  max_budget_step_pct?:       number;
+  /** Largest single placement change, percentage points. */
+  max_placement_step_pct?:    number;
+  /** Daily budget cap of a proposed campaign (CURRENCY); null = the account's median campaign budget. */
+  new_campaign_daily_budget?: number | null;
 }
 
 /** What tripped the spend safety check, for the banner and the emails. ACoS in percent. */
@@ -252,6 +292,10 @@ export interface AutopilotPlan {
   notes:       string[];
   /** Prompt v2; absent on plans made before it. */
   flags?:      PlanFlag[];
+  /** Prompt v2 Phase 2; absent or empty unless the seller allowed the lever. */
+  budget_changes?:    PlanBudgetChange[];
+  placement_changes?: PlanPlacementChange[];
+  new_campaigns?:     PlanNewCampaign[];
 }
 
 export const REJECTION_CODES = [
@@ -262,6 +306,9 @@ export const REJECTION_CODES = [
   'CAMPAIGN_MANUALLY_MANAGED',
   'CAMPAIGN_RULE_MANAGED',
   'CAMPAIGN_LOCKED',
+  'LEVER_OFF',
+  'LEVER_INVALID',
+  'LEVER_LIMIT',
   'CONTRADICTS_METRICS',
   'UNKNOWN_PRESET',
   'AD_TYPE_MISMATCH',
@@ -311,7 +358,12 @@ export interface GuardContext {
     locked?:                string | null;
     /** Prompt v2: this campaign's own target ACoS (product rules); else the account's. PERCENT. */
     targetAcos?:            number;
+    /** Prompt v2 Phase 2: current daily budget and placement figures, for the lever checks. */
+    dailyBudget?:           number;
+    placements?:            Partial<Record<PlacementName, { clicks: number; modifier: number | null }>>;
   }>;
+  /** Prompt v2 Phase 2: what the lever checks need (utils/autopilot-levers.util.ts). Absent = levers off. */
+  levers?: import('../utils/autopilot-levers.util.js').LeverContext;
   /** PERCENT. The account's target, which every contradiction is measured against. */
   targetAcos:          number;
   excludedCampaignIds: string[];

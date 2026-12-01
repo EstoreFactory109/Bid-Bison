@@ -35,7 +35,7 @@ import type {
 } from '../types/autopilot.types.js';
 import { raisesStoppedFrom, type SafetyMark } from '../utils/autopilot-guard.util.js';
 import { GOAL_TYPES, type GoalType, type ProductOverride, type UpcomingEvent } from '../types/autopilot.types.js';
-import { DEFAULT_GROWTH_STEP_PCT, DEFAULT_LOCK_DAYS, type GoalFields } from '../utils/autopilot-goal.util.js';
+import { DEFAULT_GROWTH_STEP_PCT, DEFAULT_LOCK_DAYS, DEFAULT_MAX_STEP_PCT, type GoalFields } from '../utils/autopilot-goal.util.js';
 import { nowSec } from '../utils/time.util.js';
 import { negateLogSql } from '../utils/harvest-log.util.js';
 import { chunk } from '../utils/number.util.js';
@@ -170,6 +170,12 @@ function toSettings(row: RowDataPacket): AutopilotSettings {
     product_overrides:   safeJsonObjects<ProductOverride>(row['product_overrides']),
     lock_days:           row['lock_days'] == null ? DEFAULT_LOCK_DAYS : Number(row['lock_days']),
     growth_step_pct:     row['growth_step_pct'] == null ? DEFAULT_GROWTH_STEP_PCT : Number(row['growth_step_pct']),
+    allow_budget_changes:      Number(row['allow_budget_changes'] ?? 0) === 1,
+    allow_placement_changes:   Number(row['allow_placement_changes'] ?? 0) === 1,
+    allow_new_campaigns:       Number(row['allow_new_campaigns'] ?? 0) === 1,
+    max_budget_step_pct:       row['max_budget_step_pct'] == null ? DEFAULT_MAX_STEP_PCT : Number(row['max_budget_step_pct']),
+    max_placement_step_pct:    row['max_placement_step_pct'] == null ? DEFAULT_MAX_STEP_PCT : Number(row['max_placement_step_pct']),
+    new_campaign_daily_budget: row['new_campaign_daily_budget'] == null ? null : Number(row['new_campaign_daily_budget']),
   };
 }
 
@@ -395,6 +401,12 @@ export const autopilotRepository = {
     if (patch.product_overrides   !== undefined) cols['product_overrides']   = JSON.stringify(patch.product_overrides);
     if (patch.lock_days           !== undefined) cols['lock_days']           = patch.lock_days;
     if (patch.growth_step_pct     !== undefined) cols['growth_step_pct']     = patch.growth_step_pct;
+    if (patch.allow_budget_changes      !== undefined) cols['allow_budget_changes']      = patch.allow_budget_changes ? 1 : 0;
+    if (patch.allow_placement_changes   !== undefined) cols['allow_placement_changes']   = patch.allow_placement_changes ? 1 : 0;
+    if (patch.allow_new_campaigns       !== undefined) cols['allow_new_campaigns']       = patch.allow_new_campaigns ? 1 : 0;
+    if (patch.max_budget_step_pct       !== undefined) cols['max_budget_step_pct']       = patch.max_budget_step_pct;
+    if (patch.max_placement_step_pct    !== undefined) cols['max_placement_step_pct']    = patch.max_placement_step_pct;
+    if (patch.new_campaign_daily_budget !== undefined) cols['new_campaign_daily_budget'] = patch.new_campaign_daily_budget;
 
     const names  = Object.keys(cols);
     const insertCols = ['marketplace_id', ...names, 'created_at', 'updated_at'];
@@ -974,6 +986,36 @@ export const autopilotRepository = {
       out.set(id, [...(out.get(id) ?? []), { cost: Number(r['cost']) || 0, budget: r['budget'] == null ? null : Number(r['budget']) }]);
     }
     return out;
+  },
+
+  /**
+   * Prompt v2 growth list: search terms (and ASINs) that sold in these automatic campaigns over
+   * [start, end], per source campaign: clicks, 7-day orders, sales and spend. `minOrders` and up.
+   */
+  async autoSearchTermWinners(
+    dbName: string, marketplaceId: string, campaignIds: string[], start: string, end: string, minOrders: number,
+  ): Promise<Array<{ term: string; campaign_id: string; clicks: number; orders: number; sales: number; spend: number }>> {
+    if (!campaignIds.length) return [];
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT LOWER(TRIM(search_term)) AS term, campaign_id, SUM(clicks) AS clicks, SUM(purchases7d) AS orders, SUM(sales7d) AS sales, SUM(cost) AS spend
+         FROM sp_search_term_report
+        WHERE marketplace_id = ? AND report_date BETWEEN ? AND ? AND campaign_id IN (?) AND search_term IS NOT NULL AND search_term <> ''
+        GROUP BY LOWER(TRIM(search_term)), campaign_id
+       HAVING orders >= ?
+        ORDER BY orders DESC LIMIT 500`,
+      [marketplaceId, start, end, campaignIds, minOrders]);
+    return (rows as RowDataPacket[]).map((r) => ({
+      term: String(r['term']), campaign_id: String(r['campaign_id']), clicks: Number(r['clicks'] ?? 0),
+      orders: Number(r['orders'] ?? 0), sales: Number(r['sales'] ?? 0), spend: Number(r['spend'] ?? 0),
+    }));
+  },
+
+  /** Every keyword text the account already runs (lower case), from the keyword mirror. */
+  async keywordTexts(dbName: string, marketplaceId: string): Promise<Set<string>> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT DISTINCT LOWER(TRIM(keyword_text)) AS k FROM advertising_keyword_targeting
+        WHERE marketplace_id = ? AND keyword_text IS NOT NULL AND UPPER(COALESCE(state, '')) <> 'ARCHIVED'`, [marketplaceId]);
+    return new Set((rows as RowDataPacket[]).map((r) => String(r['k'])));
   },
 
   /** Sponsored Products spend per advertised ASIN over [start, end]. */

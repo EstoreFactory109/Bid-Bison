@@ -26,6 +26,7 @@ import { RULE_PRESETS, getPresetByKey } from '../config/rule-presets.js';
 // Type-only: the bid-limit TABLE is passed in, never imported here, so this file keeps its
 // no-dependency property and its tests keep needing no mocks.
 import type { BidLimits } from './bid-limits.util.js';
+import { validateLevers } from './autopilot-levers.util.js';
 import type {
   AutopilotPlan,
   AutopilotSettings,
@@ -299,6 +300,24 @@ export const AutopilotPlanSchema = z.object({
     matchType:       z.enum(['NEGATIVE_EXACT', 'NEGATIVE_PHRASE']).default('NEGATIVE_EXACT'),
   }).default({ enabled: false, minClicksNoSale: 15, matchType: 'NEGATIVE_EXACT' }),
   notes: z.array(z.string()).default([]),
+  budget_changes: z.array(z.object({
+    campaignId:     z.string(),
+    newDailyBudget: z.number(),
+    reason:         z.string().default(''),
+  })).default([]),
+  placement_changes: z.array(z.object({
+    campaignId:  z.string(),
+    placement:   z.enum(['TOP', 'REST', 'PRODUCT_PAGE']),
+    newModifier: z.number(),
+    reason:      z.string().default(''),
+  })).default([]),
+  new_campaigns: z.array(z.object({
+    asin:        z.string(),
+    type:        z.enum(['EXACT', 'PRODUCT_TARGET', 'AUTO']),
+    seeds:       z.array(z.string()).default([]),
+    dailyBudget: z.number().default(0),
+    reason:      z.string().default(''),
+  })).default([]),
   flags: z.array(z.object({
     campaignId: z.string().nullable().default(null),
     asin:       z.string().nullable().default(null),
@@ -713,6 +732,21 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
     harvesting.campaignIds = harvesting.campaignIds.filter(eligibleHarvest);
   }
 
+  // Prompt v2 Phase 2: budget moves, placement changes and new campaigns, checked against the
+  // final assignments (one change per campaign) and the account's mode, steps and budget.
+  const strategyChanged = new Set(capped.filter((a) => a.presetKey !== byId.get(a.campaignId)?.currentPresetKey).map((a) => a.campaignId));
+  const levers = ctx.levers
+    ? validateLevers(plan, new Map(ctx.campaigns.map((c) => [c.campaignId, {
+      campaignId: c.campaignId, adType: c.adType, state: c.state, dailyBudget: c.dailyBudget ?? 0,
+      locked: c.locked ?? null, strategyChanged: strategyChanged.has(c.campaignId), placements: c.placements ?? {},
+    }])), ctx.levers)
+    : { budget_changes: [], placement_changes: [], new_campaigns: [], rejections: [] as Rejection[] };
+  if (!ctx.levers) {
+    const n = (plan.budget_changes?.length ?? 0) + (plan.placement_changes?.length ?? 0) + (plan.new_campaigns?.length ?? 0);
+    if (n) rejections.push({ code: 'LEVER_OFF', detail: `${n} budget / placement / new campaign item(s) dropped: no lever is available for this plan.` });
+  }
+  rejections.push(...levers.rejections);
+
   return {
     ok: true,
     plan: {
@@ -727,6 +761,9 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
         .filter((f) => f.message.trim() && (!f.campaignId || byId.has(f.campaignId)))
         .slice(0, MAX_FLAGS)
         .map((f) => ({ ...f, message: f.message.trim().slice(0, MAX_REASON_LENGTH * 2) })),
+      budget_changes: levers.budget_changes,
+      placement_changes: levers.placement_changes,
+      new_campaigns: levers.new_campaigns,
     },
     rejections,
   };

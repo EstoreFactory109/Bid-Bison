@@ -20,13 +20,14 @@ import { computeDaysOfStock } from '../utils/inventory-guard.util.js';
 import { budgetLimitedDays } from '../utils/low-impression.util.js';
 import {
   budgetStatusOf, campaignTargets, changeResultOf, effectiveTargetAcos, goalActual, goalInputsOf, goalStatusOf,
-  lockReasonOf, modeOf, DEFAULT_GROWTH_STEP_PCT, DEFAULT_LOCK_DAYS,
+  lockReasonOf, modeOf, DEFAULT_GROWTH_STEP_PCT, DEFAULT_LOCK_DAYS, DEFAULT_MAX_STEP_PCT,
 } from '../utils/autopilot-goal.util.js';
+import { unadvertisedProductsService } from './unadvertised-products.service.js';
 import { addDays, ymd } from '../utils/time.util.js';
 import { round2 } from '../utils/number.util.js';
 import { logger } from '../utils/logger.js';
 import type {
-  AutopilotCampaignSnapshot, AutopilotSettings, CampaignV2, PlanGoalBlock, ProductOverride,
+  AutopilotCampaignSnapshot, AutopilotSettings, CampaignV2, OrphanWinner, PlanGoalBlock, ProductOverride, UncoveredProduct,
 } from '../types/autopilot.types.js';
 import type { KpiSnapshot } from '../types/advertising.types.js';
 
@@ -57,7 +58,87 @@ const sumSales = (rows: unknown): number | null =>
   Array.isArray(rows) ? round2((rows as Array<Record<string, unknown>>).reduce((t, r) => t + Number(r['sales'] ?? 0), 0)) : null;
 const pct = (n: number, d: number | null): number | null => (d != null && d > 0 ? round2((n / d) * 100) : null);
 
+/** In-stock products listed per plan at most, the best sellers first. */
+const MAX_UNCOVERED = 30;
+/** Winners listed per plan at most, the most orders first. */
+const MAX_ORPHANS = 50;
+/** A winner has this many orders in 30 days and an ACoS at most this multiple of target. */
+const ORPHAN_MIN_ORDERS = 2;
+const ORPHAN_MAX_ACOS_MULTIPLE = 1.2;
+/** How long the in-stock-without-a-campaign list may take (it reads Amazon's ad list). */
+const UNCOVERED_WAIT_MS = 15_000;
+
+/** The account's median campaign daily budget: the default cap for a proposed campaign. */
+function medianBudget(campaigns: AutopilotCampaignSnapshot[]): number | null {
+  const b = campaigns.map((c) => c.dailyBudget).filter((x) => x > 0).sort((x, y) => x - y);
+  return b.length ? round2(b[Math.floor(b.length / 2)]!) : null;
+}
+
+/**
+ * Prompt v2 growth lists (only while new campaigns are allowed): products in stock with no
+ * campaign at all, and search terms / ASINs that sold in automatic campaigns whose product has
+ * no enabled manual Sponsored Products campaign (so harvesting has nowhere to put them).
+ */
+async function growthLists(
+  dbName: string, marketplaceId: string, input: V2ContextInput, settings: AutopilotSettings,
+  asinsBy: Map<string, string[]>, target: number, notes: string[],
+): Promise<{ uncovered: UncoveredProduct[]; orphans: OrphanWinner[] }> {
+  const { end } = input;
+  const start30 = addDays(end, -29);
+  const dna = new Set(settings.do_not_advertise ?? []);
+  const pool = getTenantPool(dbName);
+
+  // In stock, no campaign at all (the Dashboard popup's own list, scope "any").
+  const list = await part('products without a campaign', notes, null, () => unadvertisedProductsService.list(input.userId, marketplaceId, { scope: 'any', waitMs: UNCOVERED_WAIT_MS, all: true }));
+  if (list?.pending) notes.push('products without a campaign are still being read');
+  const bare = (list?.products ?? []).filter((p) => p.stock > 0 && !dna.has(p.asin));
+  const asins = bare.map((p) => p.asin);
+  const [units, prices] = asins.length
+    ? await Promise.all([
+      part('units sold (new products)', notes, null, () => loadDailyUnitsByAsin(pool, marketplaceId, asins, start30, end)),
+      part('prices (new products)', notes, new Map<string, number>(), () => loadAveragePriceByAsin(pool, marketplaceId, asins, start30, end)),
+    ])
+    : [null, new Map<string, number>()];
+  const uncovered: UncoveredProduct[] = bare.map((p) => {
+    const daily = units?.units.get(p.asin) ?? [];
+    const d = computeDaysOfStock({ stockQty: p.stock, dailyUnits: daily, salesSource: units?.sources.get(p.asin), windowDays: 30 });
+    const price = prices.get(p.asin) ?? null;
+    const sold = daily.reduce((t, r) => t + (Number(r.units) || 0), 0);
+    return {
+      asin: p.asin, title: p.title ? p.title.slice(0, 80) : null, stock: p.stock,
+      // No recent sales = the stock lasts; listed as 999 so "30+ days" is true.
+      stock_days: d.ok ? (d.infinite ? 999 : Math.round(d.daysRemaining)) : null,
+      price: price != null ? round2(price) : null, sales_30d: price != null ? round2(sold * price) : null,
+    };
+  }).sort((a, b) => (b.sales_30d ?? 0) - (a.sales_30d ?? 0)).slice(0, MAX_UNCOVERED);
+
+  // Winners in automatic campaigns whose product has no enabled manual SP campaign.
+  const isAuto = (c: AutopilotCampaignSnapshot) => String(input.targeting.get(c.campaignId) ?? '').toUpperCase() === 'AUTO';
+  const live = input.campaigns.filter((c) => c.state === 'ENABLED' && c.adType === 'SPONSORED_PRODUCTS');
+  const manualAsins = new Set(live.filter((c) => !isAuto(c)).flatMap((c) => asinsBy.get(c.campaignId) ?? []));
+  const autoIds = live.filter(isAuto).map((c) => c.campaignId);
+  const [rows, existing] = await Promise.all([
+    part('search-term winners', notes, [] as Awaited<ReturnType<typeof autopilotRepository.autoSearchTermWinners>>, () => autopilotRepository.autoSearchTermWinners(dbName, marketplaceId, autoIds, start30, end, ORPHAN_MIN_ORDERS)),
+    part('keywords already running', notes, new Set<string>(), () => autopilotRepository.keywordTexts(dbName, marketplaceId)),
+  ]);
+  const orphans: OrphanWinner[] = [];
+  for (const r of rows) {
+    const acos = r.sales > 0 ? round2((r.spend / r.sales) * 100) : null;
+    if (acos == null || acos > target * ORPHAN_MAX_ACOS_MULTIPLE) continue;
+    const isAsinTerm = /^b0[a-z0-9]{8}$/.test(r.term);
+    if (!isAsinTerm && existing.has(r.term)) continue;
+    // The source campaign's busiest product stands for "the product" (the report does not say which sold).
+    const product = (asinsBy.get(r.campaign_id) ?? [])[0] ?? null;
+    if (!product || manualAsins.has(product) || dna.has(product)) continue;
+    orphans.push({ term: isAsinTerm ? r.term.toUpperCase() : r.term, is_asin: isAsinTerm, source_campaign_id: r.campaign_id, asin: product, clicks: r.clicks, orders: r.orders, acos });
+    if (orphans.length >= MAX_ORPHANS) break;
+  }
+  return { uncovered, orphans };
+}
+
 export interface V2ContextInput {
+  /** The account (for the in-stock-without-a-campaign list). */
+  userId: string;
   campaigns: AutopilotCampaignSnapshot[];
   /** Last 7 days per campaign. */
   recent: Map<string, KpiSnapshot>;
@@ -148,8 +229,22 @@ export async function buildV2Context(
     totalSales30d: store30, adSales30d: round2(input.account30.sales), tacos30d: tacos30,
     growthStepPct: settings.growth_step_pct ?? DEFAULT_GROWTH_STEP_PCT, lockDays,
     clientNotes: settings.client_notes ?? null, upcomingEvents: settings.upcoming_events ?? [], doNotAdvertise: settings.do_not_advertise ?? [],
-    allowBudgetChanges: false, allowPlacementChanges: false, allowNewCampaigns: false,
+    // Phase 2 levers, from the seller's switches. Budgets stay with the monthly budget pacer
+    // while a cap is set: it re-splits them every day and would undo a planner's move.
+    allowBudgetChanges: settings.allow_budget_changes === true && settings.monthly_budget_cap == null,
+    allowPlacementChanges: settings.allow_placement_changes === true,
+    allowNewCampaigns: settings.allow_new_campaigns === true,
+    leverNote: settings.allow_budget_changes === true && settings.monthly_budget_cap != null
+      ? 'Budget changes are left to the monthly budget pacer while a monthly cap is set.' : null,
+    maxBudgetStepPct: settings.max_budget_step_pct ?? DEFAULT_MAX_STEP_PCT,
+    maxPlacementStepPct: settings.max_placement_step_pct ?? DEFAULT_MAX_STEP_PCT,
+    newCampaignDailyBudget: settings.new_campaign_daily_budget ?? medianBudget(input.campaigns),
   };
+  if (goal.allowNewCampaigns) {
+    const lists = await growthLists(dbName, marketplaceId, input, settings, asinsBy, effective.value, notes);
+    goal.uncoveredProducts = lists.uncovered;
+    goal.orphanWinners = lists.orphans;
+  }
 
   // Per campaign.
   const overrides = new Map<string, ProductOverride>((settings.product_overrides ?? []).map((o) => [o.asin, o]));

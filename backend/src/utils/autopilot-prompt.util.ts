@@ -213,7 +213,7 @@ export function planJsonSchema(): { name: string; schema: Record<string, unknown
     schema: {
       type: 'object',
       additionalProperties: false,
-      required: ['summary', 'assignments', 'harvesting', 'negation', 'notes', 'flags'],
+      required: ['summary', 'assignments', 'harvesting', 'negation', 'notes', 'flags', 'budget_changes', 'total_daily_change', 'placement_changes', 'new_campaigns'],
       properties: {
         summary: { type: 'string' },
         assignments: {
@@ -252,6 +252,34 @@ export function planJsonSchema(): { name: string; schema: Record<string, unknown
           },
         },
         notes: { type: 'array', items: { type: 'string' } },
+        budget_changes: {
+          type: 'array',
+          items: {
+            type: 'object', additionalProperties: false, required: ['campaignId', 'newDailyBudget', 'reason'],
+            properties: { campaignId: { type: 'string' }, newDailyBudget: { type: 'number' }, reason: { type: 'string' } },
+          },
+        },
+        total_daily_change: { type: 'number' },
+        placement_changes: {
+          type: 'array',
+          items: {
+            type: 'object', additionalProperties: false, required: ['campaignId', 'placement', 'newModifier', 'reason'],
+            properties: {
+              campaignId: { type: 'string' }, placement: { type: 'string', enum: ['TOP', 'REST', 'PRODUCT_PAGE'] },
+              newModifier: { type: 'number' }, reason: { type: 'string' },
+            },
+          },
+        },
+        new_campaigns: {
+          type: 'array',
+          items: {
+            type: 'object', additionalProperties: false, required: ['asin', 'type', 'seeds', 'dailyBudget', 'reason'],
+            properties: {
+              asin: { type: 'string' }, type: { type: 'string', enum: ['EXACT', 'PRODUCT_TARGET', 'AUTO'] },
+              seeds: { type: 'array', items: { type: 'string' } }, dailyBudget: { type: 'number' }, reason: { type: 'string' },
+            },
+          },
+        },
         flags: {
           type: 'array',
           items: {
@@ -328,6 +356,7 @@ export function autopilotSystemPrompt(s: AutopilotSnapshot): string {
     `- Seller notes: ${g.clientNotes ?? 'none'}`,
     `- Events in the next 30 days: ${events}`,
     `- Products the seller does not want advertised: ${g.doNotAdvertise.length ? g.doNotAdvertise.join(', ') : 'none'}`,
+    ...(g.leverNote ? [`- ${g.leverNote}`] : []),
     '',
     `ACCOUNT MODE: ${g.mode}`,
     'The mode is computed from the goal and the budget. Follow it.',
@@ -457,6 +486,41 @@ export function autopilotSystemPrompt(s: AutopilotSnapshot): string {
     '',
     '- Set enabled false when the account does not show the pattern that calls for it.',
     '',
+    ...(g.allowBudgetChanges ? [
+      'BUDGET MOVES (budget_changes):',
+      '- Raise: only for a campaign matching signal 9, and only in GROW mode, or in HOLD mode',
+      '  when the same plan lowers budgets elsewhere by at least the same amount.',
+      '- Lower: a campaign above 1.2 x its target with 20+ clicks that is not a launch, a',
+      '  seasonal campaign before its event, or brand defence.',
+      `- One step is at most ${g.maxBudgetStepPct ?? 20}% of the current daily budget.`,
+      '- Show the sum: the total of all your budget changes, per day, in account currency',
+      `  (total_daily_change). It must fit inside the monthly budget and inside the ${g.growthStepPct}% growth step.`,
+      '',
+    ] : []),
+    ...(g.allowPlacementChanges ? [
+      'PLACEMENT (placement_changes):',
+      '- Only for Sponsored Products campaigns where a placement has 20+ clicks in 30 days.',
+      "- A placement whose ACoS is at least 30% better than the campaign's deserves a higher",
+      '  modifier; one at least 30% worse deserves a lower one.',
+      `- One step is at most ${g.maxPlacementStepPct ?? 20} percentage points. Never propose a`,
+      '  placement change and a strategy change on the same campaign in the same plan: the',
+      '  result of neither could be measured.',
+      '',
+    ] : []),
+    ...(g.allowNewCampaigns ? [
+      'NEW CAMPAIGNS (new_campaigns), only in GROW or HOLD mode:',
+      '- From orphanWinners: these terms and ASIN targets already sell in an Auto campaign but',
+      '  have no manual campaign to live in, so harvesting cannot use them. For a product with',
+      '  2 or more such winners, propose ONE campaign: EXACT for search terms, PRODUCT_TARGET',
+      '  for ASINs. List the seeds exactly as given.',
+      '- From uncoveredProducts: in-stock products with no campaign at all get no sales from',
+      '  ads. Propose an AUTO campaign for those with stock_days of 30 or more, starting with',
+      '  the highest total sales. At most 10 per plan.',
+      '- Never for a product in doNotAdvertise, never for stock_days under 14.',
+      `- Daily budget at most ${g.newCampaignDailyBudget ?? 'the account median'}. Start bids are set by the engine.`,
+      '- A new campaign is a cost before it is a sale. Say what you expect it to bring.',
+      '',
+    ] : []),
     'FLAGS FOR A PERSON (flags):',
     'Advertising cannot fix everything, and a seller who is told early can act. Add a flag,',
     'with the campaign or product and one plain sentence, when:',
@@ -530,12 +594,33 @@ export function buildAutopilotBatches(s: AutopilotSnapshot): PlannerMessages[] {
         `Campaigns, batch ${i + 1} of ${batches.length} (${batch.length} of ${eligible} live, highest spend first):`,
         summarizeSnapshotForPrompt(s, batch),
         '',
+        ...(i === 0 ? growthListLines(s) : []),
         i === 0
           ? 'Produce the plan.'
-          : 'Produce the plan for THIS batch. Summary and flags may repeat account-level points briefly; harvesting and negation apply to the whole account.',
+          : 'Produce the plan for THIS batch. Summary and flags may repeat account-level points briefly; harvesting and negation apply to the whole account; leave new_campaigns empty (they come from the first batch).',
       ].join('\n'),
     }],
   }));
+}
+
+/** The growth lists, once per plan (batch 1), only while new campaigns are allowed. */
+function growthListLines(s: AutopilotSnapshot): string[] {
+  const g = s.goal;
+  if (!g?.allowNewCampaigns) return [];
+  const uncovered = g.uncoveredProducts ?? [];
+  const orphans = g.orphanWinners ?? [];
+  return [
+    `uncoveredProducts (in stock, no campaign at all; ${uncovered.length}):`,
+    ...(uncovered.length
+      ? ['asin | title | stock | stock_days | price | sales_30d', ...uncovered.map((p) => [p.asin, condenseName(p.title ?? '-', 50), p.stock, p.stock_days ?? '-', p.price ?? '-', p.sales_30d ?? '-'].map(cell).join(' | '))]
+      : ['none']),
+    '',
+    `orphanWinners (sold in an Auto campaign, no manual campaign for the product; ${orphans.length}):`,
+    ...(orphans.length
+      ? ['term | is_asin | product | source_campaign_id | clicks | orders | acos', ...orphans.map((o) => [o.term, o.is_asin ? 'yes' : 'no', o.asin ?? '-', o.source_campaign_id, o.clicks, o.orders, pctCell(o.acos)].map(cell).join(' | '))]
+      : ['none']),
+    '',
+  ];
 }
 
 /** The first batch's request (kept for callers that plan one batch, and the tests). */
@@ -564,6 +649,9 @@ export function mergeBatchPlans(plans: AutopilotPlan[]): AutopilotPlan {
     negation: first.negation,
     notes: [...new Set(plans.flatMap((p) => p.notes))],
     flags: plans.flatMap((p) => p.flags ?? []),
+    budget_changes: plans.flatMap((p) => p.budget_changes ?? []),
+    placement_changes: plans.flatMap((p) => p.placement_changes ?? []),
+    new_campaigns: plans.flatMap((p) => p.new_campaigns ?? []),
   };
 }
 
