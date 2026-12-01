@@ -171,8 +171,8 @@ const RecommendationAndAlerts = () => {
         <img src="/assets/media/out-of-stock.png" style={{ width: "30px" }} />
       ),
       color: "#8d2ce1",
-      what: "This active listing currently has zero units available to sell.",
-      why: "Counts active listings (SKUs) in your latest Amazon listings report with zero available stock. Parent listings and Incomplete or Inactive listings are left out: they are listed under Ineligible Ads.",
+      what: "This listing currently has zero units available to sell.",
+      why: "Counts listings (SKUs) in your latest Amazon listings report with zero available stock: Active ones, and FBA ones Amazon shows as Inactive (Out of Stock). Parent listings, Incomplete listings and Inactive listings you fulfil yourself are left out: they are listed under Ineligible Ads. The Status column says which.",
       action: "Restock the product, or pause its ads until stock arrives.",
     },
     {

@@ -11,8 +11,9 @@ import { dataFetchGate } from '../services/data-fetch-gate.service.js';
 import { sendRecommendationAlertEmail, type AlertChange, ALERT_LABELS } from '../services/mail.service.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { unadvertisedProductsService, type UnadvertisedResult } from '../services/unadvertised-products.service.js';
-import { nonAdvertisedRecords } from '../utils/non-advertised-alert.util.js';
+import { nonAdvertisedRecords } from '../utils/product-alert.util.js';
 import { chunk } from '../utils/number.util.js';
+import { OUT_OF_STOCK_STATUS_SQL } from '../utils/product-alert.util.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { RecommendationJobData, KpiSnapshot } from '../types/advertising.types.js';
 
@@ -193,11 +194,12 @@ const LATEST_LISTING_SNAPSHOT_JOIN = `
   ) _snap ON p.id = _snap.max_id
 `;
 
-// Out of Stock: ACTIVE listings with zero stock, parent listings left out. Incomplete and
-// Inactive listings are not stock-outs to restock (an Incomplete listing is a setup problem; a
-// parent listing is never sold itself); both are listed under Ineligible Ads already. They used
-// to be counted here through Incomplete / Inactive sub-tabs (Alfresco, Nov 2026: "Out of Stock 2"
-// opened on two Incomplete parent listings).
+// Out of Stock: listings with zero stock that are Active, or Inactive and fulfilled by Amazon
+// (Amazon marks an FBA listing "Inactive (Out of Stock)" when its stock reaches 0; the listings
+// report has no reason column to tell that from "closed by seller", so FBA + stock 0 is the rule).
+// Parent listings and Incomplete listings are left out: they are never sold themselves or are a
+// setup problem, not a stock-out (Ineligible Ads lists them). Inactive merchant-fulfilled listings
+// are left out too. Alfresco (Nov 2026): "Out of Stock 2" used to open on two Incomplete parents.
 // A parent is an ASIN some other row names as its parent_asin (the listings report leaves
 // parent_asin empty on the parent itself).
 async function runOutOfStockAlert(
@@ -210,7 +212,8 @@ async function runOutOfStockAlert(
       `SELECT ${PRODUCT_COLS}
        FROM product_report_data p
        ${LATEST_LISTING_SNAPSHOT_JOIN}
-       WHERE p.marketplace_id = ? AND p.stock_quantity = 0 AND LOWER(TRIM(p.status)) = 'active'
+       WHERE p.marketplace_id = ? AND p.stock_quantity = 0
+         AND ${OUT_OF_STOCK_STATUS_SQL}
          AND NOT EXISTS (
            SELECT 1 FROM product_report_data c
            WHERE c.marketplace_id = p.marketplace_id AND c.parent_asin = p.asin1 AND c.asin1 <> p.asin1
