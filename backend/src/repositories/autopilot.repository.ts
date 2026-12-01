@@ -34,6 +34,8 @@ import type {
   SafetyDetail,
 } from '../types/autopilot.types.js';
 import { raisesStoppedFrom, type SafetyMark } from '../utils/autopilot-guard.util.js';
+import { GOAL_TYPES, type GoalType, type ProductOverride, type UpcomingEvent } from '../types/autopilot.types.js';
+import { DEFAULT_GROWTH_STEP_PCT, DEFAULT_LOCK_DAYS, type GoalFields } from '../utils/autopilot-goal.util.js';
 import { nowSec } from '../utils/time.util.js';
 import { negateLogSql } from '../utils/harvest-log.util.js';
 import { chunk } from '../utils/number.util.js';
@@ -102,6 +104,17 @@ function safeJsonArray(raw: unknown): string[] {
   }
 }
 
+/** A JSON array column of objects; anything unreadable reads as empty. */
+function safeJsonObjects<T>(raw: unknown): T[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(String(raw));
+    return Array.isArray(parsed) ? parsed.filter((x) => x && typeof x === 'object') as T[] : [];
+  } catch {
+    return [];
+  }
+}
+
 function parseSafetyDetail(raw: unknown): SafetyDetail | null {
   if (raw == null || raw === '') return null;
   try {
@@ -147,6 +160,16 @@ function toSettings(row: RowDataPacket): AutopilotSettings {
     safety_clear_since:  row['safety_clear_since'] == null ? null : Number(row['safety_clear_since']),
     safety_detail:       parseSafetyDetail(row['safety_detail']),
     created_at:          row['created_at'] == null ? null : Number(row['created_at']),
+    goal_type:           GOAL_TYPES.includes(String(row['goal_type'] ?? '') as GoalType) ? String(row['goal_type']) as GoalType : 'ACOS',
+    goal_value:          row['goal_value'] == null ? null : Number(row['goal_value']),
+    growth_max_acos:     row['growth_max_acos'] == null ? null : Number(row['growth_max_acos']),
+    client_notes:        row['client_notes'] == null || row['client_notes'] === '' ? null : String(row['client_notes']),
+    upcoming_events:     safeJsonObjects<UpcomingEvent>(row['upcoming_events']),
+    do_not_advertise:    safeJsonArray(row['do_not_advertise']).map((a) => a.toUpperCase()),
+    protected_campaigns: safeJsonArray(row['protected_campaigns']),
+    product_overrides:   safeJsonObjects<ProductOverride>(row['product_overrides']),
+    lock_days:           row['lock_days'] == null ? DEFAULT_LOCK_DAYS : Number(row['lock_days']),
+    growth_step_pct:     row['growth_step_pct'] == null ? DEFAULT_GROWTH_STEP_PCT : Number(row['growth_step_pct']),
   };
 }
 
@@ -238,7 +261,7 @@ function digestOf(row: RowDataPacket): Partial<AutopilotPlanRow> {
   };
 }
 
-export interface SettingsPatch {
+export interface SettingsPatch extends Partial<GoalFields> {
   mode?:                AutopilotMode;
   target_acos?:         number | null;
   break_even_acos?:     number | null;
@@ -362,6 +385,16 @@ export const autopilotRepository = {
     if (patch.included_asins      !== undefined) cols['included_asins']      = JSON.stringify(patch.included_asins);
     if (patch.monthly_budget_cap  !== undefined) cols['monthly_budget_cap']  = patch.monthly_budget_cap;
     if (patch.pause_at_cap        !== undefined) cols['pause_at_cap']        = patch.pause_at_cap ? 1 : 0;
+    if (patch.goal_type           !== undefined) cols['goal_type']           = patch.goal_type;
+    if (patch.goal_value          !== undefined) cols['goal_value']          = patch.goal_value;
+    if (patch.growth_max_acos     !== undefined) cols['growth_max_acos']     = patch.growth_max_acos;
+    if (patch.client_notes        !== undefined) cols['client_notes']        = patch.client_notes;
+    if (patch.upcoming_events     !== undefined) cols['upcoming_events']     = JSON.stringify(patch.upcoming_events);
+    if (patch.do_not_advertise    !== undefined) cols['do_not_advertise']    = JSON.stringify(patch.do_not_advertise);
+    if (patch.protected_campaigns !== undefined) cols['protected_campaigns'] = JSON.stringify(patch.protected_campaigns);
+    if (patch.product_overrides   !== undefined) cols['product_overrides']   = JSON.stringify(patch.product_overrides);
+    if (patch.lock_days           !== undefined) cols['lock_days']           = patch.lock_days;
+    if (patch.growth_step_pct     !== undefined) cols['growth_step_pct']     = patch.growth_step_pct;
 
     const names  = Object.keys(cols);
     const insertCols = ['marketplace_id', ...names, 'created_at', 'updated_at'];

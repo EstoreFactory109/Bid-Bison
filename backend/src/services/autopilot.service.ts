@@ -93,19 +93,9 @@ export const NO_DATA_RETRY_HOURS = 6;
 export const NO_DATA_MAX_ATTEMPTS = 28;
 export const NO_DATA_ERROR = 'NO_DATA: Waiting for your Amazon advertising data to arrive.';
 
-/** An Amazon ASIN: ten letters and digits. */
-const ASIN_RE = /^[A-Z0-9]{10}$/;
-
-/** Cleans a pasted ASIN list: upper-cased, de-duplicated, only real ASIN shapes kept. */
-export function normalizeAsins(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  const out = new Set<string>();
-  for (const a of raw) {
-    const s = String(a ?? '').trim().toUpperCase();
-    if (ASIN_RE.test(s)) out.add(s);
-  }
-  return [...out].slice(0, 500);
-}
+// normalizeAsins lives in utils/autopilot-goal.util.ts (pure); re-exported here for existing importers.
+import { goalProblems, normalizeAsins, normalizeGoalInput } from '../utils/autopilot-goal.util.js';
+export { normalizeAsins };
 
 /** The account's last 30 days, for the default bid ceiling (autopilotService.bidStats). */
 export interface AccountBidStats {
@@ -677,9 +667,26 @@ export const autopilotService = {
       if (!check.ok) throw new Error(check.errors.join(' '));
     }
 
+    // Prompt v2: the seller's goal and rules. Only the fields sent are written; a goal that
+    // cannot run (ROAS with no value, growth with no ACoS ceiling) is refused while Autopilot
+    // is on or the goal is being changed.
+    const goal = normalizeGoalInput(input);
+    if (goal.errors.length) throw new Error(goal.errors.join(' '));
+    const goalTouched = Object.keys(goal.patch).some((k) => k === 'goal_type' || k === 'goal_value' || k === 'growth_max_acos');
+    if (nextMode !== 'off' || goalTouched) {
+      const problems = goalProblems({
+        goal_type:       goal.patch.goal_type ?? existing?.goal_type ?? 'ACOS',
+        goal_value:      goal.patch.goal_value !== undefined ? goal.patch.goal_value : existing?.goal_value ?? null,
+        growth_max_acos: goal.patch.growth_max_acos !== undefined ? goal.patch.growth_max_acos : existing?.growth_max_acos ?? null,
+        break_even_acos: merged.break_even_acos,
+      });
+      if (problems.length) throw new Error(problems.join(' '));
+    }
+
     await autopilotRepository.upsertSettings(dbName, marketplaceId, {
       mode: nextMode,
       ...merged,
+      ...goal.patch,
       ...(input.aggressiveness      !== undefined ? { aggressiveness: input.aggressiveness } : {}),
       ...(input.max_actions_per_run !== undefined ? { max_actions_per_run: input.max_actions_per_run } : {}),
       ...(input.excluded_campaigns  !== undefined ? { excluded_campaigns: input.excluded_campaigns } : {}),

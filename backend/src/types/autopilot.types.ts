@@ -20,6 +20,22 @@ export type PlanSource = 'ai' | 'rule_based';
 export type PlanStatus = 'pending' | 'staged' | 'applied' | 'discarded' | 'failed' | 'superseded';
 export type AdType = 'SPONSORED_PRODUCTS' | 'SPONSORED_BRANDS' | 'SPONSORED_DISPLAY';
 
+/** The seller's goal (prompt v2). ACOS is the default and behaves as Autopilot always did. */
+export type GoalType = 'ACOS' | 'ROAS' | 'TACOS' | 'SALES_GROWTH' | 'CLEAR_STOCK';
+export const GOAL_TYPES: readonly GoalType[] = ['ACOS', 'ROAS', 'TACOS', 'SALES_GROWTH', 'CLEAR_STOCK'];
+export type ProductPriority = 'HIGH' | 'NORMAL' | 'LOW';
+
+/** A seller rule for one product: its own target / bid cap / priority, or marked for clearing. */
+export interface ProductOverride {
+  asin:         string;
+  target_acos?: number | null;   // PERCENT
+  bid_ceiling?: number | null;   // CURRENCY
+  priority?:    ProductPriority | null;
+  clear_stock?: boolean;
+}
+
+export interface UpcomingEvent { name: string; start: string; end: string }   // YYYY-MM-DD
+
 /** A row of `autopilot_settings`, as the service sees it. */
 export interface AutopilotSettings {
   id?:                  number;
@@ -65,6 +81,23 @@ export interface AutopilotSettings {
   safety_clear_since?:  number | null;
   safety_detail?:       SafetyDetail | null;
   created_at?:          number | null;
+  // ── Prompt v2: the seller's goal and rules ──
+  goal_type?:           GoalType;
+  /** In the goal's own unit: ACoS % / ROAS x / TACoS % / sales growth % a month. Null = target_acos (ACOS). */
+  goal_value?:          number | null;
+  /** SALES_GROWTH: the highest ACoS the seller accepts while growing (PERCENT). */
+  growth_max_acos?:     number | null;
+  client_notes?:        string | null;
+  upcoming_events?:     UpcomingEvent[];
+  /** ASINs the seller does not want advertised. */
+  do_not_advertise?:    string[];
+  /** Campaign ids Autopilot must leave alone. */
+  protected_campaigns?: string[];
+  product_overrides?:   ProductOverride[];
+  /** Days a campaign stays locked after a change made outside Autopilot. */
+  lock_days?:           number;
+  /** GROW mode: how much total spend may rise in a month, %. */
+  growth_step_pct?:     number;
 }
 
 /** What tripped the spend safety check, for the banner and the emails. ACoS in percent. */
