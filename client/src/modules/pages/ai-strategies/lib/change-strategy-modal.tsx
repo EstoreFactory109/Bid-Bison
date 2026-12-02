@@ -116,11 +116,11 @@ export default function ChangeStrategyModal({
         )}
         <div>
           <div className="fw-semibold mb-1">Lowest bid</div>
-          <InputNumber min={0.01} step={0.05} prefix={currencySign} value={floor} onChange={(v) => setFloor(v == null ? null : Number(v))} style={{ width: 130 }} />
+          <InputNumber min={0.01} step={0.05} precision={2} prefix={currencySign} value={floor} onChange={(v) => setFloor(v == null ? null : Number(v))} style={{ width: 130 }} />
         </div>
         <div>
           <div className="fw-semibold mb-1">Highest bid</div>
-          <InputNumber min={0.01} step={0.05} prefix={currencySign} value={ceiling} onChange={(v) => setCeiling(v == null ? null : Number(v))} style={{ width: 130 }} />
+          <InputNumber min={0.01} step={0.05} precision={2} prefix={currencySign} value={ceiling} onChange={(v) => setCeiling(v == null ? null : Number(v))} style={{ width: 130 }} />
         </div>
       </div>
 

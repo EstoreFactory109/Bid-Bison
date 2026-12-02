@@ -20,7 +20,7 @@ import { connectUserDb } from '../db/userDb';
 import { getMasterPool } from '../db/masterDb';
 import {
   getUsersWithPendingReports, updateMasterPendingReports, resetStuckEvents,
-  getPhase1Events, getDistinctPendingProfiles, countInFlightByProfile, getDueInFlightEvents,
+  getPhase1Events, getDistinctPendingProfiles, countInFlightByProfile, getDueInFlightEvents, getNewestAdvDays,
   getPendingCount, getWorkableCount, getAdvCredentials, setEventPending, getEventsByReportId, CHECK_MIN_SECONDS,
 } from '../db/queries';
 import { getAdvReportStatus } from '../api/advApi';
@@ -284,7 +284,12 @@ async function requestNew(conn: mysql.Connection, userId: number, s: Shared): Pr
     if (multiDay) {
       // Multi-day reports (utils/advMultiDay.ts): `room` counts reports, each up to 32 days.
       const pending = await getPhase1Events(conn, ADVERTISING_REPORT, Math.min(room * ADV_MAX_REPORT_DAYS, MULTI_DAY_FETCH_CAP), profileId);
-      const chunks = planAdvChunks(pending, { today: new Date().toISOString().slice(0, 10), limit: room });
+      // Fails open: without it the newest pending day goes alone, as before.
+      const newestDays = await getNewestAdvDays(conn, profileId).catch((err) => {
+        logger.warn('Multi-day: newest days unreadable, planning without them', { userId, profileId, error: String(err) });
+        return undefined;
+      });
+      const chunks = planAdvChunks(pending, { today: new Date().toISOString().slice(0, 10), limit: room, newestDays });
       if (!chunks.length) return;
       logger.info('Multi-day reports planned', {
         ...multiDayLog('plan'), userId, profileId, pendingDays: pending.length, reports: chunks.length,

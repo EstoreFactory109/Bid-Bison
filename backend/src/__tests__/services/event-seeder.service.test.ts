@@ -41,6 +41,7 @@ vi.mock('../../repositories/event-seeder.repository.js', () => ({
     syncPendingReportsCount:       vi.fn(),
     deactivatePreviousStatus:      vi.fn(),
     getReconnectRequiredProfiles:  vi.fn(),
+    disableQueuedEvents:           vi.fn(async () => 0),
   },
 }));
 
@@ -248,11 +249,15 @@ describe('seedDefaultConfigs, the window written for a new SP-API tenant', () =>
     for (const name of [
       'get_fba_myi_all_inventory_data',
       'get_merchant_listings_all_data',
-      'get_sales_and_traffic_report',
       'get_afn_inventory_data',
     ]) {
       expect(windowOf(rows, name)).toBe(7);
     }
+  });
+
+  it('no longer seeds the retired Sales and Traffic report (constants/sp-reports.ts)', async () => {
+    const rows = await rowsWritten();
+    expect(windowOf(rows, 'get_sales_and_traffic_report')).toBeUndefined();
   });
 
   it('agrees with refreshableDates, so the row it writes is one that refreshes', async () => {

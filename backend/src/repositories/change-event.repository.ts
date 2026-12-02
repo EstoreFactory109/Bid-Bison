@@ -12,6 +12,7 @@ import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { noEmDash } from '../utils/plain-text.util.js';
 import { finiteOrNull as num } from '../utils/number.util.js';
+import { historyKindSql, searchKinds, type HistoryKind } from '../utils/history-kind.util.js';
 
 export interface ChangeEventRow {
   id: number;
@@ -57,6 +58,8 @@ export interface HistoryListQuery {
   ruleId?: number | null;
   /** Newest first (default) or oldest first. */
   order?: HistoryOrder;
+  /** Only one type of change (utils/history-kind.util.ts). */
+  kind?: HistoryKind | null;
 }
 
 export type HistoryOrder = 'newest' | 'oldest';
@@ -180,8 +183,11 @@ function filtersFor(q: HistoryListQuery): { where: string[]; params: unknown[] }
   if (q.since != null) { where.push('created_at >= ?'); params.push(q.since); }
   if (q.until != null) { where.push('created_at < ?'); params.push(q.until); }
   if (q.ruleId != null) { where.push('source_id = ?'); params.push(q.ruleId); }
+  if (q.kind) where.push(historyKindSql(q.kind));
   if (q.search) {
-    where.push('(entity_label LIKE ? OR campaign_name LIKE ? OR ad_group_name LIKE ?)');
+    // A word naming a type of change ("blocked", "budget") also finds changes of that type.
+    const kinds = searchKinds(q.search).map((k) => ` OR ${historyKindSql(k)}`).join('');
+    where.push(`(entity_label LIKE ? OR campaign_name LIKE ? OR ad_group_name LIKE ?${kinds})`);
     const like = `%${q.search.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
     params.push(like, like, like);
   }

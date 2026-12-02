@@ -19,7 +19,11 @@ function fail(res: Response, err: unknown, where: string): void {
   });
 }
 
-const adminId = (req: Request): number => Number(req.impersonatorId);
+/**
+ * Who is talking to B Mate: the staff member inside the account, or the seller themselves
+ * (then equal to the account id, which is how the service tells a seller from staff).
+ */
+const adminId = (req: Request): number => Number(req.impersonated ? req.impersonatorId : req.user!.id);
 const accountId = (req: Request): number => Number(req.user!.id);
 
 export const bmateController = {
@@ -59,21 +63,21 @@ export const bmateController = {
 
   async conversations(req: Request, res: Response): Promise<void> {
     try {
-      const data = await bmateService.listConversations(accountId(req));
+      const data = await bmateService.listConversations(accountId(req), adminId(req));
       res.json({ success: true, message: 'OK', data });
     } catch (err) { fail(res, err, 'conversations'); }
   },
 
   async conversation(req: Request, res: Response): Promise<void> {
     try {
-      const data = await bmateService.getConversation(Number(req.params['id']), accountId(req));
+      const data = await bmateService.getConversation(Number(req.params['id']), accountId(req), adminId(req));
       res.json({ success: true, message: 'OK', data });
     } catch (err) { fail(res, err, 'conversation'); }
   },
 
   async deleteConversation(req: Request, res: Response): Promise<void> {
     try {
-      const data = await bmateService.deleteConversation(Number(req.params['id']), accountId(req));
+      const data = await bmateService.deleteConversation(Number(req.params['id']), accountId(req), adminId(req));
       logger.info(`bmate: conversation ${data.id} deleted by admin ${adminId(req)} (${data.cancelled} open card(s) cancelled)`);
       res.json({ success: true, message: 'Chat deleted.', data });
     } catch (err) { fail(res, err, 'deleteConversation'); }
@@ -88,7 +92,7 @@ export const bmateController = {
         conversation_id: b.conversation_id ? Number(b.conversation_id) : null,
         user_id: accountId(req), marketplace_id: marketplaceId, message: String(b.message ?? ''),
       });
-      const data = await bmateService.getConversation(out.conversation_id, accountId(req));
+      const data = await bmateService.getConversation(out.conversation_id, accountId(req), adminId(req));
       res.json({ success: true, message: 'OK', data });
     } catch (err) { fail(res, err, 'chat'); }
   },
@@ -116,7 +120,7 @@ export const bmateController = {
         conversation_id: b.conversation_id ? Number(b.conversation_id) : null,
         user_id: accountId(req), marketplace_id: marketplaceId, message: String(b.message ?? ''),
       }, (text) => send('step', { text }));
-      send('done', await bmateService.getConversation(out.conversation_id, accountId(req)));
+      send('done', await bmateService.getConversation(out.conversation_id, accountId(req), adminId(req)));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (!(err instanceof BmateRefused)) logger.error(`bmate: chatStream failed: ${message}`);

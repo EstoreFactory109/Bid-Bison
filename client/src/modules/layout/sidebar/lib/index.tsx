@@ -19,7 +19,7 @@ import recommendationAlerts from "./recommendation-alerts";
 import ruleManagement from "./rule-management";
 import setting from "./setting";
 import targetingReport from "./targeting-report";
-import { isAccountManagerSession, isAdminSession } from "../../../../core/auth/adminSession";
+import { isAccountManagerSession } from "../../../../core/auth/adminSession";
 import accountManagers from "./account-managers";
 import myAccounts from "./my-accounts";
 import userAccounts from "./user-accounts";
@@ -40,10 +40,8 @@ const getSidebarPayload = () => {
   return {
     users: [
       ...dashboard,
-      // B Mate: only when Bid Bison staff (an admin through "Login as user", or an account
-      // manager) are inside this account (the token's imp claim). An agency inside its client
-      // also has login_source "switch_user", so that flag is not enough.
-      ...(isAdminSession() ? bMate : []),
+      // B Mate: for the seller and for Bid Bison staff inside the account (since 1 Dec 2026).
+      ...bMate,
       ...campaignManagement,
       ...ruleManagement(),
       // ...masterTable,

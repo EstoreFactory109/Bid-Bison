@@ -33,6 +33,20 @@ describe('planAdvChunks', () => {
     expect(ADV_MAX_REPORT_DAYS).toBe(32);
   });
 
+  it('once yesterday is done, the day before it is packed with the rest, not sent alone (192, Nov 2026)', () => {
+    // Pending: 2..30 days ago. Yesterday already has an event (done / in flight).
+    const pending = window(30).slice(1);
+    const newestDays = new Map([['SP Targets', dayAgo(1)]]);
+    expect(spans(planAdvChunks(pending, { today: TODAY, limit: 60, newestDays }))).toEqual([`${dayAgo(30)}..${dayAgo(2)}:29`]);
+    // Without the newest days known: as before, the newest pending day alone.
+    expect(spans(planAdvChunks(pending, { today: TODAY, limit: 60 }))).toEqual([`${dayAgo(2)}..${dayAgo(2)}:1`, `${dayAgo(30)}..${dayAgo(3)}:28`]);
+  });
+
+  it('yesterday still goes alone when it is the newest day known', () => {
+    const newestDays = new Map([['SP Targets', dayAgo(1)]]);
+    expect(spans(planAdvChunks(window(30), { today: TODAY, limit: 60, newestDays }))).toEqual([`${dayAgo(1)}..${dayAgo(1)}:1`, `${dayAgo(30)}..${dayAgo(2)}:29`]);
+  });
+
   it('each day event is in exactly one report', () => {
     const events = window(59);
     const ids = planAdvChunks(events, { today: TODAY, limit: 60 }).flatMap((c) => c.events.map((e) => e.id)).sort((a, b) => a - b);

@@ -22,7 +22,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { SP_TABLE_MAP, afnInventoryRows, parseTsv, saveSalesTrafficReport, saveTsv, toSql } from '../../savers/spApiSaver';
+import { SP_TABLE_MAP, afnInventoryRows, parseTsv, resetForeignOrderCleanup, saveSalesTrafficReport, saveTsv, toSql } from '../../savers/spApiSaver';
 
 const tsv = (...lines: string[]) => lines.join('\n');
 
@@ -445,7 +445,7 @@ describe('saveTsv — order_report_data is replaced by order, not just by timest
       calls,
       deletes: () => calls.filter(c => /^\s*DELETE/i.test(c.sql)),
       beginTransaction: async () => {},
-      commit: async () => {},
+      commit: async () => { calls.push({ sql: '__commit__', params: [] }) },
       rollback: async () => {},
       execute: async (sql: string, params: unknown[] = []) => {
         if (sql.includes('information_schema')) {
@@ -495,6 +495,45 @@ describe('saveTsv — order_report_data is replaced by order, not just by timest
     const d = orderDelete(c)[0]!
     expect(d.sql).toMatch(/marketplace_id\s*=\s*\?/)
     expect(d.params[0]).toBe('A1F83G8C2ARO7P')
+  })
+
+  it("leaves out another store's orders but still clears what was stored for them", async () => {
+    // A unified account's US report carries Amazon.ca / Amazon.com.mx orders too (KultureGames, Dec 2026).
+    resetForeignOrderCleanup()
+    const c = conn()
+    await saveTsv(c as never, 'order_report_data', [
+      line({ sales_channel: 'Amazon.com' }),
+      line({ amazon_order_id: '702-1', sales_channel: 'Amazon.ca' }),
+      line({ amazon_order_id: '702-2', sales_channel: 'Amazon.com.mx' }),
+      line({ amazon_order_id: '702-3', sales_channel: 'Non-Amazon US' }),
+      line({ amazon_order_id: '702-4', sales_channel: 'Amazon.somewhere-new' }),
+    ], 7, 'ATVPDKIKX0DER', 'na')
+
+    const inserts = c.calls.filter(x => /^\s*INSERT/i.test(x.sql))
+    expect(inserts.map(x => x.params[0])).toEqual(['111-2222222-3333333', '702-3', '702-4'])
+    // Every order of the batch is cleared, the dropped ones included.
+    expect(orderDelete(c)[0]!.params).toEqual(['ATVPDKIKX0DER', '111-2222222-3333333', '702-1', '702-2', '702-3', '702-4'])
+    // And the whole table's stored lines of other stores go, never this store's own.
+    const cleanup = c.deletes().find(d => d.sql.includes('sales_channel IN'))!
+    expect(cleanup.params[0]).toBe('ATVPDKIKX0DER')
+    expect(cleanup.params).toContain('Amazon.ca')
+    expect(cleanup.params).not.toContain('Amazon.com')
+    // After the commit, not inside the save transaction (it scans the whole table).
+    const commitAt = c.calls.findIndex(x => x.sql === '__commit__')
+    expect(commitAt).toBeGreaterThan(-1)
+    expect(c.calls.indexOf(cleanup)).toBeGreaterThan(commitAt)
+
+    // Once a day per account and marketplace.
+    const again = conn()
+    await saveTsv(again as never, 'order_report_data', [line({ sales_channel: 'Amazon.com' })], 7, 'ATVPDKIKX0DER', 'na')
+    expect(again.deletes().some(d => d.sql.includes('sales_channel IN'))).toBe(false)
+  })
+
+  it('a batch of only other stores still runs the deletes, and inserts nothing', async () => {
+    const c = conn()
+    await saveTsv(c as never, 'order_report_data', [line({ sales_channel: 'Amazon.de' })], 7, 'A1F83G8C2ARO7P', 'eu')
+    expect(c.calls.filter(x => /^\s*INSERT/i.test(x.sql))).toHaveLength(0)
+    expect(orderDelete(c)).toHaveLength(1)
   })
 
   it('replaces an order whose timestamp is rendered differently on re-fetch', async () => {

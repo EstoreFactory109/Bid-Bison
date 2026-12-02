@@ -10,7 +10,7 @@ vi.mock('../../db/masterDb', () => ({ getMasterPool: vi.fn(() => ({})) }));
 vi.mock('../../db/userDb', () => ({ connectUserDb: vi.fn() }));
 vi.mock('../../db/queries', () => ({
   getUsersWithPendingReports: vi.fn(), updateMasterPendingReports: vi.fn(), resetStuckEvents: vi.fn(),
-  getPhase1Events: vi.fn(), getDistinctPendingProfiles: vi.fn(), countInFlightByProfile: vi.fn(),
+  getPhase1Events: vi.fn(), getDistinctPendingProfiles: vi.fn(), countInFlightByProfile: vi.fn(), getNewestAdvDays: vi.fn(async () => new Map()),
   getDueInFlightEvents: vi.fn(), getPendingCount: vi.fn(), getWorkableCount: vi.fn(), getAdvCredentials: vi.fn(), setEventPending: vi.fn(),
   CHECK_MIN_SECONDS: 60,
 }));

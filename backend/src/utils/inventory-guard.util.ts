@@ -483,3 +483,42 @@ export function guardSignals(i: {
     resumeMatched: i.resumeCriteria.length ? i.matches(i.resumeCriteria, i.metrics) : !pauseOn(i.metrics),
   };
 }
+
+// ─── two stock rules on one product ─────────────────────────────────────────
+
+/** Another running stock rule's saved state for the same product (adv_inventory_guard_state). */
+export interface OtherRuleState {
+  ruleId: number;
+  masterId: number;
+  name: string;
+  isPaused: boolean;
+  consecutiveBelowDays: number;
+  /** YYYY-MM-DD of that rule's last live evaluation. */
+  lastEvalDate: string | null;
+}
+
+/** Another rule's state counts only while it is still being evaluated (its last run is this recent). */
+export const OTHER_RULE_FRESH_DAYS = 2;
+
+/**
+ * The stock rule that takes over this rule's pause instead of the ads being switched back on.
+ *
+ * Every stock rule runs on its own and re-enables only the ads IT paused. With two rules on the
+ * same product (older duplicates, e.g. pause below 5 / re-enable at 10 beside pause below 14 /
+ * re-enable at 21), the looser rule re-enabled at 10 days what the stricter one wanted off until
+ * 21, and the stricter one paused it again: on, off, on. So when another running rule still
+ * wants the product off (it has it paused, or it is below its own pause level), that rule takes
+ * the pause over and re-enables at its own level: the stricter outcome wins. Pure, for the tests.
+ */
+export function pauseHeir(others: OtherRuleState[], today: string): OtherRuleState | null {
+  const freshFrom = Date.parse(`${today}T00:00:00Z`) - OTHER_RULE_FRESH_DAYS * 86_400_000;
+  const wanting = others.filter((o) =>
+    (o.isPaused || o.consecutiveBelowDays > 0)
+    && !!o.lastEvalDate && Date.parse(`${o.lastEvalDate}T00:00:00Z`) >= freshFrom);
+  if (!wanting.length) return null;
+  // A rule already holding the product paused first, then the longest run below its level.
+  return [...wanting].sort((a, b) =>
+    Number(b.isPaused) - Number(a.isPaused)
+    || b.consecutiveBelowDays - a.consecutiveBelowDays
+    || a.masterId - b.masterId)[0]!;
+}

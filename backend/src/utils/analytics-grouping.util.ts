@@ -1,10 +1,15 @@
 import type { MatchTypePerformance } from '../types/advertising.types.js';
 import { round2 as r2 } from './number.util.js';
 
+// Ad types that come in as one row each (SB/SD from their campaign reports): shown as the
+// ad type's own short name, upper case.
+const AD_TYPE_LABELS = new Set(['SB', 'SD', 'ST']);
+
 export function normalizeMatchTypeLabel(raw: string): string {
   const upper = (raw ?? '').toUpperCase();
   if (upper === 'TARGETING_EXPRESSION') return 'PAT';
   if (upper === 'TARGETING_EXPRESSION_PREDEFINED') return 'Auto';
+  if (AD_TYPE_LABELS.has(upper)) return upper;
   const s = raw ?? '';
   return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
 }
@@ -28,10 +33,27 @@ export function aggregateRowsByKey(
   return result;
 }
 
+/** ACoS (%) and RoAS from summed spend and sales; 0 when the divisor is 0. */
+function ratiosOf(spend: number, sales: number): { acos: number; roas: number } {
+  return {
+    acos: sales > 0 ? r2((spend / sales) * 100) : 0,
+    roas: spend > 0 ? r2(sales / spend) : 0,
+  };
+}
+
+/**
+ * The Dashboard targeting cards: spend, sales, ACoS and RoAS per row (SP match types, SB, SD,
+ * ST) and the totals. Every row's ACoS / RoAS is worked out from its own summed spend and sales
+ * (two raw values with one label, e.g. ST's and SP's product targets, used to ADD their ratios),
+ * and the rows add up to the totals.
+ */
 export function buildMatchTypeBlock(rows: Record<string, unknown>[]): MatchTypePerformance {
-  const byMatchType = aggregateRowsByKey(
-    rows, 'match_type', ['spend', 'sales', 'ACoS_percentage', 'ROAS'],
-  );
+  const byLabel = new Map<string, { spend: number; sales: number }>();
+  for (const [rawType, agg] of aggregateRowsByKey(rows, 'match_type', ['spend', 'sales'])) {
+    const label = normalizeMatchTypeLabel(rawType);
+    const cur = byLabel.get(label) ?? { spend: 0, sales: 0 };
+    byLabel.set(label, { spend: r2(cur.spend + (agg['spend'] ?? 0)), sales: r2(cur.sales + (agg['sales'] ?? 0)) });
+  }
 
   const total_ad_spends: Record<string, number> = {};
   const total_ad_sales: Record<string, number> = {};
@@ -39,20 +61,18 @@ export function buildMatchTypeBlock(rows: Record<string, unknown>[]): MatchTypeP
   const total_roas: Record<string, number> = {};
   const total_sales: Record<string, number> = {};
 
-  for (const [rawType, agg] of byMatchType) {
-    const label = normalizeMatchTypeLabel(rawType);
-    total_ad_spends[label] = r2(agg['spend'] ?? 0);
-    total_ad_sales[label]  = r2(agg['sales'] ?? 0);
-    total_acos[label]      = r2(agg['ACoS_percentage'] ?? 0);
-    total_roas[label]      = r2(agg['ROAS'] ?? 0);
-    total_sales[label]     = r2(agg['sales'] ?? 0);
+  for (const [label, { spend, sales }] of byLabel) {
+    const { acos, roas } = ratiosOf(spend, sales);
+    total_ad_spends[label] = spend;
+    total_ad_sales[label]  = sales;
+    total_acos[label]      = acos;
+    total_roas[label]      = roas;
+    total_sales[label]     = sales;
   }
 
   const allSpends = Object.values(total_ad_spends).reduce((a, b) => a + b, 0);
   const allSales  = Object.values(total_ad_sales).reduce((a, b) => a + b, 0);
-  const allAcos   = allSales > 0  ? r2((allSpends / allSales) * 100) : 0;
-  const allRoas   = allSpends > 0 ? r2(allSales / allSpends) : 0;
-  const allTotSales = Object.values(total_sales).reduce((a, b) => a + b, 0);
+  const all = ratiosOf(allSpends, allSales);
 
   return {
     total_ad_spends,
@@ -63,9 +83,9 @@ export function buildMatchTypeBlock(rows: Record<string, unknown>[]): MatchTypeP
     all_performance_total: {
       all_ad_spends_total: r2(allSpends),
       all_ad_sales_total:  r2(allSales),
-      all_ad_acos_total:   allAcos,
-      all_ad_roas_total:   allRoas,
-      all_sales_total:     r2(allTotSales),
+      all_ad_acos_total:   all.acos,
+      all_ad_roas_total:   all.roas,
+      all_sales_total:     r2(allSales),
     },
   };
 }

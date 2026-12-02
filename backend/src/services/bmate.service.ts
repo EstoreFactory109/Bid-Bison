@@ -275,9 +275,20 @@ export function wantsAllProducts(newestFirst: string[]): boolean {
 /** A request the admin is told "no" to, with a reason meant for them. */
 export class BmateRefused extends Error {}
 
-export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: string; currency: string; today: string }): string {
+/**
+ * B Mate is used by Bid Bison staff inside an account and, since 1 Dec 2026, by the seller in
+ * their own account. A seller's id equals the account id; a seller sees only the chats and
+ * changes they started (staff chats stay staff-only), staff see every chat of the account.
+ */
+export const isSellerActor = (actorId: number, userId: number): boolean => actorId === userId;
+const canSeeConversation = (conv: RowDataPacket, userId: number, actorId: number): boolean =>
+  Number(conv['user_id']) === userId && (!isSellerActor(actorId, userId) || Number(conv['admin_id']) === actorId);
+
+export function bmateSystemPrompt(ctx: { sellerName: string; marketplaceName: string; currency: string; today: string; seller?: boolean }): string {
   return [
-    `You are B Mate, the Amazon Ads assistant inside Bid Bison. You are talking to a Bid Bison ADMIN (staff), helping them look after one seller's account: ${ctx.sellerName}, marketplace ${ctx.marketplaceName}, currency ${ctx.currency}. Today is ${ctx.today}. Report data runs to yesterday.`,
+    ctx.seller
+      ? `You are B Mate, the Amazon Ads assistant inside Bid Bison. You are talking to the seller who owns this account: ${ctx.sellerName}, marketplace ${ctx.marketplaceName}, currency ${ctx.currency}. In the rules below, "the admin" means this seller. Today is ${ctx.today}. Report data runs to yesterday.`
+      : `You are B Mate, the Amazon Ads assistant inside Bid Bison. You are talking to a Bid Bison ADMIN (staff), helping them look after one seller's account: ${ctx.sellerName}, marketplace ${ctx.marketplaceName}, currency ${ctx.currency}. Today is ${ctx.today}. Report data runs to yesterday.`,
     `Dates: today is ${ctx.today}. A month named without a year is the most recent one that has started: ${monthExample(ctx.today)}. Always pass dates with the right year.`,
     '',
     'What you help with:',
@@ -748,6 +759,7 @@ export type ActionStatus = 'done' | 'failed' | 'uncertain';
 
 export async function runAction(
   actionId: number, tool: string, args: Record<string, unknown>, userId: number, marketplaceId: string, auto = false,
+  bySeller = false,
 ): Promise<{ status: ActionStatus; text: string }> {
   const started = Date.now();
   let status: ActionStatus = 'failed';
@@ -758,9 +770,12 @@ export async function runAction(
     const w = bmateWriteTools[tool];
     if (!w) throw new Error(`Unknown change ${tool}`);
     const { ctx } = await accountContext(userId, marketplaceId);
-    // Written to the seller's History as a B Mate change (source 'bmate', this action's id),
-    // not as the seller's own edit.
-    result = await withChangeSource({ source: 'bmate', sourceId: actionId }, () => w.execute(ctx, args));
+    // Staff: written to the seller's History as a B Mate change (source 'bmate', this action's
+    // id, shown as "Bid Bison team"), not as the seller's own edit. The seller's own B Mate
+    // change IS their edit, so it stays source 'you'.
+    result = bySeller
+      ? await w.execute(ctx, args)
+      : await withChangeSource({ source: 'bmate', sourceId: actionId }, () => w.execute(ctx, args));
     const o = outcomeLine(result);
     status = o.uncertain ? 'uncertain' : o.ok ? 'done' : 'failed';
     text = o.text;
@@ -908,18 +923,21 @@ export const bmateService = {
     return value;
   },
 
-  async listConversations(userId: number): Promise<RowDataPacket[]> {
+  async listConversations(userId: number, actorId: number): Promise<RowDataPacket[]> {
+    // A seller sees only their own chats; staff see every chat of the account.
+    const own = isSellerActor(actorId, userId) ? ' AND admin_id = ?' : '';
+    const ownParam = own ? [actorId] : [];
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT id, admin_id, user_id, marketplace_id, title, created_at, updated_at FROM bmate_conversations
-        WHERE user_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 50`,
-      [userId],
+        WHERE user_id = ?${own} AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 50`,
+      [userId, ...ownParam],
     ).catch(async (err: { code?: string }) => {
       // Before the schema sync adds deleted_at, list as before.
       if (err?.code !== 'ER_BAD_FIELD_ERROR') throw err;
       return pool.query<RowDataPacket[]>(
         `SELECT id, admin_id, user_id, marketplace_id, title, created_at, updated_at FROM bmate_conversations
-          WHERE user_id = ? ORDER BY updated_at DESC LIMIT 50`,
-        [userId],
+          WHERE user_id = ?${own} ORDER BY updated_at DESC LIMIT 50`,
+        [userId, ...ownParam],
       );
     });
     return rows as RowDataPacket[];
@@ -929,9 +947,9 @@ export const bmateService = {
    * Deletes a chat from the list. Soft: the turns and changes stay for audit. A change card
    * still waiting in it is cancelled, so it can never be confirmed afterwards.
    */
-  async deleteConversation(id: number, userId: number): Promise<{ id: number; cancelled: number }> {
+  async deleteConversation(id: number, userId: number, actorId: number): Promise<{ id: number; cancelled: number }> {
     const conv = await loadConversation(id);
-    if (!conv || Number(conv['user_id']) !== userId) throw new BmateRefused('That conversation was not found.');
+    if (!conv || !canSeeConversation(conv, userId, actorId)) throw new BmateRefused('That conversation was not found.');
     await pool.query('UPDATE bmate_conversations SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL', [nowSec(), id]);
     const [res] = await pool.query<ResultSetHeader>(
       `UPDATE bmate_actions SET status = 'cancelled', result = ?, decided_at = ? WHERE conversation_id = ? AND status IN ('pending', 'question')`,
@@ -941,9 +959,9 @@ export const bmateService = {
   },
 
   /** What the chat screen shows: the readable turns and every proposed change. */
-  async getConversation(id: number, userId: number): Promise<{ conversation: RowDataPacket; messages: unknown[]; usage: Omit<ReturnType<typeof usageSummary>, 'model'>; actions: unknown[]; tasks: unknown[] }> {
+  async getConversation(id: number, userId: number, actorId: number): Promise<{ conversation: RowDataPacket; messages: unknown[]; usage: Omit<ReturnType<typeof usageSummary>, 'model'>; actions: unknown[]; tasks: unknown[] }> {
     const conv = await loadConversation(id);
-    if (!conv || Number(conv['user_id']) !== userId) throw new BmateRefused('That conversation was not found.');
+    if (!conv || !canSeeConversation(conv, userId, actorId)) throw new BmateRefused('That conversation was not found.');
     const [[msgs], [acts]] = await Promise.all([
       // SELECT *: the usage columns may not exist yet before the boot-time schema sync.
       pool.query<RowDataPacket[]>(
@@ -1010,6 +1028,7 @@ export const bmateService = {
     if (conv && (Number(conv['user_id']) !== input.user_id || String(conv['marketplace_id']) !== input.marketplace_id)) {
       throw new BmateRefused('That conversation is about a different account or marketplace. Start a new one.');
     }
+    if (conv && !canSeeConversation(conv, input.user_id, adminId)) throw new BmateRefused('That conversation was not found.');
 
     if (!conv) {
       const [res] = await pool.query<ResultSetHeader>(
@@ -1062,6 +1081,7 @@ export const bmateService = {
     const pending = (pendingRows as RowDataPacket[]).map((r) => `- card #${r['id']} (${r['tool']}), waiting for Confirm: ${String(r['summary']).replace(/\n/g, ' / ').slice(0, 600)}`);
     const sys = bmateSystemPrompt({
       sellerName,
+      seller: isSellerActor(adminId, input.user_id),
       marketplaceName: getMarketplaceById(input.marketplace_id)?.name ?? input.marketplace_id,
       currency: currencySymbolFor(input.marketplace_id),
       today: new Date().toISOString().slice(0, 10),
@@ -1294,7 +1314,9 @@ export const bmateService = {
             }
             if (auto) {
               // Small and easy to take back: done now, no Confirm.
-              const out = await runAction(res.insertId, call.name, prepared.args, input.user_id, input.marketplace_id, true);
+              const out = await runAction(
+                res.insertId, call.name, prepared.args, input.user_id, input.marketplace_id, true, isSellerActor(adminId, input.user_id),
+              );
               logger.info(`bmate: action ${res.insertId} (${call.name}) ran automatically, ${out.status}, admin ${adminId} on user ${input.user_id}`);
               result = {
                 status: out.status === 'done' ? 'done_automatically' : out.status,
@@ -1361,7 +1383,7 @@ export const bmateService = {
     let cid = b.conversation_id ?? null;
     if (cid) {
       const conv = await loadConversation(cid);
-      if (!conv || Number(conv['user_id']) !== userId || String(conv['marketplace_id']) !== b.marketplace_id) throw new BmateRefused('That conversation was not found.');
+      if (!conv || !canSeeConversation(conv, userId, adminId) || String(conv['marketplace_id']) !== b.marketplace_id) throw new BmateRefused('That conversation was not found.');
     } else {
       const [res] = await pool.query<ResultSetHeader>(
         `INSERT INTO bmate_conversations (admin_id, user_id, marketplace_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -1400,6 +1422,7 @@ export const bmateService = {
     const [rows] = await pool.query<RowDataPacket[]>('SELECT * FROM bmate_actions WHERE id = ? LIMIT 1', [actionId]);
     const a = (rows as RowDataPacket[])[0];
     if (!a || Number(a['user_id']) !== userId) throw new BmateRefused('That change was not found.');
+    if (isSellerActor(adminId, userId) && Number(a['admin_id']) !== adminId) throw new BmateRefused('That change was not found.');
     if (a['tool'] === 'ask_admin' || a['tool'] === 'pick_products') throw new BmateRefused('That is a question, not a change. Pick an option to answer it.');
     if (a['status'] === 'uncertain') throw new BmateRefused('That change may or may not have reached Amazon (Amazon gave no clear answer, or the run was interrupted). It will not be run again. Ask B Mate to look it up first.');
     if (a['status'] !== 'pending') throw new BmateRefused(`That change is already ${a['status']}.`);
@@ -1426,10 +1449,12 @@ export const bmateService = {
 
     const { status, text } = await runAction(
       actionId, String(a['tool']), JSON.parse(String(a['args'])) as Record<string, unknown>, Number(a['user_id']), String(a['marketplace_id']),
+      false, isSellerActor(adminId, userId),
     );
+    const by = isSellerActor(adminId, userId) ? 'Confirmed' : 'Confirmed by the admin';
     await addMessage(cid, {
       role: 'assistant',
-      content: `${status === 'done' ? 'Confirmed by the admin and applied' : status === 'uncertain' ? 'Confirmed by the admin, outcome unknown' : 'Confirmed by the admin but it failed'}:\n${a['summary']}\nResult: ${text}`,
+      content: `${status === 'done' ? `${by} and applied` : status === 'uncertain' ? `${by}, outcome unknown` : `${by} but it failed`}:\n${a['summary']}\nResult: ${text}`,
     });
     logger.info(`bmate: action ${actionId} (${a['tool']}) ${status} by admin ${adminId} on user ${a['user_id']}`);
     // The outcome is stored: a task waiting for this card can move on (never re-runs it).

@@ -7,7 +7,8 @@
  *                               the next change of the same bid), judged with the SAME rules
  *                               the AI check uses (judgeChange), so the two never disagree
  *   keyword / target added      what it has done since it was added
- *   search term blocked         what it cost in the 30 days before it was blocked
+ *   search term blocked         what it cost in the 30 days before it was blocked, in the
+ *                               campaign it was blocked in (and whether it was moved)
  *   campaign budget / on-off    the campaign's numbers before and after
  *
  * Read-only and best-effort: a change whose numbers cannot be read simply has no line.
@@ -24,6 +25,7 @@ import { acosOf, judgeChange, COMPARE_WINDOW_DAYS, type Verdict, type WindowStat
 import type { ChangeEventRow } from '../repositories/change-event.repository.js';
 import { ymd, daysBetween } from '../utils/time.util.js';
 import { TARGETING_REPORT, type TargetingReportCols } from '../utils/targeting-report.util.js';
+import { exactTermSql, movedPairSql } from '../utils/harvest-log.util.js';
 
 const DAY = 86_400;
 const BLOCKED_LOOKBACK_DAYS = 30;
@@ -44,6 +46,10 @@ export interface ChangeEffect {
   reason: string | null;
   /** True when it is too soon for any numbers (the change is from today or yesterday). */
   too_soon: boolean;
+  /** Blocked terms: whose numbers `before` holds, the campaign it was blocked in or the whole account. */
+  scope?: 'campaign' | 'account';
+  /** Blocked terms: set when the term was MOVED to a manual campaign (added there, blocked here). */
+  moved_to?: { campaign_name: string | null; as: 'keyword' | 'target' } | null;
 }
 
 const dayOf = (unix: number): string => ymd(new Date(unix * 1000));
@@ -216,6 +222,44 @@ export const changeEffectService = {
     return { kind: 'bid', days: win.days, before, after, verdict: j.verdict, reason: j.reason, too_soon: false };
   },
 
+  /**
+   * A blocked search term: what it cost IN THE CAMPAIGN (and ad group) it was blocked in, over
+   * the 30 days before the block. The same term in other campaigns is not this block's money:
+   * That Mouse (Dec 2026) saw "£2,152 for 710 orders" for a term that cost £34 there, summed
+   * over 185 campaigns and both spellings ("pokémon" / "pokemon", accent-insensitive match).
+   * A row with no campaign (none are written today) falls back to the whole account and says so.
+   * Also says when the block was the second half of a MOVE (`moved_to`): Autopilot added the
+   * selling term to a manual campaign and blocked it here so the two do not compete.
+   */
+  async blocked(dbName: string, mkt: string, r: ChangeEventRow): Promise<ChangeEffect> {
+    const day = dayOf(r.created_at);
+    const pool = getTenantPool(dbName);
+    const where = ['marketplace_id = ?', `${exactTermSql('search_term')} = ${exactTermSql('?')}`, 'report_date BETWEEN ? AND ?'];
+    const params: unknown[] = [mkt, r.entity_label, addDays(day, -BLOCKED_LOOKBACK_DAYS), addDays(day, -1)];
+    if (r.campaign_id) { where.push('campaign_id = ?'); params.push(r.campaign_id); }
+    if (r.ad_group_id) { where.push('ad_group_id = ?'); params.push(r.ad_group_id); }
+    const [[rows], [moved]] = await Promise.all([
+      pool.query<RowDataPacket[]>(
+        `SELECT SUM(clicks) AS clicks, SUM(cost) AS spend, SUM(sales14d) AS sales, SUM(purchases14d) AS orders
+           FROM sp_search_term_report WHERE ${where.join(' AND ')}`,
+        params,
+      ),
+      pool.query<RowDataPacket[]>(
+        `SELECT mv.campaign_name, mv.entity_type FROM change_events a
+           JOIN change_events mv ON ${movedPairSql('a', 'mv')}
+          WHERE a.id = ? LIMIT 1`,
+        [r.id],
+      ).catch(() => [[] as RowDataPacket[]] as const),
+    ]);
+    const m = (moved as RowDataPacket[])[0];
+    return {
+      kind: 'blocked', days: 0, before: stats(BLOCKED_LOOKBACK_DAYS, (rows as RowDataPacket[])[0]), after: null,
+      verdict: null, reason: null, too_soon: false,
+      scope: r.campaign_id ? 'campaign' : 'account',
+      moved_to: m ? { campaign_name: m['campaign_name'] == null ? null : String(m['campaign_name']), as: m['entity_type'] === 'target' ? 'target' : 'keyword' } : null,
+    };
+  },
+
   async one(
     dbName: string, mkt: string, r: ChangeEventRow, nextChangeAt: number | null, targetAcos: number | null, today: Date,
   ): Promise<ChangeEffect | null> {
@@ -270,19 +314,8 @@ export const changeEffectService = {
       return { kind: 'bid', days: win.days, before, after, verdict: j.verdict, reason: j.reason, too_soon: false };
     }
 
-    if ((r.entity_type === 'negative_keyword') && r.field === 'created' && r.entity_label) {
-      const day = dayOf(r.created_at);
-      const pool = getTenantPool(dbName);
-      const [rows] = await pool.query<RowDataPacket[]>(
-        `SELECT SUM(clicks) AS clicks, SUM(cost) AS spend, SUM(sales14d) AS sales, SUM(purchases14d) AS orders
-           FROM sp_search_term_report
-          WHERE marketplace_id = ? AND LOWER(search_term) = LOWER(?) AND report_date BETWEEN ? AND ?`,
-        [mkt, r.entity_label, addDays(day, -BLOCKED_LOOKBACK_DAYS), addDays(day, -1)],
-      );
-      return {
-        kind: 'blocked', days: 0, before: stats(BLOCKED_LOOKBACK_DAYS, (rows as RowDataPacket[])[0]), after: null,
-        verdict: null, reason: null, too_soon: false,
-      };
+    if ((r.entity_type === 'negative_keyword' || r.entity_type === 'negative_target') && r.field === 'created' && r.entity_label) {
+      return this.blocked(dbName, mkt, r);
     }
 
     if (r.entity_type === 'campaign' && (r.field === 'budget' || r.field === 'state')) {

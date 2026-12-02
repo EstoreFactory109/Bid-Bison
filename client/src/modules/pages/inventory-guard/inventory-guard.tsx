@@ -12,6 +12,7 @@ import ActionLogModal from "../rule-book/lib/action-log-modal";
 import StockRuleModal from "./lib/stock-rule-modal";
 import { useStockRuleLists } from "./lib/use-stock-rule-lists";
 import AutomationNote from "../../../component/automation-note";
+import { sameProductsText } from "../../../utils/stock-rule-text";
 
 /**
  * Stock Rules — the Automation page's third tab.
@@ -222,9 +223,9 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
           <div className="text-muted fs-8">
             {row?.rule_mode === "manual" ? "Manual, runs on demand" : "Checked daily"}
           </div>
-          {/* Another rule on exactly the same products: both pause (and resume) the same ads. */}
+          {/* Another rule on exactly the same products: both run, the stricter one wins (sameProductsText). */}
           {row?.stock?.same_products_as?.length > 0 && (
-            <Tooltip title={`Two rules on the same products pause them twice. Turn one off or delete it. Same products as: ${row.stock.same_products_as.map((o: any) => `"${o.name}"${o.rule_status === "ACTIVE" ? "" : " (off)"}`).join(", ")}`}>
+            <Tooltip title={sameProductsText(row.stock.same_products_as)}>
               <Tag color="orange" bordered={false} className="mt-1">Same products as another rule</Tag>
             </Tooltip>
           )}
@@ -361,47 +362,48 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
     },
     {
       title: "Actions",
-      width: 150,
-      // The five buttons wrap onto a second line rather than widening the table.
+      width: 230,
+      // Labelled buttons (icons alone were names on hover only). They wrap onto a second line
+      // rather than widening the table. Run live and Delete each ask first.
       render: (row: any) => (
         <div className="d-flex flex-wrap align-items-center gap-1">
-          <Tooltip title="Edit">
-            <button
-              className="btn btn-icon btn-light-primary btn-sm"
-              onClick={() => { setEditing(row); setModalOpen(true); }}
-            >
-              <i className="ki-outline ki-pencil fs-5" />
-            </button>
-          </Tooltip>
+          <button
+            type="button"
+            className="btn btn-light-primary btn-sm px-3 py-1"
+            onClick={() => { setEditing(row); setModalOpen(true); }}
+          >
+            <i className="ki-outline ki-pencil fs-6 me-1" />Edit
+          </button>
 
-          <Tooltip title="Preview, works out what it would do, changes nothing">
+          <Tooltip title="Works out what it would do now, changes nothing">
             <button
-              className="btn btn-icon btn-light-warning btn-sm"
+              type="button"
+              className="btn btn-light-warning btn-sm px-3 py-1"
               disabled={runningId === row.id}
               onClick={() => runNow(row, "preview")}
             >
-              <i className="ki-outline ki-eye fs-5" />
+              <i className="ki-outline ki-eye fs-6 me-1" />Preview
             </button>
           </Tooltip>
 
-          <Tooltip title="Run live now">
+          <Tooltip title="Runs it now and pauses or re-enables ads on Amazon (asks first)">
             <button
-              className="btn btn-icon btn-light-success btn-sm"
+              type="button"
+              className="btn btn-light-success btn-sm px-3 py-1"
               disabled={runningId === row.id}
               onClick={() => confirmRunLive(row)}
             >
-              <i className="ki-outline ki-rocket fs-5" />
+              <i className="ki-outline ki-rocket fs-6 me-1" />Run live
             </button>
           </Tooltip>
 
-          <Tooltip title="Logs">
-            <button
-              className="btn btn-icon btn-light-info btn-sm"
-              onClick={() => { setLogRule(row); setLogOpen(true); }}
-            >
-              <i className="ki-outline ki-document fs-5" />
-            </button>
-          </Tooltip>
+          <button
+            type="button"
+            className="btn btn-light-info btn-sm px-3 py-1"
+            onClick={() => { setLogRule(row); setLogOpen(true); }}
+          >
+            <i className="ki-outline ki-document fs-6 me-1" />Logs
+          </button>
 
           <Popconfirm
             title="Delete this stock rule?"
@@ -410,11 +412,9 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
             okButtonProps={{ danger: true }}
             onConfirm={() => remove(row)}
           >
-            <Tooltip title="Delete">
-              <button className="btn btn-icon btn-light-danger btn-sm">
-                <i className="ki-outline ki-trash fs-5" />
-              </button>
-            </Tooltip>
+            <button type="button" className="btn btn-light-danger btn-sm px-3 py-1">
+              <i className="ki-outline ki-trash fs-6 me-1" />Delete
+            </button>
           </Popconfirm>
         </div>
       ),

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { RETIRED_SP_REPORT_TYPES } from '../constants/sp-reports.js';
 
 /**
  * Which SP-API reports Amazon refuses for a seller's connection, for the seller.
@@ -55,6 +56,8 @@ export function reportAccessIssues(rows: Array<Record<string, unknown>>, roles: 
     if (!keys.length) continue;
     const fp = tokenFingerprint(String(parse(r['credential_details'])['refresh_token'] ?? ''));
     for (const reportType of keys) {
+      // A report Bid Bison no longer fetches is nothing to tell the seller about.
+      if (RETIRED_SP_REPORT_TYPES.has(reportType)) continue;
       const e = (denied[reportType] ?? {}) as Record<string, unknown>;
       if (e['token_fp'] && e['token_fp'] !== fp) continue;
       const role = e['role'] ? String(e['role']) : null;

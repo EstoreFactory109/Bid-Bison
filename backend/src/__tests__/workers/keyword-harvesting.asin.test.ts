@@ -152,6 +152,14 @@ describe('executeHarvestRule, ASIN terms become product targets', () => {
     expect(asinLog[4]).toBe('success');
   });
 
+  it('reads search terms with their accents: "pokémon" and "pokemon" are two terms (That Mouse, Dec 2026)', async () => {
+    const { pool, query } = makePool({ searchTerms: [] });
+    await executeHarvestRule(pool, job(), 1, subRule(), '2026-09-01', '2026-09-30');
+    const sql = String(query.mock.calls.find(([q]) => String(q).includes('FROM sp_search_term_report'))?.[0] ?? '');
+    expect(sql).toContain('GROUP BY CAST(LOWER(search_term) AS BINARY), campaign_id');
+    expect(sql).toContain('MIN(search_term) AS search_term');
+  });
+
   it('applies the keyword bid floor to the product target', async () => {
     const { pool } = makePool({ searchTerms: [term(ASIN, { cpc: 0.001 })] });
     await executeHarvestRule(pool, job(), 1, subRule(), '2026-09-01', '2026-09-30');

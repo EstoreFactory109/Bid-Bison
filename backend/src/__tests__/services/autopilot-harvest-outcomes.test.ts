@@ -27,7 +27,7 @@ vi.mock('../../lib/amazon-advertising.client.js', () => ({
 const { autopilotInsightsService, wastedSpend } = await import('../../services/autopilot-insights.service.js');
 const { autopilotRepository } = await import('../../repositories/autopilot.repository.js');
 const { executeHarvestRule, noteNoHarvestDestination } = await import('../../workers/keyword-harvesting.worker.js');
-const { negateLogSql, noDestinationMessage, HARVEST_NO_DESTINATION_KIND } = await import('../../utils/harvest-log.util.js');
+const { negateLogSql, noDestinationMessage, HARVEST_NO_DESTINATION_KIND, movedTermBlockSql } = await import('../../utils/harvest-log.util.js');
 
 const DB = 'esf_db_test';
 const MKT = 'A1F83G8C2ARO7P';
@@ -77,7 +77,8 @@ describe('outcomes: wasted spend stopped', () => {
 
     const { sql, params } = sqlOf('JOIN sp_search_term_report');
     expect(sql).toMatch(/s\.campaign_id = x\.c/);
-    expect(sql).toMatch(/LOWER\(s\.search_term\) = x\.t/);
+    // Accent-sensitive: "pokémon" and "pokemon" are two searches.
+    expect(sql).toContain('CAST(LOWER(s.search_term) AS BINARY) = CAST(LOWER(x.t) AS BINARY)');
     expect(sql).toMatch(/s\.report_date >= DATE_SUB\(x\.d, INTERVAL 30 DAY\) AND s\.report_date < x\.d/);
     expect(params.slice(0, 2)).toEqual(['mouse mat', 'A']);
   });
@@ -105,7 +106,13 @@ describe('outcomes: wasted spend stopped', () => {
     });
     const o = await autopilotInsightsService.outcomes(DB, MKT);
     expect(o.wasted_spend_stopped).toEqual({ amount: 4.2, terms: 1 });
-    expect(sqlOf("'negative_keyword','negative_target'").sql).toContain('GROUP BY LOWER(entity_label), campaign_id');
+    expect(sqlOf("'negative_keyword','negative_target'").sql).toContain('GROUP BY CAST(LOWER(ce.entity_label) AS BINARY), ce.campaign_id');
+  });
+
+  it('leaves out terms MOVED to a manual campaign: they were selling (That Mouse, Dec 2026)', async () => {
+    route({});
+    await autopilotInsightsService.outcomes(DB, MKT);
+    expect(sqlOf("'negative_keyword','negative_target'").sql).toContain(`AND NOT ${movedTermBlockSql('ce')}`);
   });
 
   it('wastedSpend ignores rows that sold and unreadable figures', () => {

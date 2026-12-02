@@ -42,6 +42,7 @@ import { campaignSyncQueue } from '../lib/queue.js';
 import { pool } from '../config/db.js';
 import { quoteIdentifier, releaseOnMainDb } from './user-db-migration.service.js';
 import { logger } from '../utils/logger.js';
+import { RETIRED_SP_EVENT_NAMES } from '../constants/sp-reports.js';
 import { jitterDay } from '../utils/jitter.util.js';
 import { ymdInZone, zoneMidnightMs } from '../utils/zone-time.util.js';
 import { TIMEZONE_BY_MARKETPLACE } from '../utils/marketplace.data.js';
@@ -76,7 +77,6 @@ const SP_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: string
   { event_type: SP_REPORT, event_name: 'get_flat_file_all_orders_data_by_order_date_general' },
   { event_type: SP_REPORT, event_name: 'get_fba_myi_all_inventory_data' },
   { event_type: SP_REPORT, event_name: 'get_merchant_listings_all_data' },
-  { event_type: SP_REPORT, event_name: 'get_sales_and_traffic_report' },
   { event_type: SP_REPORT, event_name: 'get_afn_inventory_data' },
 ];
 
@@ -103,6 +103,9 @@ const SP_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: string
  * delete key before it can join this set. The inventory and listings reports are
  * true point-in-time snapshots: there is nothing to restate.
  */
+/** Tenants whose queued events of retired reports were already switched off by this process. */
+const retiredClosed = new Set<string>();
+
 const REFRESHABLE_SP_REPORTS: ReadonlySet<string> = new Set([
   'get_flat_file_all_orders_data_by_order_date_general',
 ]);
@@ -690,7 +693,22 @@ export const eventSeederService = {
       return 0;
     }
 
-    const configs = await eventSeederRepository.getActiveConfigs(dbName);
+    // Retired reports (constants/sp-reports.ts) are never seeded; their events still queued at
+    // the pipeline are switched off once per process and tenant.
+    const allConfigs = await eventSeederRepository.getActiveConfigs(dbName);
+    if (!retiredClosed.has(dbName)) {
+      const closed = await Promise.resolve()
+        .then(() => eventSeederRepository.disableQueuedEvents(dbName, [...RETIRED_SP_EVENT_NAMES]))
+        .catch((err: Error) => {
+        logger.warn(`eventSeeder: closing retired report events failed userId=${userId}: ${err.message}`);
+        return null;
+      });
+      if (closed !== null) {
+        retiredClosed.add(dbName);
+        if (closed > 0) logger.info(`eventSeeder: userId=${userId} switched off ${closed} queued events of retired reports`);
+      }
+    }
+    const configs = allConfigs.filter((c) => !RETIRED_SP_EVENT_NAMES.has(String(c.event_name ?? '').trim()));
     if (!configs.length) return 0;
 
     // Pre-fetch active campaign ad types once per marketplace (one query each).

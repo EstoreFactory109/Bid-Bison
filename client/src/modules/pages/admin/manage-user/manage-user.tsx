@@ -107,7 +107,7 @@ type PlanStatus = "all" | "active" | "canceling" | "trialing" | "canceled" | "ex
 interface Filters {
   page: number;
   "per-page": number;
-  /** Server-side full-text search (name / email / contact_no). */
+  /** Server-side search: the whole phrase in name, email, phone, campaign or any connected brand. */
   search: string;
   /** Column to sort by — empty string means no explicit sort (default: created_at DESC). */
   sort_by: string;

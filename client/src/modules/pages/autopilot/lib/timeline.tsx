@@ -2,7 +2,7 @@ import { Empty, Skeleton } from "antd";
 import { Link } from "react-router-dom";
 import { useEffect, useMemo, useState } from "react";
 import { httpClient } from "../../../../core/api/httpClient";
-import { dayHeading } from "../../history/lib/describe";
+import { dayHeading, historyDayLink } from "../../history/lib/describe";
 
 /**
  * "What was started, and what was done" — Autopilot's diary, newest first.
@@ -79,7 +79,9 @@ export default function Timeline({ marketplaceId, refreshKey }: { marketplaceId:
               <div key={`${it.at}-${i}`} className="d-flex gap-3 py-2">
                 <span className="fs-3" aria-hidden>{ICON[it.kind] ?? "•"}</span>
                 <div>
-                  <div className="fs-6 text-gray-900">{it.message}</div>
+                  {it.kind === "changes"
+                    ? <Link to={historyDayLink(it.at)} className="fs-6 text-gray-900 text-hover-primary">{it.message}</Link>
+                    : <div className="fs-6 text-gray-900">{it.message}</div>}
                   <div className="text-muted fs-8">{timeOf(it.at)}</div>
                 </div>
               </div>

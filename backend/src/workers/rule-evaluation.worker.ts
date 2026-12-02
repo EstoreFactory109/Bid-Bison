@@ -29,7 +29,7 @@ import { changeEventService, adTypeOf as changeAdTypeOf, type ChangeEventInput }
 import { AmazonAdvertisingClient }      from '../lib/amazon-advertising.client.js';
 import { QUEUE_NAMES }                  from '../lib/queue.js';
 import { evaluateRule, computeNewBid, computeNewBudget, computeNewPortfolioBudget } from '../utils/rule-engine.util.js';
-import { PAUSE_STREAK_DAYS, STOCK_STALE_DAYS, computeDaysOfStock, coverWithReceiving, decideGuardAction, demandSample, guardDataNotes, guardRunSummary, guardSignals, type DailyUnitsRow } from '../utils/inventory-guard.util.js';
+import { PAUSE_STREAK_DAYS, STOCK_STALE_DAYS, computeDaysOfStock, coverWithReceiving, decideGuardAction, demandSample, guardDataNotes, guardRunSummary, guardSignals, pauseHeir, type DailyUnitsRow, type OtherRuleState } from '../utils/inventory-guard.util.js';
 import { isRuleDueToday, nextDueDate } from '../utils/rule-schedule.util.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type.util.js';
@@ -2011,6 +2011,76 @@ export async function resumeStoppedRulePauses(pool: Pool, data: RuleEvaluationJo
   return resumed;
 }
 
+/**
+ * Other running stock rules' saved state for these products (a different master, switched on,
+ * scheduled, not deleted), for `pauseHeir`. Unreadable = none, the rule then resumes as before.
+ */
+async function loadOtherRuleStates(
+  pool: Pool,
+  masterId: number,
+  marketplaceId: string,
+  asins: string[],
+): Promise<Map<string, OtherRuleState[]>> {
+  const out = new Map<string, OtherRuleState[]>();
+  if (!asins.length) return out;
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT s.rule_id, s.master_rule_id, s.asin, s.is_paused, s.consecutive_below_days,
+            DATE_FORMAT(s.last_eval_date, '%Y-%m-%d') AS last_eval_date, m.name
+       FROM adv_inventory_guard_state s
+       JOIN master_rule_data m
+         ON m.id = s.master_rule_id AND m.deleted_at IS NULL AND m.rule_status = 'ACTIVE'
+        AND COALESCE(m.rule_mode, '') <> 'manual'
+      WHERE s.marketplace_id = ? AND s.master_rule_id <> ?
+        AND s.asin IN (${asins.map(() => '?').join(',')})
+        AND (s.is_paused = 1 OR s.consecutive_below_days > 0)`,
+    [marketplaceId, masterId, ...asins],
+  );
+  for (const r of rows as RowDataPacket[]) {
+    const asin = String(r['asin'] ?? '').trim().toUpperCase();
+    if (!asin) continue;
+    const list = out.get(asin) ?? [];
+    list.push({
+      ruleId: Number(r['rule_id']), masterId: Number(r['master_rule_id']), name: String(r['name'] ?? '').trim(),
+      isPaused: Number(r['is_paused'] ?? 0) === 1, consecutiveBelowDays: Number(r['consecutive_below_days'] ?? 0),
+      lastEvalDate: r['last_eval_date'] ? String(r['last_eval_date']) : null,
+    });
+    out.set(asin, list);
+  }
+  return out;
+}
+
+/**
+ * Moves a product's paused ads onto another stock rule's state (see `pauseHeir`): that rule
+ * then holds them and re-enables them at its own resume level.
+ */
+async function handPauseOver(
+  pool: Pool,
+  heir: OtherRuleState,
+  marketplaceId: string,
+  asin: string,
+  ads: PausedAd[],
+  dates: string[],
+): Promise<void> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT id, is_paused, paused_ads, paused_dates FROM adv_inventory_guard_state
+      WHERE rule_id = ? AND marketplace_id = ? AND asin = ? LIMIT 1`,
+    [heir.ruleId, marketplaceId, asin],
+  );
+  const row = (rows as RowDataPacket[])[0];
+  if (!row) throw new Error(`no state row for rule ${heir.ruleId}`);
+  const own = Number(row['is_paused'] ?? 0) === 1 ? safeJsonArray<PausedAd>(row['paused_ads']) : [];
+  const merged = uniqueAds([...own, ...ads]);
+  const mergedDates = [...new Set([...safeJsonArray<string>(row['paused_dates']), ...dates])].sort().slice(-PAUSED_DATES_KEEP);
+  // paused_at before is_paused: MySQL applies SET assignments left to right.
+  await pool.query(
+    `UPDATE adv_inventory_guard_state
+        SET paused_at = IF(is_paused = 1, paused_at, UNIX_TIMESTAMP()),
+            is_paused = 1, paused_ads = ?, paused_dates = ?, updated_at = UNIX_TIMESTAMP()
+      WHERE id = ?`,
+    [JSON.stringify(merged), JSON.stringify(mergedDates), row['id']],
+  );
+}
+
 /** One advertised ad, from whichever report described it. */
 type AdvertisedAd = PausedAd & { asin: string; adType: GuardAdType; sku?: string };
 
@@ -2359,6 +2429,8 @@ async function executeInventoryGuardRule(
     deferred?: boolean;
     /** True when this ASIN had no state row before this run. */
     firstSighting: boolean;
+    /** Another running stock rule still wants it off and took the pause over (pauseHeir). */
+    handedTo?: OtherRuleState;
   };
 
   const planned: Planned[] = [];
@@ -2557,8 +2629,27 @@ async function executeInventoryGuardRule(
 
   // ── live ───────────────────────────────────────────────────────────────────
   const toPause = planned.filter(p => p.decision.action === 'pause' && !p.inconclusive);
-  const toResume = planned.filter(p => p.decision.action === 'resume' && !p.inconclusive);
+  let toResume = planned.filter(p => p.decision.action === 'resume' && !p.inconclusive);
   const client = new AmazonAdvertisingClient(data.dbName, data.marketplaceId);
+
+  // Two stock rules on one product: a resume here must not switch on ads another running stock
+  // rule still wants off (it would pause them again: on, off, on). That rule takes the pause
+  // over instead and re-enables at its own level, so the stricter outcome wins. Best-effort: a
+  // failure here resumes as before.
+  if (toResume.length) {
+    try {
+      const others = await loadOtherRuleStates(pool, masterId, data.marketplaceId, toResume.map(p => p.asin));
+      for (const p of toResume) {
+        const heir = pauseHeir(others.get(p.asin) ?? [], td);
+        if (!heir) continue;
+        await handPauseOver(pool, heir, data.marketplaceId, p.asin, p.state.pausedAds, p.state.pausedDates);
+        p.handedTo = heir;
+      }
+    } catch (err) {
+      logger.error(`rule-eval: inventory guard rule=${ruleId} could not check other stock rules before re-enabling: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    toResume = toResume.filter(p => !p.handedTo);
+  }
 
   // Which ads to pause has to come from Amazon, not from the report: an ad the
   // seller paused themselves must not be recorded as ours, or resume would later
@@ -2682,6 +2773,20 @@ async function executeInventoryGuardRule(
           marketplace_id: data.marketplaceId, status: 'skipped',
         });
       }
+    } else if (action === 'resume' && p.handedTo) {
+      const heir = p.handedTo;
+      await writeLog(pool, {
+        date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
+        asin: p.asin,
+        display_change_text: `Kept paused by another stock rule: ${coverOf(p)}`,
+        remark: `${p.explain}; this rule's re-enable level was reached, but stock rule ` +
+          `"${heir.name || `#${heir.masterId}`}" covers the same product and still wants its ads off, ` +
+          `so it keeps them paused and re-enables them at its own level`,
+        marketplace_id: data.marketplaceId, status: 'skipped',
+      });
+      pausedAds = [];
+      isPaused = false;
+      held++;
     } else if (action === 'resume') {
       const stillPaused: PausedAd[] = [];
 
