@@ -69,7 +69,9 @@ function parseDetails(e: EventRow): ParsedEventDetails | null {
  * record type):
  *  - the newest day gets a report of its own when it is recent (today minus `recentDays` UTC or
  *    later): a big report takes longer to build, and yesterday is what dashboards and the AI wait
- *    for;
+ *    for. With `newestDays` (the newest day any event of that report name holds, getNewestAdvDays)
+ *    only THAT day goes alone: once yesterday is done or in flight, the newest PENDING day is the
+ *    day before, which is packed with the rest instead of costing a report of its own;
  *  - a day marked `single_day` (its multi-day report failed or was refused, requeueAsSingleDays)
  *    goes alone, so one bad day cannot hold back the others. A plain retry (a 5xx, a lost report)
  *    does not: one passing Amazon error would otherwise split a 30-day report into 30;
@@ -82,7 +84,7 @@ function parseDetails(e: EventRow): ParsedEventDetails | null {
  */
 export function planAdvChunks(
   events: EventRow[],
-  opts: { today: string; limit: number; maxDays?: number; recentDays?: number },
+  opts: { today: string; limit: number; maxDays?: number; recentDays?: number; newestDays?: ReadonlyMap<string, string> },
 ): AdvChunk[] {
   const maxDays = Math.max(1, Math.min(opts.maxDays ?? ADV_MAX_REPORT_DAYS, ADV_MAX_REPORT_DAYS));
   const recentFrom = dayMs(opts.today) - (opts.recentDays ?? 2) * DAY_MS;
@@ -119,7 +121,8 @@ export function planAdvChunks(
     const alone = (x: Day) => { const c: AdvChunk = { events: [x.event], start: x.day, end: x.day }; chunks.push(c); order.set(c, x.order); };
 
     days.forEach((x, i) => {
-      const newestRecent = i === 0 && dayMs(x.day) >= recentFrom;
+      const newestKnown = opts.newestDays?.get(x.event.event_name);
+      const newestRecent = i === 0 && dayMs(x.day) >= recentFrom && (!newestKnown || x.day >= newestKnown);
       if (x.single || newestRecent || seen.has(x.day)) { alone(x); seen.add(x.day); return; }
       seen.add(x.day);
       if (open && (dayMs(open.days[0]!.day) - dayMs(x.day)) / DAY_MS > maxDays - 1) close();
