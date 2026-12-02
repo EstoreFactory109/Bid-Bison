@@ -1,5 +1,6 @@
 import { Divider, Modal, Tag } from "antd";
 import React from "react";
+import { formatMoneyCents } from "../../../../utils/format";
 
 const BID_ACTION_LABELS: Record<string, string> = {
   increase_by_percent: "Increase by %",
@@ -53,9 +54,12 @@ interface Props {
   onHide: () => void;
   data: Record<string, any> | null;
   loading?: boolean;
+  /** The marketplace's currency sign (bid limits are stored in its currency). */
+  currencySign?: string;
 }
 
-const ViewStrategyModal = ({ show, onHide, data, loading }: Props) => {
+const ViewStrategyModal = ({ show, onHide, data, loading, currencySign = "$" }: Props) => {
+  const money = (v: unknown) => formatMoneyCents(Number(v), currencySign);
   const meta = parseMeta(data?.description);
   const campaigns = parseCampaignList(data?.campaign_list);
   const campaignNames = Object.values(campaigns) as string[];
@@ -118,11 +122,11 @@ const ViewStrategyModal = ({ show, onHide, data, loading }: Props) => {
             />
             <Field
               label="Bid Floor"
-              value={meta.bid_floor != null ? `$${meta.bid_floor}` : undefined}
+              value={meta.bid_floor != null ? money(meta.bid_floor) : undefined}
             />
             <Field
               label="Bid Ceiling"
-              value={meta.bid_ceiling != null ? `$${meta.bid_ceiling}` : undefined}
+              value={meta.bid_ceiling != null ? money(meta.bid_ceiling) : undefined}
             />
             <Field
               label="Ad Type"
@@ -251,8 +255,8 @@ const ViewStrategyModal = ({ show, onHide, data, loading }: Props) => {
                       {(sub.min_bid != null || sub.max_bid != null) && (
                         <span className="ms-2">
                           · Floor{" "}
-                          <strong>${sub.min_bid ?? "-"}</strong> / Ceiling{" "}
-                          <strong>${sub.max_bid ?? "-"}</strong>
+                          <strong>{sub.min_bid != null ? money(sub.min_bid) : "-"}</strong> / Ceiling{" "}
+                          <strong>{sub.max_bid != null ? money(sub.max_bid) : "-"}</strong>
                         </span>
                       )}
                     </div>

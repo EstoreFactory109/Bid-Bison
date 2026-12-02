@@ -8,8 +8,12 @@ import NewBadge from "../new-badge/new-badge";
 /**
  * "These products have stock but no campaign": sellers forget to advertise products, and an
  * unadvertised product in stock earns no ad sales. Only products with no ad at all are listed:
- * a paused or archived ad (the seller's own or a stock rule's) means it was not forgotten. Shown once a day (Dismiss hides it until
- * tomorrow, per account and marketplace).
+ * a paused or archived ad (the seller's own or a stock rule's) means it was not forgotten. Shown once a day:
+ * the X and Dismiss both hide it until tomorrow for that account and marketplace (localStorage),
+ * and for the rest of the visit on any marketplace (sessionStorage). The visit flag is there
+ * because the marketplace the key is built from can resolve differently after a page change
+ * (stale `selected_account` after "Login as user", the header settling the account later), and
+ * the popup came back on the next page after the X (That Mouse, Dec 2026).
  *
  * Add campaign: a seller goes to the Sponsored Products campaign page with the products
  * already picked; an admin inside the account (Login as user) goes to B Mate with the
@@ -38,6 +42,18 @@ function marketplaceOf(ctx: any): string | null {
   return ctx?.data?.primary_marketplace || localStorage.getItem("primary_marketplace") || null;
 }
 
+/** Closed in this tab (any marketplace): it stays closed until the tab or browser is closed. */
+const visitKey = () => `unadvertised_closed:${userIdOf()}`;
+
+function isHidden(dismissKey: string): boolean {
+  try {
+    if (sessionStorage.getItem(visitKey()) === "1") return true;
+    return !!dismissKey && localStorage.getItem(dismissKey) === today();
+  } catch {
+    return false;
+  }
+}
+
 function userIdOf(): string {
   try { return String(JSON.parse(localStorage.getItem("user_data") || "{}")?.id ?? ""); } catch { return ""; }
 }
@@ -59,7 +75,7 @@ const UnadvertisedProductsModal = () => {
 
   useEffect(() => {
     if (!marketplaceId || quiet || open) return;
-    try { if (localStorage.getItem(dismissKey) === today()) return; } catch { /* show it */ }
+    if (isHidden(dismissKey)) return;
     let cancelled = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const load = async (attempt: number) => {
@@ -67,7 +83,8 @@ const UnadvertisedProductsModal = () => {
       if (cancelled || !res?.status) return;
       const body = (res.data as any)?.data;
       if (body?.pending && attempt < 2) { retry = setTimeout(() => load(attempt + 1), 60_000); return; }
-      if (body?.count > 0) { setData({ count: body.count, products: body.products ?? [] }); setExpanded(false); setOpen(true); }
+      // Closed while this answer was on its way (another tab, or an earlier load's panel).
+      if (body?.count > 0 && !isHidden(dismissKey)) { setData({ count: body.count, products: body.products ?? [] }); setExpanded(false); setOpen(true); }
     };
     void load(0);
     return () => { cancelled = true; if (retry) clearTimeout(retry); };
@@ -77,7 +94,8 @@ const UnadvertisedProductsModal = () => {
   if (!data || !open) return null;
 
   const hideForToday = () => {
-    try { localStorage.setItem(dismissKey, today()); } catch { /* nothing to do */ }
+    try { localStorage.setItem(dismissKey, today()); } catch { /* the visit flag still holds */ }
+    try { sessionStorage.setItem(visitKey(), "1"); } catch { /* nothing more to do */ }
     setOpen(false);
   };
 
