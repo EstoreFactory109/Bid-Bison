@@ -13,7 +13,7 @@ import { userRepository } from '../repositories/user.repository.js';
 import { unadvertisedProductsService, type UnadvertisedResult } from '../services/unadvertised-products.service.js';
 import { nonAdvertisedRecords } from '../utils/product-alert.util.js';
 import { chunk } from '../utils/number.util.js';
-import { OUT_OF_STOCK_STATUS_SQL } from '../utils/product-alert.util.js';
+import { LATEST_LISTING_SNAPSHOT_JOIN, OUT_OF_STOCK_STATUS_SQL } from '../utils/product-alert.util.js';
 import { buyBoxService } from '../services/buy-box.service.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { RecommendationJobData, KpiSnapshot } from '../types/advertising.types.js';
@@ -156,44 +156,6 @@ const PRODUCT_COLS = `
   p.ineligible_status, p.fulfillment_channel, p.source, p.product_id
 `;
 
-// Out of Stock reads only listings with a status (see runOutOfStockAlert); rows with no
-// status (catalog-only placeholders) are "unknown, don't classify", as in `ineligible_ads`.
-//
-// Counted per LISTING (seller SKU) from the LATEST merchant-listings snapshot only —
-// the same unit Seller Central's Manage Inventory counts. product_report_data has no
-// unique key: every GET_MERCHANT_LISTINGS_ALL_DATA fetch appends a full new copy of the
-// catalogue (tagged with its system_event_process_id) and nothing ever removes the old
-// copies. The previous "MAX(id) per ASIN across all rows" picked each ASIN's newest row
-// from ANY snapshot, so a listing that was closed or deleted in Seller Central (absent
-// from every report since) kept being reported on the strength of its last stale row,
-// and an ASIN with several SKUs was represented by whichever SKU happened to be inserted
-// last rather than by each listing. That over-counted Out of Stock against Seller
-// Central (102 vs 89 on a live account).
-//
-// The latest snapshot is the one whose rows were saved last (highest row id among rows
-// that came from a report, i.e. have an event id and a listing status) — event ids are
-// assigned when an event is seeded, not when its report lands, so MAX(event id) could
-// pick an older download. stock_quantity is the MFN `quantity`, or for FBA SKUs the
-// fulfillable units overlaid from the FBA inventory report (NULL when unknown, which is
-// never treated as zero).
-const LATEST_LISTING_SNAPSHOT_JOIN = `
-  INNER JOIN (
-    SELECT seller_sku, MAX(id) AS max_id
-    FROM product_report_data
-    WHERE marketplace_id = ?
-      AND seller_sku IS NOT NULL AND seller_sku <> ''
-      AND system_event_process_id = (
-        SELECT s.system_event_process_id
-        FROM product_report_data s
-        WHERE s.marketplace_id = ?
-          AND s.system_event_process_id IS NOT NULL
-          AND s.status IS NOT NULL AND s.status <> ''
-        ORDER BY s.id DESC
-        LIMIT 1
-      )
-    GROUP BY seller_sku
-  ) _snap ON p.id = _snap.max_id
-`;
 
 // Out of Stock: listings with zero stock that are Active, or Inactive and fulfilled by Amazon
 // (Amazon marks an FBA listing "Inactive (Out of Stock)" when its stock reaches 0; the listings

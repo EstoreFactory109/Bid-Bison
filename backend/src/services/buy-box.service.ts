@@ -16,6 +16,7 @@ import { buyBoxReading, type BuyBoxReading, type CompetitiveSummaryBody } from '
 import { todayYmd } from '../utils/time.util.js';
 import { chunk } from '../utils/number.util.js';
 import { logger } from '../utils/logger.js';
+import { LATEST_LISTING_SNAPSHOT_JOIN } from '../utils/product-alert.util.js';
 
 /** ASINs checked per account and run: the active listings with the most 30-day ad spend. */
 export const BUY_BOX_MAX_ASINS = 100;
@@ -31,7 +32,11 @@ interface SummaryBatchAnswer { responses?: Array<{ status?: { statusCode?: numbe
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** The listings to check: active, not a parent, not at 0 stock, most 30-day SP ad spend first. */
+/**
+ * The listings to check: Active in the LATEST listings snapshot (an ASIN Active in an older report
+ * and Inactive now has no offer, so no Buy Box to lose: found on 192, Dec 2026), not a parent, not at
+ * 0 stock, most 30-day SP ad spend first.
+ */
 async function candidates(dbName: string, marketplaceId: string): Promise<RowDataPacket[]> {
   const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
     `SELECT p.asin1 AS asin, p.parent_asin, p.seller_sku AS sku, p.item_name,
@@ -43,24 +48,21 @@ async function candidates(dbName: string, marketplaceId: string): Promise<RowDat
             )) AS image_url,
             COALESCE(s.spend, 0) AS spend
        FROM product_report_data p
-       INNER JOIN (
-         SELECT MAX(id) AS max_id FROM product_report_data
-          WHERE marketplace_id = ? AND UPPER(COALESCE(status, '')) = 'ACTIVE'
-          GROUP BY UPPER(asin1)
-       ) _a ON p.id = _a.max_id
+       ${LATEST_LISTING_SNAPSHOT_JOIN}
        LEFT JOIN (
          SELECT advertised_asin, SUM(cost) AS spend FROM sp_advertised_product_report
           WHERE marketplace_id = ? AND report_date >= CURDATE() - INTERVAL 30 DAY
           GROUP BY advertised_asin
        ) s ON s.advertised_asin = p.asin1
-      WHERE COALESCE(p.stock_quantity, 1) <> 0
+      WHERE p.marketplace_id = ? AND UPPER(TRIM(COALESCE(p.status, ''))) = 'ACTIVE'
+        AND COALESCE(p.stock_quantity, 1) <> 0
         AND NOT EXISTS (
           SELECT 1 FROM product_report_data c
            WHERE c.marketplace_id = p.marketplace_id AND c.parent_asin = p.asin1 AND c.asin1 <> p.asin1
         )
       ORDER BY spend DESC, p.asin1
       LIMIT ${BUY_BOX_MAX_ASINS}`,
-    [marketplaceId, marketplaceId],
+    [marketplaceId, marketplaceId, marketplaceId, marketplaceId],
   );
   return rows;
 }
