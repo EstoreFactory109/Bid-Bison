@@ -1,9 +1,10 @@
 /**
  * Profit after ads per product and for the account (Aakaar list #56-59). Pure, for the tests.
  *
- * Profit = store sales - cost of goods (the seller's unit cost x units) - Amazon fees (only when
- * the seller gives a fee %, an estimate; Bid Bison does not have Amazon's own fee data) - ad
- * spend. Per product, the ad spend is its Sponsored Products spend; Sponsored Brands and Display
+ * Profit = store sales - cost of goods (the seller's unit cost x units) - Amazon fees - ad spend.
+ * Amazon fees: Amazon's own fee per unit (Product Fees API, services/amazon-fees.service.ts) x
+ * units; a fee % the seller types overrides it for every product (an estimate of their own). A
+ * product whose fee Amazon has not answered yet has `fee_missing` and no fee taken off. Per product, the ad spend is its Sponsored Products spend; Sponsored Brands and Display
  * spend cannot be split by product and is taken off at account level only. A product without a
  * unit cost gets no profit figure: it is listed as missing COGS, never counted as costing 0.
  */
@@ -15,6 +16,12 @@ export interface ProfitRow {
   unit_cost: number | null;
   cogs: number | null;
   fees: number | null;
+  /** Where the fee came from: Amazon's estimate per unit, the seller's %, or none. */
+  fee_source: 'amazon' | 'percent' | null;
+  /** Amazon's fee per unit used (fee_source amazon). */
+  fee_per_unit: number | null;
+  /** Sold, and no fee known for it (Amazon not answered yet): profit has no fee taken off. */
+  fee_missing: boolean;
   ad_spend: number;
   profit: number | null;
   margin_pct: number | null;
@@ -38,6 +45,10 @@ export interface ProfitTotals {
   profit_of_costed_products: number;
   missing_cogs: number;
   missing_cogs_sales: number;
+  /** Where the fees came from: 'amazon', 'percent', or null (no fee known). */
+  fee_source: 'amazon' | 'percent' | null;
+  /** Selling products with no fee known (Amazon not answered yet). */
+  fees_missing: number;
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -46,18 +57,23 @@ export function profitRows(
   sales: Array<{ asin: string; sales: number; units: number }>,
   adSpendByAsin: Map<string, number>,
   unitCosts: Map<string, number>,
-  opts: { feePct?: number | null; totalAdSpend: number },
+  opts: { feePct?: number | null; totalAdSpend: number; unitFees?: Map<string, number> | null },
 ): { rows: ProfitRow[]; totals: ProfitTotals } {
   const feePct = opts.feePct != null && opts.feePct > 0 && opts.feePct < 100 ? opts.feePct : null;
+  const unitFees = feePct == null ? opts.unitFees ?? null : null;
   const rows: ProfitRow[] = sales.map((s) => {
     const asin = s.asin.toUpperCase();
     const cost = unitCosts.get(asin);
     const ad = adSpendByAsin.get(asin) ?? 0;
-    const fees = feePct != null ? r2((s.sales * feePct) / 100) : null;
+    const perUnit = unitFees?.get(asin);
+    const feeSource: ProfitRow['fee_source'] = feePct != null ? 'percent' : perUnit != null ? 'amazon' : null;
+    const fees = feePct != null ? r2((s.sales * feePct) / 100) : perUnit != null ? r2(perUnit * s.units) : null;
     const cogs = cost != null ? r2(cost * s.units) : null;
     const profit = cogs != null ? r2(s.sales - cogs - (fees ?? 0) - ad) : null;
     return {
-      asin, units: s.units, sales: r2(s.sales), unit_cost: cost ?? null, cogs, fees, ad_spend: r2(ad), profit,
+      asin, units: s.units, sales: r2(s.sales), unit_cost: cost ?? null, cogs, fees,
+      fee_source: feeSource, fee_per_unit: perUnit ?? null, fee_missing: unitFees != null && fees == null && s.units > 0,
+      ad_spend: r2(ad), profit,
       margin_pct: profit != null && s.sales > 0 ? r2((profit / s.sales) * 100) : null,
       missing_cogs: cost == null,
       loses_money_after_ads: profit == null ? null : profit < 0,
@@ -70,7 +86,8 @@ export function profitRows(
   const otherAd = r2(Math.max(0, opts.totalAdSpend - productAd));
   const missing = rows.filter((r) => r.missing_cogs && r.sales > 0);
   const cogs = sum((r) => r.cogs ?? 0);
-  const fees = feePct != null ? sum((r) => r.fees ?? 0) : null;
+  const anyFee = rows.some((r) => r.fees != null);
+  const fees = anyFee ? sum((r) => r.fees ?? 0) : null;
   const profit = missing.length ? null : r2(salesTotal - cogs - (fees ?? 0) - productAd - otherAd);
   return {
     rows,
@@ -80,6 +97,8 @@ export function profitRows(
       margin_pct: profit != null && salesTotal > 0 ? r2((profit / salesTotal) * 100) : null,
       profit_of_costed_products: sum((r) => r.profit ?? 0),
       missing_cogs: missing.length, missing_cogs_sales: r2(missing.reduce((t, r) => t + r.sales, 0)),
+      fee_source: feePct != null ? 'percent' : anyFee ? 'amazon' : null,
+      fees_missing: rows.filter((r) => r.fee_missing).length,
     },
   };
 }

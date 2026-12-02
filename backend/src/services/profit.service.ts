@@ -13,6 +13,8 @@ import { profitRows, type ProfitRow, type ProfitTotals } from '../utils/profit.u
 import { previousMonthOrPeriod, type Period } from '../utils/period-compare.util.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { addDays, todayYmd } from '../utils/time.util.js';
+import { amazonFeesService } from './amazon-fees.service.js';
+import { LATEST_LISTING_SNAPSHOT_JOIN } from '../utils/product-alert.util.js';
 
 /** Products shown on the unit cost list at most (the busiest first). */
 const COST_LIST_MAX = 5000;
@@ -50,13 +52,59 @@ async function productInfo(dbName: string, marketplaceId: string, asins: string[
   }]));
 }
 
-async function compute(dbName: string, marketplaceId: string, per: Period, costs: Map<string, number>, feePct: number | null) {
+/** Fulfilled by Amazon, per ASIN, from the latest listings snapshot (any FBA SKU counts). */
+async function fbaAsins(dbName: string, marketplaceId: string): Promise<Set<string>> {
+  const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+    `SELECT DISTINCT UPPER(p.asin1) AS asin FROM product_report_data p ${LATEST_LISTING_SNAPSHOT_JOIN}
+      WHERE p.marketplace_id = ? AND UPPER(COALESCE(p.fulfillment_channel, '')) LIKE 'AMAZON%'`,
+    [marketplaceId, marketplaceId, marketplaceId]);
+  return new Set(rows.map((r) => String(r['asin'])));
+}
+
+/** Seconds Amazon is asked for fees per page load: this period first, then what the period before lacks. */
+const FEE_BUDGET_MS = 20_000;
+const PRIOR_FEE_BUDGET_MS = 6_000;
+
+/**
+ * Amazon's fee per unit for each product sold in the period, at its average selling price there
+ * (store sales / units), the biggest sellers asked first (a budget cut leaves the small ones).
+ * `known` (the other period's fees) is used as it is, so the period before asks only for the
+ * products this one did not sell. Null when Amazon cannot be asked (no SP-API connection).
+ */
+async function periodUnitFees(
+  dbName: string, marketplaceId: string, sales: Array<{ asin: string; sales: number; units: number }>,
+  known: Map<string, number> | null, budgetMs: number,
+): Promise<Map<string, number> | null> {
+  const out = new Map<string, number>();
+  const ask = sales
+    .filter((s) => s.units > 0 && s.sales > 0)
+    .sort((a, b) => b.sales - a.sales)
+    .filter((s) => {
+      const k = known?.get(s.asin.toUpperCase());
+      if (k != null) { out.set(s.asin.toUpperCase(), k); return false; }
+      return true;
+    });
+  if (!ask.length) return out;
+  const fba = await fbaAsins(dbName, marketplaceId).catch(() => new Set<string>());
+  const fees = await amazonFeesService.unitFees(dbName, marketplaceId,
+    ask.map((s) => ({ asin: s.asin.toUpperCase(), price: s.sales / s.units, fba: fba.has(s.asin.toUpperCase()) })), budgetMs);
+  if (!fees) return out.size ? out : null;
+  for (const [asin, f] of fees) out.set(asin, f.total);
+  return out;
+}
+
+async function compute(
+  dbName: string, marketplaceId: string, per: Period, costs: Map<string, number>, feePct: number | null,
+  fees: { known: Map<string, number> | null; budgetMs: number } = { known: null, budgetMs: FEE_BUDGET_MS },
+) {
   const [sales, ads, figures] = await Promise.all([
     advertisingRepository.getOrderSalesByAsin(dbName, marketplaceId, per.from, per.to),
     spSpendByAsin(dbName, marketplaceId, per),
     periodFigures(dbName, marketplaceId, per),
   ]);
-  return profitRows(sales, ads, costs, { feePct, totalAdSpend: figures.spend });
+  // A fee % the seller typed overrides Amazon's fees; otherwise Amazon is asked.
+  const unitFees = feePct == null ? await periodUnitFees(dbName, marketplaceId, sales, fees.known, fees.budgetMs) : null;
+  return { ...profitRows(sales, ads, costs, { feePct, totalAdSpend: figures.spend, unitFees }), unitFees };
 }
 
 export const profitService = {
@@ -65,15 +113,17 @@ export const profitService = {
     const before = previousMonthOrPeriod(per);
     const stored = await productCostRepository.costs(dbName, marketplaceId);
     const costs = new Map([...stored].map(([a, c]) => [a, c.unit_cost]));
-    const [now, prev] = await Promise.all([
-      compute(dbName, marketplaceId, per, costs, feePct),
-      compute(dbName, marketplaceId, before, costs, feePct),
-    ]);
+    // In turn, not together: both ask Amazon for fees, and its rate limit is per seller.
+    const now = await compute(dbName, marketplaceId, per, costs, feePct);
+    const prev = await compute(dbName, marketplaceId, before, costs, feePct, { known: now.unitFees, budgetMs: PRIOR_FEE_BUDGET_MS });
     const info = await productInfo(dbName, marketplaceId, now.rows.map((r) => r.asin));
+    const feeNote = feePct != null
+      ? `Amazon fees use your ${feePct}% of sales for every product. Clear the box to use Amazon's own fee for each product.`
+      : now.totals.fee_source === 'amazon'
+        ? `Amazon fees are Amazon's own fee for each product (referral, FBA and closing fees) at its average selling price in this period, times the units sold.${now.totals.fees_missing ? ` ${now.totals.fees_missing} products have no fee yet (Amazon is still being asked); open the page again in a minute.` : ''}`
+        : 'Amazon fees could not be read for this account (no Seller Central connection, or Amazon refused). Enter your average fee % to include an estimate.';
     const notes = [
-      feePct == null
-        ? 'Amazon fees are not taken off: Bid Bison does not receive your fee data. Enter your average fee % to include an estimate.'
-        : `Amazon fees are an estimate at ${feePct}% of sales, not Amazon's own figures.`,
+      feeNote,
       'Sponsored Brands and Display spend cannot be split by product; it is taken off at account level only.',
       'Unit costs are your current ones, applied to both periods.',
     ];

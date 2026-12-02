@@ -45,3 +45,22 @@ describe('parseCostLine', () => {
     expect(parseCostLine('B0AAAAAAAA,0')).toMatchObject({ error: expect.any(String) });
   });
 });
+
+describe('profitRows with Amazon fees per unit', () => {
+  const sales = [{ asin: 'B0AAAAAAAA', sales: 1000, units: 10 }, { asin: 'B0BBBBBBBB', sales: 300, units: 3 }];
+  const ads = new Map<string, number>();
+  const costs = new Map([['B0AAAAAAAA', 40], ['B0BBBBBBBB', 50]]);
+
+  it("takes Amazon's fee per unit x units, and says which products have none yet", () => {
+    const { rows, totals } = profitRows(sales, ads, costs, { totalAdSpend: 0, unitFees: new Map([['B0AAAAAAAA', 20]]) });
+    expect(rows[0]).toMatchObject({ fees: 200, fee_source: 'amazon', fee_per_unit: 20, fee_missing: false, profit: 1000 - 400 - 200 });
+    expect(rows[1]).toMatchObject({ fees: null, fee_source: null, fee_missing: true, profit: 300 - 150 });
+    expect(totals).toMatchObject({ fees: 200, fee_source: 'amazon', fees_missing: 1 });
+  });
+
+  it("a fee % the seller types overrides Amazon's fees for every product", () => {
+    const { rows, totals } = profitRows(sales, ads, costs, { feePct: 10, totalAdSpend: 0, unitFees: new Map([['B0AAAAAAAA', 20]]) });
+    expect(rows.map((r) => [r.fees, r.fee_source])).toEqual([[100, 'percent'], [30, 'percent']]);
+    expect(totals).toMatchObject({ fees: 130, fee_source: 'percent', fees_missing: 0 });
+  });
+});

@@ -25,7 +25,7 @@ import { withChangeSource } from './change-event.service.js';
 import { bmateTaskService, TaskRefused } from './bmate-task.service.js';
 import { AmazonAdsError } from '../utils/amazon-retry.util.js';
 import {
-  BMATE_TOOLS, STAFF_ONLY_TOOLS, bmateReadTools, bmateWriteTools, cleanQuestion, normalizeCampaignArgs, outcomeLine, toolKind, ToolRefused, type ToolContext,
+  BMATE_TOOLS, bmateReadTools, bmateWriteTools, cleanQuestion, normalizeCampaignArgs, outcomeLine, toolKind, ToolRefused, type ToolContext,
   VERIFIED_TOOLS, verifyOnAmazon,
 } from './bmate-tools.service.js';
 import { nowSec } from '../utils/time.util.js';
@@ -1095,11 +1095,8 @@ export const bmateService = {
     // Change tools only when the message may lead to one, or while answering B Mate's question
     // (a flow that usually ends in a change).
     const withWrites = answered.affectedRows > 0 || continuing || wantsChange(text);
-    // The analytics tools in testing are staff only (STAFF_ONLY_TOOLS): a seller is never offered them.
-    const sellerTalking = isSellerActor(adminId, input.user_id);
     const tools = BMATE_TOOLS
       .filter((t) => withWrites || t.kind !== 'write')
-      .filter((t) => !(sellerTalking && STAFF_ONLY_TOOLS.has(t.name)))
       .map(({ name, description, parameters }) => ({ name, description, parameters }));
     const ask = (history: Array<Record<string, unknown>>) =>
       aiProvider.chatWithTools([{ role: 'system', content: sys }, ...history], tools, { maxTokens: 2500, temperature: 0.2 });
@@ -1235,8 +1232,6 @@ export const bmateService = {
         }
         looked.add(key);
         const p = (async () => {
-          // Never offered to a seller; refused here too in case the model names it anyway.
-          if (sellerTalking && STAFF_ONLY_TOOLS.has(call.name)) return { error: 'This lookup is not available in your account yet.' };
           const raw = call.arguments ? JSON.parse(call.arguments) as Record<string, unknown> : {};
           return bmateReadTools[call.name]!({ ...ctx, adminId, conversationId: cid, onTaskStarted: (taskId, userId) => startedTasks.push({ taskId, userId }) }, await normalizeCampaignArgs(ctx, raw));
         })();

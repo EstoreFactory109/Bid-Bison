@@ -15,10 +15,12 @@ import CostEditor from "./lib/cost-editor";
 interface Totals {
   sales: number; units: number; cogs: number; fees: number | null; product_ad_spend: number; other_ad_spend: number;
   profit: number | null; margin_pct: number | null; profit_of_costed_products: number; missing_cogs: number; missing_cogs_sales: number;
+  fee_source?: "amazon" | "percent" | null; fees_missing?: number;
 }
 interface Row {
   asin: string; title: string | null; sku: string | null; image: string | null; units: number; sales: number;
   unit_cost: number | null; cogs: number | null; fees: number | null; ad_spend: number; profit: number | null;
+  fee_source?: "amazon" | "percent" | null; fee_per_unit?: number | null; fee_missing?: boolean;
   margin_pct: number | null; missing_cogs: boolean; loses_money_after_ads: boolean | null;
 }
 interface Report {
@@ -108,8 +110,8 @@ export default function Profit() {
             value={period} onChange={(v) => setPeriod(v as PeriodKey)}
             options={[{ label: "This month", value: "this_month" }, { label: "Last month", value: "last_month" }, { label: "30 days", value: "30" }, { label: "90 days", value: "90" }]}
           />
-          <Tooltip title="What Amazon keeps from each sale, as % of the sale: the referral fee (usually 15%) plus FBA fees. Many sellers land between 25% and 35%. Bid Bison does not receive Amazon's fee data, so this is an estimate. Leave it empty to leave fees out.">
-            <InputNumber min={1} max={60} placeholder="e.g. 30" value={feePct} onChange={(v) => setFeePct(v == null ? null : Number(v))} addonBefore="Amazon fees" addonAfter="%" style={{ width: 210 }} />
+          <Tooltip title="Left empty, Amazon's own fee is used for each product (referral, FBA and closing fees, from Amazon's fee estimate at the product's selling price). Type a % only to use your own figure for every product instead.">
+            <InputNumber min={1} max={60} placeholder="Amazon's" value={feePct} onChange={(v) => setFeePct(v == null ? null : Number(v))} addonBefore="Fee % override" addonAfter="%" style={{ width: 240 }} />
           </Tooltip>
           <Button type="primary" onClick={() => setEditorOpen(true)} disabled={!marketplaceId}>Enter product costs</Button>
         </div>
@@ -124,7 +126,15 @@ export default function Profit() {
             {card("STORE SALES", money(t.sales), `before ${money(p.sales)}`)}
             {card("COST OF GOODS", money(t.cogs), t.missing_cogs ? `${t.missing_cogs} products have no cost` : "every selling product has a cost")}
             {card("AD SPEND", money(t.product_ad_spend + t.other_ad_spend), `${money(t.other_ad_spend)} not split by product`)}
-            {card("AMAZON FEES", t.fees == null ? "Not taken off" : money(t.fees), t.fees == null ? "type your fee % at the top (e.g. 30)" : `estimate at ${data.fee_pct}% of sales`)}
+            {card(
+              "AMAZON FEES",
+              t.fees == null ? "Not available" : money(t.fees),
+              t.fee_source === "percent"
+                ? `your ${data.fee_pct}% of sales`
+                : t.fee_source === "amazon"
+                ? `from Amazon, per product${t.fees_missing ? ` (${t.fees_missing} not read yet)` : ""}`
+                : "Amazon could not be asked; type a fee % at the top",
+            )}
             {card(
               "PROFIT AFTER ADS",
               t.profit == null ? (t.cogs === 0 ? "Needs product costs" : "Some costs missing") : money(t.profit),
@@ -145,7 +155,7 @@ export default function Profit() {
                   <div>Profit = sales - what the products cost you - ad spend - Amazon fees.</div>
                   <ol className="mb-2 mt-2 ps-4">
                     <li><b>Product costs:</b> enter what one unit costs you (buying it, shipping it to Amazon, prep). Bid Bison cannot read this from Amazon. Type them in, or paste a list of ASIN and cost.</li>
-                    <li><b>Amazon fees (optional):</b> type your average fee % at the top right, for example 30. Left empty, fees are not taken off.</li>
+                    <li><b>Amazon fees:</b> taken from Amazon for each product (referral, FBA and closing fees). Nothing to enter; type a % at the top right only to use your own figure instead.</li>
                   </ol>
                   <div>Sales and ad spend come from Amazon. Until a product has a cost, its profit shows "n/a".</div>
                 </div>
@@ -184,7 +194,14 @@ export default function Profit() {
               { title: "Unit cost", align: "right", render: (_, r) => (r.missing_cogs ? <Tag color="orange">Not set</Tag> : money(r.unit_cost)) },
               { title: "Cost of goods", align: "right", render: (_, r) => money(r.cogs) },
               { title: "SP ad spend", align: "right", sorter: (a, b) => a.ad_spend - b.ad_spend, render: (_, r) => money(r.ad_spend) },
-              ...(data.fee_pct ? [{ title: "Fees (est.)", align: "right" as const, render: (_: unknown, r: Row) => money(r.fees) }] : []),
+              ...(t.fees != null ? [{
+                title: "Amazon fees", align: "right" as const,
+                render: (_: unknown, r: Row) => (r.fee_missing
+                  ? <Tooltip title="Amazon has not answered for this product yet. Open the page again in a minute."><span className="text-muted">not read yet</span></Tooltip>
+                  : r.fee_source === "amazon" && r.fee_per_unit != null
+                  ? <Tooltip title={`Amazon's fee ${money(r.fee_per_unit)} per unit x ${r.units} units`}><span>{money(r.fees)}</span></Tooltip>
+                  : money(r.fees)),
+              }] : []),
               {
                 title: "Profit", align: "right", sorter: (a, b) => (a.profit ?? -Infinity) - (b.profit ?? -Infinity),
                 render: (_, r) => (r.profit == null ? <span className="text-muted">n/a</span> : <span style={{ color: r.profit < 0 ? "#b91c1c" : "#15803d", fontWeight: 600 }}>{money(r.profit)}</span>),

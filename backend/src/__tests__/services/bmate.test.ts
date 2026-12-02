@@ -9,7 +9,7 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: vi.fn() }));
 vi.mock('../../config/db.js', () => ({ pool: { query: vi.fn() } }));
 
-const { BMATE_TOOLS, STAFF_ONLY_TOOLS, bmateReadTools, bmateWriteTools, outcomeLine, toolKind, cleanQuestion } = await import('../../services/bmate-tools.service.js');
+const { BMATE_TOOLS, bmateReadTools, bmateWriteTools, outcomeLine, toolKind, cleanQuestion } = await import('../../services/bmate-tools.service.js');
 
 describe('B Mate tools', () => {
   it('has unique names and a handler for each, writes split into prepare + execute', () => {
@@ -746,13 +746,3 @@ describe('pageLinks (details buttons)', () => {
   });
 });
 
-
-describe('STAFF_ONLY_TOOLS (analytics tools in testing, hidden from sellers)', () => {
-  it('names only real read tools', () => {
-    for (const name of STAFF_ONLY_TOOLS) {
-      expect(BMATE_TOOLS.some((t) => t.name === name)).toBe(true);
-      expect(toolKind(name)).toBe('read');
-    }
-    expect(STAFF_ONLY_TOOLS.size).toBe(11);
-  });
-});
