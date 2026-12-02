@@ -49,7 +49,7 @@ describe('timeline', () => {
 
   it('gives each line the time of its own rows, and says a move is a move (That Mouse, Dec 2026)', async () => {
     // Moved at 06:21 UTC; that day's last automated change was the 12:21 bid check.
-    answer([['FROM change_events', [{ d: '2026-11-30', added: 1, added_at: 1796019664, moved: 1, moved_at: 1796019664, blocked: 2, blocked_at: 1796019600 }]]]);
+    answer([['FROM change_events', [{ d: '2026-11-30', added: 0, added_at: null, moved: 1, moved_at: 1796019664, blocked: 2, blocked_at: 1796019600 }]]]);
     const items = await aiActivityService.timeline('esf_db_x', 'MP1', 40);
     expect(items.map((i) => [i.kind, i.at])).toEqual([['moved', 1796019664], ['blocked', 1796019600]]);
     expect(items[0]!.title).toBe('Moved 1 selling search term from automatic campaigns to manual campaigns '

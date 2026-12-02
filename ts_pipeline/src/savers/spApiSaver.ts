@@ -217,19 +217,6 @@ export async function saveTsv(
           [marketplaceId, ...chunk],
         );
       }
-
-      // Self-healing cleanup of earlier saves, whole table: lines of another store stored
-      // under this marketplace before the filter above existed (any date, not only this
-      // batch's), so history is corrected on the account's next orders save.
-      const foreign = foreignSalesChannels(marketplaceId);
-      const [cleared] = await conn.execute<mysql.ResultSetHeader>(
-        `DELETE FROM \`order_report_data\`
-         WHERE marketplace_id = ? AND sales_channel IN (${foreign.map(() => '?').join(',')})`,
-        [marketplaceId, ...foreign],
-      );
-      if (cleared.affectedRows) {
-        logger.info(`saveTsv: removed ${cleared.affectedRows} stored order lines of other Amazon stores from marketplace ${marketplaceId}`);
-      }
     }
 
     const placeholders = `(${cols.map(() => '?').join(', ')})`;
@@ -243,6 +230,46 @@ export async function saveTsv(
   } catch (err) {
     await safeRollback(conn);
     throw err;
+  }
+  if (isOrders) await clearForeignOrders(conn, marketplaceId);
+}
+
+/** Account + marketplace -> the UTC day the foreign-order cleanup last ran (once a day each). */
+const foreignCleanupDay = new Map<string, string>();
+
+/** For the tests: forget which accounts were cleaned today. */
+export function resetForeignOrderCleanup(): void {
+  foreignCleanupDay.clear();
+}
+
+/**
+ * Self-healing cleanup of earlier saves, whole table: order lines of another Amazon store
+ * stored under this marketplace before saveTsv filtered them (any date, not only this batch's),
+ * so history is corrected on the account's next orders save.
+ *
+ * Outside the save transaction and at most once a day per account and marketplace: the table
+ * has no index on marketplace_id / sales_channel, so the DELETE scans it, and inside the
+ * transaction its row locks were held through the whole insert, on every orders save (review,
+ * Dec 2026). Best effort: a failure is logged and the save stands.
+ */
+async function clearForeignOrders(conn: mysql.Connection, marketplaceId: string): Promise<void> {
+  const db = (conn as { config?: { database?: string } }).config?.database ?? '';
+  const key = `${db}|${marketplaceId}`;
+  const day = new Date().toISOString().slice(0, 10);
+  if (foreignCleanupDay.get(key) === day) return;
+  const foreign = foreignSalesChannels(marketplaceId);
+  try {
+    const [cleared] = await conn.execute<mysql.ResultSetHeader>(
+      `DELETE FROM \`order_report_data\`
+       WHERE marketplace_id = ? AND sales_channel IN (${foreign.map(() => '?').join(',')})`,
+      [marketplaceId, ...foreign],
+    );
+    foreignCleanupDay.set(key, day);
+    if (cleared?.affectedRows) {
+      logger.info(`saveTsv: removed ${cleared.affectedRows} stored order lines of other Amazon stores from marketplace ${marketplaceId}`);
+    }
+  } catch (err) {
+    logger.warn(`saveTsv: other-store order cleanup failed for marketplace ${marketplaceId}, retried on the next save: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 

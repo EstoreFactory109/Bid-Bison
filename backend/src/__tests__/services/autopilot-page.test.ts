@@ -12,7 +12,7 @@ vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: vi.fn() }));
 import { paceMonth, splitBudget, minDailyBudget } from '../../services/budget-pacer.service.js';
 import { statusOf, dailySummary, nextWeeklyCheck, type StatusInput } from '../../services/autopilot-insights.service.js';
 import { dayCountsOf, dayCountsSql } from '../../utils/change-day-counts.util.js';
-import { movedTermBlockSql } from '../../utils/harvest-log.util.js';
+import { movedIntoSql, movedTermBlockSql } from '../../utils/harvest-log.util.js';
 import { normalizeAsins, defaultBidLimits, NO_DATA_ERROR } from '../../services/autopilot.service.js';
 import type { AutopilotSettings } from '../../types/autopilot.types.js';
 
@@ -159,8 +159,9 @@ describe('dailySummary', () => {
 
 describe('dayCountsOf', () => {
   it('counts a move once (as a move, not also as an added keyword) and splits pauses by kind', () => {
+    // `added` comes from the SQL already without the moves' keyword rows (movedIntoSql).
     const c = dayCountsOf({
-      added: '3', moved: '2', blocked: '1', paused_product_ads: '21', paused_keywords: '1', paused_all: '23', up: null,
+      added: '1', moved: '2', blocked: '1', paused_product_ads: '21', paused_keywords: '1', paused_all: '23', up: null,
     });
     expect(c.added).toBe(1);
     expect(c.moved).toBe(2);
@@ -173,6 +174,8 @@ describe('dayCountsOf', () => {
     expect(sql).toContain(`NOT ${movedTermBlockSql('ce')}) AS blocked`);
     expect(sql).toContain(`AND ${movedTermBlockSql('ce')}) AS moved`);
     expect(sql).toMatch(/AS moved_at/);
+    // A move's keyword rows (one per match type) are left out of "added", not subtracted.
+    expect(sql).toContain(`AND NOT ${movedIntoSql('ce')}) AS added`);
     expect(sql).toMatch(/AS blocked_at/);
   });
 });

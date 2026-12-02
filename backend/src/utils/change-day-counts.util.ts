@@ -7,7 +7,7 @@
  * a MOVE (Autopilot added the selling term to a manual campaign and blocked it in the
  * automatic one): movedTermBlockSql tells them apart. Pure; SQL built here, run by the services.
  */
-import { movedTermBlockSql } from './harvest-log.util.js';
+import { movedIntoSql, movedTermBlockSql } from './harvest-log.util.js';
 
 /** Automated History rows: everything Bid Bison did, not the seller. `alias` = the table alias. */
 export const autoSources = (alias = ''): string =>
@@ -39,8 +39,8 @@ export function dayCountsSql(a: string): string {
   return `SUM(${a}.field = 'bid' AND CAST(${a}.new_value AS DECIMAL(12,2)) > CAST(${a}.old_value AS DECIMAL(12,2))) AS up,
               SUM(${a}.field = 'bid' AND CAST(${a}.new_value AS DECIMAL(12,2)) < CAST(${a}.old_value AS DECIMAL(12,2))) AS down,
               SUM(${a}.field = 'budget') AS budgets,
-              SUM(${a}.field = 'created' AND ${a}.entity_type IN ('keyword','target')) AS added,
-              MAX(CASE WHEN ${a}.field = 'created' AND ${a}.entity_type IN ('keyword','target') THEN ${a}.created_at END) AS added_at,
+              SUM(${a}.field = 'created' AND ${a}.entity_type IN ('keyword','target') AND NOT ${movedIntoSql(a)}) AS added,
+              MAX(CASE WHEN ${a}.field = 'created' AND ${a}.entity_type IN ('keyword','target') AND NOT ${movedIntoSql(a)} THEN ${a}.created_at END) AS added_at,
               SUM(${neg} AND NOT ${movedTermBlockSql(a)}) AS blocked,
               MAX(CASE WHEN ${neg} AND NOT ${movedTermBlockSql(a)} THEN ${a}.created_at END) AS blocked_at,
               SUM(${neg} AND ${movedTermBlockSql(a)}) AS moved,
@@ -59,8 +59,9 @@ export function dayCountsOf(r: Record<string, unknown>): DayCounts {
   const campaigns = n('paused_campaigns'), adGroups = n('paused_ad_groups'), keywords = n('paused_keywords'), productAds = n('paused_product_ads');
   return {
     up: n('up'), down: n('down'), budgets: n('budgets'),
-    // A move adds the keyword AND blocks the term: one action, said once, as a move.
-    added: Math.max(0, n('added') - n('moved')),
+    // A move adds the keyword(s) AND blocks the term: one action, said once, as a move. Its
+    // keyword rows (one per match type) are left out of `added` in the SQL (movedIntoSql).
+    added: n('added'),
     blocked: n('blocked'), moved: n('moved'),
     paused: {
       campaigns, ad_groups: adGroups, keywords, product_ads: productAds,

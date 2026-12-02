@@ -69,6 +69,19 @@ export function movedTermBlockSql(a: string): string {
 }
 
 /**
+ * SQL that is true for a change_events row (alias `a`) that is the keyword / product target a
+ * MOVED term went into (the other side of movedTermBlockSql). A move adds one row per match
+ * type (EXACT and PHRASE = two) but blocks once, so "keywords found" leaves these rows out
+ * instead of subtracting the number of moves (review, Dec 2026).
+ */
+export function movedIntoSql(a: string): string {
+  return `(${a}.field = 'created' AND ${a}.entity_type IN ('keyword','target') AND EXISTS (
+    SELECT 1 FROM change_events ng
+     WHERE ng.field = 'created' AND ng.entity_type IN ('negative_keyword','negative_target')
+       AND ${movedPairSql('ng', a)}))`;
+}
+
+/**
  * The pairing behind movedTermBlockSql: `mv` is the keyword / product target the blocked term
  * (`a`) was moved into. Also joined directly, to name the manual campaign it went to.
  */

@@ -502,7 +502,11 @@ export const advertisingRepository = {
     const col = q.order_column && CAMPAIGN_ORDER_COLS.has(q.order_column) ? q.order_column : 'id';
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
-    const total = await this.countCampaigns(dbName, q);
+    // Counted with this list's own conditions (not countCampaigns), so the total matches the rows.
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) as total FROM (SELECT DISTINCT campaign_id, ad_type FROM all_campaign_list ${where}) _sub`, params,
+    );
+    const total = Number((countRows[0] as Record<string, unknown> | undefined)?.['total'] ?? 0);
 
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT t.id, t.ad_type, t.campaign_id, t.portfolio_id, t.campaign_name, t.start_date, t.end_date,

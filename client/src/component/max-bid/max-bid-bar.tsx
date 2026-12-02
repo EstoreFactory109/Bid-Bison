@@ -90,6 +90,7 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
   const [listSource, setListSource] = useState<"saved" | "preview">("saved");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
   const previewSeq = useRef(0);
   const [form, setForm] = useState<Record<AdType, number | null> & { lower_existing: boolean; keep_winners: boolean; placement: number | null; budget: Record<AdType, number | null> }>({
     SP: null, SB: null, SD: null, lower_existing: true, keep_winners: false, placement: null, budget: { SP: null, SB: null, SD: null },
@@ -121,6 +122,7 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
       previewSeq.current++;
       setPreview(null);
       setPreviewLoading(false);
+      setPreviewFailed(false);
       return;
     }
     const seq = ++previewSeq.current;
@@ -130,7 +132,9 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
       const res = await MakeApiCall(`max-bids/preview?marketplace_id=${marketplaceId}${q}`, "get", null, true);
       if (seq !== previewSeq.current) return;
       setPreviewLoading(false);
-      setPreview(res?.status ? (((res.data as any)?.data ?? null) as Preview | null) : null);
+      const data = res?.status ? (((res.data as any)?.data ?? null) as Preview | null) : null;
+      setPreview(data);
+      setPreviewFailed(!data);
     }, 400);
     return () => clearTimeout(timer);
   }, [editOpen, marketplaceId, form.SP, form.SB, form.SD]);
@@ -311,8 +315,10 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
         ))}
         {AD_TYPES.some((t) => form[t] != null) && (
           <div className="fs-7 mb-3">
-            {previewLoading || !preview ? (
+            {previewLoading ? (
               <span className="text-gray-500">Checking your live bids...</span>
+            ) : previewFailed || !preview ? (
+              <span className="text-gray-500">Could not check your live bids against these values. You can still save.</span>
             ) : preview.over_total > 0 ? (
               <span className="text-warning">
                 {plural(preview.over_total, "live bid")} {preview.over_total === 1 ? "is" : "are"} above these values ({overSummary(preview.over_by_type)}).{" "}
