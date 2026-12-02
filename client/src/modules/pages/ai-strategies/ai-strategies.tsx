@@ -20,6 +20,7 @@ import StrategyInsights from "./lib/strategy-insights";
 import ChangeStrategyModal from "./lib/change-strategy-modal";
 import AiOverviewCard from "../../../component/ai-activity/ai-overview-card";
 import StrategyOverlaps from "./lib/strategy-overlaps";
+import { formatMoneyCents } from "../../../utils/format";
 import { useStrategyOwner } from "./lib/strategy-conflict-modal";
 import { conflictOf } from "./lib/strategy-conflict";
 import { DownOutlined, MoreOutlined, PlusOutlined } from "@ant-design/icons";
@@ -455,7 +456,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
           "-"
         ) : (
           <span className="text-gray-900">
-            {r?.bid_floor != null ? `${currencySign}${r.bid_floor}` : "-"} – {r?.bid_ceiling != null ? `${currencySign}${r.bid_ceiling}` : "-"}
+            {r?.bid_floor != null ? formatMoneyCents(Number(r.bid_floor), currencySign) : "-"} – {r?.bid_ceiling != null ? formatMoneyCents(Number(r.bid_ceiling), currencySign) : "-"}
           </span>
         ),
     },
@@ -521,12 +522,12 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     {
       title: "Bid Floor (USD)",
       dataIndex: "bid_floor",
-      render: (t) => (t === null || t === undefined ? "-" : `$${t}`),
+      render: (t) => (t === null || t === undefined ? "-" : formatMoneyCents(Number(t), "$")),
     },
     {
       title: "Bid Ceiling (USD)",
       dataIndex: "bid_ceiling",
-      render: (t) => (t === null || t === undefined ? "-" : `$${t}`),
+      render: (t) => (t === null || t === undefined ? "-" : formatMoneyCents(Number(t), "$")),
     },
     {
       title: "Total Campaigns",
@@ -833,6 +834,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
         onHide={() => { setViewStrategyOpen(false); setViewStrategyData(null); }}
         data={viewStrategyData}
         loading={viewStrategyLoading}
+        currencySign={currencySign}
       />
 
       <StrategyClientsModal
