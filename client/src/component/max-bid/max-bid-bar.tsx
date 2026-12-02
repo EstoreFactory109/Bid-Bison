@@ -1,5 +1,5 @@
 import { Alert, Button, InputNumber, Modal, Popconfirm, Switch, Table, Tag } from "antd";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { MakeApiCall } from "../../apis/make-api-call";
 import { DisplayNotification } from "../../config";
@@ -66,6 +66,16 @@ interface Status {
   winners_kept?: number;
 }
 
+/** The bids that would be above the max bids typed in the dialog (GET max-bids/preview, nothing saved). */
+interface Preview {
+  over_total: number;
+  over_by_type: Record<AdType, number>;
+  rows: OverRow[];
+}
+
+const overSummary = (byType: Record<AdType, number>) =>
+  AD_TYPES.filter((t) => byType[t] > 0).map((t) => `${byType[t]} ${AD_NAME[t]}`).join(", ");
+
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null; onChanged?: () => void }) => {
@@ -76,6 +86,11 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
   const [campaignsOpen, setCampaignsOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [lowering, setLowering] = useState(false);
+  // The list dialog shows either the saved max's bids or the dialog's typed values (preview).
+  const [listSource, setListSource] = useState<"saved" | "preview">("saved");
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const previewSeq = useRef(0);
   const [form, setForm] = useState<Record<AdType, number | null> & { lower_existing: boolean; keep_winners: boolean; placement: number | null; budget: Record<AdType, number | null> }>({
     SP: null, SB: null, SD: null, lower_existing: true, keep_winners: false, placement: null, budget: { SP: null, SB: null, SD: null },
   });
@@ -96,6 +111,29 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
     setLoadFailed(false);
     load();
   }, [load]);
+
+  // While the dialog is open, the bids above the typed max bids, so they can be seen BEFORE a
+  // cap is saved. Debounced; an older answer never overwrites a newer one.
+  useEffect(() => {
+    if (!editOpen || !marketplaceId) return;
+    const typed = AD_TYPES.filter((t) => form[t] != null);
+    if (!typed.length) {
+      previewSeq.current++;
+      setPreview(null);
+      setPreviewLoading(false);
+      return;
+    }
+    const seq = ++previewSeq.current;
+    setPreviewLoading(true);
+    const timer = setTimeout(async () => {
+      const q = typed.map((t) => `&${t.toLowerCase()}=${encodeURIComponent(String(form[t]))}`).join("");
+      const res = await MakeApiCall(`max-bids/preview?marketplace_id=${marketplaceId}${q}`, "get", null, true);
+      if (seq !== previewSeq.current) return;
+      setPreviewLoading(false);
+      setPreview(res?.status ? (((res.data as any)?.data ?? null) as Preview | null) : null);
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [editOpen, marketplaceId, form.SP, form.SB, form.SD]);
 
   if (marketplaceId && !status && loadFailed) {
     return <div className="text-muted fs-7 mb-4">Could not load your account limits. Please reload the page.</div>;
@@ -158,9 +196,12 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
     onChanged?.();
   };
 
-  const summary = AD_TYPES.filter((t) => status.over_by_type[t] > 0)
-    .map((t) => `${status.over_by_type[t]} ${AD_NAME[t]}`)
-    .join(", ");
+  const summary = overSummary(status.over_by_type);
+  const openList = (source: "saved" | "preview") => {
+    setListSource(source);
+    setListOpen(true);
+  };
+  const listed = listSource === "preview" && preview ? preview : status;
 
   return (
     <div className="px-9 pt-2">
@@ -173,7 +214,7 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
             </Tag>
           ))
         ) : (
-          <span className="text-gray-500">not set, so bids have no upper limit</span>
+          <span className="text-gray-500">not set, so bids have no upper limit. Type a max in "Set limits" to see which bids are above it before saving.</span>
         )}
         {placementLimit != null && <Tag color="blue">Placements up to {placementLimit}%</Tag>}
         {AD_TYPES.filter((t) => budgetLimits[t] != null).map((t) => (
@@ -225,7 +266,7 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
           description={`${summary}. New changes from Bid Bison stay under the max, but these bids were set before or in the Amazon console.`}
           action={
             <div className="d-flex flex-column gap-2">
-              <Button size="small" onClick={() => setListOpen(true)}>See them</Button>
+              <Button size="small" onClick={() => openList("saved")}>See them</Button>
               <Popconfirm
                 title={`Lower ${plural(status.over_total, "bid")} to your max bid on Amazon?`}
                 okText="Lower them"
@@ -268,6 +309,20 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
             />
           </div>
         ))}
+        {AD_TYPES.some((t) => form[t] != null) && (
+          <div className="fs-7 mb-3">
+            {previewLoading || !preview ? (
+              <span className="text-gray-500">Checking your live bids...</span>
+            ) : preview.over_total > 0 ? (
+              <span className="text-warning">
+                {plural(preview.over_total, "live bid")} {preview.over_total === 1 ? "is" : "are"} above these values ({overSummary(preview.over_by_type)}).{" "}
+                <Button size="small" type="link" className="p-0" onClick={() => openList("preview")}>See them</Button>
+              </span>
+            ) : (
+              <span className="text-success">No live bid is above these values.</span>
+            )}
+          </div>
+        )}
         <div className="fw-semibold mt-5 mb-2">Placements (Sponsored Products)</div>
         <div className="d-flex align-items-center justify-content-between mb-3">
           <span className="fs-7 text-gray-600">Highest increase for top of search, rest of search and product pages</span>
@@ -343,29 +398,40 @@ const MaxBidBar = ({ marketplaceId, onChanged }: { marketplaceId: string | null;
       </Modal>
 
       <Modal
-        title={`${plural(status.over_total, "bid")} above your max bid`}
+        title={listSource === "preview"
+          ? `${plural(listed.over_total, "bid")} above the max bids you typed`
+          : `${plural(listed.over_total, "bid")} above your max bid`}
         open={listOpen}
         onCancel={() => setListOpen(false)}
         width={900}
-        footer={[
-          <Button key="close" onClick={() => setListOpen(false)}>Close</Button>,
-          <Popconfirm
-            key="lower"
-            title={`Lower ${plural(status.over_total, "bid")} to your max bid on Amazon?`}
-            okText="Lower them"
-            onConfirm={lowerNow}
-          >
-            <Button type="primary" loading={lowering}>Lower all to the max</Button>
-          </Popconfirm>,
-        ]}
+        footer={listSource === "preview"
+          ? [<Button key="close" onClick={() => setListOpen(false)}>Close</Button>]
+          : [
+            <Button key="close" onClick={() => setListOpen(false)}>Close</Button>,
+            <Popconfirm
+              key="lower"
+              title={`Lower ${plural(status.over_total, "bid")} to your max bid on Amazon?`}
+              okText="Lower them"
+              onConfirm={lowerNow}
+            >
+              <Button type="primary" loading={lowering}>Lower all to the max</Button>
+            </Popconfirm>,
+          ]}
       >
-        {status.over_total > status.rows.length && (
-          <p className="text-gray-600 fs-7">Showing the {status.rows.length} highest. The button lowers all {status.over_total}.</p>
+        {listSource === "preview" && (
+          <p className="text-gray-600 fs-7">
+            Nothing is saved or changed yet. Save the limits with "bring values above the limits back down" on to lower these bids.
+          </p>
+        )}
+        {listed.over_total > listed.rows.length && (
+          <p className="text-gray-600 fs-7">
+            Showing the {listed.rows.length} highest of {listed.over_total}.{listSource === "saved" ? ` The button lowers all ${listed.over_total}.` : ""}
+          </p>
         )}
         <Table
           size="small"
           rowKey={(r: OverRow) => `${r.ad_type}-${r.keyword_id}`}
-          dataSource={status.rows}
+          dataSource={listed.rows}
           pagination={{ pageSize: 20, showSizeChanger: false }}
           scroll={{ x: 760 }}
           columns={[
