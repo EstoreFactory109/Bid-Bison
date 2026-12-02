@@ -213,6 +213,40 @@ export class StripeClient {
   }
 
   /**
+   * Same check as hasDefaultPaymentMethod, but null when Stripe could not be asked, so a
+   * caller that stores the answer never records "no card" during a Stripe outage.
+   */
+  async cardOnFile(customerId: string): Promise<boolean | null> {
+    const stripe = getStripe();
+    try {
+      const customer = await stripe.customers.retrieve(customerId);
+      if (customer.deleted) return false;
+      if (customer.invoice_settings?.default_payment_method) return true;
+      const methods = await stripe.paymentMethods.list({ customer: customerId, type: 'card', limit: 1 });
+      return methods.data.length > 0;
+    } catch (err) {
+      // A customer Stripe no longer has (deleted, or from another mode) has no card.
+      if ((err as { code?: string })?.code === 'resource_missing') return false;
+      return null;
+    }
+  }
+
+  /**
+   * Unix seconds of the customer's first invoice that took money, null when none has.
+   * Throws when Stripe cannot be asked. Pages through every paid invoice.
+   */
+  async firstPaidAt(customerId: string): Promise<number | null> {
+    const stripe = getStripe();
+    let first: number | null = null;
+    for await (const inv of stripe.invoices.list({ customer: customerId, status: 'paid', limit: 100 })) {
+      if (!inv.amount_paid || inv.amount_paid <= 0) continue;
+      const at = inv.status_transitions?.paid_at ?? inv.created;
+      if (at && (first === null || at < first)) first = at;
+    }
+    return first;
+  }
+
+  /**
    * The card Stripe would charge (the customer's default, else their first card), as the
    * billing page shows it: brand, last 4 digits, expiry. Null when there is none or Stripe
    * cannot be asked. One customer read with the payment method expanded.

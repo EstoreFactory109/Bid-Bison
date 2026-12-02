@@ -3,6 +3,7 @@ import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import { redisConnection } from '../queues/redis.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { salesSnapshotService } from '../services/sales-snapshot.service.js';
+import { paymentStatusService } from '../services/payment-status.service.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -15,6 +16,9 @@ const salesSnapshotWorker = registerWorker(new Worker(
   async (job) => {
     logger.info(`sales-snapshot: sweep starting jobId=${job.id}`);
     await salesSnapshotService.run();
+    // Same 6-hour pass keeps the admin "Paid" count right (a card removed, a missed webhook).
+    await paymentStatusService.sweep().catch((err: Error) =>
+      logger.warn(`payment-status: sweep failed: ${err.message}`));
   },
   { connection: redisConnection, concurrency: 1, autorun: false },
 ));

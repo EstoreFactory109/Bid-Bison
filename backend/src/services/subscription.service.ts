@@ -42,6 +42,7 @@ import { USER_TYPE } from '../constants/user-types.js';
 import { lifecycleActivationService } from './lifecycle-activation.service.js';
 import { lifecycleCancelService } from './lifecycle-cancel.service.js';
 import { conversionTrackingService, isTrackableUser, subscriptionValue } from './conversion-tracking.service.js';
+import { paymentStatusService } from './payment-status.service.js';
 import { userRepository } from '../repositories/user.repository.js';
 import type Stripe from 'stripe';
 import type { User } from '../models/user.model.js';
@@ -1403,6 +1404,8 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session): Promis
   // carries a `subscription` field of its own.
   if (session.mode === 'setup') {
     const before = await attachPaymentMethodFromSetup(ctx, customerId, session);
+    // Admin "Paid" count: the card is now on file.
+    void paymentStatusService.refresh(ctx.userId);
     // A trial (or a trial that ran out and paused) getting its first card is the
     // conversion. An active subscriber swapping cards is not.
     if (before && (before.status === 'trialing' || before.status === 'paused')) {
@@ -1430,6 +1433,8 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session): Promis
   // Ad platforms (Meta Subscribe), valued at the plan price — a trial checkout
   // charges $0. The success page fires the browser copy with the same sub_<session> id.
   void conversionTrackingService.trackCardAdded(ctx.userId, session.id, subscriptionValue(stripeSub));
+  // Admin "Paid" count: a subscription checkout usually leaves a card on file.
+  void paymentStatusService.refresh(ctx.userId);
 
   logger.info(`webhook: checkout completed userId=${ctx.userId} subscriptionId=${subscriptionId}`);
 
@@ -1797,6 +1802,12 @@ async function handleInvoicePaid(invoice: Stripe.Invoice): Promise<void> {
   const customerId = invoice.customer as string;
   const ctx = await resolveUserByCustomer(customerId);
   if (!ctx) return;
+
+  // Admin "Paid" count: money taken. Before the tenant lookup so a missing tenant row
+  // never hides a real payment.
+  if (invoice.amount_paid > 0) {
+    void paymentStatusService.recordPayment(ctx.userId, invoice.status_transitions?.paid_at ?? invoice.created);
+  }
 
   const sub = await subscriptionRepository.getSubscription(ctx.dbName, ctx.userId);
   if (!sub) return;

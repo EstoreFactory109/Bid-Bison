@@ -163,7 +163,7 @@ export const userController = {
 
       const headers = [
         'Name', 'Email', 'Contact No', 'Company Name',
-        'User Type', 'Card Connected', 'Seller Account', 'Ads Account',
+        'User Type', 'Card Connected', 'First Payment', 'Seller Account', 'Ads Account',
         'Sales (30d)', 'Sales Marketplace', 'Products',
         'Pending Reports', 'Plan Status', 'Joining Date',
         'Source', 'Campaign',
@@ -177,6 +177,7 @@ export const userController = {
           u.company_name  ?? '',
           userTypeLabel(u.user_type),
           yesNo(conn.card),
+          u.first_paid_at ? new Date(u.first_paid_at * 1000).toISOString().split('T')[0] : '',
           yesNo(conn.sp),
           yesNo(conn.ads),
           u.sales_30d != null
