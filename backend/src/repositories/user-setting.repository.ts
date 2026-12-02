@@ -142,6 +142,22 @@ export const userSettingRepository = {
   },
 
   /**
+   * Brand / account names of the live connections (Advertising profiles first, then SP-API),
+   * read from credential_details.seller_name, where both connect paths store them (the plain
+   * seller_name column is never written). Same source as the admin list's Brand column.
+   */
+  async listConnectedBrandNames(dbName: string): Promise<string[]> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.seller_name')) AS brand
+         FROM user_credentials
+        WHERE status = 1 AND deleted_at IS NULL AND JSON_VALID(credential_details)
+        ORDER BY credential_type = 'Advertising-API' DESC, id`,
+    );
+    return rows.map((r) => r['brand'] as string | null).filter((b): b is string => !!b && b !== 'null');
+  },
+
+  /**
    * Whether this marketplace already occupies a slot in the plan's allowance.
    *
    * Must match `countActiveAdvertisingMarketplaces` exactly (`status = 1 AND

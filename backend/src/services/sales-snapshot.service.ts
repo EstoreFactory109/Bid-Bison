@@ -5,6 +5,8 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { getExchangeRates } from '../lib/exchange-rate.client.js';
 import { USD_EXCHANGE_RATES } from './agency-broadcast.service.js';
 import { userManagementRepository } from '../repositories/user-management.repository.js';
+import { userSettingRepository } from '../repositories/user-setting.repository.js';
+import { joinBrandNames } from '../utils/search-text.util.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { invalidateAdminUsersList } from '../utils/cache.util.js';
 import { logger } from '../utils/logger.js';
@@ -204,6 +206,9 @@ export const salesSnapshotService = {
       while (next < tenants.length) {
         const tenant = tenants[next++]!;
         try {
+          // Brand names for the Manage Users search first: a slow sales read must not hold them up.
+          await salesSnapshotService.syncBrandNames(tenant.id, tenant.db_name).catch((err: unknown) =>
+            logger.debug(`brand-names: skipped userId=${tenant.id} - ${(err as Error).message}`));
           const snapshot = pickTopMarketplace(await readTenant(tenant.db_name), rates);
           await userManagementRepository.saveSalesSnapshot(tenant.id, snapshot, now);
           // Same pass keeps the list's Autopilot flag right (a missed live update, or a
@@ -226,10 +231,11 @@ export const salesSnapshotService = {
   },
 
   /**
-   * Fills the Manage Users Autopilot flag for every account from its autopilot_settings, in
-   * one pass. Run at every boot: the flag is otherwise only written when a seller changes
-   * Autopilot or by the 6-hour sweep, so after the column first shipped every account that
-   * had Autopilot on long before (That Mouse) showed nothing. One small query per tenant.
+   * Fills the Manage Users Autopilot flag for every account from its autopilot_settings, and
+   * the searchable brand names, in one pass. Run at every boot: the flag is otherwise only
+   * written when a seller changes Autopilot or by the 6-hour sweep, so after the column first
+   * shipped every account that had Autopilot on long before (That Mouse) showed nothing.
+   * Two small queries per tenant.
    */
   async syncAutopilotFlags(): Promise<{ on: number; checked: number }> {
     const tenants = await userManagementRepository.findForSalesSnapshot();
@@ -240,6 +246,10 @@ export const salesSnapshotService = {
       while (next < tenants.length) {
         const t = tenants[next++]!;
         try {
+          // Brand names for the Manage Users search, at boot too: the 6-hour sweep is slow
+          // and the column starts empty. One small query; a failure leaves the old copy.
+          await salesSnapshotService.syncBrandNames(t.id, t.db_name).catch((err: unknown) =>
+            logger.debug(`brand-names: skipped userId=${t.id} - ${(err as Error).message}`));
           const status = autopilotAdminStatus(await autopilotRepository.listSettingsStrict(t.db_name));
           await userManagementRepository.setAutopilotStatus(t.id, status, now);
           if (status === 'auto' || status === 'suggest') on += 1;
@@ -252,6 +262,16 @@ export const salesSnapshotService = {
     await invalidateAdminUsersList();
     logger.info(`autopilot-flags: ${on} of ${tenants.length} accounts have Autopilot on`);
     return { on, checked: tenants.length };
+  },
+
+  /**
+   * Copies the account's connected brand names (tenant credentials) onto users.brand_names,
+   * the column the Manage Users search reads. Throws when the tenant cannot be read, so the
+   * previous copy stays.
+   */
+  async syncBrandNames(userId: number, dbName: string): Promise<void> {
+    const names = await userSettingRepository.listConnectedBrandNames(dbName);
+    await userManagementRepository.setBrandNames(userId, joinBrandNames(names));
   },
 
   /** True once any account has a snapshot — used to decide whether to sweep at boot. */
