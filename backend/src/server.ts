@@ -5,6 +5,7 @@ import { schedulerService } from './services/scheduler.service.js';
 import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService, appliedRuleLogTimeBackfillService, dayPartingBroadcastMarkerBackfillService, dayPartingBidStateBackfillService, inventoryGuardStateBackfillService, autopilotSchemaBackfillService, migrationReconcileService } from './services/user-db-migration.service.js';
 import { aiStrategyReportBackfillService, refreshWindowBackfillService } from './services/event-seeder.service.js';
 import { integrationCompleteEmailService } from './services/integration-complete-email.service.js';
+import { paymentStatusService } from './services/payment-status.service.js';
 import { getEnvPlans } from './lib/stripe-plans.js';
 import { startTenantPoolSweeper } from './lib/tenant-db.js';
 import { amsPollerService } from './services/ams-poller.service.js';
@@ -115,6 +116,11 @@ mainDbMigrationService.syncSchema()
       // when missing. Idempotent, logs per offer, never blocks serving.
       ensureOffers().catch((err: Error) => {
         logger.error(`Offer sync failed: ${err.message}`);
+      });
+      // Admin "Paid" count: read every Stripe customer's card / payment state once after
+      // the columns ship. Later sweeps ride the 6-hour sales-snapshot job.
+      paymentStatusService.backfillOnce().catch((err: Error) => {
+        logger.error(`Payment-status backfill failed: ${err.message}`);
       });
       // Backfill the one-account-per-marketplace DB constraint on existing tenants.
       // Non-blocking and idempotent — never prevents the server from serving traffic.

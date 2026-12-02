@@ -104,16 +104,8 @@ export const userController = {
       const connMap = new Map<number, ConnInfo>();
 
       const fetchConn = async (u: (typeof data)[number]): Promise<void> => {
-        let card = false;
-        if ((u as any).stripe_id) {
-          try {
-            const customer = await stripeClient.getCustomer((u as any).stripe_id);
-            if (customer && !('deleted' in customer)) {
-              const c = customer as import('stripe').default.Customer;
-              card = !!(c.invoice_settings?.default_payment_method || c.default_source);
-            }
-          } catch { /* Stripe unavailable */ }
-        }
+        // Same check as the list's Card column (Link and subscription defaults count).
+        const card = (u as any).stripe_id ? await stripeClient.hasDefaultPaymentMethod((u as any).stripe_id) : false;
         let sp = false, ads = false;
         const dbName: string | null | undefined = (u as any).db_name;
         if (dbName) {
@@ -163,7 +155,7 @@ export const userController = {
 
       const headers = [
         'Name', 'Email', 'Contact No', 'Company Name',
-        'User Type', 'Card Connected', 'Seller Account', 'Ads Account',
+        'User Type', 'Card Connected', 'First Payment', 'Seller Account', 'Ads Account',
         'Sales (30d)', 'Sales Marketplace', 'Products',
         'Pending Reports', 'Plan Status', 'Joining Date',
         'Source', 'Campaign',
@@ -177,6 +169,7 @@ export const userController = {
           u.company_name  ?? '',
           userTypeLabel(u.user_type),
           yesNo(conn.card),
+          u.first_paid_at ? new Date(u.first_paid_at * 1000).toISOString().split('T')[0] : '',
           yesNo(conn.sp),
           yesNo(conn.ads),
           u.sales_30d != null

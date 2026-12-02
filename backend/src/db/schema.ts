@@ -85,6 +85,13 @@ export const users = mysqlTable('users', {
   // Stripe subscription has been cancelled, and every Stripe webhook for its customer
   // is ignored so nothing from Stripe can overwrite the plan — see grantManagedPlan.
   managed_plan_at: bigint('managed_plan_at', { mode: 'number' }),
+  // Real payment state from Stripe, for the admin Manage Users "Paid" count (which never
+  // calls Stripe per row). card_on_file_at = Stripe has a card it could charge (null =
+  // none); first_paid_at = the first invoice that took money; payment_checked_at = last
+  // time Stripe was asked. Written without touching updated_at by paymentStatusService.
+  card_on_file_at: bigint('card_on_file_at', { mode: 'number' }),
+  first_paid_at: bigint('first_paid_at', { mode: 'number' }),
+  payment_checked_at: bigint('payment_checked_at', { mode: 'number' }),
   // Autopilot, mirrored from the tenant's autopilot_settings for the admin Manage Users list
   // (which never queries tenant DBs): 'auto' | 'suggest' (on) | 'paused' | NULL (never set up
   // or switched off). autopilot_on_at = when it was switched on. Written without touching

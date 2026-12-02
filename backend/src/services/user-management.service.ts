@@ -98,8 +98,9 @@ export const userManagementService = {
         createdFrom:  opts.createdFrom,
         createdTo:    opts.createdTo,
         source:       opts.source,
-        // Agency clients sit under their agency's row; a search still finds them directly.
-        hideAgencyClients: !opts.search?.trim(),
+        // Agency clients sit under their agency's row; a search, or the "Agency clients"
+        // pill, still lists them directly.
+        hideAgencyClients: !opts.search?.trim() && opts.stripeStatus !== 'agency_client',
       }),
       userManagementRepository.getStatusCounts(),
     ]);
