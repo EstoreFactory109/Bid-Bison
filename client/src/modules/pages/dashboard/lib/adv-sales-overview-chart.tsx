@@ -5,6 +5,18 @@ import React, { useEffect, useRef } from "react";
 import NoData from "../../../../component/no-data";
 import { useTheme } from "../../../../app/theme/ThemeContext";
 
+/**
+ * Series name -> metric key, the same labels the dashboard gives its series (and
+ * `GET advertising/dashboard/filters` metrics_data sends). The chart used to read this only from
+ * that API answer; when the trend data arrived first, the chart was drawn with an empty map:
+ * every series on the first axis (ACoS / RoAS flat at 0 under the sales bars) and the tooltip
+ * showing "undefined4.78undefined" (Dec 2026).
+ */
+const SERIES_KEY: Record<string, string> = {
+  ACoS: "acos", RoAS: "roas", Spend: "spend", "Total Sales": "sales", CPC: "cpc", CVR: "cvr",
+  Orders: "unit_ordered", Clicks: "clicks", CTR: "ctr", SPC: "spc", Impressions: "impressions",
+};
+
 export default function (props) {
   const {
     currency_sign,
@@ -82,6 +94,10 @@ export default function (props) {
     },
   };
 
+  const keyOf = (name: string): string => apiResAdvDailyTrends?.[name] ?? SERIES_KEY[name] ?? "";
+  const prefixOf = (name: string): string => sign?.[keyOf(name)]?.valuePrefix ?? "";
+  const suffixOf = (name: string): string => sign?.[keyOf(name)]?.valueSuffix ?? "";
+
   useEffect(() => {
     if (chartXAxis?.length === 0 || chartSeries?.length === 0) return;
     Highcharts.chart("line-chart", {
@@ -148,11 +164,7 @@ export default function (props) {
         data: d?.data,
         borderColor: chartBg,
         borderWidth: 2,
-        yAxis: sign?.[apiResAdvDailyTrends[d?.name]]?.valuePrefix
-          ? 1
-          : sign?.[apiResAdvDailyTrends[d?.name]]?.valueSuffix
-          ? 2
-          : 0,
+        yAxis: prefixOf(d?.name) ? 1 : suffixOf(d?.name) ? 2 : 0,
       })),
       tooltip: {
         useHTML: true,
@@ -173,15 +185,15 @@ export default function (props) {
             this.series.name +
             "</span>" +
             ": <b>" +
-            sign?.[apiResAdvDailyTrends[this.series.name]]?.valuePrefix +
+            prefixOf(this.series.name) +
             this.y?.toLocaleString() +
-            sign?.[apiResAdvDailyTrends[this.series.name]]?.valueSuffix +
+            suffixOf(this.series.name) +
             "</b><br/>"
           );
         },
       },
     });
-  }, [chartSeries, mode]);
+  }, [chartSeries, chartXAxis, mode, apiResAdvDailyTrends, currency_sign]);
 
   const chartRef = useRef(null);
 
