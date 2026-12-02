@@ -1507,7 +1507,7 @@ export const advertisingService = {
     const noPagination  = q.no_pagination === true || q.no_pagination === 'true' || q.no_pagination === '1';
 
     if (noPagination) {
-      const metaRows = await advertisingRepository.listAllCampaignsMeta(dbName, {
+      const metaFilter = {
         marketplace_id:     q.marketplace_id,
         profile_id:         q.profile_id,
         campaign_name:      q.campaign_name,
@@ -1516,7 +1516,8 @@ export const advertisingService = {
         targeting_settings: q.targeting_settings,
         budget_type:        q.budget_type,
         portfolio_id:       q.portfolio_id,
-      });
+      };
+      const metaRows = await advertisingRepository.listAllCampaignsMeta(dbName, metaFilter);
 
       // Merge performance metrics for the selected date range. Without this the
       // list returned raw metadata only, so every metric column (impressions,
@@ -1565,10 +1566,23 @@ export const advertisingService = {
         CVR:   calcCvr(totalOrders, totalClicks),
       };
 
+      // The account's campaign count without the search / filters, so the page can say
+      // "Showing 8 of 1,269 campaigns". One COUNT, only when something narrowed the list.
+      const narrowed = metricFilters.length > 0 || Boolean(
+        metaFilter.campaign_name || metaFilter.ad_type || metaFilter.state ||
+        metaFilter.targeting_settings || metaFilter.budget_type || metaFilter.portfolio_id,
+      );
+      const total_unfiltered = narrowed
+        ? await advertisingRepository.countCampaigns(dbName, {
+            marketplace_id: q.marketplace_id, profile_id: q.profile_id,
+          })
+        : records.length;
+
       return {
         records,
         pagination: buildPaginationMeta(1, records.length || 1, records.length),
-        sum_of_column_data,
+        sum_of_column_data: { ...sum_of_column_data, campaign_count: records.length },
+        total_unfiltered,
       };
     }
 

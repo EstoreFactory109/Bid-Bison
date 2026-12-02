@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatMoneyCents } from '../../utils/format';
+import { adTypeLabel, capitalizeWord, formatDay, formatMoneyCents } from '../../utils/format';
 
 describe('formatMoneyCents', () => {
   it('always shows two decimals, thousands separators and no space after the sign', () => {
@@ -14,5 +14,37 @@ describe('formatMoneyCents', () => {
     expect(formatMoneyCents(-3.1, '$')).toBe('-$3.10');
     expect(formatMoneyCents(-0.001, '$')).toBe('$0.00');
     expect(formatMoneyCents(NaN, '$')).toBe('$0.00');
+  });
+});
+
+describe('adTypeLabel', () => {
+  it('names each ad type in plain words', () => {
+    expect(adTypeLabel('SPONSORED_PRODUCTS')).toBe('Sponsored Products');
+    expect(adTypeLabel('SPONSORED_BRANDS')).toBe('Sponsored Brands');
+    expect(adTypeLabel('sponsored_display')).toBe('Sponsored Display');
+    expect(adTypeLabel('SPONSORED_TV')).toBe('Sponsored TV');
+    expect(adTypeLabel('sp')).toBe('Sponsored Products');
+    expect(adTypeLabel('OTHER')).toBe('OTHER');
+    expect(adTypeLabel(null)).toBe('');
+  });
+});
+
+describe('capitalizeWord', () => {
+  it('gives one spelling whatever case Amazon sent', () => {
+    expect(capitalizeWord('DAILY')).toBe('Daily');
+    expect(capitalizeWord('daily')).toBe('Daily');
+    expect(capitalizeWord('LIFETIME')).toBe('Lifetime');
+    expect(capitalizeWord(undefined)).toBe('');
+  });
+});
+
+describe('formatDay', () => {
+  it('shows a stored day in the app format without moving it a day', () => {
+    expect(formatDay('2026-07-29T00:00:00.000Z')).toBe('Jul 29, 2026');
+    expect(formatDay('2026-07-29')).toBe('Jul 29, 2026');
+    expect(formatDay('20260105')).toBe('Jan 05, 2026');
+    expect(formatDay('')).toBe('');
+    expect(formatDay(null)).toBe('');
+    expect(formatDay('not a date')).toBe('not a date');
   });
 });

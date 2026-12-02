@@ -16,7 +16,7 @@ import {
 } from "antd";
 import dayjs from "dayjs";
 import moment from "moment";
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { GlobalContext } from "../../../../commonContext";
@@ -27,6 +27,7 @@ import { clearCacheByPrefix, getCached, setCached } from "../../../../utils/api-
 import Pagination from "../../../../component/pagination";
 import {
   ConvertParams,
+  DateFormat,
   DefaultPerPage,
   DisplayNotification,
   DownloadCsvUsingApi,
@@ -47,6 +48,15 @@ import { useReportPageInit } from "../../../../core/report/useReportPageInit";
 import { useDebouncedSearch } from "../../../../core/report/useDebouncedSearch";
 import { useAttributionRefetch } from "../../../../core/report/useAttributionRefetch";
 import { useStrategyOwner, withOwnerChoice } from "../../ai-strategies/lib/strategy-conflict-modal";
+import { accountScopeOf, readForAccount, writeForAccount } from "../../../../core/report/accountScope";
+import { adTypeLabel, capitalizeWord, formatDay, formatMoneyCents, numberWithCommas } from "../../../../utils/format";
+import {
+  ActiveCampaignFilters,
+  activeFilterChips,
+  type CampaignFilterChip,
+  CLEARED_CAMPAIGN_FILTERS,
+  EMPTY_METRIC_ROWS,
+} from "./lib/active-filters";
 const { useToken } = theme;
 
 // Module-level sorters so useMemo deps stay stable
@@ -112,6 +122,9 @@ const CampaignList = (props) => {
 
   const contextValue = useContext(GlobalContext);
   const isAdmin = (contextValue as any)?.data?.isAdmin == 1;
+  // The account the saved search and filters belong to (they are kept per account, so one
+  // account's search never narrows another's list).
+  const accountScope = useRef(accountScopeOf((contextValue as any)?.data));
 
   // Derive profile_id from the global account switcher.
   // Only Advertising-API accounts carry a profile_id — SP-API accounts don't have one.
@@ -184,21 +197,9 @@ const CampaignList = (props) => {
   const [sortFilters, setSortFilters] = useState("");
   const [sortOrderColumns, setSortOrderColumns] = useState("");
   const [sum_on_campaign, set_sum_on_campaign] = useState<Record<string, any>>({});
-  const [metrics_filter_obj, set_metrics_filter_obj] = useState(() => {
-    try {
-      const saved = localStorage.getItem(CAMPAIGN_METRICS_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch { /* ignore */ }
-    return [
-      {
-        attribute: null,
-        operator: null,
-        value: "",
-      },
-    ];
+  const [metrics_filter_obj, set_metrics_filter_obj] = useState<any[]>(() => {
+    const saved = readForAccount<any[]>(CAMPAIGN_METRICS_KEY, accountScope.current);
+    return Array.isArray(saved) && saved.length > 0 ? saved : EMPTY_METRIC_ROWS;
   });
   const [pagination, setPagination] = useState({
     current: 1,
@@ -231,9 +232,8 @@ const CampaignList = (props) => {
       portfolio_id: null,
     };
     try {
-      const saved = localStorage.getItem(CAMPAIGN_FILTERS_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
+      const parsed = readForAccount<Record<string, any>>(CAMPAIGN_FILTERS_KEY, accountScope.current);
+      if (parsed) {
         return {
           ...defaults,
           ...parsed,
@@ -250,23 +250,21 @@ const CampaignList = (props) => {
   // Persist filters (dates serialized) and metric filters whenever they change,
   // so applied filters are restored after a page refresh.
   useEffect(() => {
-    try {
-      localStorage.setItem(
-        CAMPAIGN_FILTERS_KEY,
-        JSON.stringify({
-          ...all_filters,
-          start_date: all_filters?.start_date?.format?.("YYYY-MM-DD") ?? all_filters?.start_date,
-          end_date: all_filters?.end_date?.format?.("YYYY-MM-DD") ?? all_filters?.end_date,
-        })
-      );
-    } catch { /* ignore */ }
+    writeForAccount(CAMPAIGN_FILTERS_KEY, accountScope.current, {
+      ...all_filters,
+      start_date: all_filters?.start_date?.format?.("YYYY-MM-DD") ?? all_filters?.start_date,
+      end_date: all_filters?.end_date?.format?.("YYYY-MM-DD") ?? all_filters?.end_date,
+    });
   }, [all_filters]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(CAMPAIGN_METRICS_KEY, JSON.stringify(metrics_filter_obj));
-    } catch { /* ignore */ }
+    writeForAccount(CAMPAIGN_METRICS_KEY, accountScope.current, metrics_filter_obj);
   }, [metrics_filter_obj]);
+
+  // What the list on screen was asked for (the drawer edits all_filters before Save), for
+  // the "Search: All" chips, and the account's campaign count without them.
+  const [applied, setApplied] = useState<{ filters: Record<string, any>; rows: any[] } | null>(null);
+  const [totalUnfiltered, setTotalUnfiltered] = useState<number | null>(null);
 
   // ── Automation bar state ─────────────────────────────────────────
   const [aiToggle, setAiToggle] = useState(false);
@@ -311,6 +309,7 @@ const CampaignList = (props) => {
       setOffAmazonWritable(payload?.off_amazon_writable === true);
       setList(payload?.records ?? []);
       setTotalPage(payload?.pagination?.totalCount ?? 0);
+      setTotalUnfiltered(typeof payload?.total_unfiltered === "number" ? payload.total_unfiltered : null);
       set_sum_on_campaign(payload?.sum_of_column_data ?? payload?.sum_on_campaign ?? {});
       setLoading(false);
       setInitialLoading(false);
@@ -334,6 +333,7 @@ const CampaignList = (props) => {
       setList(tableData);
       set_all_campaign_list(tableData);
       setTotalPage(payload?.pagination?.totalCount ?? 0);
+      setTotalUnfiltered(typeof payload?.total_unfiltered === "number" ? payload.total_unfiltered : null);
       set_sum_on_campaign(payload?.sum_of_column_data ?? payload?.sum_on_campaign ?? {});
     } else {
       setLoading(false);
@@ -342,8 +342,10 @@ const CampaignList = (props) => {
     }
   };
   /** Load the list for these filters (default: the current ones) with the current sort and metric filter. */
-  const loadCampaigns = (f = all_filters, options?: Parameters<typeof campaignQuery>[1]) =>
-    GetCampaignList(campaignQuery(f, options));
+  const loadCampaigns = (f = all_filters, options?: Parameters<typeof campaignQuery>[1]) => {
+    setApplied({ filters: f, rows: completeMetrics(options?.rows ?? metrics_filter_obj) });
+    return GetCampaignList(campaignQuery(f, options));
+  };
 
   // Start-up (subscription, agency client, marketplaces). The marketplace state lives in
   // the campaign page, which the filter drawer also reads and changes.
@@ -353,8 +355,18 @@ const CampaignList = (props) => {
       set_selected_marketplace(marketplaceId);
       set_currency_list(marketplace?.currency_list);
       set_selected_currency_sign(marketplace?.currency_list?.[marketplaceId]);
-      set_all_filters({ ...all_filters, marketplace_id: marketplaceId });
-      loadCampaigns({ ...all_filters, marketplace_id: marketplaceId });
+      // Another account (agency client switch without a remount): its list starts with no
+      // search or filters; the date range is kept.
+      const scope = accountScopeOf((contextValue as any)?.data);
+      const switched = scope !== accountScope.current;
+      accountScope.current = scope;
+      const next = { ...all_filters, ...(switched ? CLEARED_CAMPAIGN_FILTERS : {}), marketplace_id: marketplaceId };
+      if (switched) {
+        markSearched("");
+        set_metrics_filter_obj(EMPTY_METRIC_ROWS);
+      }
+      set_all_filters(next);
+      loadCampaigns(next, switched ? { rows: [] } : undefined);
       GetPortfolioList(marketplaceId);
     },
     onIdle: () => setLoading(false),
@@ -374,6 +386,35 @@ const CampaignList = (props) => {
     setLoading(true);
     loadCampaigns({ ...all_filters, marketplace_id: selected_marketplace });
   });
+
+  /** Clear every search word and filter (not the date range) and reload. */
+  const clearAllFilters = () => {
+    const apiObj = { ...all_filters, ...CLEARED_CAMPAIGN_FILTERS };
+    // This clears the search box too, which the debounce would otherwise
+    // pick up and re-run as a second identical request.
+    markSearched("");
+    set_all_filters(apiObj);
+    set_metrics_filter_obj(EMPTY_METRIC_ROWS);
+    setLoading(true);
+    loadCampaigns(apiObj, { rows: [] });
+  };
+
+  /** A chip's X: drop that one search word, filter or metric condition and reload. */
+  const clearFilterChip = (chip: CampaignFilterChip) => {
+    if (chip.key === "metric") {
+      const rows = (applied?.rows ?? []).filter((_, i) => i !== chip.index);
+      set_metrics_filter_obj(rows.length ? rows : EMPTY_METRIC_ROWS);
+      setLoading(true);
+      loadCampaigns(all_filters, { rows });
+      return;
+    }
+    const apiObj = { ...all_filters, [chip.key]: CLEARED_CAMPAIGN_FILTERS[chip.key] };
+    if (chip.key === "campaign_name") markSearched("");
+    set_all_filters(apiObj);
+    setLoading(true);
+    loadCampaigns(apiObj);
+  };
+  const filterChips = activeFilterChips(applied?.filters, applied?.rows, portfolioList);
 
   const GetPortfolioList = async (marketplace_id) => {
     const response = await MakeApiCall(
@@ -861,10 +902,8 @@ const CampaignList = (props) => {
                 ? "geekblue"
                 : "purple"
             }
-            style={{ textTransform: "capitalize" }}
-            // bordered={false}
           >
-            {text}
+            {adTypeLabel(text)}
           </Tag>
         );
       },
@@ -907,6 +946,7 @@ const CampaignList = (props) => {
       width: 150,
       localSort: true,
       sorter: (a, b) => a?.budget_type?.localeCompare(b?.budget_type),
+      render: (text) => capitalizeWord(text),
     },
     {
       title: "Start Date",
@@ -916,6 +956,7 @@ const CampaignList = (props) => {
       localSort: true,
       defaultSortOrder: "descend" as const,
       sorter: (a, b) => a?.start_date?.localeCompare(b?.start_date),
+      render: (text) => formatDay(text),
     },
     {
       title: "End Date",
@@ -931,7 +972,7 @@ const CampaignList = (props) => {
       },
       render: (text) => {
         const year = isNot2000SeriesYear(text);
-        return <label>{year ? "No End Date" : text}</label>;
+        return <label>{year ? "No End Date" : formatDay(text)}</label>;
       },
     },
     {
@@ -986,14 +1027,7 @@ const CampaignList = (props) => {
       width: 120,
       localSort: true,
       sorter: (a, b) => a?.budget_amount - b?.budget_amount,
-      render: (text) => {
-        return (
-          <span className="">
-            {selected_currency_sign}
-            {text}
-          </span>
-        );
-      },
+      render: (text) => <span>{formatMoneyCents(Number(text) || 0, selected_currency_sign ?? "")}</span>,
     },
     {
       title: "Impressions",
@@ -1035,14 +1069,7 @@ const CampaignList = (props) => {
       width: 120,
       localSort: true,
       sorter: (a, b) => a?.spend - b?.spend,
-      render: (text) => {
-        return (
-          <span>
-            {selected_currency_sign}
-            {text || "0"}
-          </span>
-        );
-      },
+      render: (text) => <span>{formatMoneyCents(Number(text) || 0, selected_currency_sign ?? "")}</span>,
     },
     {
       title: "Cost-per-click (CPC)",
@@ -1051,14 +1078,7 @@ const CampaignList = (props) => {
       width: 200,
       localSort: true,
       sorter: (a, b) => a?.CPC - b?.CPC,
-      render: (text) => {
-        return (
-          <span>
-            {selected_currency_sign}
-            {text || "0"}
-          </span>
-        );
-      },
+      render: (text) => <span>{formatMoneyCents(Number(text) || 0, selected_currency_sign ?? "")}</span>,
     },
     {
       title: "Sales",
@@ -1067,14 +1087,7 @@ const CampaignList = (props) => {
       width: 120,
       localSort: true,
       sorter: (a, b) => a?.sales - b?.sales,
-      render: (text) => {
-        return (
-          <span>
-            {selected_currency_sign}
-            {text || "0"}
-          </span>
-        );
-      },
+      render: (text) => <span>{formatMoneyCents(Number(text) || 0, selected_currency_sign ?? "")}</span>,
     },
     {
       title: "Advertising cost of sales (ACOS)",
@@ -1460,6 +1473,30 @@ const CampaignList = (props) => {
     };
   };
 
+  const tableColumns = [
+    ...defaultColumns,
+    ...columns.filter((d) => selectedFilterCheckbox?.includes(d?.dataIndex)),
+    ...automationColumns,
+    ...actionColumns,
+  ];
+  /** The Total row's figure under one column; budgets mix daily and lifetime, so none there. */
+  const campaignTotalCell = (dataIndex?: string) => {
+    const v = dataIndex ? sum_on_campaign?.[dataIndex] : undefined;
+    if (v == null || v === "") return null;
+    const money = (n: unknown) => formatMoneyCents(Number(n) || 0, selected_currency_sign ?? "");
+    const shown =
+      dataIndex === "spend" || dataIndex === "sales" || dataIndex === "CPC"
+        ? money(v)
+        : dataIndex === "CTR" || dataIndex === "ACoS"
+        ? `${v}%`
+        : dataIndex === "RoAS"
+        ? String(v)
+        : dataIndex === "impressions" || dataIndex === "clicks" || dataIndex === "unit_ordered" || dataIndex === "new_to_brand_orders"
+        ? String(numberWithCommas(v) || 0)
+        : null;
+    return shown == null ? null : <label className="fw-bold fs-5">{shown}</label>;
+  };
+
   return (
     <CampaignWrapper>
       <div className="row">
@@ -1706,6 +1743,14 @@ const CampaignList = (props) => {
                     Filters <i className="ki-outline ki-filter fs-2 ms-1"></i>
                   </button>
                 </div>
+                {applied?.filters?.start_date && applied?.filters?.end_date && (
+                  // The period the metrics cover, without opening the Filters panel.
+                  <span className="text-gray-700 fw-semibold text-nowrap me-2" title="Date range of the figures">
+                    <i className="ki-outline ki-calendar fs-4 me-1" />
+                    {dayjs(applied.filters.start_date).format(DateFormat)} to{" "}
+                    {dayjs(applied.filters.end_date).format(DateFormat)}
+                  </span>
+                )}
                 {isAdmin && (
                 <div className="position-relative me-2">
                   <Tooltip title={syncing ? "Sync in progress…" : "Pull latest campaigns from Amazon"}>
@@ -1773,6 +1818,13 @@ const CampaignList = (props) => {
               })()}
             </div>
             {/*end::Header*/}
+            <ActiveCampaignFilters
+              chips={filterChips}
+              shown={list.length}
+              totalUnfiltered={totalUnfiltered}
+              onClear={clearFilterChip}
+              onClearAll={clearAllFilters}
+            />
             <div className="px-6 pt-3">
               <Alert
                 type="warning"
@@ -1798,14 +1850,7 @@ const CampaignList = (props) => {
                 ) : list?.length > 0 ? (
                   <>
                     <Table
-                      columns={([
-                        ...defaultColumns,
-                        ...columns?.filter((d) =>
-                          selectedFilterCheckbox?.includes(d?.dataIndex)
-                        ),
-                        ...automationColumns,
-                        ...actionColumns,
-                      ]) as any}
+                      columns={tableColumns as any}
                       sticky={{
                         offsetHeader: 10,
                       }}
@@ -1813,7 +1858,6 @@ const CampaignList = (props) => {
                         x: "max-content",
                         y: "calc(100vh - 330px)",
                       }}
-                      fixed="top"
                       dataSource={sortedList.slice(
                         (pagination.current - 1) * pagination.pageSize,
                         pagination.current * pagination.pageSize
@@ -1825,83 +1869,18 @@ const CampaignList = (props) => {
                       summary={() => (
                         <Table.Summary fixed>
                           <Table.Summary.Row>
-                            <Table.Summary.Cell index={0} colSpan={3}>
+                            <Table.Summary.Cell index={0} colSpan={defaultColumns.length}>
                               <label className="fw-bold fs-5">
-                                Total {sum_on_campaign?.campaign_count}{" "}
-                                Campaigns
+                                Total {numberWithCommas(sum_on_campaign?.campaign_count ?? list.length) || 0} Campaigns
                               </label>
                             </Table.Summary.Cell>
-                            <Table.Summary.Cell
-                              index={1}
-                              colSpan={3}
-                            ></Table.Summary.Cell>
-                            <Table.Summary.Cell
-                              index={2}
-                              colSpan={2}
-                            ></Table.Summary.Cell>
-                            <Table.Summary.Cell index={3}>
-                              <label className="fw-bold fs-5">
-                                {selected_currency_sign}
-                                {sum_on_campaign?.budget}
-                              </label>
-                            </Table.Summary.Cell>
-                            <Table.Summary.Cell index={4}>
-                              <label className="fw-bold fs-5">
-                                {sum_on_campaign?.impressions}
-                              </label>
-                            </Table.Summary.Cell>
-                            <Table.Summary.Cell index={5}>
-                              <label className="fw-bold fs-5">
-                                {sum_on_campaign?.clicks}
-                              </label>
-                            </Table.Summary.Cell>
-                            <Table.Summary.Cell index={6}>
-                              <label className="fw-bold fs-5">
-                                {sum_on_campaign?.CTR} %
-                              </label>
-                            </Table.Summary.Cell>
-                            <Table.Summary.Cell index={7}>
-                              <label className="fw-bold fs-5">
-                                {selected_currency_sign}
-                                {sum_on_campaign?.spend}
-                              </label>
-                            </Table.Summary.Cell>
-                            <Table.Summary.Cell index={8}>
-                              <label className="fw-bold fs-5">
-                                {selected_currency_sign} {sum_on_campaign?.CPC}
-                              </label>
-                            </Table.Summary.Cell>
-                            <Table.Summary.Cell index={9}>
-                              <label className="fw-bold fs-5">
-                                {selected_currency_sign}
-                                {sum_on_campaign?.sales}
-                              </label>
-                            </Table.Summary.Cell>
-                            <Table.Summary.Cell index={10}>
-                              <label className="fw-bold fs-5">
-                                {sum_on_campaign?.ACoS} %
-                              </label>
-                            </Table.Summary.Cell>
-                            <Table.Summary.Cell index={11}>
-                              <label className="fw-bold fs-5">
-                                {sum_on_campaign?.RoAS}
-                              </label>
-                            </Table.Summary.Cell>
-                            <Table.Summary.Cell index={12}>
-                              <label className="fw-bold fs-5">
-                                {sum_on_campaign?.new_to_brand_orders}
-                              </label>
-                            </Table.Summary.Cell>
-                            <Table.Summary.Cell index={13}>
-                              <label className="fw-bold fs-5">
-                                {sum_on_campaign?.unit_ordered}
-                              </label>
-                            </Table.Summary.Cell>
-                            <Table.Summary.Cell
-                              index={13}
-                              colSpan={2}
-                            ></Table.Summary.Cell>
-                            <Table.Summary.Cell index={14}></Table.Summary.Cell>
+                            {/* One cell per shown column, so each total sits under its own column
+                                whatever columns the seller picked. */}
+                            {tableColumns.slice(defaultColumns.length).map((col: any, i) => (
+                              <Table.Summary.Cell key={col.key ?? col.dataIndex ?? i} index={i + defaultColumns.length}>
+                                {campaignTotalCell(col?.dataIndex)}
+                              </Table.Summary.Cell>
+                            ))}
                           </Table.Summary.Row>
                         </Table.Summary>
                       )}
@@ -2136,31 +2115,8 @@ const CampaignList = (props) => {
             <button
               className="btn btn-secondary fs-7"
               onClick={() => {
-                const apiObj = {
-                  ...all_filters,
-                  page: 1,
-                  "per-page": DefaultPerPage,
-                  search_key: "",
-                  ad_type: null,
-                  campaign_name: "",
-                  targeting_settings: "",
-                  portfolio_id: null,
-                  state: null,
-                };
-                // This clears the search box too, which the debounce would otherwise
-                // pick up and re-run as a second identical request.
-                markSearched("");
-                set_all_filters(apiObj);
-                set_metrics_filter_obj([
-                  {
-                    attribute: null,
-                    operator: null,
-                    value: "",
-                  },
-                ]);
                 setIsOpenFilterDrawer(false);
-                setLoading(true);
-                loadCampaigns(apiObj, { rows: [] });
+                clearAllFilters();
               }}
             >
               Clear All Filters
