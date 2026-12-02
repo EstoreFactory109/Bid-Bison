@@ -1,5 +1,5 @@
 import { FilePdfOutlined } from "@ant-design/icons";
-import { Button, Tooltip } from "antd";
+import { Button, Tooltip, message } from "antd";
 import { useState } from "react";
 import { DisplayNotification } from "../../../../config";
 import { API_BASE_URL } from "../../../../core/api/endpointConfig";
@@ -26,6 +26,9 @@ const PpcAuditButton = ({ marketplaceId, startDate, endDate }: Props) => {
     if (endDate) q.set("end_date", endDate);
     const { token } = getAuthToken();
     setLoading(true);
+    // A large account's audit reads every search term of the period: about a minute the first
+    // time (the same range is then kept 30 minutes on the server).
+    const hide = message.loading("Building the PPC audit. On a large account this takes about a minute.", 0);
     try {
       const res = await fetch(`${API_BASE_URL}ppc-audit-export?${q.toString()}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -44,12 +47,13 @@ const PpcAuditButton = ({ marketplaceId, startDate, endDate }: Props) => {
     } catch {
       DisplayNotification("error", "PPC audit", "The audit could not be built.");
     } finally {
+      hide();
       setLoading(false);
     }
   };
 
   return (
-    <Tooltip title="A PDF audit of this date range: wasted spend, match types, budgets and what to do next">
+    <Tooltip title="A PDF audit of this date range: wasted spend, match types, budgets and what to do next. Takes about a minute on a large account.">
       <Button icon={<FilePdfOutlined />} loading={loading} disabled={!marketplaceId} onClick={() => void download()}>
         PPC audit (PDF)
       </Button>

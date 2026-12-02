@@ -5,7 +5,7 @@
  * client, use Manage Clients.
  */
 import { Alert, Segmented, Spin, Table, Tag } from "antd";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { httpClient } from "../../../core/api/httpClient";
 
 interface Kpi { spend: number; sales: number; orders: number; acos: number | null }
@@ -48,16 +48,32 @@ export default function AgencyOverview() {
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
 
+  // The server answers { pending: true } while it reads every client (minutes for a big agency);
+  // the page asks again until the overview is ready. A newer request (period change, leaving
+  // the page) stops the older one's polling.
+  const seq = useRef(0);
   const load = useCallback(async (d: number) => {
+    const mine = ++seq.current;
     setLoading(true);
     setFailed(false);
-    const res = await httpClient.get<any>("agency/overview", { days: d }, true);
-    if (res.status) setData(res.data?.data ?? null);
-    else setFailed(true);
+    for (let attempt = 0; attempt < 60; attempt++) {
+      const res = await httpClient.get<any>("agency/overview", { days: d }, true);
+      if (mine !== seq.current) return;
+      const body = res.status ? res.data?.data : null;
+      if (body?.pending) { await new Promise((r) => setTimeout(r, 5000)); if (mine !== seq.current) return; continue; }
+      if (body) setData(body);
+      else setFailed(true);
+      setLoading(false);
+      return;
+    }
+    setFailed(true);
     setLoading(false);
   }, []);
 
-  useEffect(() => { void load(days); }, [days, load]);
+  useEffect(() => {
+    void load(days);
+    return () => { seq.current++; };
+  }, [days, load]);
 
   const t = data?.totals_usd;
   const card = (label: string, value: string, sub: string) => (
@@ -85,7 +101,7 @@ export default function AgencyOverview() {
       </div>
 
       {failed && <Alert className="mb-4" type="error" showIcon message="The overview could not be loaded. Please try again." />}
-      {loading && !data && <div className="text-center py-10"><Spin /><div className="text-muted mt-3">Reading every client. The first load can take up to a minute.</div></div>}
+      {loading && !data && <div className="text-center py-10"><Spin /><div className="text-muted mt-3">Reading every client. The first load can take a few minutes for many clients; this page updates by itself.</div></div>}
 
       {data && (
         <Spin spinning={loading}>

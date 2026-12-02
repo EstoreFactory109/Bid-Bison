@@ -2266,8 +2266,11 @@ export const advertisingRepository = {
     const runSB = !advertisingType || advertisingType === 'SPONSORED_BRANDS';
     const runSD = !advertisingType || advertisingType === 'SPONSORED_DISPLAY';
 
+    // Read through (marketplace_id, report_date): MySQL often picks a full scan of the table
+    // instead (account 593, 30 days: 6.4 s, 0.9 s with the hint, same rows; the agency "All
+    // Clients" overview reads it for every client). A missing index only makes MySQL ignore it.
     const [sp] = runSP ? await pool.query<RowDataPacket[]>(
-      `SELECT campaign_id, campaign_name,
+      `SELECT /*+ INDEX(sp_targeting_report \`idx-sp_targeting_report-marketplace_report_date\`) */ campaign_id, campaign_name,
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
               IFNULL(SUM(purchases7d),0) AS orders,

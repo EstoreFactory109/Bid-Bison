@@ -24,6 +24,14 @@ import { agencyBroadcastService, USD_EXCHANGE_RATES } from './agency-broadcast.s
 /** Clients read at once: each opens its own tenant pool and runs several report queries. */
 const OVERVIEW_CONCURRENCY = 6;
 const CACHE_MS = 10 * 60 * 1000;
+/**
+ * How long a request waits for the overview before answering `{ pending: true }`; the build
+ * goes on and the page asks again. It reads every client's reports: 38 clients took minutes
+ * (cold report tables), longer than a request should hang.
+ */
+const BUILD_WAIT_MS = 8_000;
+/** A finished overview served to the polls even when it is not cached (a client failed). */
+const RECENT_MS = 3 * 60 * 1000;
 export const OVERVIEW_MAX_DAYS = 90;
 
 export interface MarketRow {
@@ -61,6 +69,10 @@ export interface AgencyOverview {
 }
 
 const cache = new TtlCache<AgencyOverview>({ ttlMs: CACHE_MS, maxEntries: 200 });
+const recent = new Map<string, { at: number; data: AgencyOverview }>();
+const building = new Map<string, Promise<AgencyOverview>>();
+
+export type AgencyOverviewAnswer = AgencyOverview | { pending: true };
 
 const withAcos = (k: AuditKpi) => ({ ...k, spend: round2(k.spend), sales: round2(k.sales), acos: acosPct(k) });
 const zero = (): AuditKpi => ({ spend: 0, sales: 0, orders: 0 });
@@ -94,10 +106,35 @@ async function readMarket(dbName: string, marketplaceId: string, per: { from: st
 }
 
 export const agencyOverviewService = {
-  /** Last `days` days ending yesterday against the same number of days before. */
-  async overview(agencyId: string, days: number): Promise<AgencyOverview> {
+  /**
+   * Last `days` days ending yesterday against the same number of days before. Answers
+   * `{ pending: true }` when the build takes longer than BUILD_WAIT_MS; it carries on, and the
+   * next request gets it (or joins the same build).
+   */
+  async overview(agencyId: string, days: number): Promise<AgencyOverviewAnswer> {
     await agencyBroadcastService.assertAgency(agencyId);
     const n = Math.min(OVERVIEW_MAX_DAYS, Math.max(1, Math.floor(days) || 30));
+    const key = `${agencyId}:${n}`;
+    const done = recent.get(key);
+    if (done && Date.now() - done.at < RECENT_MS) return done.data;
+    let p = building.get(key);
+    if (!p) {
+      p = this.build(agencyId, n).then((data) => { recent.set(key, { at: Date.now(), data }); return data; })
+        .finally(() => building.delete(key));
+      building.set(key, p);
+      // A failure after the request stopped waiting is logged; the next request starts again.
+      p.catch((err: Error) => logger.warn(`agency-overview: build failed agency=${agencyId}: ${err.message}`));
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const waited = await Promise.race([
+      p.then((data) => ({ data })),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), BUILD_WAIT_MS); }),
+    ]).finally(() => clearTimeout(timer));
+    return waited ? waited.data : { pending: true };
+  },
+
+  /** The overview itself (cached 10 minutes when every client was read). */
+  build(agencyId: string, n: number): Promise<AgencyOverview> {
     return cache.getOrLoad(`${agencyId}:${n}`, async () => {
       const today = todayYmd();
       const to = addDays(today, -1);

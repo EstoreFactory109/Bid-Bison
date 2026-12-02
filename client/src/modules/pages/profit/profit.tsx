@@ -108,10 +108,10 @@ export default function Profit() {
             value={period} onChange={(v) => setPeriod(v as PeriodKey)}
             options={[{ label: "This month", value: "this_month" }, { label: "Last month", value: "last_month" }, { label: "30 days", value: "30" }, { label: "90 days", value: "90" }]}
           />
-          <Tooltip title="Your average Amazon fee as % of sales (referral, FBA). Bid Bison does not receive Amazon's fee data, so this is an estimate.">
-            <InputNumber min={1} max={60} placeholder="Fee %" value={feePct} onChange={(v) => setFeePct(v == null ? null : Number(v))} addonAfter="%" style={{ width: 120 }} />
+          <Tooltip title="What Amazon keeps from each sale, as % of the sale: the referral fee (usually 15%) plus FBA fees. Many sellers land between 25% and 35%. Bid Bison does not receive Amazon's fee data, so this is an estimate. Leave it empty to leave fees out.">
+            <InputNumber min={1} max={60} placeholder="e.g. 30" value={feePct} onChange={(v) => setFeePct(v == null ? null : Number(v))} addonBefore="Amazon fees" addonAfter="%" style={{ width: 210 }} />
           </Tooltip>
-          <Button type="primary" onClick={() => setEditorOpen(true)} disabled={!marketplaceId}>Product costs</Button>
+          <Button type="primary" onClick={() => setEditorOpen(true)} disabled={!marketplaceId}>Enter product costs</Button>
         </div>
       </div>
 
@@ -124,14 +124,35 @@ export default function Profit() {
             {card("STORE SALES", money(t.sales), `before ${money(p.sales)}`)}
             {card("COST OF GOODS", money(t.cogs), t.missing_cogs ? `${t.missing_cogs} products have no cost` : "every selling product has a cost")}
             {card("AD SPEND", money(t.product_ad_spend + t.other_ad_spend), `${money(t.other_ad_spend)} not split by product`)}
-            {card("AMAZON FEES", t.fees == null ? "Not included" : money(t.fees), t.fees == null ? "enter a fee % for an estimate" : `estimate at ${data.fee_pct}%`)}
+            {card("AMAZON FEES", t.fees == null ? "Not taken off" : money(t.fees), t.fees == null ? "type your fee % at the top (e.g. 30)" : `estimate at ${data.fee_pct}% of sales`)}
             {card(
               "PROFIT AFTER ADS",
-              t.profit == null ? "Add missing costs" : money(t.profit),
-              t.profit == null ? `${money(t.profit_of_costed_products)} on products with a cost` : `${t.margin_pct}% margin, before ${p.profit == null ? "n/a" : money(p.profit)}`,
+              t.profit == null ? (t.cogs === 0 ? "Needs product costs" : "Some costs missing") : money(t.profit),
+              t.profit == null
+                ? (t.cogs === 0
+                  ? `enter the cost of ${t.missing_cogs} selling product${t.missing_cogs === 1 ? "" : "s"}`
+                  : `${money(t.profit_of_costed_products)} on the products with a cost; ${t.missing_cogs} still missing`)
+                : `${t.margin_pct}% margin, before ${p.profit == null ? "n/a" : money(p.profit)}`,
               t.profit != null && t.profit < 0 ? "#b91c1c" : undefined,
             )}
           </div>
+          {t.cogs === 0 && t.missing_cogs > 0 && (
+            <Alert
+              className="mb-3" type="info" showIcon
+              message="How profit is worked out"
+              description={
+                <div>
+                  <div>Profit = sales - what the products cost you - ad spend - Amazon fees.</div>
+                  <ol className="mb-2 mt-2 ps-4">
+                    <li><b>Product costs:</b> enter what one unit costs you (buying it, shipping it to Amazon, prep). Bid Bison cannot read this from Amazon. Type them in, or paste a list of ASIN and cost.</li>
+                    <li><b>Amazon fees (optional):</b> type your average fee % at the top right, for example 30. Left empty, fees are not taken off.</li>
+                  </ol>
+                  <div>Sales and ad spend come from Amazon. Until a product has a cost, its profit shows "n/a".</div>
+                </div>
+              }
+              action={<Button type="primary" onClick={() => setEditorOpen(true)}>Enter product costs</Button>}
+            />
+          )}
           {data.notes.map((n) => <Alert key={n} className="mb-2" type="info" showIcon message={n} />)}
           <div className="d-flex align-items-center justify-content-between mt-4 mb-3">
             <Segmented

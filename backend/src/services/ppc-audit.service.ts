@@ -14,9 +14,10 @@ import { currencySymbolFor, getMarketplaceById } from '../utils/marketplace.data
 import { periodDays, priorPeriod } from '../utils/period-compare.util.js';
 import { round2 } from '../utils/number.util.js';
 import { logger } from '../utils/logger.js';
+import { TtlCache, noteIncomplete } from '../utils/memory-cache.util.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { adTotals } from './autopilot-insights.service.js';
-import { flattenBuckets } from './autopilot.service.js';
+import { flattenBuckets, sumKpi } from './autopilot.service.js';
 import { brandedSplit, matchTypeCompare, searchTermTotals, type MatchTypeRow } from './search-insights.service.js';
 import { organicVsPaid } from './product-insights.service.js';
 import { budgetToday } from './budget-today.service.js';
@@ -80,15 +81,22 @@ export async function buildPpcAudit(
   const money = makeCurrencyFmt(symbol, getMarketplaceById(marketplaceId)?.currency_code ?? '');
   const spWindow = currentAttributionWindow();
 
+  // Each scan once: the period's totals come from the campaign read (adTotals is the same query
+  // summed), and the branded split reuses the search-term read (it scanned the search-term
+  // reports a second time: 63 s of the audit's ~70 on account 192, Dec 2026).
+  const snapshotP = section('campaigns', unavailable, () => advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, per.from, per.to));
+  const termsP = section('search terms', unavailable, () => searchTermTotals(dbName, marketplaceId, per, ['SP', 'SB'], spWindow));
   const [nowKpi, priorKpi, storeRows, terms, branded, matchTypes, organic, snapshot, budgets] = await Promise.all([
-    section('performance', unavailable, () => adTotals(dbName, marketplaceId, per.from, per.to)),
+    snapshotP.then((s): Promise<AuditKpi | null> => (s
+      ? Promise.resolve(sumKpi([...flattenBuckets(s as never).values()].map((v) => v.kpi)))
+      : section('performance', unavailable, () => adTotals(dbName, marketplaceId, per.from, per.to)))),
     section('performance (earlier period)', unavailable, () => adTotals(dbName, marketplaceId, prior.from, prior.to)),
     section('store sales', unavailable, () => advertisingRepository.getOrderSales(dbName, marketplaceId, per.from, per.to, false)),
-    section('search terms', unavailable, () => searchTermTotals(dbName, marketplaceId, per, ['SP', 'SB'], spWindow)),
-    section('branded split', unavailable, () => brandedSplit(dbName, marketplaceId, per, { adTypes: ['SP', 'SB'], spWindow, top: 0 })),
+    termsP,
+    termsP.then((rows) => section('branded split', unavailable, () => brandedSplit(dbName, marketplaceId, per, { adTypes: ['SP', 'SB'], spWindow, top: 0, rows: rows ?? undefined }))),
     section('match types', unavailable, () => matchTypeCompare(dbName, marketplaceId, per, { spWindow })),
     section('organic vs paid', unavailable, () => organicVsPaid(dbName, marketplaceId, per, { spWindow, limit: 1, offset: 0 })),
-    section('campaigns', unavailable, () => advertisingRepository.getCampaignMetricsSnapshot(dbName, marketplaceId, per.from, per.to)),
+    snapshotP,
     opts.includeBudgets === false
       ? Promise.resolve(null)
       : section('budgets today', unavailable, () => budgetToday(dbName, marketplaceId, { levels: ['out', 'will_run_out', 'near'], limit: 5, offset: 0, nowMs: opts.nowMs })),
@@ -243,9 +251,22 @@ export function renderPpcAuditPdf(audit: PpcAudit, accountName: string): Promise
 }
 
 /** The audit PDF of a user's account for the dashboard button; null when the user has no tenant database. */
+/**
+ * The PDF of one account, marketplace and period, kept 30 minutes: the audit reads every
+ * search-term and targeting row of the period (about a minute on a large account), so a second
+ * click, or a second person on the same account, gets the same file instead of another full
+ * read. Clicks while it is being built share the one build. A failed or incomplete build is
+ * never kept (TtlCache).
+ */
+const pdfCache = new TtlCache<Buffer>({ ttlMs: 30 * 60 * 1000, maxEntries: 200 });
+
 export async function ppcAuditPdfForUser(userId: string, marketplaceId: string, per: AuditPeriod): Promise<Buffer | null> {
   const user = await userRepository.findById(userId);
   if (!user?.db_name) return null;
-  const audit = await buildPpcAudit(user.db_name, marketplaceId, per);
-  return renderPpcAuditPdf(audit, String(user.name ?? ''));
+  const dbName = user.db_name;
+  return pdfCache.getOrLoad(`${dbName}:${marketplaceId}:${per.from}:${per.to}`, async () => {
+    const audit = await buildPpcAudit(dbName, marketplaceId, per);
+    if (audit.unavailable.length) noteIncomplete();
+    return renderPpcAuditPdf(audit, String(user.name ?? ''));
+  });
 }

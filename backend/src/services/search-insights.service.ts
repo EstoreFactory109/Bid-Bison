@@ -165,10 +165,14 @@ export async function sellerBrands(dbName: string, marketplaceId: string): Promi
  */
 export async function brandedSplit(
   dbName: string, marketplaceId: string, per: Period,
-  opts: { adTypes: readonly SearchTermAdType[]; spWindow?: AttributionWindow; extraBrands?: string; top?: number },
+  opts: {
+    adTypes: readonly SearchTermAdType[]; spWindow?: AttributionWindow; extraBrands?: string; top?: number;
+    /** The same period's searchTermTotals when the caller already read them (the PPC audit): not read again. */
+    rows?: TermStats[];
+  },
 ): Promise<BrandedResult> {
   const [rows, own] = await Promise.all([
-    searchTermTotals(dbName, marketplaceId, per, opts.adTypes, opts.spWindow),
+    opts.rows ?? searchTermTotals(dbName, marketplaceId, per, opts.adTypes, opts.spWindow),
     sellerBrands(dbName, marketplaceId),
   ]);
   const brands = brandList(own.brands.join(','), opts.extraBrands);
