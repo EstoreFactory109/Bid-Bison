@@ -104,16 +104,8 @@ export const userController = {
       const connMap = new Map<number, ConnInfo>();
 
       const fetchConn = async (u: (typeof data)[number]): Promise<void> => {
-        let card = false;
-        if ((u as any).stripe_id) {
-          try {
-            const customer = await stripeClient.getCustomer((u as any).stripe_id);
-            if (customer && !('deleted' in customer)) {
-              const c = customer as import('stripe').default.Customer;
-              card = !!(c.invoice_settings?.default_payment_method || c.default_source);
-            }
-          } catch { /* Stripe unavailable */ }
-        }
+        // Same check as the list's Card column (Link and subscription defaults count).
+        const card = (u as any).stripe_id ? await stripeClient.hasDefaultPaymentMethod((u as any).stripe_id) : false;
         let sp = false, ads = false;
         const dbName: string | null | undefined = (u as any).db_name;
         if (dbName) {
