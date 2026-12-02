@@ -111,6 +111,22 @@ export const eventSeederRepository = {
    * Returns an empty array on any error so the seeder can continue for
    * other users without crashing.
    */
+  /**
+   * Switches off (status 0) the events of these reports still queued at the pipeline (PENDING /
+   * IN_PROGRESS / SCHEDULED), so it requests them no more and the integration sweep does not
+   * wait on them. Done / failed history is left as it is. Returns how many were switched off.
+   */
+  async disableQueuedEvents(dbName: string, eventNames: string[]): Promise<number> {
+    if (!eventNames.length) return 0;
+    const [res] = await getTenantPool(dbName).query<ResultSetHeader>(
+      `UPDATE system_event_processes SET status = 0
+        WHERE status = 1 AND event_status IN ('PENDING','IN_PROGRESS','SCHEDULED')
+          AND event_name IN (${eventNames.map(() => '?').join(',')})`,
+      eventNames,
+    );
+    return Number(res.affectedRows ?? 0);
+  },
+
   async getActiveConfigs(dbName: string): Promise<SchedulerConfig[]> {
     const pool = getTenantPool(dbName);
     const [rows] = await pool

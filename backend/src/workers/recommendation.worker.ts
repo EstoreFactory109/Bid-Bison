@@ -14,6 +14,7 @@ import { unadvertisedProductsService, type UnadvertisedResult } from '../service
 import { nonAdvertisedRecords } from '../utils/product-alert.util.js';
 import { chunk } from '../utils/number.util.js';
 import { OUT_OF_STOCK_STATUS_SQL } from '../utils/product-alert.util.js';
+import { SALES_TRAFFIC_STALE_DAYS } from '../repositories/inventory.repository.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { RecommendationJobData, KpiSnapshot } from '../types/advertising.types.js';
 
@@ -578,7 +579,9 @@ async function runProductAlerts(
   }
 
   // ── buyBox_affected_products ─────────────────────────────────────────────
-  // Latest row per ASIN from fba_sales_and_traffic_report where buy_box_percentage < 100
+  // Latest row per ASIN from fba_sales_and_traffic_report where buy_box_percentage < 100.
+  // Only rows from the last SALES_TRAFFIC_STALE_DAYS: the report is no longer fetched
+  // (constants/sp-reports.ts), and an old Buy Box figure must not show as today's.
   {
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT f.child_asin AS asin, f.parent_asin, f.listing_sku AS sku, f.title AS item_name,
@@ -597,6 +600,7 @@ async function runProductAlerts(
          GROUP BY child_asin
        ) _latest ON f.child_asin = _latest.child_asin AND f.date = _latest.max_date
        WHERE f.marketplace_id = ? AND f.buy_box_percentage < 100
+         AND f.date >= CURDATE() - INTERVAL ${SALES_TRAFFIC_STALE_DAYS} DAY
          AND f.child_asin IS NOT NULL AND f.child_asin != ''`,
       [marketplaceId, marketplaceId],
     ).catch((err: Error) => {
