@@ -13,8 +13,8 @@ import { userRepository } from '../repositories/user.repository.js';
 import { unadvertisedProductsService, type UnadvertisedResult } from '../services/unadvertised-products.service.js';
 import { nonAdvertisedRecords } from '../utils/product-alert.util.js';
 import { chunk } from '../utils/number.util.js';
-import { OUT_OF_STOCK_STATUS_SQL } from '../utils/product-alert.util.js';
-import { SALES_TRAFFIC_STALE_DAYS } from '../repositories/inventory.repository.js';
+import { LATEST_LISTING_SNAPSHOT_JOIN, OUT_OF_STOCK_STATUS_SQL } from '../utils/product-alert.util.js';
+import { buyBoxService } from '../services/buy-box.service.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { RecommendationJobData, KpiSnapshot } from '../types/advertising.types.js';
 
@@ -156,44 +156,6 @@ const PRODUCT_COLS = `
   p.ineligible_status, p.fulfillment_channel, p.source, p.product_id
 `;
 
-// Out of Stock reads only listings with a status (see runOutOfStockAlert); rows with no
-// status (catalog-only placeholders) are "unknown, don't classify", as in `ineligible_ads`.
-//
-// Counted per LISTING (seller SKU) from the LATEST merchant-listings snapshot only —
-// the same unit Seller Central's Manage Inventory counts. product_report_data has no
-// unique key: every GET_MERCHANT_LISTINGS_ALL_DATA fetch appends a full new copy of the
-// catalogue (tagged with its system_event_process_id) and nothing ever removes the old
-// copies. The previous "MAX(id) per ASIN across all rows" picked each ASIN's newest row
-// from ANY snapshot, so a listing that was closed or deleted in Seller Central (absent
-// from every report since) kept being reported on the strength of its last stale row,
-// and an ASIN with several SKUs was represented by whichever SKU happened to be inserted
-// last rather than by each listing. That over-counted Out of Stock against Seller
-// Central (102 vs 89 on a live account).
-//
-// The latest snapshot is the one whose rows were saved last (highest row id among rows
-// that came from a report, i.e. have an event id and a listing status) — event ids are
-// assigned when an event is seeded, not when its report lands, so MAX(event id) could
-// pick an older download. stock_quantity is the MFN `quantity`, or for FBA SKUs the
-// fulfillable units overlaid from the FBA inventory report (NULL when unknown, which is
-// never treated as zero).
-const LATEST_LISTING_SNAPSHOT_JOIN = `
-  INNER JOIN (
-    SELECT seller_sku, MAX(id) AS max_id
-    FROM product_report_data
-    WHERE marketplace_id = ?
-      AND seller_sku IS NOT NULL AND seller_sku <> ''
-      AND system_event_process_id = (
-        SELECT s.system_event_process_id
-        FROM product_report_data s
-        WHERE s.marketplace_id = ?
-          AND s.system_event_process_id IS NOT NULL
-          AND s.status IS NOT NULL AND s.status <> ''
-        ORDER BY s.id DESC
-        LIMIT 1
-      )
-    GROUP BY seller_sku
-  ) _snap ON p.id = _snap.max_id
-`;
 
 // Out of Stock: listings with zero stock that are Active, or Inactive and fulfilled by Amazon
 // (Amazon marks an FBA listing "Inactive (Out of Stock)" when its stock reaches 0; the listings
@@ -281,6 +243,28 @@ async function runNonAdvertisedAlert(
   await clearAlerts(pool, marketplaceId, 'non_advertised');
   await insertAlerts(pool, marketplaceId, 'non_advertised', records);
   logger.info(`recommendation-product: non_advertised=${records.length} marketplace=${marketplaceId}`);
+}
+
+// ── buyBox_affected_products ─────────────────────────────────────────────────
+// Who holds the Buy Box now, from the Product Pricing API (services/buy-box.service.ts): the Sales
+// and Traffic report it used to read is no longer fetched (constants/sp-reports.ts). Rows keep the
+// shape the page reads. When the check cannot be made the previous alerts are kept.
+async function runBuyBoxAlert(
+  pool: ReturnType<typeof getTenantPool>,
+  data: RecommendationJobData,
+): Promise<void> {
+  const marketplaceId = data.marketplaceId;
+  const rows = await buyBoxService.alertRows(data.dbName, marketplaceId).catch((err: Error) => {
+    logger.warn(`recommendation-product: buyBox_affected_products failed marketplace=${marketplaceId}: ${err.message}`);
+    return null;
+  });
+  if (!rows) {
+    logger.warn(`recommendation-product: buyBox_affected_products kept the previous list marketplace=${marketplaceId}`);
+    return;
+  }
+  await clearAlerts(pool, marketplaceId, 'buyBox_affected_products');
+  await insertAlerts(pool, marketplaceId, 'buyBox_affected_products', rows);
+  logger.info(`recommendation-product: buyBox_affected_products=${rows.length} marketplace=${marketplaceId}`);
 }
 
 async function runProductAlerts(
@@ -578,40 +562,6 @@ async function runProductAlerts(
     logger.info(`recommendation-product: adv_performance_reduced=${alerts.length} marketplace=${marketplaceId}`);
   }
 
-  // ── buyBox_affected_products ─────────────────────────────────────────────
-  // Latest row per ASIN from fba_sales_and_traffic_report where buy_box_percentage < 100.
-  // Only rows from the last SALES_TRAFFIC_STALE_DAYS: the report is no longer fetched
-  // (constants/sp-reports.ts), and an old Buy Box figure must not show as today's.
-  {
-    const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT f.child_asin AS asin, f.parent_asin, f.listing_sku AS sku, f.title AS item_name,
-              f.buy_box_percentage, f.date AS report_date,
-              (
-                SELECT p2.image_url FROM product_report_data p2
-                WHERE p2.asin1 = f.child_asin AND p2.marketplace_id = f.marketplace_id
-                  AND p2.image_url IS NOT NULL AND p2.image_url != ''
-                ORDER BY p2.id DESC LIMIT 1
-              ) AS image_url
-       FROM fba_sales_and_traffic_report f
-       INNER JOIN (
-         SELECT child_asin, MAX(date) AS max_date
-         FROM fba_sales_and_traffic_report
-         WHERE marketplace_id = ?
-         GROUP BY child_asin
-       ) _latest ON f.child_asin = _latest.child_asin AND f.date = _latest.max_date
-       WHERE f.marketplace_id = ? AND f.buy_box_percentage < 100
-         AND f.date >= CURDATE() - INTERVAL ${SALES_TRAFFIC_STALE_DAYS} DAY
-         AND f.child_asin IS NOT NULL AND f.child_asin != ''`,
-      [marketplaceId, marketplaceId],
-    ).catch((err: Error) => {
-      logger.warn(`recommendation-product: buyBox_affected_products query failed marketplace=${marketplaceId}: ${err.message}`);
-      return [[] as RowDataPacket[], null];
-    });
-    await clearAlerts(pool, marketplaceId, 'buyBox_affected_products');
-    await insertAlerts(pool, marketplaceId, 'buyBox_affected_products', rows as Record<string, unknown>[]);
-    logger.info(`recommendation-product: buyBox_affected_products=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
-  }
-
   // ── ineligible_ads ───────────────────────────────────────────────────────
   // Products whose listing status is NOT Active (Inactive, Suppressed, Incomplete, etc).
   // ineligible_status column is never written by the pipeline, so we use status instead.
@@ -671,6 +621,9 @@ async function runProductAlerts(
     await clearAlerts(pool, marketplaceId, 'negative_product_review');
     logger.warn(`recommendation-product: negative_product_review skipped, no data source table marketplace=${marketplaceId}`);
   }
+
+  // Last: it waits on Amazon's Pricing API (about 30 s a request), so the other lists come first.
+  await runBuyBoxAlert(pool, data);
 }
 
 // ── Alert notification: email user when counts increase ───────────────────────

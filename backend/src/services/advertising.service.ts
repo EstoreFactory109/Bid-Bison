@@ -91,6 +91,7 @@ import type {
 import { changeEventService, acceptedIds, adTypeOf as changeAdTypeOf, type ChangeEventInput, type ChangeSource } from './change-event.service.js';
 import { changeEventRepository } from '../repositories/change-event.repository.js';
 import { lwaRefresh } from '../utils/lwa-refresh.util.js';
+import { spApiHostFor } from '../lib/sp-api.client.js';
 import { round2 as r2 } from '../utils/number.util.js';
 import { requireTenantDbName } from '../repositories/tenant-lookup.repository.js';
 import { BID_SETTING_ACTIONS } from '../utils/bid-lever.util.js';
@@ -5544,12 +5545,7 @@ export const advertisingService = {
     const accessToken = tokenData.access_token;
 
     // Determine SP-API host from region
-    const region = credDetails.region ?? 'us-east-1';
-    const spHost = region.startsWith('eu-')
-      ? 'sellingpartnerapi-eu.amazon.com'
-      : region === 'us-west-2'
-        ? 'sellingpartnerapi-fe.amazon.com'
-        : 'sellingpartnerapi-na.amazon.com';
+    const spHost = spApiHostFor(credDetails.region ?? 'us-east-1');
 
     // Get ASINs that need image sync
     const asins = await advertisingRepository.getAsinsForImageSync(dbName, marketplaceId);

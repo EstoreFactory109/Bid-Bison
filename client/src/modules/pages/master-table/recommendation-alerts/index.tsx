@@ -190,7 +190,7 @@ const RecommendationAndAlerts = () => {
       icon: <img src="/assets/media/box.png" style={{ width: "30px" }} />,
       color: "#11b391",
       what: "This product is losing the Buy Box for part of the time.",
-      why: "Its Buy Box win percentage has dropped below 100%.",
+      why: "Checked daily with Amazon's pricing data: you hold the Buy Box for less than 100% of shoppers, another seller has it, or Amazon shows no Buy Box at all.",
       action: "Review pricing, stock levels, and fulfillment, ad spend is wasted on clicks when you don't hold the Buy Box.",
     },
     {

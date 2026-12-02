@@ -526,6 +526,17 @@ export const GetColumns = (type, all_filters, currency = "$") => {
         render: (v) => `${Number(v ?? 0).toFixed(1)}%`,
       },
       {
+        // Pricing API rows (Dec 2026) say who holds it now; older Sales and Traffic rows have no such field.
+        title: "Buy Box now",
+        key: "buy_box_winner",
+        render: (_, record) =>
+          record?.buy_box_suppressed
+            ? "Not shown to shoppers (no Buy Box)"
+            : record?.winner_seller_id
+            ? `Another seller${record?.winner_price != null ? `, ${currency}${Number(record.winner_price).toFixed(2)}` : ""}`
+            : "-",
+      },
+      {
         title: "Report Date",
         dataIndex: "report_date",
         key: "report_date",
