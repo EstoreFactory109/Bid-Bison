@@ -53,7 +53,7 @@ const Arrow = ({ pct, goodWhenUp, noHistory }: { pct: number | null; goodWhenUp:
   return (
     <span className={`${tone} fs-7 fw-semibold`}>
       {up ? <ArrowUpOutlined /> : <ArrowDownOutlined />} {Math.abs(pct)}%
-      <span className="text-muted fw-normal ms-1">vs last 30 days</span>
+      <span className="text-muted fw-normal ms-1">vs previous 30 days</span>
     </span>
   );
 };

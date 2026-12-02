@@ -18,6 +18,7 @@ export default function (props) {
     dailyPerformanceTrendChartLoading,
     setDailyPerformanceTrendChartLoading,
     exportPerformanceTrendGraph,
+    dataNote,
   } = props;
   const { mode } = useTheme();
   const chartBg    = mode === "dark" ? "#151922" : "#FFFFFF";
@@ -245,6 +246,9 @@ export default function (props) {
             <span className="card-label fw-bolder ">
               Daily Performance Trend
             </span>
+            {dataNote && (
+              <span className="text-muted fw-semibold fs-7 mt-1">{dataNote}</span>
+            )}
           </h3>
           <div className="card-toolbar d-flex align-items-center">
             <Select

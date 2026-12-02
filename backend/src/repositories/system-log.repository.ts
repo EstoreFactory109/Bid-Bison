@@ -11,7 +11,8 @@ function clampSize(s: number): number { return Math.min(Math.max(1, s), MAX_PAGE
 
 interface PagedResult<T> {
   records: T[];
-  pagination: { current_page: number; per_page: number; total: number; total_pages: number };
+  /** `totalCount` is what the client's pager reads (utils/pagination.util.ts shape). */
+  pagination: { current_page: number; per_page: number; total: number; total_pages: number; totalCount: number };
 }
 
 // ── Types ──────────────────────────────────────────────────────────────────
@@ -140,6 +141,7 @@ export const systemLogRepository = {
         per_page:     size,
         total,
         total_pages:  Math.ceil(total / size),
+        totalCount:   total,
       },
     };
   },
@@ -185,6 +187,7 @@ export const systemLogRepository = {
         per_page:     size,
         total,
         total_pages:  Math.ceil(total / size),
+        totalCount:   total,
       },
     };
   },
@@ -232,6 +235,7 @@ export const systemLogRepository = {
         per_page:     size,
         total,
         total_pages:  Math.ceil(total / size),
+        totalCount:   total,
       },
     };
   },

@@ -2,9 +2,55 @@ import React, { useEffect, useState } from "react";
 import Chart from "react-apexcharts";
 import type { ApexOptions } from "apexcharts";
 import { NumberWithCommas } from "../../../../config";
+import { formatMoneyCents } from "../../../../utils/format";
+import { ROW_ORDER, targetingRowKeys, type TargetingBlock } from "./targeting-rows";
 import { message, Skeleton } from "antd";
 import NoData from "../../../../component/no-data";
 import { Link } from "react-router-dom";
+
+const TargetingRows = ({
+  loading,
+  block,
+  field,
+  format,
+}: {
+  loading: boolean;
+  block: TargetingBlock | undefined;
+  field: "total_ad_spends" | "total_ad_sales" | "total_acos" | "total_roas";
+  format: (v: unknown) => React.ReactNode;
+}) => {
+  if (loading) {
+    return (
+      <div className="d-flex flex-column ">
+        {ROW_ORDER.slice(0, 5).map((k) => (
+          <div key={k} className="d-flex fw-semibold align-items-center my-1">
+            <Skeleton.Input size="small" active block />
+          </div>
+        ))}
+      </div>
+    );
+  }
+  const keys = targetingRowKeys(block);
+  return (
+    <div className="d-flex flex-column ">
+      {keys.length === 0 ? (
+        <NoData height="200px" type="new" customWidth="70px" customFontSize="12px" />
+      ) : (
+        keys.map((k, i) => (
+          <React.Fragment key={k}>
+            {i > 0 && <div className="separator separator-dashed my-1" />}
+            <div className="d-flex fw-semibold align-items-center">
+              <div className="text-gray-700 flex-grow-1 me-3">{k}</div>
+              <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
+                {format(block?.[field]?.[k] ?? 0)}
+              </div>
+            </div>
+          </React.Fragment>
+        ))
+      )}
+    </div>
+  );
+};
 
 export default function (props) {
   const {
@@ -164,6 +210,14 @@ export default function (props) {
       setPrevTotalROAS(newPrevAdSPendData);
     }
   }, [targetingCardGraphData]);
+
+  // The period on screen: its rows and totals (the rows used to follow the current period's
+  // keys even on the previous-period tab).
+  const shownBlock: TargetingBlock | undefined =
+    selectedTab === "current" ? targetingCardGraphData : targetingCardPrevGraphData;
+  const money = (v: unknown) => formatMoneyCents(Number(v) || 0, currency_sign ?? "");
+  const percent = (v: unknown) => `${NumberWithCommas(v)}%`;
+  const ratio = (v: unknown) => NumberWithCommas(v);
 
   const getMyChart = (label, data) => {
     const options = {
@@ -343,14 +397,7 @@ export default function (props) {
                     <Skeleton.Button active />
                   ) : (
                     <span className="text-gray-900 fw-bold text-hover-primary fs-1">
-                      {currency_sign}
-                      {NumberWithCommas(
-                        selectedTab === "current"
-                          ? targetingCardGraphData?.all_performance_total
-                              ?.all_ad_spends_total
-                          : targetingCardPrevGraphData?.all_performance_total
-                              ?.all_ad_spends_total
-                      )}
+                      {money(shownBlock?.all_performance_total?.all_ad_spends_total)}
                     </span>
                   )}
                 </div>
@@ -427,181 +474,12 @@ export default function (props) {
                       2,539.56 %
                     </span>
                   </div> */}
-                    <div className="d-flex flex-column ">
-                      {!targetingCardGraphLoading &&
-                      targetingCardGraphData?.total_ad_spends?.length == 0 ? (
-                        <NoData
-                          height="200px"
-                          type="new"
-                          customWidth="70px"
-                          customFontSize="12px"
-                        />
-                      ) : (
-                        ""
-                      )}
-                      <div className="d-flex fw-semibold align-items-center">
-                        {targetingCardGraphLoading ? (
-                          <Skeleton.Input size="small" active block />
-                        ) : targetingCardGraphData?.total_ad_spends?.Auto ? (
-                          <>
-                            {/* <div
-                              className="bullet w-10px h-4px rounded-2  me-3"
-                              style={{ background: "#b3001b" }}
-                            /> */}
-                            <div className="text-gray-700 flex-grow-1 me-3">
-                              Auto
-                            </div>
-                            <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                              {currency_sign}
-                              {NumberWithCommas(
-                                selectedTab === "current"
-                                  ? targetingCardGraphData?.total_ad_spends
-                                      ?.Auto || 0
-                                  : targetingCardPrevGraphData?.total_ad_spends
-                                      ?.Auto || 0
-                              )}
-                            </div>
-                          </>
-                        ) : (
-                          ""
-                        )}
-                      </div>
-                      {targetingCardGraphData?.total_ad_spends?.Auto ? (
-                        <div className="separator separator-dashed my-1" />
-                      ) : (
-                        ""
-                      )}
-                      <div className="d-flex fw-semibold align-items-center">
-                        {targetingCardGraphLoading ? (
-                          <Skeleton.Input size="small" active block />
-                        ) : targetingCardGraphData?.total_ad_spends?.PAT ? (
-                          <>
-                            {/* <div
-                              className="bullet w-10px h-4px rounded-2  me-3"
-                              style={{ background: "#ff6f61" }}
-                            /> */}
-                            <div className="text-gray-700 flex-grow-1 me-3">
-                              PAT
-                            </div>
-                            <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                              {currency_sign}{" "}
-                              {NumberWithCommas(
-                                selectedTab === "current"
-                                  ? targetingCardGraphData?.total_ad_spends
-                                      ?.PAT || 0
-                                  : targetingCardPrevGraphData?.total_ad_spends
-                                      ?.PAT || 0
-                              )}
-                            </div>
-                          </>
-                        ) : (
-                          ""
-                        )}
-                      </div>
-                      {targetingCardGraphData?.total_ad_spends?.PAT ? (
-                        <div className="separator separator-dashed my-1" />
-                      ) : (
-                        ""
-                      )}
-                      <div className="d-flex fw-semibold align-items-center">
-                        {targetingCardGraphLoading ? (
-                          <Skeleton.Input size="small" active block />
-                        ) : targetingCardGraphData?.total_ad_spends?.Phrase ? (
-                          <>
-                            {/* <div
-                              className="bullet w-10px h-4px rounded-2  me-3"
-                              style={{ background: "#ff9f80" }}
-                            /> */}
-                            <div className="text-gray-700 flex-grow-1 me-3">
-                              Phrase
-                            </div>
-                            <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                              {currency_sign}
-
-                              {NumberWithCommas(
-                                selectedTab === "current"
-                                  ? targetingCardGraphData?.total_ad_spends
-                                      ?.Phrase || 0
-                                  : targetingCardPrevGraphData?.total_ad_spends
-                                      ?.Phrase || 0
-                              )}
-                            </div>
-                          </>
-                        ) : (
-                          ""
-                        )}
-                      </div>
-                      {targetingCardGraphData?.total_ad_spends?.Phrase ? (
-                        <div className="separator separator-dashed my-1" />
-                      ) : (
-                        ""
-                      )}
-                      <div className="d-flex fw-semibold align-items-center">
-                        {targetingCardGraphLoading ? (
-                          <Skeleton.Input size="small" active block />
-                        ) : targetingCardGraphData?.total_ad_spends?.Exact ? (
-                          <>
-                            {/* <div
-                              className="bullet w-10px h-4px rounded-2  me-3"
-                              style={{ background: "#ffcccb" }}
-                            /> */}
-                            <div className="text-gray-700 flex-grow-1 me-3">
-                              Exact
-                            </div>
-                            <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                              {currency_sign}{" "}
-                              {NumberWithCommas(
-                                selectedTab === "current"
-                                  ? targetingCardGraphData?.total_ad_spends
-                                      ?.Exact || 0
-                                  : targetingCardPrevGraphData?.total_ad_spends
-                                      ?.Exact || 0
-                              )}
-                            </div>
-                          </>
-                        ) : (
-                          ""
-                        )}
-                      </div>
-                      {targetingCardGraphData?.total_ad_spends?.Exact ? (
-                        <div className="separator separator-dashed my-1" />
-                      ) : (
-                        ""
-                      )}
-                      <div className="d-flex fw-semibold align-items-center">
-                        {targetingCardGraphLoading ? (
-                          <Skeleton.Input size="small" active block />
-                        ) : targetingCardGraphData?.total_ad_spends?.Broad ? (
-                          <>
-                            {/* <div
-                              className="bullet w-10px h-4px rounded-2  me-3"
-                              style={{ background: "#e68585" }}
-                            /> */}
-                            <div className="text-gray-700 flex-grow-1 me-3">
-                              Broad
-                            </div>
-                            <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                              {currency_sign}
-                              {NumberWithCommas(
-                                selectedTab === "current"
-                                  ? targetingCardGraphData?.total_ad_spends
-                                      ?.Broad || 0
-                                  : targetingCardPrevGraphData?.total_ad_spends
-                                      ?.Broad || 0
-                              )}
-                            </div>
-                          </>
-                        ) : (
-                          ""
-                        )}
-                      </div>
-                      {targetingCardGraphData?.total_ad_spends?.Broad ? (
-                        // <div className="separator separator-dashed my-1" />
-                        <></>
-                      ) : (
-                        ""
-                      )}
-                    </div>
+                    <TargetingRows
+                      loading={targetingCardGraphLoading}
+                      block={shownBlock}
+                      field="total_ad_spends"
+                      format={money}
+                    />
                   </div>
                 </div>
               </div>
@@ -626,14 +504,7 @@ export default function (props) {
                     <Skeleton.Button active />
                   ) : (
                     <>
-                      {currency_sign}{" "}
-                      {NumberWithCommas(
-                        selectedTab === "current"
-                          ? targetingCardGraphData?.all_performance_total
-                              ?.all_ad_sales_total
-                          : targetingCardPrevGraphData?.all_performance_total
-                              ?.all_ad_sales_total
-                      )}
+                      {money(shownBlock?.all_performance_total?.all_ad_sales_total)}
                     </>
                   )}
                 </span>
@@ -688,176 +559,12 @@ export default function (props) {
                     $2,539.56
                   </span>
                 </div> */}
-                  <div className="d-flex flex-column ">
-                    {!targetingCardGraphLoading &&
-                    targetingCardGraphData?.total_ad_sales?.length == 0 ? (
-                      <NoData
-                        height="200px"
-                        type="new"
-                        customWidth="70px"
-                        customFontSize="12px"
-                      />
-                    ) : (
-                      ""
-                    )}
-                    <div className="d-flex fw-semibold align-items-center">
-                      {targetingCardGraphLoading ? (
-                        <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_ad_sales?.Auto ? (
-                        <>
-                          {/* <div
-                            className="bullet w-10px h-4px rounded-2  me-3"
-                            style={{ background: "#b3001b" }}
-                          /> */}
-                          <div className="text-gray-700 flex-grow-1 me-3">
-                            Auto
-                          </div>
-                          <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                            {currency_sign}{" "}
-                            {NumberWithCommas(
-                              selectedTab === "current"
-                                ? targetingCardGraphData?.total_ad_sales
-                                    ?.Auto || 0
-                                : targetingCardPrevGraphData?.total_ad_sales
-                                    ?.Auto || 0
-                            )}
-                          </div>
-                        </>
-                      ) : (
-                        ""
-                      )}
-                    </div>
-                    {targetingCardGraphData?.total_ad_sales?.Auto ? (
-                      <div className="separator separator-dashed my-1" />
-                    ) : (
-                      ""
-                    )}
-                    <div className="d-flex fw-semibold align-items-center">
-                      {targetingCardGraphLoading ? (
-                        <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_ad_sales?.PAT ? (
-                        <>
-                          {/* <div
-                            className="bullet w-10px h-4px rounded-2  me-3"
-                            style={{ background: "#ff6f61" }}
-                          /> */}
-                          <div className="text-gray-700 flex-grow-1 me-3">
-                            PAT
-                          </div>
-                          <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                            {currency_sign}{" "}
-                            {NumberWithCommas(
-                              selectedTab === "current"
-                                ? targetingCardGraphData?.total_ad_sales?.PAT ||
-                                    0
-                                : targetingCardPrevGraphData?.total_ad_sales
-                                    ?.PAT || 0
-                            )}
-                          </div>
-                        </>
-                      ) : (
-                        ""
-                      )}
-                    </div>
-                    {targetingCardGraphData?.total_ad_sales?.PAT ? (
-                      <div className="separator separator-dashed my-1" />
-                    ) : (
-                      ""
-                    )}
-                    <div className="d-flex fw-semibold align-items-center">
-                      {targetingCardGraphLoading ? (
-                        <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_ad_sales?.Phrase ? (
-                        <>
-                          {/* <div
-                            className="bullet w-10px h-4px rounded-2  me-3"
-                            style={{ background: "#ff9f80" }}
-                          /> */}
-                          <div className="text-gray-700 flex-grow-1 me-3">
-                            Phrase
-                          </div>
-                          <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                            {currency_sign}
-                            {NumberWithCommas(
-                              selectedTab === "current"
-                                ? targetingCardGraphData?.total_ad_sales
-                                    ?.Phrase || 0
-                                : targetingCardPrevGraphData?.total_ad_sales
-                                    ?.Phrase || 0
-                            )}
-                          </div>
-                        </>
-                      ) : (
-                        ""
-                      )}
-                    </div>
-                    {targetingCardGraphData?.total_ad_sales?.Phrase ? (
-                      <div className="separator separator-dashed my-1" />
-                    ) : (
-                      ""
-                    )}
-                    <div className="d-flex fw-semibold align-items-center">
-                      {targetingCardGraphLoading ? (
-                        <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_ad_sales?.Exact ? (
-                        <>
-                          {/* <div
-                            className="bullet w-10px h-4px rounded-2  me-3"
-                            style={{ background: "#ffcccb" }}
-                          /> */}
-                          <div className="text-gray-700 flex-grow-1 me-3">
-                            Exact
-                          </div>
-                          <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                            {currency_sign}
-                            {NumberWithCommas(
-                              selectedTab === "current"
-                                ? targetingCardGraphData?.total_ad_sales
-                                    ?.Exact || 0
-                                : targetingCardPrevGraphData?.total_ad_sales
-                                    ?.Exact || 0
-                            )}
-                          </div>
-                        </>
-                      ) : (
-                        ""
-                      )}
-                    </div>
-                    {targetingCardGraphData?.total_ad_sales?.Exact ? (
-                      <div className="separator separator-dashed my-1" />
-                    ) : (
-                      ""
-                    )}
-                    <div className="d-flex fw-semibold align-items-center">
-                      {targetingCardGraphLoading ? (
-                        <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_ad_sales?.Broad ? (
-                        <>
-                          {/* <div
-                            className="bullet w-10px h-4px rounded-2  me-3"
-                            style={{ background: "#e68585" }}
-                          /> */}
-                          <div className="text-gray-700 flex-grow-1 me-3">
-                            Broad
-                          </div>
-                          <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                            {currency_sign}
-                            {NumberWithCommas(
-                              selectedTab === "current"
-                                ? targetingCardGraphData?.total_ad_sales
-                                    ?.Broad || 0
-                                : targetingCardPrevGraphData?.total_ad_sales
-                                    ?.Broad || 0
-                            )}
-                          </div>
-                        </>
-                      ) : (
-                        ""
-                      )}
-                    </div>
-                    {targetingCardGraphData?.total_ad_sales?.Broad ? <></> : ""}
-                    {/* <div className="separator separator-dashed my-1" /> */}
-                  </div>
+                  <TargetingRows
+                    loading={targetingCardGraphLoading}
+                    block={shownBlock}
+                    field="total_ad_sales"
+                    format={money}
+                  />
                 </div>
               </div>
             </div>
@@ -881,14 +588,7 @@ export default function (props) {
                     <Skeleton.Button active />
                   ) : (
                     <>
-                      {NumberWithCommas(
-                        selectedTab === "current"
-                          ? targetingCardGraphData?.all_performance_total
-                              ?.all_ad_acos_total
-                          : targetingCardPrevGraphData?.all_performance_total
-                              ?.all_ad_acos_total
-                      )}{" "}
-                      %
+                      {percent(shownBlock?.all_performance_total?.all_ad_acos_total)}
                     </>
                   )}
                 </span>
@@ -943,168 +643,12 @@ export default function (props) {
                     2,539.56 %
                   </span>
                 </div> */}
-                  <div className="d-flex flex-column ">
-                    {!targetingCardGraphLoading &&
-                    targetingCardGraphData?.total_acos?.length == 0 ? (
-                      <NoData
-                        height="200px"
-                        type="new"
-                        customWidth="70px"
-                        customFontSize="12px"
-                      />
-                    ) : (
-                      ""
-                    )}
-                    <div className="d-flex fw-semibold align-items-center">
-                      {targetingCardGraphLoading ? (
-                        <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_acos?.Auto != null ? (
-                        <>
-                          {/* <div
-                            className="bullet w-10px h-4px rounded-2  me-3"
-                            style={{ background: "#b3001b" }}
-                          /> */}
-                          <div className="text-gray-700 flex-grow-1 me-3">
-                            Auto
-                          </div>
-                          <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                            {NumberWithCommas(
-                              selectedTab === "current"
-                                ? targetingCardGraphData?.total_acos?.Auto || 0
-                                : targetingCardPrevGraphData?.total_acos
-                                    ?.Auto || 0
-                            )}
-                            %
-                          </div>
-                        </>
-                      ) : (
-                        ""
-                      )}
-                    </div>
-                    {targetingCardGraphData?.total_acos?.Auto != null ? (
-                      <div className="separator separator-dashed my-1" />
-                    ) : (
-                      ""
-                    )}
-                    <div className="d-flex fw-semibold align-items-center">
-                      {targetingCardGraphLoading ? (
-                        <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_acos?.PAT != null ? (
-                        <>
-                          {/* <div
-                            className="bullet w-10px h-4px rounded-2  me-3"
-                            style={{ background: "#ff6f61" }}
-                          /> */}
-                          <div className="text-gray-700 flex-grow-1 me-3">
-                            PAT
-                          </div>
-                          <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                            {NumberWithCommas(
-                              selectedTab === "current"
-                                ? targetingCardGraphData?.total_acos?.PAT
-                                : targetingCardPrevGraphData?.total_acos?.PAT
-                            )}
-                            %
-                          </div>
-                        </>
-                      ) : (
-                        ""
-                      )}
-                    </div>
-                    {targetingCardGraphData?.total_acos?.PAT != null ? (
-                      <div className="separator separator-dashed my-1" />
-                    ) : (
-                      ""
-                    )}
-                    <div className="d-flex fw-semibold align-items-center">
-                      {targetingCardGraphLoading ? (
-                        <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_acos?.Phrase != null ? (
-                        <>
-                          {/* <div
-                            className="bullet w-10px h-4px rounded-2  me-3"
-                            style={{ background: "#ff9f80" }}
-                          /> */}
-                          <div className="text-gray-700 flex-grow-1 me-3">
-                            Phrase
-                          </div>
-                          <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                            {NumberWithCommas(
-                              selectedTab === "current"
-                                ? targetingCardGraphData?.total_acos?.Phrase
-                                : targetingCardPrevGraphData?.total_acos?.Phrase
-                            )}
-                            %
-                          </div>
-                        </>
-                      ) : (
-                        ""
-                      )}
-                    </div>
-                    {targetingCardGraphData?.total_acos?.Phrase != null ? (
-                      <div className="separator separator-dashed my-1" />
-                    ) : (
-                      ""
-                    )}
-                    <div className="d-flex fw-semibold align-items-center">
-                      {targetingCardGraphLoading ? (
-                        <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_acos?.Exact != null ? (
-                        <>
-                          {/* <div
-                            className="bullet w-10px h-4px rounded-2  me-3"
-                            style={{ background: "#ffcccb" }}
-                          /> */}
-                          <div className="text-gray-700 flex-grow-1 me-3">
-                            Exact
-                          </div>
-                          <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                            {NumberWithCommas(
-                              selectedTab === "current"
-                                ? targetingCardGraphData?.total_acos?.Exact
-                                : targetingCardPrevGraphData?.total_acos?.Exact
-                            )}
-                            %
-                          </div>
-                        </>
-                      ) : (
-                        ""
-                      )}
-                    </div>
-                    {targetingCardGraphData?.total_acos?.Exact != null ? (
-                      <div className="separator separator-dashed my-1" />
-                    ) : (
-                      ""
-                    )}
-                    <div className="d-flex fw-semibold align-items-center">
-                      {targetingCardGraphLoading ? (
-                        <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_acos?.Broad != null ? (
-                        <>
-                          {/* <div
-                            className="bullet w-10px h-4px rounded-2  me-3"
-                            style={{ background: "#e68585" }}
-                          /> */}
-                          <div className="text-gray-700 flex-grow-1 me-3">
-                            Broad
-                          </div>
-                          <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                            {NumberWithCommas(
-                              selectedTab === "current"
-                                ? targetingCardGraphData?.total_acos?.Broad || 0
-                                : targetingCardPrevGraphData?.total_acos
-                                    ?.Broad || 0
-                            )}{" "}
-                            %
-                          </div>
-                        </>
-                      ) : (
-                        ""
-                      )}
-                    </div>
-                    {targetingCardGraphData?.total_acos?.Broad != null ? <></> : ""}
-                    {/* <div className="separator separator-dashed my-1" /> */}
-                  </div>
+                  <TargetingRows
+                    loading={targetingCardGraphLoading}
+                    block={shownBlock}
+                    field="total_acos"
+                    format={percent}
+                  />
                 </div>
               </div>
             </div>
@@ -1128,13 +672,7 @@ export default function (props) {
                     <Skeleton.Button active />
                   ) : (
                     <>
-                      {NumberWithCommas(
-                        selectedTab === "current"
-                          ? targetingCardGraphData?.all_performance_total
-                              ?.all_ad_roas_total
-                          : targetingCardPrevGraphData?.all_performance_total
-                              ?.all_ad_roas_total
-                      )}
+                      {ratio(shownBlock?.all_performance_total?.all_ad_roas_total)}
                     </>
                   )}
                 </span>
@@ -1189,161 +727,12 @@ export default function (props) {
                     $2,539.56
                   </span>
                 </div> */}
-                  <div className="d-flex flex-column ">
-                    {!targetingCardGraphLoading &&
-                    targetingCardGraphData?.total_roas?.length == 0 ? (
-                      <NoData
-                        height="200px"
-                        type="new"
-                        customWidth="70px"
-                        customFontSize="12px"
-                      />
-                    ) : (
-                      ""
-                    )}
-                    <div className="d-flex fw-semibold align-items-center">
-                      {targetingCardGraphLoading ? (
-                        <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_roas?.Auto != null ? (
-                        <>
-                          {/* <div
-                            className="bullet w-10px h-4px rounded-2  me-3"
-                            style={{ background: "#b3001b" }}
-                          /> */}
-                          <div className="text-gray-700 flex-grow-1 me-3">
-                            Auto
-                          </div>
-                          <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                            {NumberWithCommas(
-                              selectedTab === "current"
-                                ? targetingCardGraphData?.total_roas?.Auto
-                                : targetingCardPrevGraphData?.total_roas?.Auto
-                            )}
-                          </div>
-                        </>
-                      ) : (
-                        ""
-                      )}
-                    </div>
-                    {targetingCardGraphData?.total_roas?.Auto != null ? (
-                      <div className="separator separator-dashed my-1" />
-                    ) : (
-                      ""
-                    )}
-                    <div className="d-flex fw-semibold align-items-center">
-                      {targetingCardGraphLoading ? (
-                        <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_roas?.PAT != null ? (
-                        <>
-                          {/* <div
-                            className="bullet w-10px h-4px rounded-2  me-3"
-                            style={{ background: "#ff6f61" }}
-                          /> */}
-                          <div className="text-gray-700 flex-grow-1 me-3">
-                            PAT
-                          </div>
-                          <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                            {NumberWithCommas(
-                              selectedTab === "current"
-                                ? targetingCardGraphData?.total_roas?.PAT
-                                : targetingCardPrevGraphData?.total_roas?.PAT
-                            )}
-                          </div>
-                        </>
-                      ) : (
-                        ""
-                      )}
-                    </div>
-                    {targetingCardGraphData?.total_roas?.PAT != null ? (
-                      <div className="separator separator-dashed my-1" />
-                    ) : (
-                      ""
-                    )}
-                    <div className="d-flex fw-semibold align-items-center">
-                      {targetingCardGraphLoading ? (
-                        <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_roas?.Phrase != null ? (
-                        <>
-                          {/* <div
-                            className="bullet w-10px h-4px rounded-2  me-3"
-                            style={{ background: "#ff9f80" }}
-                          /> */}
-                          <div className="text-gray-700 flex-grow-1 me-3">
-                            Phrase
-                          </div>
-                          <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                            {NumberWithCommas(
-                              selectedTab === "current"
-                                ? targetingCardGraphData?.total_roas?.Phrase
-                                : targetingCardPrevGraphData?.total_roas?.Phrase
-                            )}
-                          </div>
-                        </>
-                      ) : (
-                        ""
-                      )}
-                    </div>
-                    {targetingCardGraphData?.total_roas?.Phrase != null ? (
-                      <div className="separator separator-dashed my-1" />
-                    ) : (
-                      ""
-                    )}
-                    <div className="d-flex fw-semibold align-items-center">
-                      {targetingCardGraphLoading ? (
-                        <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_roas?.Exact != null ? (
-                        <>
-                          {/* <div
-                            className="bullet w-10px h-4px rounded-2  me-3"
-                            style={{ background: "#ffcccb" }}
-                          /> */}
-                          <div className="text-gray-700 flex-grow-1 me-3">
-                            Exact
-                          </div>
-                          <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                            {NumberWithCommas(
-                              selectedTab === "current"
-                                ? targetingCardGraphData?.total_roas?.Exact
-                                : targetingCardPrevGraphData?.total_roas?.Exact
-                            )}
-                          </div>
-                        </>
-                      ) : (
-                        ""
-                      )}
-                    </div>
-                    {targetingCardGraphData?.total_roas?.Exact != null ? (
-                      <div className="separator separator-dashed my-1" />
-                    ) : (
-                      ""
-                    )}
-                    <div className="d-flex fw-semibold align-items-center">
-                      {targetingCardGraphLoading ? (
-                        <Skeleton.Input size="small" active block />
-                      ) : targetingCardGraphData?.total_roas?.Broad != null ? (
-                        <>
-                          {/* <div
-                            className="bullet w-10px h-4px rounded-2  me-3"
-                            style={{ background: "#e68585" }}
-                          /> */}
-                          <div className="text-gray-700 flex-grow-1 me-3">
-                            Broad
-                          </div>
-                          <div className="fw-bolder text-gray-900 fs-6 text-xxl-end ">
-                            {NumberWithCommas(
-                              selectedTab === "current"
-                                ? targetingCardGraphData?.total_roas?.Broad
-                                : targetingCardPrevGraphData?.total_roas?.Broad
-                            )}
-                          </div>
-                        </>
-                      ) : (
-                        ""
-                      )}
-                    </div>
-
-                    {/* <div className="separator separator-dashed my-1" /> */}
-                  </div>
+                  <TargetingRows
+                    loading={targetingCardGraphLoading}
+                    block={shownBlock}
+                    field="total_roas"
+                    format={ratio}
+                  />
                 </div>
               </div>
             </div>

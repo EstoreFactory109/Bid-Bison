@@ -43,6 +43,15 @@ export const maxBidController = {
     } catch (err) { fail(res, err, 'save'); }
   },
 
+  /** GET /max-bids/preview?marketplace_id=&sp=&sb=&sd= : the bids above these values, nothing saved. */
+  async preview(req: Request, res: Response): Promise<void> {
+    try {
+      const q = req.query;
+      const data = await maxBidService.preview(req.user!.id, marketplaceOf(req), { SP: q['sp'], SB: q['sb'], SD: q['sd'] });
+      res.status(200).json({ success: true, data });
+    } catch (err) { fail(res, err, 'preview'); }
+  },
+
   async lower(req: Request, res: Response): Promise<void> {
     try {
       const r = await maxBidService.lowerNow(req.user!.id, marketplaceOf(req));

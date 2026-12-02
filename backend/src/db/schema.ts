@@ -53,6 +53,11 @@ export const users = mysqlTable('users', {
   sales_30d_marketplace_id: varchar('sales_30d_marketplace_id', { length: 32 }),
   products_count: int('products_count'),
   sales_snapshot_at: bigint('sales_snapshot_at', { mode: 'number' }),
+  // Every connected Amazon brand / account name of the account (tenant user_credentials
+  // credential_details.seller_name, Advertising and SP-API, distinct, " | " joined), so the
+  // Manage Users search finds an account by brand without querying tenant DBs. Written by
+  // the sales-snapshot sweep, its boot pass and on connect; never touches updated_at.
+  brand_names: varchar('brand_names', { length: 1000 }),
   user_status: int('user_status').default(0),
   // Unix seconds when the "first analysis ready" email was sent (null = not yet).
   // Written once by the first-analysis-email poller (claim-then-send). Existing users

@@ -17,7 +17,22 @@ import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
 import { lifecycleEventService } from './lifecycle-event.service.js';
 import { amsSubscriptionService } from './ams-subscription.service.js';
 import { logger } from '../utils/logger.js';
+import { invalidateAdminUsersList } from '../utils/cache.util.js';
 import { requireTenantDbName } from '../repositories/tenant-lookup.repository.js';
+
+/**
+ * Re-copies the account's connected brand names to users.brand_names (Manage Users search)
+ * right after a connection changes, instead of waiting for the next sweep. Best effort.
+ */
+async function refreshBrandNames(userId: string, dbName: string): Promise<void> {
+  try {
+    const { salesSnapshotService } = await import('./sales-snapshot.service.js');
+    await salesSnapshotService.syncBrandNames(Number(userId), dbName);
+    await invalidateAdminUsersList();
+  } catch (err) {
+    logger.warn(`user-setting: brand names refresh failed userId=${userId}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
 
 function credentialsFullyConnected(rows: { [key: string]: unknown }[]): boolean {
   const types = new Set(rows.map((r) => String(r['credential_type'])));
@@ -265,6 +280,7 @@ export const userSettingService = {
       const otherMkt = getMarketplaceById(otherId);
       await notifyAccountConnected(userId, dbName, 'Seller Central (SP-API)', otherMkt?.name ?? otherId, otherId);
     }
+    await refreshBrandNames(userId, dbName);
   },
 
   async updateSpCredential(
@@ -511,6 +527,7 @@ export const userSettingService = {
       const mkt = getMarketplaceById(marketplaceId);
       await notifyAccountConnected(userId, user.db_name, 'Advertising API', mkt?.name ?? marketplaceId, marketplaceId);
     }
+    await refreshBrandNames(userId, user.db_name);
   },
 
   async deleteCredential(userId: string, credentialId: number): Promise<void> {
@@ -553,5 +570,6 @@ export const userSettingService = {
         await userSettingRepository.deactivateSchedulerByMarketplace(dbName, marketplaceId);
       }
     }
+    await refreshBrandNames(userId, dbName);
   },
 };

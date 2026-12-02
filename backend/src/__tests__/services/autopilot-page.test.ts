@@ -11,6 +11,8 @@ vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: vi.fn() }));
 
 import { paceMonth, splitBudget, minDailyBudget } from '../../services/budget-pacer.service.js';
 import { statusOf, dailySummary, nextWeeklyCheck, type StatusInput } from '../../services/autopilot-insights.service.js';
+import { dayCountsOf, dayCountsSql } from '../../utils/change-day-counts.util.js';
+import { movedIntoSql, movedTermBlockSql } from '../../utils/harvest-log.util.js';
 import { normalizeAsins, defaultBidLimits, NO_DATA_ERROR } from '../../services/autopilot.service.js';
 import type { AutopilotSettings } from '../../types/autopilot.types.js';
 
@@ -134,10 +136,47 @@ describe('nextWeeklyCheck', () => {
 });
 
 describe('dailySummary', () => {
+  const none = { campaigns: 0, ad_groups: 0, keywords: 0, product_ads: 0, other: 0 };
+  const base = { up: 0, down: 0, budgets: 0, added: 0, blocked: 0, moved: 0, paused: none, resumed: 0 };
   it('reads like a sentence', () => {
-    expect(dailySummary({ up: 12, down: 1, budgets: 0, added: 4, blocked: 0, paused: 0, resumed: 0 }))
+    expect(dailySummary({ ...base, up: 12, down: 1, added: 4 }))
       .toBe('Bid Bison raised 12 bids, lowered 1 bid, added 4 keywords.');
-    expect(dailySummary({ up: 0, down: 0, budgets: 0, added: 0, blocked: 0, paused: 0, resumed: 0 })).toBe('');
+    expect(dailySummary(base)).toBe('');
+  });
+
+  it('says what was paused (That Mouse, Dec 2026: "paused 21." named nothing)', () => {
+    expect(dailySummary({ ...base, up: 44, down: 26, added: 2, blocked: 3, paused: { ...none, product_ads: 21 } }))
+      .toBe('Bid Bison raised 44 bids, lowered 26 bids, added 2 keywords, blocked 3 search terms, paused 21 product ads.');
+    expect(dailySummary({ ...base, paused: { ...none, campaigns: 1, keywords: 2 } }))
+      .toBe('Bid Bison paused 1 campaign, 2 keywords.');
+  });
+
+  it('says a move is a move, not a block of a term that does not sell', () => {
+    expect(dailySummary({ ...base, moved: 1, blocked: 2 }))
+      .toBe('Bid Bison moved 1 selling search term to manual campaigns, blocked 2 search terms.');
+  });
+});
+
+describe('dayCountsOf', () => {
+  it('counts a move once (as a move, not also as an added keyword) and splits pauses by kind', () => {
+    // `added` comes from the SQL already without the moves' keyword rows (movedIntoSql).
+    const c = dayCountsOf({
+      added: '1', moved: '2', blocked: '1', paused_product_ads: '21', paused_keywords: '1', paused_all: '23', up: null,
+    });
+    expect(c.added).toBe(1);
+    expect(c.moved).toBe(2);
+    expect(c.paused).toEqual({ campaigns: 0, ad_groups: 0, keywords: 1, product_ads: 21, other: 1 });
+    expect(c.up).toBe(0);
+  });
+
+  it('builds its blocked and moved columns from the one moved-term predicate', () => {
+    const sql = dayCountsSql('ce');
+    expect(sql).toContain(`NOT ${movedTermBlockSql('ce')}) AS blocked`);
+    expect(sql).toContain(`AND ${movedTermBlockSql('ce')}) AS moved`);
+    expect(sql).toMatch(/AS moved_at/);
+    // A move's keyword rows (one per match type) are left out of "added", not subtracted.
+    expect(sql).toContain(`AND NOT ${movedIntoSql('ce')}) AS added`);
+    expect(sql).toMatch(/AS blocked_at/);
   });
 });
 

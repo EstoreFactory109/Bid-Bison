@@ -3,6 +3,7 @@ import { Button, Skeleton, Table, Tag, Tooltip } from "antd";
 import { useNavigate } from "react-router-dom";
 import { httpClient } from "../../../../core/api/httpClient";
 import { NothingPlanned } from "./plan-tabs";
+import { sameProductsText } from "../../../../utils/stock-rule-text";
 
 /**
  * The "Stock rules" tab of View plans: the account's stock rules as they run now.
@@ -83,7 +84,7 @@ export default function StockRulesTab({ marketplaceId, onAdd, refreshKey }: {
               <div>
                 <div className="fw-semibold">{name}</div>
                 {(row.stock?.same_products_as ?? []).length > 0 && (
-                  <Tooltip title={`Two rules on the same products pause them twice. Keep one. Same products as: ${(row.stock?.same_products_as ?? []).map((o) => `"${o.name}"${o.rule_status === "ACTIVE" ? "" : " (off)"}`).join(", ")}`}>
+                  <Tooltip title={sameProductsText(row.stock?.same_products_as ?? [])}>
                     <Tag color="orange" bordered={false} className="mt-1">Same products as another rule</Tag>
                   </Tooltip>
                 )}
