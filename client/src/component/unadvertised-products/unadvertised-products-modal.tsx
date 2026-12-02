@@ -1,4 +1,3 @@
-import { Modal } from "antd";
 import { useContext, useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../apis/make-api-call";
@@ -98,44 +97,58 @@ const UnadvertisedProductsModal = () => {
   // The API sends the first 200; past those the count can only be named.
   const canExpand = !expanded && data.products.length > SHOWN;
 
+  // A panel in the bottom-right corner, not a modal: a modal covered the Dashboard's date and
+  // marketplace filters, which could not be used until it was closed (Sleep-Mate, Nov 2026).
   return (
-    <Modal
-      open={open}
-      onCancel={hideForToday}
-      width={620}
-      maskClosable={false}
-      title={`${data.count} product${data.count === 1 ? " has" : "s have"} stock but no campaign`}
-      footer={[
-        <button key="dismiss" className="btn btn-light me-2" onClick={hideForToday}>Dismiss</button>,
-        <button key="add" className="btn btn-primary" onClick={addCampaign}>Add campaign</button>,
-      ]}
+    <div
+      role="dialog"
+      aria-label="Products with stock but no campaign"
+      style={{
+        position: "fixed", right: 24, bottom: 24, zIndex: 1000, width: 440, maxWidth: "calc(100vw - 32px)",
+        background: "var(--color-surface-raised)", border: "1px solid var(--color-border)", borderRadius: 8,
+        boxShadow: "0 8px 28px rgba(0,0,0,0.18)", display: "flex", flexDirection: "column", maxHeight: "70vh",
+      }}
     >
-      <p className="fs-7 text-gray-700 mb-4">
-        These products are in stock but have no ad in any campaign, so they get no sales from
-        ads. Add a campaign for them, or dismiss this until tomorrow.
-      </p>
-      <div className="d-flex flex-column gap-3" style={expanded ? { maxHeight: 420, overflowY: "auto", paddingRight: 4 } : undefined}>
-        {visible.map((p) => (
-          <div key={p.asin} className="d-flex align-items-center gap-3">
-            {p.image
-              ? <img src={p.image} alt="" style={{ width: 40, height: 40, objectFit: "contain", borderRadius: 4, border: "1px solid #eee" }} />
-              : <div style={{ width: 40, height: 40, borderRadius: 4, background: "#f3f4f6" }} />}
-            <div className="flex-grow-1" style={{ minWidth: 0 }}>
-              <div className="fs-7 fw-semibold text-gray-900 text-truncate">{p.title || p.asin}<NewBadge isNew={p.is_new} launchedAt={p.launched_at} /></div>
-              <div className="fs-8 text-muted">{p.asin}{p.sku ? ` · ${p.sku}` : ""}</div>
-            </div>
-            <span className="badge badge-light-success">{p.stock} in stock</span>
-          </div>
-        ))}
-        {more > 0 && (canExpand
-          ? (
-            <button type="button" className="btn btn-link p-0 fs-8 text-start" onClick={() => setExpanded(true)}>
-              and {more} more
-            </button>
-          )
-          : <div className="fs-8 text-muted">and {more} more</div>)}
+      <div className="d-flex align-items-start justify-content-between gap-3 px-5 pt-4 pb-2">
+        <div className="fw-bold fs-6" style={{ color: "var(--color-text-primary)" }}>
+          {`${data.count} product${data.count === 1 ? " has" : "s have"} stock but no campaign`}
+        </div>
+        <button type="button" className="btn btn-sm btn-icon btn-active-light" aria-label="Dismiss until tomorrow" onClick={hideForToday}>
+          <i className="ki-outline ki-cross fs-2" />
+        </button>
       </div>
-    </Modal>
+      <div className="px-5" style={{ overflowY: "auto" }}>
+        <p className="fs-7 text-gray-700 mb-4">
+          These products are in stock but have no ad in any campaign, so they get no sales from
+          ads. Add a campaign for them, or dismiss this until tomorrow.
+        </p>
+        <div className="d-flex flex-column gap-3 mb-3">
+          {visible.map((p) => (
+            <div key={p.asin} className="d-flex align-items-center gap-3">
+              {p.image
+                ? <img src={p.image} alt="" style={{ width: 40, height: 40, objectFit: "contain", borderRadius: 4, border: "1px solid #eee" }} />
+                : <div style={{ width: 40, height: 40, borderRadius: 4, background: "#f3f4f6" }} />}
+              <div className="flex-grow-1" style={{ minWidth: 0 }}>
+                <div className="fs-7 fw-semibold text-gray-900 text-truncate">{p.title || p.asin}<NewBadge isNew={p.is_new} launchedAt={p.launched_at} /></div>
+                <div className="fs-8 text-muted">{p.asin}{p.sku ? ` · ${p.sku}` : ""}</div>
+              </div>
+              <span className="badge badge-light-success">{p.stock} in stock</span>
+            </div>
+          ))}
+          {more > 0 && (canExpand
+            ? (
+              <button type="button" className="btn btn-link p-0 fs-8 text-start" onClick={() => setExpanded(true)}>
+                and {more} more
+              </button>
+            )
+            : <div className="fs-8 text-muted">and {more} more</div>)}
+        </div>
+      </div>
+      <div className="d-flex justify-content-end gap-2 px-5 py-3" style={{ borderTop: "1px solid var(--color-border)" }}>
+        <button type="button" className="btn btn-sm btn-light" onClick={hideForToday}>Dismiss</button>
+        <button type="button" className="btn btn-sm btn-primary" onClick={addCampaign}>Add campaign</button>
+      </div>
+    </div>
   );
 };
 

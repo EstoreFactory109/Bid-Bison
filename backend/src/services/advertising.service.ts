@@ -1971,7 +1971,14 @@ export const advertisingService = {
     const merged = { ...existing, ...campaigns };
     const mergedJson = assertCampaignListSize(merged); // reject before the merged list overflows the column
 
-    await advertisingRepository.updateMasterRule(dbName, ruleId, { campaign_list: mergedJson });
+    // An AI strategy's "<preset> · N campaigns" name follows the new count.
+    let rename: string | undefined;
+    if (String(m['rule_mode'] ?? '') === 'AI_STRATEGY') {
+      const { strategyRenameFor } = await import('./rule-preset.service.js');
+      const meta = safeJsonParse<{ preset_name?: string }>(m['description'], {});
+      rename = strategyRenameFor(m['name'], meta?.preset_name, Object.keys(merged).length);
+    }
+    await advertisingRepository.updateMasterRule(dbName, ruleId, { campaign_list: mergedJson, ...(rename ? { name: rename } : {}) });
     await advertisingRepository.updateSubRulesCampaignList(dbName, ruleId, mergedJson);
 
     return {

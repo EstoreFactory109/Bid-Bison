@@ -20,6 +20,13 @@ interface AccountOption {
   marketplace_id: string | null;
 }
 
+/** Page titles that are not just the path with spaces (kept the same as the menu's wording). */
+const PAGE_TITLES: Record<string, string> = {
+  callbacksp: "Seller Account Details",
+  callbackads: "Advertising Account Details",
+  "recommendation-alerts": "Recommendation & Alerts",
+};
+
 const Header = (props) => {
   const { sidebarToggle, setSidebarToggle } = props;
   const contextValue = useContext(GlobalContext);
@@ -235,11 +242,7 @@ const Header = (props) => {
                 color: "var(--color-text-primary)",
               }}
             >
-              {full_path?.[1] === "callbacksp"
-                ? "Seller Account Details"
-                : full_path?.[1] === "callbackads"
-                ? "Advertising Account Details"
-                : full_path?.[1]?.replaceAll("-", " ")}
+              {PAGE_TITLES[full_path?.[1]] ?? full_path?.[1]?.replaceAll("-", " ")}
             </h1>
 
             {accountList.length > 1 && (

@@ -41,6 +41,7 @@ import { logger } from '../utils/logger.js';
 import { getPresetByName } from '../config/rule-presets.js';
 import { noEmDash } from '../utils/plain-text.util.js';
 import { changeEffectService, type ChangeEffect } from './change-effect.service.js';
+import type { HistoryKind } from '../utils/history-kind.util.js';
 
 export const HISTORY_PAGE_SIZE = 50;
 
@@ -147,7 +148,7 @@ export function cantUndoReason(row: ChangeEventRow, latestId: number | undefined
 export const changeUndoService = {
   async list(
     dbName: string,
-    q: { marketplaceId: string; who: HistoryWho; since: number | null; until?: number | null; ruleId?: number | null; search: string; page: number; order?: 'newest' | 'oldest' },
+    q: { marketplaceId: string; who: HistoryWho; since: number | null; until?: number | null; ruleId?: number | null; search: string; page: number; order?: 'newest' | 'oldest'; kind?: HistoryKind | null },
   ): Promise<HistoryPage> {
     const page = Math.max(1, Math.floor(q.page) || 1);
     // Autopilot works through ordinary rules, so its changes are stored as source "rule";
@@ -157,7 +158,7 @@ export const changeUndoService = {
       autopilotRuleIds: [...owned],
       marketplaceId: q.marketplaceId, who: q.who, since: q.since, until: q.until ?? null, ruleId: q.ruleId ?? null,
       search: q.search.trim().slice(0, 100), order: q.order === 'oldest' ? 'oldest' : 'newest',
-      page, pageSize: HISTORY_PAGE_SIZE,
+      kind: q.kind ?? null, page, pageSize: HISTORY_PAGE_SIZE,
     });
 
     const [latest, rules, campaigns, counts, effects] = await Promise.all([

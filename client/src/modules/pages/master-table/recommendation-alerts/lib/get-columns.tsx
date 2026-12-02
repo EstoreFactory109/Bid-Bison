@@ -14,10 +14,9 @@ const ProductImage = ({ src }: { src?: string }) => (
   />
 );
 
-export const GetColumns = (type, all_filters) => {
-  // Incomplete/Inactive Products are the same zero-stock product shape as
-  // Out of Stock, just split by listing status — reuse the same columns.
-  if (type === "out_of_stock" || type === "incomplete_products" || type === "inactive_products") {
+// `currency`: the marketplace currency sign (useReportPageInit currencySign); "$" only as a fallback.
+export const GetColumns = (type, all_filters, currency = "$") => {
+  if (type === "out_of_stock") {
     return [
       {
         title: "#",
@@ -98,13 +97,13 @@ export const GetColumns = (type, all_filters) => {
         title: "Price",
         dataIndex: "price",
         key: "price",
-        render: (price) => <label>${NumberWithCommas(price)}</label>,
+        render: (price) => <label>{currency}{NumberWithCommas(price)}</label>,
       },
       {
         title: "New Price",
         dataIndex: "new_price",
         key: "new_price",
-        render: (price) => <label>${NumberWithCommas(price)}</label>,
+        render: (price) => <label>{currency}{NumberWithCommas(price)}</label>,
       },
       {
         title: "Stock Quantity",
@@ -216,7 +215,7 @@ export const GetColumns = (type, all_filters) => {
         title: "Price",
         dataIndex: "price",
         key: "price",
-        render: (price) => `$${price}`,
+        render: (price) => `${currency}${price}`,
       },
       {
         title: "Stock Quantity",
@@ -444,13 +443,13 @@ export const GetColumns = (type, all_filters) => {
         title: "Old Price",
         dataIndex: "previous_price",
         key: "previous_price",
-        render: (price) => (price > 0 ? `$${price}` : "N/A"),
+        render: (price) => (price > 0 ? `${currency}${price}` : "N/A"),
       },
       {
         title: "New Price",
         dataIndex: "current_price",
         key: "current_price",
-        render: (new_price) => `$${new_price}`,
+        render: (new_price) => `${currency}${new_price}`,
       },
       {
         title: "Stock Quantity",
@@ -571,7 +570,7 @@ export const GetColumns = (type, all_filters) => {
         title: "Previous Cost",
         dataIndex: "previous_cost",
         key: "previous_cost",
-        render: (cost) => `$${cost.toFixed(2)}`,
+        render: (cost) => `${currency}${cost.toFixed(2)}`,
       },
       {
         title: "Previous Sales",
@@ -598,7 +597,7 @@ export const GetColumns = (type, all_filters) => {
         title: "Current Cost",
         dataIndex: "current_cost",
         key: "current_cost",
-        render: (cost) => `$${cost.toFixed(2)}`,
+        render: (cost) => `${currency}${cost.toFixed(2)}`,
       },
       {
         title: "Current Sales",
@@ -693,7 +692,7 @@ export const GetColumns = (type, all_filters) => {
         title: "Price",
         dataIndex: "price",
         key: "price",
-        render: (price) => <label>${NumberWithCommas(price)}</label>,
+        render: (price) => <label>{currency}{NumberWithCommas(price)}</label>,
       },
     ];
   } else if (type === "non_advertised") {
@@ -751,7 +750,7 @@ export const GetColumns = (type, all_filters) => {
         title: "Price",
         dataIndex: "price",
         key: "price",
-        render: (price) => <label>${NumberWithCommas(price)}</label>,
+        render: (price) => <label>{currency}{NumberWithCommas(price)}</label>,
       },
       { title: "Stock Quantity", dataIndex: "stock_quantity", key: "stock_quantity" },
       { title: "Fulfillment Channel", dataIndex: "fulfillment_channel", key: "fulfillment_channel" },
@@ -790,13 +789,13 @@ export const GetColumns = (type, all_filters) => {
         title: "Previous Sales",
         dataIndex: "previous_sales",
         key: "previous_sales",
-        render: (v) => `$${NumberWithCommas(v ?? 0)}`,
+        render: (v) => `${currency}${NumberWithCommas(v ?? 0)}`,
       },
       {
         title: "Current Sales",
         dataIndex: "current_sales",
         key: "current_sales",
-        render: (v) => `$${NumberWithCommas(v ?? 0)}`,
+        render: (v) => `${currency}${NumberWithCommas(v ?? 0)}`,
       },
       {
         title: "Sales Drop %",
@@ -888,13 +887,13 @@ export const GetColumns = (type, all_filters) => {
         title: "Price",
         dataIndex: "price",
         key: "price",
-        render: (price) => <label>${NumberWithCommas(price)}</label>,
+        render: (price) => <label>{currency}{NumberWithCommas(price)}</label>,
       },
       {
         title: "New Price",
         dataIndex: "new_price",
         key: "new_price",
-        render: (price) => <label>${NumberWithCommas(price)}</label>,
+        render: (price) => <label>{currency}{NumberWithCommas(price)}</label>,
       },
       { title: "Source", dataIndex: "source", key: "source" },
     ];

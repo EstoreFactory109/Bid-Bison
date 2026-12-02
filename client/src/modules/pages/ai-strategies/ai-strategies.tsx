@@ -389,6 +389,15 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     }
   };
 
+  // "<preset> · N campaigns" names carry a count that went stale when campaigns were added
+  // (That Mouse: "· 1 campaign" over 2): the title shows the count of the real campaign list.
+  const strategyTitle = (name: unknown, count: number): string => {
+    const n = String(name ?? "");
+    return /\s·\s\d+ campaigns?$/.test(n) && count > 0
+      ? n.replace(/\s·\s\d+ campaigns?$/, ` · ${count} campaign${count === 1 ? "" : "s"}`)
+      : n;
+  };
+
   const confirmDelete = (r: any) =>
     Modal.confirm({
       title: `Delete "${r?.name ?? "this strategy"}"?`,
@@ -409,7 +418,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
         const names = campaignNames(r?.campaign_list);
         return (
           <div className="d-flex flex-column">
-            <span className="fw-bold text-gray-900">{t || "-"}</span>
+            <span className="fw-bold text-gray-900">{strategyTitle(t, names.length) || "-"}</span>
             {names.length > 0 && (
               <Tooltip title={names.join(", ")}>
                 <span className="text-muted fs-7" style={{ cursor: "default" }}>
