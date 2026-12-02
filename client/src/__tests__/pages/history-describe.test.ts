@@ -83,6 +83,32 @@ suite("History wording", () => {
   });
 });
 
+// That Mouse (UK), Dec 2026: "£2,152 for 710 orders" was the term across 185 campaigns, and a
+// selling term moved to a manual campaign read like a waste block.
+suite("blocked search terms", () => {
+  const st = (spend: number, orders: number) => ({ days: 30, clicks: 20, spend, sales: 18, orders, acos: null });
+  const blocked = (over: Record<string, unknown>) => ({ kind: "blocked" as const, days: 0, verdict: null, reason: null, too_soon: false, after: null, before: st(2.07, 1), ...over });
+
+  it("says the numbers are this campaign's", () => {
+    expect(effectLine(blocked({ scope: "campaign", before: st(41.6, 0) }), "£"))
+      .toBe("In the month before it was blocked it cost £41.6 for 0 orders in this campaign. It costs nothing here now.");
+    expect(effectLine(blocked({ scope: "account", before: { ...st(0, 0), clicks: 0 } }), "£"))
+      .toBe("It had no spend across your account in the month before it was blocked.");
+  });
+
+  it("says a moved term was moved, with where it went, in the History title too", () => {
+    const e = blocked({ scope: "campaign", moved_to: { campaign_name: "UK-ARTRARE-SP-KW", as: "keyword" } });
+    const line = effectLine(e, "£");
+    expect(line).toBe('It was added as a keyword in the manual campaign "UK-ARTRARE-SP-KW", and blocked here so the two campaigns do not compete for it. '
+      + "In the month before, it cost £2.07 for 1 order in this campaign.");
+    expect(line).not.toMatch(/—/);
+    const d = describe(item({ entity_type: "negative_keyword", entity_label: "pokémon cards", field: "created", effect: e }), "£");
+    expect(d.title).toBe('"pokémon cards" was moved to a manual campaign, so it is blocked in this automatic campaign');
+    const plain = describe(item({ entity_type: "negative_keyword", entity_label: "pokémon cards", field: "created" }), "£");
+    expect(plain.title).toBe("\"pokémon cards\" was blocked, your ads won't show for it");
+  });
+});
+
 suite("Campaign renames", () => {
   it("say the old and new name, and offer to rename it back", () => {
     const i = item({ entity_type: "campaign", entity_label: "b-mate-campaign-test001", field: "name", old_value: "SP-Manual-Auto-TACTIK", new_value: "b-mate-campaign-test001" });
@@ -114,5 +140,17 @@ suite("changes made outside Bid Bison", () => {
 
   it("an account-limit put-back reads as the account limit", () => {
     expect(whoDidIt(item({ source: "max_bid" })).who).toBe("Bid Bison (your account limit)");
+  });
+});
+
+suite("History links from the Autopilot timelines", () => {
+  it("open Bid Bison's changes on the seller's own day of the line", async () => {
+    const { historyDayLink, dayParam } = await import("../../modules/pages/history/lib/describe");
+    const at = Math.floor(new Date(2026, 10, 30, 11, 51).getTime() / 1000);
+    expect(historyDayLink(at)).toBe("/history?who=auto&day=2026-11-30");
+    expect(dayParam("?who=auto&day=2026-11-30")).toBe("2026-11-30");
+    expect(dayParam("?day=2026-02-30")).toBeNull();
+    expect(dayParam("?day=yesterday")).toBeNull();
+    expect(dayParam("")).toBeNull();
   });
 });
