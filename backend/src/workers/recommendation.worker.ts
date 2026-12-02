@@ -14,7 +14,7 @@ import { unadvertisedProductsService, type UnadvertisedResult } from '../service
 import { nonAdvertisedRecords } from '../utils/product-alert.util.js';
 import { chunk } from '../utils/number.util.js';
 import { OUT_OF_STOCK_STATUS_SQL } from '../utils/product-alert.util.js';
-import { SALES_TRAFFIC_STALE_DAYS } from '../repositories/inventory.repository.js';
+import { buyBoxService } from '../services/buy-box.service.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { RecommendationJobData, KpiSnapshot } from '../types/advertising.types.js';
 
@@ -281,6 +281,28 @@ async function runNonAdvertisedAlert(
   await clearAlerts(pool, marketplaceId, 'non_advertised');
   await insertAlerts(pool, marketplaceId, 'non_advertised', records);
   logger.info(`recommendation-product: non_advertised=${records.length} marketplace=${marketplaceId}`);
+}
+
+// ── buyBox_affected_products ─────────────────────────────────────────────────
+// Who holds the Buy Box now, from the Product Pricing API (services/buy-box.service.ts): the Sales
+// and Traffic report it used to read is no longer fetched (constants/sp-reports.ts). Rows keep the
+// shape the page reads. When the check cannot be made the previous alerts are kept.
+async function runBuyBoxAlert(
+  pool: ReturnType<typeof getTenantPool>,
+  data: RecommendationJobData,
+): Promise<void> {
+  const marketplaceId = data.marketplaceId;
+  const rows = await buyBoxService.alertRows(data.dbName, marketplaceId).catch((err: Error) => {
+    logger.warn(`recommendation-product: buyBox_affected_products failed marketplace=${marketplaceId}: ${err.message}`);
+    return null;
+  });
+  if (!rows) {
+    logger.warn(`recommendation-product: buyBox_affected_products kept the previous list marketplace=${marketplaceId}`);
+    return;
+  }
+  await clearAlerts(pool, marketplaceId, 'buyBox_affected_products');
+  await insertAlerts(pool, marketplaceId, 'buyBox_affected_products', rows);
+  logger.info(`recommendation-product: buyBox_affected_products=${rows.length} marketplace=${marketplaceId}`);
 }
 
 async function runProductAlerts(
@@ -578,40 +600,6 @@ async function runProductAlerts(
     logger.info(`recommendation-product: adv_performance_reduced=${alerts.length} marketplace=${marketplaceId}`);
   }
 
-  // ── buyBox_affected_products ─────────────────────────────────────────────
-  // Latest row per ASIN from fba_sales_and_traffic_report where buy_box_percentage < 100.
-  // Only rows from the last SALES_TRAFFIC_STALE_DAYS: the report is no longer fetched
-  // (constants/sp-reports.ts), and an old Buy Box figure must not show as today's.
-  {
-    const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT f.child_asin AS asin, f.parent_asin, f.listing_sku AS sku, f.title AS item_name,
-              f.buy_box_percentage, f.date AS report_date,
-              (
-                SELECT p2.image_url FROM product_report_data p2
-                WHERE p2.asin1 = f.child_asin AND p2.marketplace_id = f.marketplace_id
-                  AND p2.image_url IS NOT NULL AND p2.image_url != ''
-                ORDER BY p2.id DESC LIMIT 1
-              ) AS image_url
-       FROM fba_sales_and_traffic_report f
-       INNER JOIN (
-         SELECT child_asin, MAX(date) AS max_date
-         FROM fba_sales_and_traffic_report
-         WHERE marketplace_id = ?
-         GROUP BY child_asin
-       ) _latest ON f.child_asin = _latest.child_asin AND f.date = _latest.max_date
-       WHERE f.marketplace_id = ? AND f.buy_box_percentage < 100
-         AND f.date >= CURDATE() - INTERVAL ${SALES_TRAFFIC_STALE_DAYS} DAY
-         AND f.child_asin IS NOT NULL AND f.child_asin != ''`,
-      [marketplaceId, marketplaceId],
-    ).catch((err: Error) => {
-      logger.warn(`recommendation-product: buyBox_affected_products query failed marketplace=${marketplaceId}: ${err.message}`);
-      return [[] as RowDataPacket[], null];
-    });
-    await clearAlerts(pool, marketplaceId, 'buyBox_affected_products');
-    await insertAlerts(pool, marketplaceId, 'buyBox_affected_products', rows as Record<string, unknown>[]);
-    logger.info(`recommendation-product: buyBox_affected_products=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
-  }
-
   // ── ineligible_ads ───────────────────────────────────────────────────────
   // Products whose listing status is NOT Active (Inactive, Suppressed, Incomplete, etc).
   // ineligible_status column is never written by the pipeline, so we use status instead.
@@ -671,6 +659,9 @@ async function runProductAlerts(
     await clearAlerts(pool, marketplaceId, 'negative_product_review');
     logger.warn(`recommendation-product: negative_product_review skipped, no data source table marketplace=${marketplaceId}`);
   }
+
+  // Last: it waits on Amazon's Pricing API (about 30 s a request), so the other lists come first.
+  await runBuyBoxAlert(pool, data);
 }
 
 // ── Alert notification: email user when counts increase ───────────────────────
