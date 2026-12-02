@@ -19,7 +19,7 @@ import recommendationAlerts from "./recommendation-alerts";
 import ruleManagement from "./rule-management";
 import setting from "./setting";
 import targetingReport from "./targeting-report";
-import { isAccountManagerSession } from "../../../../core/auth/adminSession";
+import { isAccountManagerSession, isAdminSession } from "../../../../core/auth/adminSession";
 import accountManagers from "./account-managers";
 import myAccounts from "./my-accounts";
 import userAccounts from "./user-accounts";
@@ -52,7 +52,8 @@ const getSidebarPayload = () => {
       // ...targetingReport,
       ...advertisementReport,
       ...history,
-      ...profit,
+      // Staff only while it is tested.
+      ...(isAdminSession() ? profit : []),
       ...(isManagerSession ? [] : setting),
       ...bookACall,
       ...(isSwitchUser ? applicationLogs : []),
@@ -63,7 +64,7 @@ const getSidebarPayload = () => {
     accountManager: [...myAccounts],
     // Agencies get a standalone console — client list plus the Automation menu (AI Strategies & Rules + Day Parting).
     // The full product menu appears only after they "log in" to a specific client (user_type 3).
-    agency: [...userAccounts, ...agencyOverview, ...ruleManagement()],
+    agency: [...userAccounts, ...(isAdminSession() ? agencyOverview : []), ...ruleManagement()],
   };
 };
 

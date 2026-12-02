@@ -2,6 +2,7 @@ import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { reportExportService } from '../services/report-export.service.js';
 import { authMiddleware } from '../middleware/auth.middleware.js';
+import { switchedAdminMiddleware } from '../middleware/switched-admin.middleware.js';
 import { AUDIT_MAX_DAYS, ppcAuditPdfForUser } from '../services/ppc-audit.service.js';
 import { addDays, todayYmd } from '../utils/time.util.js';
 import { clientErrorMessage } from '../utils/client-error.util.js';
@@ -55,8 +56,9 @@ async function handleExport(req: Request, res: Response, slug: string): Promise<
   }
 }
 
-// PPC audit (PDF). Defaults to the last 30 days ending yesterday.
-router.get('/ppc-audit-export', async (req: Request, res: Response) => {
+// PPC audit (PDF). Defaults to the last 30 days ending yesterday. Staff only while it is tested
+// (an admin's "Login as user"); a seller's own login is refused.
+router.get('/ppc-audit-export', switchedAdminMiddleware, async (req: Request, res: Response) => {
   try {
     const userId = req.user?.id;
     if (!userId) { res.status(401).json({ success: false, message: 'Unauthorized' }); return; }

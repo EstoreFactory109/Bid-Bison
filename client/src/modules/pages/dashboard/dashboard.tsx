@@ -24,6 +24,7 @@ import AdvDahboardCard from "./lib/adv-dahboard-card";
 import AdvDetailCard from "./lib/adv-detail-card";
 import AdvSalesOverviewChart from "./lib/adv-sales-overview-chart";
 import PpcAuditButton from "./lib/ppc-audit-button";
+import { isAdminSession } from "../../../core/auth/adminSession";
 import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 import AttributionToggle from "../../../component/attribution-toggle";
 import { useAttributionWindow } from "../../../core/attribution/attributionWindow";
@@ -623,13 +624,14 @@ const Dashboard = () => {
                 <div className="d-flex align-items-center" style={{ minHeight: 40 }}>
                   <AttributionToggle />
                 </div>
-                <div className="d-flex align-items-center" style={{ minHeight: 40 }}>
+                {/* Staff only while it is tested (an admin's "Login as user"). */}
+                {isAdminSession() && <div className="d-flex align-items-center" style={{ minHeight: 40 }}>
                   <PpcAuditButton
                     marketplaceId={all_filter?.marketplace_id}
                     startDate={all_filter?.start_date ? dayjs(all_filter.start_date).format("YYYY-MM-DD") : undefined}
                     endDate={all_filter?.end_date ? dayjs(all_filter.end_date).format("YYYY-MM-DD") : undefined}
                   />
-                </div>
+                </div>}
                 <div className="position-relative">
                   {" "}
                   <label className="fw-bold">Current Date</label>

@@ -237,6 +237,16 @@ const negateInSourceParam = {
   required: ['campaign_id'], additionalProperties: false,
 };
 
+/**
+ * Analytics tools still in testing (Aakaar insights pack, Dec 2026): offered only to Bid Bison
+ * staff inside an account, never to a seller using B Mate in their own account. Remove a name to
+ * open it to sellers.
+ */
+export const STAFF_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  'search_term_ngrams', 'branded_split', 'search_term_trend', 'match_type_compare', 'organic_vs_paid',
+  'budget_today', 'ppc_audit', 'compare_periods', 'asin_sales_change', 'hourly_performance', 'profit_by_asin',
+]);
+
 export const BMATE_TOOLS: ToolDef[] = [
   {
     kind: 'ask', name: 'ask_admin',

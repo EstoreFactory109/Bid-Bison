@@ -33,6 +33,7 @@ const ProductTargetSearchterm = React.lazy(() => import("../modules/pages/target
 const SamplePreview = React.lazy(() => import("../modules/pages/sample-preview"));
 const History = React.lazy(() => import("../modules/pages/history/history"));
 const Profit = React.lazy(() => import("../modules/pages/profit/profit"));
+import StaffOnly from "../component/staff-only/staff-only";
 // Admin-only (shown in "Login as user" sessions; the API refuses anyone else).
 const BMate = React.lazy(() => import("../modules/pages/b-mate/b-mate"));
 
@@ -206,7 +207,8 @@ export default [
   },
   {
     path: "/profit",
-    component: <Profit />,
+    // Staff only while it is tested (an admin's "Login as user"); sellers do not see it yet.
+    component: <StaffOnly><Profit /></StaffOnly>,
     exact: true,
   },
   {

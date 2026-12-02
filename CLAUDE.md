@@ -1029,6 +1029,14 @@ Every AI strategy (`rule_mode = 'AI_STRATEGY'`, including Autopilot's) is checke
 
 Main-DB `account_notices` (`user_id`, `kind`, `title`, `body` (blank lines = paragraphs), optional `cta_label` / `cta_path` (an app path), `seen_at`). `accountNoticeService.create` writes one (no em dashes reach the seller); `GET /notices/pending` and `POST /notices/:id/seen` are mounted above the data guards, so a locked account sees its notice too; an impersonated (admin) session never marks one seen. Client `component/account-notice/account-notice-modal.tsx`, rendered by `PageIndex` on the normal and the locked screen. First use (Nov 2026): Ravi (user 645) has four presets on the same 923 campaigns; his strategies stay on, and the notice explains the conflict and suggests turning off the opposing ones or using Autopilot.
 
+### 4.7f-0 Staff only while in testing (Dec 2026)
+
+The insights pack (4.7f, 4.7g, 4.7h) is shown only to Bid Bison staff inside an account (an admin's "Login as user" or an account manager: the token's `imp` claim), not to sellers or agencies on their own login, until it is opened up:
+- Backend: `switchedAdminMiddleware` on `GET|PUT /profit*`, `GET /agency/overview` and `GET /report-export/ppc-audit-export` (403 for anyone else).
+- Client: `component/staff-only/staff-only.tsx` `StaffOnly` wraps the `/profit` and `/agency-overview` routes (others are sent home); the sidebar items and the dashboard "PPC audit (PDF)" button show only when `isAdminSession()`.
+- B Mate: `STAFF_ONLY_TOOLS` (`bmate-tools.service.ts`: the 11 insight tools) are never offered to a seller talking in their own account (`isSellerActor`), and refused if named anyway.
+To open a feature to everyone: drop its guard in all three places.
+
 ### 4.7f PPC audit and today's budgets (Aakaar list #33-35, #91)
 
 - **`budget_today`** (B Mate read tool, `services/budget-today.service.ts`, pure pace in `utils/budget-pace.util.ts`): Amazon's live budget usage per enabled campaign (`AmazonAdvertisingClient.getBudgetUsage`, `POST /sp|sb|sd/campaigns/budget/usage`, 100 ids a call, read only) against the share of the marketplace's local day gone (`utils/zone-time.util.ts`, shared with the event seeder). Levels: `out` (100%+), `will_run_out` (on pace to hit 100% before midnight, with the time), `near` (80%+), `ok`, `idle`. Also portfolios with a MONTHLY_RECURRING or DATE_RANGE cap: report spend from the period start plus today's live spend (one row per portfolio: some tenants store a portfolio twice). An ad type Amazon does not answer is listed in `unavailable`, never guessed (accounts with a refused Ads token answer nothing).
