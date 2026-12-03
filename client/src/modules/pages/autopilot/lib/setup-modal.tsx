@@ -10,6 +10,10 @@ import {
   type AutomationFormValue,
 } from "../../../../component/automation-setup/automation-setup-form";
 import { useStockRuleLists } from "../../inventory-guard/lib/use-stock-rule-lists";
+import {
+  bandsFromSaved, bandsPayload, bandsProblem, DEFAULT_BANDS, StockActionChoice, StockBandsEditor, StockScopeFields,
+  type BandInput,
+} from "../../inventory-guard/lib/stock-rule-fields";
 import GoalStep, { emptyGoal, goalFromSettings, goalPayload, goalProblem, type GoalValue } from "./goal-step";
 
 /**
@@ -116,11 +120,38 @@ interface StockRuleInfo {
   rule_status: string;
   pause_below_days: number | null;
   resume_at_days: number | null;
+  /** The Stock Rules page's other options. */
+  scope?: "all" | "some";
+  campaigns?: Array<{ id: string; name: string }>;
+  asins?: string[];
+  max_bid_bands?: any[];
+  action?: "pause" | "cap";
+}
+
+/** What the Stock step holds beyond the two day levels: what to do, which products, the bid bands. */
+interface StockExtra {
+  action: "pause" | "cap";
+  scope: "all" | "some";
+  campaignIds: string[];
+  asins: string[];
+  bands: BandInput[];
+}
+
+/** The stock step as it is on opening a saved setup, or the defaults of a new rule. */
+function stockExtraFromRule(rule: StockRuleInfo | null | undefined): StockExtra {
+  if (!rule) return { action: "pause", scope: "all", campaignIds: [], asins: [], bands: DEFAULT_BANDS.map((b) => ({ ...b })) };
+  return {
+    action: rule.action === "cap" ? "cap" : "pause",
+    scope: rule.scope === "some" ? "some" : "all",
+    campaignIds: (rule.campaigns ?? []).map((c) => String(c.id)),
+    asins: rule.asins ?? [],
+    bands: bandsFromSaved(rule.max_bid_bands),
+  };
 }
 
 /** The stock answers, compared to tell whether Change settings should rewrite the rule. */
-const stockKey = (v: AutomationFormValue): string =>
-  JSON.stringify([v.stock_rules_enabled, v.stock_pause_below_days, v.stock_resume_at_days]);
+const stockKey = (v: AutomationFormValue, x: StockExtra): string =>
+  JSON.stringify([v.stock_rules_enabled, v.stock_pause_below_days, v.stock_resume_at_days, x]);
 
 /** The saved settings as the form's value, for Change settings. */
 function valueFromSettings(st: any): AutomationFormValue {
@@ -186,6 +217,8 @@ export default function AutopilotSetupModal({
   // changed them (a "bids only" rule has no pause level; saving the form's default over it
   // would start pausing products).
   const [stockAtOpen, setStockAtOpen] = useState("");
+  const [stock, setStock] = useState<StockExtra>(stockExtraFromRule(null));
+  const setStockPart = (patch: Partial<StockExtra>) => setStock((p) => ({ ...p, ...patch }));
   const [saving, setSaving] = useState(false);
   // Prompt v2: the seller's goal and rules (Goal step).
   const [goal, setGoal] = useState<GoalValue>(emptyGoal());
@@ -206,10 +239,13 @@ export default function AutopilotSetupModal({
       setScope(next.included_asins.length ? "some" : "all");
       setBreakEven(settings?.break_even_acos ?? null);
       setPush(settings?.aggressiveness ?? "balanced");
-      setStockAtOpen(stockKey(next));
+      const extra = stockExtraFromRule(settings?.stock_rule);
+      setStock(extra);
+      setStockAtOpen(stockKey(next, extra));
       setGoal(goalFromSettings(settings));
     } else {
       setGoal(emptyGoal());
+      setStock(stockExtraFromRule(null));
       setV(emptyAutomationValue());
       setOwnLimits(false);
       setCapOn(true);
@@ -240,7 +276,17 @@ export default function AutopilotSetupModal({
     return () => { live = false; };
   }, [open, marketplaceId]);
 
-  const lists = useStockRuleLists(marketplaceId, open && (scope === "some" || step === 0));
+  const lists = useStockRuleLists(marketplaceId, open && (scope === "some" || step === 0 || step === 2));
+
+  // Campaigns to pick for the stock rule; the saved ones stay named even before the list loads.
+  const stockCampaignOptions = useMemo(() => {
+    const byId = new Map<string, string>();
+    for (const c of settings?.stock_rule?.campaigns ?? []) byId.set(String(c.id), c.name || String(c.id));
+    for (const c of Array.isArray(lists.campaignList) ? lists.campaignList : []) {
+      byId.set(String(c?.campaign_id), c?.campaign_name || String(c?.campaign_id));
+    }
+    return [...byId].map(([value, label]) => ({ value, label }));
+  }, [lists.campaignList, settings]);
 
   const bidStep = decimals === 0 ? 1 : 0.05;
 
@@ -260,9 +306,17 @@ export default function AutopilotSetupModal({
       if (capOn && !(v.monthly_budget_cap && v.monthly_budget_cap > 0)) return "Type your monthly budget, or switch it off.";
     }
     if (s === 2 && stockEditable && v.stock_rules_enabled) {
-      if (!(v.stock_pause_below_days && v.stock_pause_below_days > 0)) return "Type how many days of stock should pause the ads.";
-      if (v.stock_resume_at_days != null && v.stock_resume_at_days <= v.stock_pause_below_days) {
-        return "Ads must come back at more days of stock than they pause at.";
+      if (stock.action === "pause") {
+        if (!(v.stock_pause_below_days && v.stock_pause_below_days > 0)) return "Type how many days of stock should pause the ads.";
+        if (v.stock_resume_at_days != null && v.stock_resume_at_days <= v.stock_pause_below_days) {
+          return "Ads must come back at more days of stock than they pause at.";
+        }
+      }
+      if (stock.action === "cap" && !stock.bands.length) return "Add at least one max bid band, or choose to pause the ads.";
+      const bp = bandsProblem(stock.bands);
+      if (bp) return bp;
+      if (!sellerStockRule && stock.scope === "some" && !stock.campaignIds.length && !stock.asins.length) {
+        return "Pick at least one campaign or ASIN for the stock rule, or choose every product.";
       }
     }
     if (s === 4) {
@@ -274,7 +328,22 @@ export default function AutopilotSetupModal({
   const problem = problemFor(step);
   // Change settings can jump between steps, so a save checks every step, not only this one.
   const saveProblem = editing ? (([0, 1, 2, 3, 4] as StepKey[]).map(problemFor).find(Boolean) ?? null) : problem;
-  const stockChanged = stockKey(v) !== stockAtOpen;
+  const stockChanged = stockKey(v, stock) !== stockAtOpen;
+
+  /** The Stock Rules page's other options, sent with the levels (a seller's own rule keeps its products). */
+  const stockExtras = () => {
+    if (!v.stock_rules_enabled) return {};
+    const names = new Map(stockCampaignOptions.map((o) => [o.value, o.label]));
+    return {
+      stock_action: stock.action,
+      stock_bands: bandsPayload(stock.bands),
+      ...(sellerStockRule ? {} : {
+        stock_scope: stock.scope,
+        stock_campaigns: stock.scope === "some" ? stock.campaignIds.map((id) => ({ id, name: names.get(id) ?? id })) : [],
+        stock_asins: stock.scope === "some" ? stock.asins : [],
+      }),
+    };
+  };
 
   /** Change settings: the same answers, saved over the current settings. */
   const saveChanges = async () => {
@@ -301,6 +370,7 @@ export default function AutopilotSetupModal({
         stock_rules_enabled: v.stock_rules_enabled,
         stock_pause_below_days: v.stock_pause_below_days,
         stock_resume_at_days: v.stock_resume_at_days,
+        ...stockExtras(),
       } : {}),
     }, true);
     setSaving(false);
@@ -327,6 +397,7 @@ export default function AutopilotSetupModal({
       pause_at_cap: capOn ? pauseAtCap : false,
       included_asins: scope === "some" ? v.included_asins : [],
       stock_resume_at_days: v.stock_rules_enabled ? v.stock_resume_at_days : null,
+      ...stockExtras(),
       break_even_acos: breakEven,
       aggressiveness: push,
       ...goalPayload(goal),
@@ -453,27 +524,50 @@ export default function AutopilotSetupModal({
         <>
           {sellerStockRule ? (
             <div className="alert alert-light-primary py-3 px-4 fs-7 mb-4">
-              Your stock rule <b>"{sellerStockRule.name}"</b> already covers every product, so Autopilot uses it. Change its levels here;
-              its other settings stay on the <a href="/automation/stock-rules">Stock Rules page</a>.
+              Your stock rule <b>"{sellerStockRule.name}"</b> already covers every product, so Autopilot uses it. Change what it does here;
+              the products it covers stay on the <a href="/automation/stock-rules">Stock Rules page</a>.
             </div>
           ) : (
             <Toggle
               checked={v.stock_rules_enabled}
               onChange={(x) => set("stock_rules_enabled", x)}
-              title="Pause ads for products running low"
-              hint="Stops paying for clicks on a product that is about to sell out, and brings the ads back once it is restocked. Before that, bids are lowered: to 75% under 30 days of stock, 50% under 14."
+              title="Stock rule for products running low"
+              hint="Stops paying for clicks on a product that is about to sell out, and brings the ads back once it is restocked, or only lowers the max bid. The same options as the Stock Rules page."
             />
           )}
           {v.stock_rules_enabled && (
-            <div className="d-flex flex-wrap gap-5 ms-sm-12">
-              <Field label="Pause below" required hint="Days of stock left at your current sales rate. Paused only after two days below this, so one big order cannot switch ads off.">
-                <InputNumber size="large" min={1} max={365} style={{ width: 210 }} addonAfter="days of stock"
-                  value={v.stock_pause_below_days} onChange={(x) => set("stock_pause_below_days", x == null ? null : Number(x))} />
-              </Field>
-              <Field label="Bring ads back at" hint="Optional. Empty means as soon as stock is above the pause level.">
-                <InputNumber size="large" min={1} max={365} style={{ width: 210 }} addonAfter="days of stock"
-                  value={v.stock_resume_at_days} onChange={(x) => set("stock_resume_at_days", x == null ? null : Number(x))} />
-              </Field>
+            <div id="autopilot-stock-step" className="ms-sm-12 mt-4">
+              <StockActionChoice action={stock.action} onChange={(action) => setStockPart({ action })} />
+              {stock.action === "pause" && (
+                <div className="d-flex flex-wrap gap-5 mb-5">
+                  <Field label="Pause below" required hint="Days of stock left at your current sales rate. Paused only after two days below this, so one big order cannot switch ads off.">
+                    <InputNumber size="large" min={1} max={365} style={{ width: 210 }} addonAfter="days of stock"
+                      value={v.stock_pause_below_days} onChange={(x) => set("stock_pause_below_days", x == null ? null : Number(x))} />
+                  </Field>
+                  <Field label="Bring ads back at" hint="Optional. Empty means as soon as stock is above the pause level.">
+                    <InputNumber size="large" min={1} max={365} style={{ width: 210 }} addonAfter="days of stock"
+                      value={v.stock_resume_at_days} onChange={(x) => set("stock_resume_at_days", x == null ? null : Number(x))} />
+                  </Field>
+                </div>
+              )}
+              <StockBandsEditor
+                bands={stock.bands} setBands={(bands) => setStockPart({ bands })} action={stock.action}
+                pauseDays={v.stock_pause_below_days == null ? "" : String(v.stock_pause_below_days)}
+                popupContainerId="autopilot-stock-step"
+              />
+              {!sellerStockRule && (
+                <div className="mt-5">
+                  <StockScopeFields
+                    scope={stock.scope} setScope={(s2) => setStockPart({ scope: s2 })}
+                    campaignIds={stock.campaignIds} setCampaignIds={(campaignIds) => setStockPart({ campaignIds })}
+                    asins={stock.asins} setAsins={(asins) => setStockPart({ asins })}
+                    campaignOptions={stockCampaignOptions}
+                    advertisedAsinList={Array.isArray(lists.asinList) ? lists.asinList : []}
+                    asinListFailed={!!lists.asinListFailed}
+                    popupContainerId="autopilot-stock-step"
+                  />
+                </div>
+              )}
             </div>
           )}
         </>
@@ -566,7 +660,7 @@ export default function AutopilotSetupModal({
             {goal.product_overrides.length ? <>, {goal.product_overrides.length} product rules</> : null}.</div>
           <div>Bids toward <b>{v.target_acos}% ACoS</b>, {ownLimits ? <>between <b>{currencySign}{v.bid_floor}</b> and <b>{currencySign}{v.bid_ceiling}</b></> : "within limits the AI sets"}
             {capOn && v.monthly_budget_cap ? <>, up to <b>{currencySign}{Number(v.monthly_budget_cap).toLocaleString()}</b> a month</> : ", no monthly limit"}.</div>
-          <div>Stock rules: <b>{!stockEditable ? (stockRule ? `your rule "${stockRule.name}"` : "unchanged") : v.stock_rules_enabled ? `pause below ${v.stock_pause_below_days} days of stock${v.stock_resume_at_days != null ? `, back on at ${v.stock_resume_at_days}` : ""}` : "off"}</b>.</div>
+          <div>Stock rules: <b>{!stockEditable ? (stockRule ? `your rule "${stockRule.name}"` : "unchanged") : v.stock_rules_enabled ? (stock.action === "cap" ? "only lowers max bids" : `pause below ${v.stock_pause_below_days} days of stock${v.stock_resume_at_days != null ? `, back on at ${v.stock_resume_at_days}` : ""}`) + (!sellerStockRule && stock.scope === "some" ? ", chosen products" : "") : "off"}</b>.</div>
           <div>Keywords: <b>{[v.harvesting_enabled && "add winners", v.negation_enabled && "block non-sellers"].filter(Boolean).join(" and ") || "off"}</b>.</div>
         </div>
 

@@ -27,7 +27,7 @@ vi.mock('../../utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-import { onboardingAutomationService, AUTOMATION_CONSENT_VERSION, PROMPT_SNOOZE_SECONDS } from '../../services/onboarding-automation.service.js';
+import { onboardingAutomationService, stockExtrasOf, AUTOMATION_CONSENT_VERSION, PROMPT_SNOOZE_SECONDS } from '../../services/onboarding-automation.service.js';
 import { autopilotRepository } from '../../repositories/autopilot.repository.js';
 import { userRepository } from '../../repositories/user.repository.js';
 import { autopilotService } from '../../services/autopilot.service.js';
@@ -351,5 +351,29 @@ describe('auto, the Autopilot setup dialog', () => {
     await expect(onboardingAutomationService.apply(USER, autoInput({ monthly_budget_cap: 0 }))).rejects.toThrow(/budget/);
     await expect(onboardingAutomationService.apply(USER, autoInput({ included_asins: ['nope'] }))).rejects.toThrow(/ASIN/);
     expect(autopilotRepository.upsertSettings).not.toHaveBeenCalled();
+  });
+});
+
+describe("stockExtrasOf", () => {
+  it("leaves out what the request does not say", () => {
+    expect(stockExtrasOf({})).toEqual({});
+  });
+
+  it("turns a limited scope into a campaign map and a clean ASIN list", () => {
+    const out = stockExtrasOf({
+      stock_action: "cap",
+      stock_scope: "some",
+      stock_campaigns: [{ id: "123", name: "Camp A" }, { id: "bad id" }, { id: "456" }],
+      stock_asins: ["b0abcdef12", "B0ABCDEF12", "nope"],
+      stock_bands: [{ min_days: 0, max_days: 14, bid_pct: 50 }],
+    });
+    expect(out.action).toBe("cap");
+    expect(out.scope?.campaigns).toEqual({ "123": "Camp A", "456": "456" });
+    expect(out.scope?.asins).toEqual(["B0ABCDEF12"]);
+    expect(out.bands).toHaveLength(1);
+  });
+
+  it("clears the scope for every product", () => {
+    expect(stockExtrasOf({ stock_scope: "all", stock_campaigns: [{ id: "1" }] }).scope).toEqual({ campaigns: {}, asins: [] });
   });
 });

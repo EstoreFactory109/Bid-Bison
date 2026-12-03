@@ -35,6 +35,17 @@ export function stockDaysLevel(raw: unknown): number | null {
  * whole marketplace ("all"). Campaigns may be stored as a {id: name} map or, from the Rule
  * Book form, inside filtered_by.campaign_list.
  */
+/** The campaigns (id and name) and ASINs a stock sub-rule is limited to; both empty = every product. */
+export function stockScopeLists(sub: Row): { campaigns: Array<{ id: string; name: string }>; asins: string[] } {
+  const asins = parseOnce<unknown[]>(sub['asin_included'], []);
+  const asinList = Array.isArray(asins) ? [...new Set(asins.map((a) => String(a).trim().toUpperCase()).filter(Boolean))] : [];
+  const cl = parseOnce<unknown>(sub['campaign_list'], {});
+  const campaigns = cl && typeof cl === 'object' && !Array.isArray(cl)
+    ? Object.entries(cl as Row).map(([id, name]) => ({ id, name: String(name ?? id) }))
+    : [];
+  return { campaigns, asins: asinList };
+}
+
 export function stockScopeKey(sub: Row): string {
   const asins = parseOnce<unknown[]>(sub['asin_included'], []);
   const asinList = Array.isArray(asins) ? asins.map((a) => String(a).trim().toUpperCase()).filter(Boolean) : [];
@@ -294,6 +305,13 @@ export interface AutopilotStockRule {
   rule_status: string;
   pause_below_days: number | null;
   resume_at_days: number | null;
+  /** What Change settings shows beside the levels (the Stock Rules page's other options). */
+  scope: 'all' | 'some';
+  campaigns: Array<{ id: string; name: string }>;
+  asins: string[];
+  max_bid_bands: StockBidBand[];
+  /** 'cap' = no pause level, bids held under the bands only. */
+  action: 'pause' | 'cap';
 }
 
 /** One stock master with its sub-rules, as advertisingRepository.listStockRulesWithSubs reads them. */
@@ -303,9 +321,13 @@ const isOwnStockRule = (r: StockRuleWithSubs): boolean => STOCK_RULE_NAMES.inclu
 
 function toAutopilotStockRule(r: StockRuleWithSubs, owned: boolean): AutopilotStockRule {
   const sum = summarizeStockRule(r.subs);
+  const sub = r.subs.find((s) => String(s['rule_type'] ?? '') === 'products') ?? r.subs[0];
+  const { campaigns, asins } = sub ? stockScopeLists(sub) : { campaigns: [], asins: [] };
   return {
     id: Number(r.id), name: String(r.name ?? ''), owned, rule_status: String(r.rule_status ?? ''),
     pause_below_days: sum.pause_below_days, resume_at_days: sum.resume_at_days,
+    scope: sum.scope === 'all' ? 'all' : 'some', campaigns, asins, max_bid_bands: sum.max_bid_bands,
+    action: sum.pause_below_days == null && sum.max_bid_bands.length > 0 ? 'cap' : 'pause',
   };
 }
 

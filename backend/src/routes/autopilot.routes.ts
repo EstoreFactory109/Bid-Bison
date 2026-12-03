@@ -61,6 +61,11 @@ const SettingsSchema = z.object({
   stock_rules_enabled:    z.boolean().optional(),
   stock_pause_below_days: z.number().min(1).max(365).nullable().optional(),
   stock_resume_at_days:   z.number().min(1).max(365).nullable().optional(),
+  stock_action:           z.enum(['pause', 'cap']).optional(),
+  stock_scope:            z.enum(['all', 'some']).optional(),
+  stock_campaigns:        z.array(z.object({ id: z.union([z.string(), z.number()]).transform(String), name: z.string().optional() })).max(500).optional(),
+  stock_asins:            z.array(z.string()).max(500).optional(),
+  stock_bands:            z.array(z.record(z.string(), z.unknown())).max(10).optional(),
   // Prompt v2: the seller's goal, rules and Phase 2 levers. The shapes are only kept loose
   // here on purpose: `validate` REPLACES the body with the parsed one, so a field this schema
   // does not name is silently dropped (the Goal step saved nothing); the real checks and

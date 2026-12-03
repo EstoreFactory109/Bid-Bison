@@ -18,7 +18,7 @@ import { getBidLimits } from '../utils/bid-limits.util.js';
 import { jitterDay } from '../services/scheduler.service.js';
 import { logger } from '../utils/logger.js';
 import { subscriptionPauseGate } from '../services/subscription-pause-gate.service.js';
-import { onboardingAutomationService } from '../services/onboarding-automation.service.js';
+import { onboardingAutomationService, stockExtrasOf, type StockRuleExtrasInput } from '../services/onboarding-automation.service.js';
 import type { AutopilotSettings, PlanStatus } from '../types/autopilot.types.js';
 import { clientErrorMessage } from '../utils/client-error.util.js';
 
@@ -198,8 +198,10 @@ export const autopilotController = {
       // (Change settings edits it with the rest, like the setup dialog does).
       const {
         ai_bid_limits: aiBidLimits, stock_rules_enabled: stockOn, stock_pause_below_days: pauseDays,
-        stock_resume_at_days: resumeDays, ...body
-      } = req.body as Partial<AutopilotSettings> & {
+        stock_resume_at_days: resumeDays,
+        stock_action, stock_scope, stock_campaigns, stock_asins, stock_bands,
+        ...body
+      } = req.body as Partial<AutopilotSettings> & StockRuleExtrasInput & {
         ai_bid_limits?: boolean; stock_rules_enabled?: boolean;
         stock_pause_below_days?: number | null; stock_resume_at_days?: number | null;
       };
@@ -216,6 +218,7 @@ export const autopilotController = {
           const synced = await onboardingAutomationService.syncStockRule(dbName, marketplaceId, {
             enabled: stockOn, pauseBelowDays: Number(pauseDays ?? 0), resumeAtDays: resumeDays ?? null,
             editSellerRule: true,
+            ...stockExtrasOf({ stock_action, stock_scope, stock_campaigns, stock_asins, stock_bands }),
           });
           if (synced.warning) warnings.push(synced.warning);
         } catch (err) {
