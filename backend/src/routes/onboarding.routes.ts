@@ -150,8 +150,8 @@ router.post('/onboarding/automation', async (req, res) => {
         return;
       }
     }
-    // Goals other than ACoS, rules and levers only where an admin opened Autopilot prompt v2.
-    const input = (await userRepository.autopilotV2Enabled(req.user!.id)) ? body : withoutV2Input(body);
+    // Goals other than ACoS, rules and levers only for Bid Bison staff inside the account.
+    const input = req.impersonated === true ? body : withoutV2Input(body);
     const data = await onboardingAutomationService.apply(req.user!.id, input);
     res.json({ status: true, message: 'Saved.', data });
   } catch (err) {

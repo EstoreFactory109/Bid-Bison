@@ -98,10 +98,6 @@ export const users = mysqlTable('users', {
   // updated_at, by autopilotService.syncAdminFlag and the sales-snapshot sweep.
   autopilot_status: varchar('autopilot_status', { length: 16 }),
   autopilot_on_at: bigint('autopilot_on_at', { mode: 'number' }),
-  // Set by an admin (Manage Users) to open Autopilot prompt v2 for this account: goals other
-  // than ACoS (ROAS, TACoS, sales growth, clear stock), the rules and events, and the Phase 2
-  // levers. NULL = the ACoS-only setup, as before. Piloting switch; remove once it is open to all.
-  autopilot_v2_at: bigint('autopilot_v2_at', { mode: 'number' }),
   // ── automation onboarding ────────────────────────────────────────────────
   //
   // Set when the seller answers the "run this yourself, or let Autopilot run it?"

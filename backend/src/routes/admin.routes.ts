@@ -68,7 +68,6 @@ router.get('/admin/users/connection-status',                     ...auth, (req, 
 router.post('/admin/users/:id/cancel-subscription',               ...auth, (req, res) => adminController.cancelUserSubscription(req, res));
 router.post('/admin/users/:id/managed-plan',                       ...auth, (req, res) => adminController.setManagedPlan(req, res));
 router.post('/admin/users/:id/weekly-email',                       ...auth, (req, res) => adminController.setWeeklyEmail(req, res));
-router.post('/admin/users/:id/autopilot-v2',                       ...auth, (req, res) => adminController.setAutopilotV2(req, res));
 router.get('/admin/agency-clients/:agencyId',                    ...auth, (req, res) => adminController.getAgencyClients(req, res));
 
 export default router;
