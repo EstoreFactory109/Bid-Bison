@@ -618,7 +618,8 @@ describe('prompt v2 phase 2', () => {
     // Strategy kept: the budget move stands.
     const kept = validatePlan({ ...mergeBatchPlans([]), assignments: [{ campaignId: 'a', presetKey: 'maintain_acos', reason: 'r', confidence: 'high' }],
       budget_changes: [{ campaignId: 'a', newDailyBudget: 110, reason: 'r' }] }, { ...ctx, fillCoverage: false, levers });
-    expect(kept.plan?.budget_changes).toEqual([{ campaignId: 'a', newDailyBudget: 110, reason: 'r' }]);
+    // The guard adds the budget it is changing from, for the review screen.
+    expect(kept.plan?.budget_changes).toEqual([{ campaignId: 'a', newDailyBudget: 110, reason: 'r', oldDailyBudget: 100 }]);
     // No lever context: everything dropped with LEVER_OFF.
     const off = validatePlan({ ...mergeBatchPlans([]), budget_changes: [{ campaignId: 'a', newDailyBudget: 110, reason: 'r' }] }, { ...ctx, fillCoverage: false });
     expect(off.plan?.budget_changes).toEqual([]);

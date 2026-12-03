@@ -89,8 +89,9 @@ export interface OrphanWinner { term: string; is_asin: boolean; source_campaign_
 
 /** Prompt v2 Phase 2 outputs (checked by utils/autopilot-levers.util.ts). */
 export type PlacementName = 'TOP' | 'REST' | 'PRODUCT_PAGE';
-export interface PlanBudgetChange { campaignId: string; newDailyBudget: number; reason: string }
-export interface PlanPlacementChange { campaignId: string; placement: PlacementName; newModifier: number; reason: string }
+// `campaignName` / `oldDailyBudget` are filled in by the guard for the review screen (the model never writes them).
+export interface PlanBudgetChange { campaignId: string; newDailyBudget: number; reason: string; campaignName?: string; oldDailyBudget?: number }
+export interface PlanPlacementChange { campaignId: string; placement: PlacementName; newModifier: number; reason: string; campaignName?: string }
 export interface PlanNewCampaign {
   asin: string;
   type: 'EXACT' | 'PRODUCT_TARGET' | 'AUTO';

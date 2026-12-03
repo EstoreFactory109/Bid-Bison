@@ -127,6 +127,8 @@ function valueFromSettings(st: any): AutomationFormValue {
   const d = emptyAutomationValue();
   const rule: StockRuleInfo | null | undefined = st?.stock_rule;
   const ownOn = !!rule && rule.owned && rule.rule_status === "ACTIVE";
+  // A seller's own all-products rule is shown and edited here too (its levels), so it is "on".
+  const sellerOn = !!rule && !rule.owned;
   return {
     ...d,
     mode: st?.mode === "auto" ? "auto" : "suggest",
@@ -142,10 +144,10 @@ function valueFromSettings(st: any): AutomationFormValue {
     negation_enabled: st?.negation_enabled ?? d.negation_enabled,
     negation_min_clicks_no_sale: st?.negation_min_clicks_no_sale ?? d.negation_min_clicks_no_sale,
     negation_match_type: st?.negation_match_type ?? d.negation_match_type,
-    stock_rules_enabled: ownOn,
+    stock_rules_enabled: ownOn || sellerOn,
     // A rule switched off keeps its levels, so switching it back on shows them.
-    stock_pause_below_days: rule?.owned ? rule.pause_below_days ?? d.stock_pause_below_days : d.stock_pause_below_days,
-    stock_resume_at_days: rule?.owned ? rule.resume_at_days : d.stock_resume_at_days,
+    stock_pause_below_days: rule ? rule.pause_below_days ?? d.stock_pause_below_days : d.stock_pause_below_days,
+    stock_resume_at_days: rule ? rule.resume_at_days : d.stock_resume_at_days,
   };
 }
 
@@ -165,7 +167,10 @@ export default function AutopilotSetupModal({
   const editing = settings?.mode === "suggest" || settings?.mode === "auto";
   // Undefined = the stock rule could not be read; a seller's own rule is changed on its page.
   const stockRule: StockRuleInfo | null | undefined = editing ? settings?.stock_rule : null;
-  const stockEditable = !editing || (stockRule !== undefined && (stockRule == null || stockRule.owned));
+  // The seller's own all-products rule is editable here too: its levels change in place (the
+  // Stock Rules page still holds its other settings). Only an unreadable rule is left alone.
+  const stockEditable = !editing || stockRule !== undefined;
+  const sellerStockRule = editing && !!stockRule && !stockRule.owned ? stockRule : null;
   const [step, setStep] = useState<StepKey>(0);
   const [v, setV] = useState<AutomationFormValue>(emptyAutomationValue());
   const [ownLimits, setOwnLimits] = useState(false);
@@ -440,22 +445,25 @@ export default function AutopilotSetupModal({
       if (!stockEditable) {
         return (
           <div className="alert alert-light-primary py-3 px-4 fs-7 mb-0">
-            {stockRule
-              ? <>Your stock rule <b>"{stockRule.name}"</b> already covers every product, so Autopilot uses it
-                  {stockRule.pause_below_days != null && <> (pause below {stockRule.pause_below_days} days of stock{stockRule.resume_at_days != null && `, back on at ${stockRule.resume_at_days}`})</>}.
-                  Change it on the <a href="/automation/stock-rules">Stock Rules page</a>.</>
-              : "Your stock rule could not be read just now, so it is left as it is. You can change it on the Stock Rules page."}
+            Your stock rule could not be read just now, so it is left as it is. You can change it on the <a href="/automation/stock-rules">Stock Rules page</a>.
           </div>
         );
       }
       return (
         <>
-          <Toggle
-            checked={v.stock_rules_enabled}
-            onChange={(x) => set("stock_rules_enabled", x)}
-            title="Pause ads for products running low"
-            hint="Stops paying for clicks on a product that is about to sell out, and brings the ads back once it is restocked. Before that, bids are lowered: to 75% under 30 days of stock, 50% under 14."
-          />
+          {sellerStockRule ? (
+            <div className="alert alert-light-primary py-3 px-4 fs-7 mb-4">
+              Your stock rule <b>"{sellerStockRule.name}"</b> already covers every product, so Autopilot uses it. Change its levels here;
+              its other settings stay on the <a href="/automation/stock-rules">Stock Rules page</a>.
+            </div>
+          ) : (
+            <Toggle
+              checked={v.stock_rules_enabled}
+              onChange={(x) => set("stock_rules_enabled", x)}
+              title="Pause ads for products running low"
+              hint="Stops paying for clicks on a product that is about to sell out, and brings the ads back once it is restocked. Before that, bids are lowered: to 75% under 30 days of stock, 50% under 14."
+            />
+          )}
           {v.stock_rules_enabled && (
             <div className="d-flex flex-wrap gap-5 ms-sm-12">
               <Field label="Pause below" required hint="Days of stock left at your current sales rate. Paused only after two days below this, so one big order cannot switch ads off.">

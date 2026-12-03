@@ -47,7 +47,8 @@ export default function PlanLevers({ planId, plan, status, onCreated }: {
           <Table
             size="small" rowKey={(r: any) => r.campaignId} pagination={false} dataSource={budgets} className="mb-4"
             columns={[
-              { title: "Campaign", dataIndex: "campaignId", width: 200 },
+              { title: "Campaign", width: 260, render: (_: unknown, r: any) => r.campaignName || r.campaignId },
+              { title: "Now", dataIndex: "oldDailyBudget", width: 80, render: (v: number | undefined) => (v == null ? "-" : v) },
               { title: "New daily budget", dataIndex: "newDailyBudget", width: 140 },
               { title: "Why", dataIndex: "reason" },
             ]}
@@ -60,7 +61,7 @@ export default function PlanLevers({ planId, plan, status, onCreated }: {
           <Table
             size="small" rowKey={(r: any) => `${r.campaignId}-${r.placement}`} pagination={false} dataSource={placements} className="mb-4"
             columns={[
-              { title: "Campaign", dataIndex: "campaignId", width: 200 },
+              { title: "Campaign", width: 260, render: (_: unknown, r: any) => r.campaignName || r.campaignId },
               { title: "Placement", dataIndex: "placement", width: 140, render: (v: string) => PLACEMENT_LABEL[v] ?? v },
               { title: "New modifier", dataIndex: "newModifier", width: 120, render: (v: number) => `${v}%` },
               { title: "Why", dataIndex: "reason" },

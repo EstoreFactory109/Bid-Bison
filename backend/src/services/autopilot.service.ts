@@ -27,7 +27,7 @@ import { advertisingRepository } from '../repositories/advertising.repository.js
 import { activeBidRuleCampaigns, removeFromStrategy, rulePresetService } from './rule-preset.service.js';
 import { safeJson } from '../utils/json.util.js';
 import { aiProvider } from '../lib/ai-provider.js';
-import { autopilotQueue } from '../lib/queue.js';
+import { autopilotQueue, ruleEvaluationQueue } from '../lib/queue.js';
 import { parsePlan, raisesStoppedFrom, validatePlan, validateSettings, normalizeAdType } from '../utils/autopilot-guard.util.js';
 import type { LeverContext } from '../utils/autopilot-levers.util.js';
 import { autopilotLeversService, type LeverOutcome } from './autopilot-levers.service.js';
@@ -590,6 +590,10 @@ export function safetyWords(
       };
   }
 }
+
+/** The dry-run job of one strategy of a plan (BullMQ ids may not hold a colon). */
+const DRY_RUN_ROWS_MAX = 500;
+const previewJobId = (planId: number, masterId: number): string => `autopilot-preview-${planId}-${masterId}`;
 
 export const autopilotService = {
   /**
@@ -1202,6 +1206,15 @@ export const autopilotService = {
       validated = validatePlan(planCandidate, ctx);
     }
 
+    // The review screen shows campaign names beside budget / placement moves (the model only
+    // writes ids).
+    if (validated.plan) {
+      const names = new Map(snapshot.campaigns.map((c) => [c.campaignId, c.campaignName]));
+      for (const item of [...(validated.plan.budget_changes ?? []), ...(validated.plan.placement_changes ?? [])]) {
+        item.campaignName = names.get(item.campaignId);
+      }
+    }
+
     const planId = await autopilotRepository.insertPlan(dbName, {
       marketplace_id: marketplaceId,
       status:         'pending',
@@ -1584,10 +1597,11 @@ export const autopilotService = {
     // Dry-run each staged strategy so the seller sees what would change. Results land in
     // adv_applied_rule_logs with status='dry_run' and are read through the existing
     // get-applied-rule-logs endpoint — no new endpoint needed.
-    for (const masterId of appliedIds) {
-      await rulePresetService.previewStrategy(userId, masterId, row.marketplace_id)
-        .catch((err: Error) => logger.warn(`autopilot: preview failed master=${masterId}: ${err.message}`));
-    }
+    // All at once, each with a known job id (the review screen asks which are still queued).
+    await Promise.all(appliedIds.map((masterId) =>
+      rulePresetService.previewStrategy(userId, masterId, row.marketplace_id, { jobId: previewJobId(planId, masterId), urgent: true })
+        .catch((err: Error) => logger.warn(`autopilot: preview failed master=${masterId}: ${err.message}`)),
+    ));
 
     logger.info(`autopilot: staged plan=${planId} masters=${appliedIds.length} userId=${userId}`);
     // Returns what it just wrote rather than re-reading the row. The caller only needs to
@@ -2069,6 +2083,30 @@ export const autopilotService = {
   async getPlan(userId: string, planId: number): Promise<AutopilotPlanRow | null> {
     const { dbName } = await requireDb(userId);
     return autopilotRepository.getPlanById(dbName, planId);
+  },
+
+  /**
+   * The review screen's "bid changes this would make": every strategy of the plan in ONE read
+   * (the screen used to ask once per strategy, several times over), plus how many of the
+   * previews are still queued or running so it knows when to stop waiting. A finished job is
+   * removed from the queue, so a job that is gone has finished (or never started).
+   */
+  async dryRun(userId: string, planId: number, marketplaceId: string) {
+    const { dbName } = await requireDb(userId);
+    const plan = await autopilotRepository.getPlanById(dbName, planId);
+    if (!plan) return null;
+    const masterIds = plan.applied_master_ids ?? [];
+    const [found, jobs] = await Promise.all([
+      autopilotRepository.listDryRunRows(dbName, marketplaceId, masterIds, DRY_RUN_ROWS_MAX + 1),
+      Promise.all(masterIds.map((id) => ruleEvaluationQueue.getJob(previewJobId(planId, id)).catch(() => null))),
+    ]);
+    const pending = jobs.filter(Boolean).length;
+    return {
+      rows: found.slice(0, DRY_RUN_ROWS_MAX),
+      truncated: found.length > DRY_RUN_ROWS_MAX,
+      strategies: masterIds.length,
+      pending,
+    };
   },
 
   /**

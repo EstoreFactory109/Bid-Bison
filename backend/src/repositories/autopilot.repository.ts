@@ -638,6 +638,20 @@ export const autopilotRepository = {
     await pool.query(`UPDATE autopilot_plans SET ${sets.join(', ')} WHERE id = ?`, [...params, id]);
   },
 
+  /** The dry-run rows of several strategies in one query (uses the marketplace + master + time index). */
+  async listDryRunRows(dbName: string, marketplaceId: string, masterIds: number[], limit: number): Promise<RowDataPacket[]> {
+    if (!masterIds.length) return [];
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, master_rule_id, campaign_id, campaign_name, keyword_text, target_text, match_type, old_bid, new_bid, display_change_text
+         FROM adv_applied_rule_logs
+        WHERE marketplace_id = ? AND master_rule_id IN (?) AND status = 'dry_run'
+        ORDER BY created_at DESC, id DESC LIMIT ?`,
+      [marketplaceId, masterIds, limit],
+    ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+    return rows as RowDataPacket[];
+  },
+
   async getPlanById(dbName: string, id: number): Promise<AutopilotPlanRow | null> {
     const pool = getTenantPool(dbName);
     const [rows] = await pool.query<RowDataPacket[]>(

@@ -261,7 +261,7 @@ export const onboardingAutomationService = {
    */
   async syncStockRule(
     dbName: string, marketplaceId: string,
-    opts: { enabled: boolean; pauseBelowDays: number; resumeAtDays: number | null },
+    opts: { enabled: boolean; pauseBelowDays: number; resumeAtDays: number | null; editSellerRule?: boolean },
   ): Promise<{ id: number | null; warning?: string }> {
     if (opts.enabled) {
       if (!(opts.pauseBelowDays > 0)) throw new Error('The days of stock to pause at must be more than 0.');
@@ -280,11 +280,24 @@ export const onboardingAutomationService = {
     }
     if (!own || own.rule_status !== 'ACTIVE') {
       const seller = sellerAllProductsStockRule(rules);
-      if (seller) {
+      if (seller && !opts.editSellerRule) {
         return {
           id: seller.id,
           warning: `Your stock rule "${seller.name}" already covers every product, so Autopilot uses it. Change its levels on the Stock Rules page.`,
         };
+      }
+      if (seller) {
+        // Change settings shows this rule's levels and lets the seller edit them, so the
+        // answer is written to the rule itself (levels only: its scope, bands and logs stay).
+        const ts = nowSec();
+        const { criteria, negative } = stockLevelCriteria(opts.pauseBelowDays, opts.resumeAtDays);
+        await pool.query(
+          `UPDATE rule_management SET criteria = ?, negative_criteria = ?, updated_at = ?
+            WHERE master_rule_id = ? AND rule_type = 'products'`,
+          [JSON.stringify(criteria), JSON.stringify(negative), ts, seller.id],
+        );
+        await pool.query(`UPDATE master_rule_data SET updated_at = ? WHERE id = ?`, [ts, seller.id]);
+        return { id: seller.id };
       }
     }
     if (!own) return { id: await createStockRule(dbName, marketplaceId, opts) };

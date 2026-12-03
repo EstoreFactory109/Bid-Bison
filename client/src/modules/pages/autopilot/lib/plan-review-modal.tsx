@@ -1,7 +1,6 @@
 import { Button, Modal, Popconfirm, Spin, Table, Tag } from "antd";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { httpClient } from "../../../../core/api/httpClient";
-import { isDemoMode } from "../../../../core/demo/demo-mode";
 import { DisplayNotification } from "../../../../config";
 import PlanLevers from "./plan-levers";
 
@@ -16,9 +15,10 @@ import PlanLevers from "./plan-levers";
  * than fetched once — the same pattern, and the same reason, as preview-modal.tsx.
  */
 
-const POLL_ATTEMPTS = 6;
-const FIRST_POLL_MS = 2000;
-const POLL_EVERY_MS = 2500;
+// The previews run on the worker (a few minutes for a big account on a slow connection), so
+// keep asking while any is still queued: about 5 minutes.
+const POLL_ATTEMPTS = 200;
+const POLL_EVERY_MS = 1500;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -37,6 +37,9 @@ const PlanReviewModal = ({
   const [plan, setPlan] = useState<any>(null);
   const [rows, setRows] = useState<any[]>([]);
   const [rowsLoading, setRowsLoading] = useState(false);
+  const [rowsTruncated, setRowsTruncated] = useState(false);
+  const [previewsPending, setPreviewsPending] = useState(0);
+  const cancelled = useRef(false);
   const [acting, setActing] = useState(false);
 
   const load = async () => {
@@ -51,30 +54,21 @@ const PlanReviewModal = ({
     setLoading(false);
   };
 
-  const loadDryRun = async (masterIds: number[]) => {
-    if (!masterIds.length || !marketplaceId) return;
+  // One request per poll (the rows of every strategy, and how many previews are still
+  // running), every 1.5 s, so the rows appear as soon as they exist.
+  const loadDryRun = async () => {
+    if (!planId || !marketplaceId) return;
     setRowsLoading(true);
-    // The wait exists because the dry run is still being written when the dialog opens.
-    // In demo mode the rows are already there, and a ten-second spinner would be the most
-    // memorable thing about the screen.
-    if (!isDemoMode()) await sleep(FIRST_POLL_MS);
-
     for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt++) {
-      const collected: any[] = [];
-      for (const masterId of masterIds) {
-        const res = await httpClient.get<any>(
-          "rule-management/get-applied-rule-logs",
-          { marketplace_id: marketplaceId, master_rule_id: masterId, page: 1, pageSize: 100 },
-          true,
-        );
-        if (res.status) {
-          const records = (res.data as any)?.data?.records ?? (res.data as any)?.records ?? [];
-          if (Array.isArray(records)) collected.push(...records);
-        }
-      }
-      if (collected.length) {
-        setRows(collected);
-        break;
+      if (cancelled.current) return;
+      const res = await httpClient.get<any>(`autopilot/plans/${planId}/dry-run`, { marketplace_id: marketplaceId }, true);
+      if (cancelled.current) return;
+      if (res.status) {
+        const d = (res.data as any)?.data ?? {};
+        setRows(Array.isArray(d.rows) ? d.rows : []);
+        setRowsTruncated(!!d.truncated);
+        setPreviewsPending(Number(d.pending ?? 0));
+        if (!Number(d.pending ?? 0)) break;
       }
       await sleep(POLL_EVERY_MS);
     }
@@ -89,7 +83,9 @@ const PlanReviewModal = ({
   }, [planId]);
 
   useEffect(() => {
-    if (plan?.applied_master_ids?.length) loadDryRun(plan.applied_master_ids);
+    cancelled.current = false;
+    if (plan?.applied_master_ids?.length) void loadDryRun();
+    return () => { cancelled.current = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [plan?.id]);
 
@@ -126,7 +122,7 @@ const PlanReviewModal = ({
   ];
 
   const dryRunColumns = [
-    { title: "Keyword", dataIndex: "keyword_text", width: 220 },
+    { title: "Keyword", width: 220, render: (_: unknown, r: any) => r?.keyword_text || r?.target_text || "-" },
     { title: "Old bid", dataIndex: "old_bid", width: 100 },
     { title: "New bid", dataIndex: "new_bid", width: 100 },
     {
@@ -204,6 +200,7 @@ const PlanReviewModal = ({
           <div className="fw-bold fs-7 mt-6 mb-2">
             Bid changes this would make{" "}
             <span className="text-muted fw-normal">- dry run only, nothing has been sent to Amazon</span>
+            {rowsLoading && previewsPending > 0 && <span className="text-muted fw-normal"> ({previewsPending} still being worked out)</span>}
           </div>
           <Table
             rowKey={(r: any, i?: number) => String(r?.id ?? i)}
@@ -213,6 +210,7 @@ const PlanReviewModal = ({
             columns={dryRunColumns as any}
             pagination={{ pageSize: 10 }}
             scroll={{ x: "max-content" }}
+            footer={rowsTruncated ? () => <span className="text-muted fs-8">Showing the first 500 changes.</span> : undefined}
             locale={{ emptyText: rowsLoading ? "Working out what would change…" : "No bid changes proposed." }}
           />
 

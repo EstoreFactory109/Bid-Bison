@@ -215,6 +215,7 @@ export const autopilotController = {
           const { dbName } = await autopilotService.resolveDb(req.user!.id);
           const synced = await onboardingAutomationService.syncStockRule(dbName, marketplaceId, {
             enabled: stockOn, pauseBelowDays: Number(pauseDays ?? 0), resumeAtDays: resumeDays ?? null,
+            editSellerRule: true,
           });
           if (synced.warning) warnings.push(synced.warning);
         } catch (err) {
@@ -273,6 +274,18 @@ export const autopilotController = {
       res.status(200).json({ success: true, message: 'Data Found.', data });
     } catch (err) {
       fail(res, err, 'getPlan', req.correlationId);
+    }
+  },
+
+  // GET /api/v1/autopilot/plans/:id/dry-run?marketplace_id=
+  async getPlanDryRun(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = requireMarketplace(req);
+      const data = await autopilotService.dryRun(req.user!.id, Number(req.params['id']), marketplaceId);
+      if (!data) { res.status(404).json({ success: false, message: 'Plan not found' }); return; }
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      fail(res, err, 'getPlanDryRun', req.correlationId);
     }
   },
 

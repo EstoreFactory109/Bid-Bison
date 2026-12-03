@@ -745,7 +745,12 @@ export const rulePresetService = {
    * adv_applied_rule_logs (status='dry_run') and can be read via the existing
    * get-applied-rule-logs endpoint filtered by master_rule_id.
    */
-  async previewStrategy(userId: string, masterRuleId: number, marketplaceId: string) {
+  async previewStrategy(
+    userId: string, masterRuleId: number, marketplaceId: string,
+    // `jobId` lets the caller ask later whether the preview is still queued; `urgent` puts it
+    // ahead of the sweeps waiting in the same queue (a seller is looking at the screen).
+    opts: { jobId?: string; urgent?: boolean } = {},
+  ) {
     const { dbName } = await requireDb(userId);
     if (!masterRuleId) throw new Error('Strategy id is required.');
     if (!marketplaceId) throw new Error('marketplace_id is required.');
@@ -756,7 +761,11 @@ export const rulePresetService = {
     const job = await ruleEvaluationQueue.add(
       'evaluate-rules',
       { userId, dbName, marketplaceId, masterRuleId, mode: 'dry_run' as const },
-      { removeOnComplete: true, removeOnFail: true },
+      {
+        removeOnComplete: true, removeOnFail: true,
+        ...(opts.jobId ? { jobId: opts.jobId } : {}),
+        ...(opts.urgent ? { lifo: true } : {}),
+      },
     );
 
     return {

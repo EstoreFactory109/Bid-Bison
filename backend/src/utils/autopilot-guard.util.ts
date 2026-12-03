@@ -768,7 +768,7 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
         .filter((f) => f.message.trim() && (!f.campaignId || byId.has(f.campaignId)))
         .slice(0, MAX_FLAGS)
         .map((f) => ({ ...f, message: f.message.trim().slice(0, MAX_REASON_LENGTH * 2) })),
-      budget_changes: levers.budget_changes,
+      budget_changes: levers.budget_changes.map((b) => ({ ...b, oldDailyBudget: byId.get(b.campaignId)?.dailyBudget ?? undefined })),
       placement_changes: levers.placement_changes,
       new_campaigns: levers.new_campaigns,
     },
