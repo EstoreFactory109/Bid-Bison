@@ -697,6 +697,10 @@ All queues share one IORedis connection. Deterministic job IDs (`makeDailyJobId`
 | `ams-ingest` | 5 | 10s exp | Continuous (fed by the SQS poller) |
 | `sales-snapshot` | 2 | 60s fixed | Every 6h |
 
+**Recurring jobs run on UTC and missed daily runs are caught up (3 Dec 2026, That Mouse: the AI check and both Stock Rules did not run on 2 Dec).** 77 of the 132 daily rule-evaluation jobs did not run that day: every backend boot purges and re-adds all repeatables, a purge while a job was due lost that day’s run, and a boot on a laptop in IST (it shares the prod DB and Redis) evaluated the cron in its own timezone (35 jobs ran at 07:xx UTC next day). Now: `addJob` in `scheduler.service.ts` pins every repeat pattern to `tz: 'UTC'`; `SCHEDULER_DISABLED=true` makes `start()` return without touching Redis (set it in a dev `.env` that points at prod Redis); the rule-evaluation worker records each finished daily run in Redis (`rule-eval-heartbeat.service.ts`, `rule-eval:last:<user>:<marketplace>`, 4 days) and `catchUpRuleEvaluations` (at boot and on the hourly self-heal tick) queues one run, jobId `...catchup...<day>`, for any pair whose last slot passed more than 3 h ago with no run since (`utils/schedule-catchup.util.ts`, pure). No heartbeat = never caught up, so it only starts working a day after deploy. The backend must be restarted on deploy for the UTC pin to apply.
+
+**Total Sales "not available" (3 Dec 2026):** when the orders report holds no order in the period and Amazon refuses it (`user_credentials.report_access_denied`, any order report type) or every orders event of the last 7 days failed, `getPerformanceMetrics` returns `store_sales_status { available: false, reason }` (`utils/store-sales-status.util.ts`, `advertisingRepository.orderReportEvidence`, every read fails open) and the dashboard Total Sales and TACoS cards show "Not available" with the reason instead of 0 (Simply Clean AU: SP-API refused since late Oct). A period with no orders on an account whose report arrives stays a real zero. Total Sales is never filled in with Ad Sales.
+
 ### 4.6 Email System
 
 - **Transport:** nodemailer via AWS SES SMTP

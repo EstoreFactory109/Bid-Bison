@@ -22,6 +22,7 @@ import { Worker }                       from 'bullmq';
 import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import type { Pool, RowDataPacket }     from 'mysql2/promise';
 import { redisConnection }              from '../queues/redis.js';
+import { ruleEvalHeartbeat }            from '../services/rule-eval-heartbeat.service.js';
 import { getTenantPool }                from '../lib/tenant-db.js';
 import { ensureAppliedRuleLogSchema } from '../lib/applied-rule-log-schema.js';
 import { recordBaseline, type BaselineEntityType, type BaselineRow } from '../lib/automation-baseline.js';
@@ -3729,6 +3730,10 @@ const ruleEvaluationWorker = registerWorker(new Worker<RuleEvaluationJobData>(
 ));
 
 ruleEvaluationWorker.on('completed', (job) => {
+  // The daily run of the whole account (not one rule, not "Check now"): the scheduler's catch-up reads it.
+  if (job.data.mode === 'live' && !job.data.masterRuleId && !job.data.aiCheckNow) {
+    void ruleEvalHeartbeat.mark(job.data.userId, job.data.marketplaceId);
+  }
   logger.info(`rule-evaluation completed jobId=${job.id} userId=${job.data.userId} mode=${job.data.mode}`);
 });
 

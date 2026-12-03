@@ -142,6 +142,8 @@ export interface PerformanceMetricsData {
   cpc: KpiValue;
   spc: KpiValue;
   ctr: KpiValue;
+  /** Total Sales / TACoS cannot be trusted (orders report refused or failing): show "not available", not 0. */
+  store_sales_status?: { available: boolean; reason?: string };
 }
 
 export interface GraphDataPoint {
