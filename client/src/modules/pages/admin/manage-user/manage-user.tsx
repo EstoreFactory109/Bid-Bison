@@ -670,6 +670,11 @@ const ManageUser = () => {
   const SetWeeklyEmail = (id: number, enabled: boolean) =>
     RunUserAction(`admin/users/${id}/weekly-email`, { enabled }, enabled ? "Turning weekly email on…" : "Stopping weekly email…");
 
+  // Autopilot prompt v2 (goals other than ACoS, rules, levers) is opened per account while it is piloted.
+  const autopilotV2On = (u: any) => u?.autopilot_v2_at != null;
+  const SetAutopilotV2 = (id: number, enabled: boolean) =>
+    RunUserAction(`admin/users/${id}/autopilot-v2`, { enabled }, enabled ? "Opening Autopilot goals…" : "Closing Autopilot goals…");
+
   const DeleteUser = async (id: number) => {
     const response = await MakeApiCall(`user/${id}`, "delete", null, true);
     if (response?.status) {
@@ -1900,6 +1905,30 @@ const ManageUser = () => {
                                             >
                                               <button type="button" className="plan-filter-option">
                                                 <i className="ki-outline ki-crown fs-4 text-warning me-2" /> Convert to Pro plan
+                                              </button>
+                                            </Popconfirm>
+                                          )}
+                                          {(d?.user_type === 3 || d?.user_type === 4) && (
+                                            <Popconfirm
+                                              title={autopilotV2On(d) ? "Close Autopilot goals" : "Open Autopilot goals"}
+                                              description={
+                                                <div style={{ maxWidth: 300 }}>
+                                                  {autopilotV2On(d)
+                                                    ? "This account goes back to the ACoS-only Autopilot setup. What it saved stays as it is."
+                                                    : "This account can pick a goal other than ACoS (ROAS, TACoS, sales growth, clear stock) and set rules, events and budget / placement / new campaign changes in Autopilot."}
+                                                </div>
+                                              }
+                                              onConfirm={() => {
+                                                setOpenActionMenu(null);
+                                                SetAutopilotV2(d?.id, !autopilotV2On(d));
+                                              }}
+                                              onCancel={() => setOpenActionMenu(null)}
+                                              okText={autopilotV2On(d) ? "Close" : "Open"}
+                                              cancelText="Cancel"
+                                            >
+                                              <button type="button" className="plan-filter-option">
+                                                <i className={`ki-outline ki-rocket fs-4 me-2 ${autopilotV2On(d) ? "text-success" : "text-gray-600"}`} />
+                                                {autopilotV2On(d) ? "Close Autopilot goals" : "Open Autopilot goals"}
                                               </button>
                                             </Popconfirm>
                                           )}

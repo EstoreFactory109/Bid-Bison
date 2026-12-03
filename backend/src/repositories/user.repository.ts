@@ -594,6 +594,25 @@ export const userRepository = {
       .where(eq(users.id, n));
   },
 
+  /** Admin switch for Autopilot prompt v2 on one account (users.autopilot_v2_at). */
+  async setAutopilotV2(id: string | number, enabled: boolean): Promise<void> {
+    const n = parseUserId(id);
+    if (n === null) return;
+    await db.update(users).set({ autopilot_v2_at: enabled ? Math.floor(Date.now() / 1000) : null }).where(eq(users.id, n));
+  },
+
+  /** Whether prompt v2 is open for this account. A read that fails counts as off. */
+  async autopilotV2Enabled(id: string | number): Promise<boolean> {
+    const n = parseUserId(id);
+    if (n === null) return false;
+    try {
+      const rows = await db.select({ at: users.autopilot_v2_at }).from(users).where(eq(users.id, n)).limit(1);
+      return rows[0]?.at != null;
+    } catch {
+      return false;
+    }
+  },
+
   async incrementPendingReports(id: string | number, delta = 1): Promise<void> {
     const n = parseUserId(id);
     if (n === null) return;

@@ -495,6 +495,27 @@ export class AdminController {
     }
   }
 
+  // POST /api/v1/admin/users/:id/autopilot-v2  { enabled: boolean }
+  // Manage Users -> Autopilot goals: opens (or closes) Autopilot prompt v2 for one account, i.e.
+  // goals other than ACoS, the rules and events, and the Phase 2 levers. Closing it does not
+  // change what the seller has saved; their setup just stops showing those options.
+  async setAutopilotV2(req: Request, res: Response): Promise<void> {
+    const id = String(req.params["id"]);
+    const enabled = (req.body as { enabled?: unknown })?.enabled;
+    if (typeof enabled !== "boolean") {
+      res.status(400).json({ success: false, message: "enabled (boolean) is required" });
+      return;
+    }
+    try {
+      await userRepository.setAutopilotV2(id, enabled);
+      void invalidateAdminUsersList();
+      res.json({ status: true, message: enabled ? "Autopilot goals opened for this account." : "Autopilot goals closed for this account." });
+    } catch (err) {
+      logger.error("admin: setAutopilotV2 failed", { userId: id, enabled, error: String(err) }, req.correlationId);
+      res.status(500).json({ success: false, message: clientErrorMessage(err, "Failed to update Autopilot goals") });
+    }
+  }
+
   // POST /api/v1/admin/users/:id/cancel-subscription  { when: 'period_end' | 'now' }
   async cancelUserSubscription(req: Request, res: Response): Promise<void> {
     const id = String(req.params["id"]);

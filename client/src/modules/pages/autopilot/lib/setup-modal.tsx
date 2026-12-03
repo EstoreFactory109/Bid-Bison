@@ -183,7 +183,7 @@ function valueFromSettings(st: any): AutomationFormValue {
 }
 
 export default function AutopilotSetupModal({
-  open, marketplaceId, currencySign, onClose, onDone, settings,
+  open, marketplaceId, currencySign, onClose, onDone, settings, v2Enabled = false,
 }: {
   open: boolean;
   marketplaceId: string | null;
@@ -194,6 +194,8 @@ export default function AutopilotSetupModal({
   onDone: (saved?: any) => void;
   /** Change settings: the saved settings (Autopilot already on). Left out = first set-up. */
   settings?: any;
+  /** An admin opened Autopilot goals for this account: goals other than ACoS, rules and levers. Off = the ACoS-only setup. */
+  v2Enabled?: boolean;
 }) {
   const editing = settings?.mode === "suggest" || settings?.mode === "auto";
   // Undefined = the stock rule could not be read; a seller's own rule is changed on its page.
@@ -292,7 +294,7 @@ export default function AutopilotSetupModal({
 
   /** The first thing stopping this step, in words the seller can act on. */
   const problemFor = (s: StepKey): string | null => {
-    if (s === 0) return goalProblem(goal, breakEven);
+    if (s === 0) return v2Enabled ? goalProblem(goal, breakEven) : null;
     if (s === 1) {
       if (!(v.target_acos && v.target_acos > 0)) return "Type your target ACoS.";
       if (ownLimits) {
@@ -365,7 +367,7 @@ export default function AutopilotSetupModal({
       negation_enabled: v.negation_enabled,
       negation_min_clicks_no_sale: v.negation_min_clicks_no_sale,
       negation_match_type: v.negation_match_type,
-      ...goalPayload(goal),
+      ...(v2Enabled ? goalPayload(goal) : {}),
       ...(stockEditable && stockChanged ? {
         stock_rules_enabled: v.stock_rules_enabled,
         stock_pause_below_days: v.stock_pause_below_days,
@@ -400,7 +402,7 @@ export default function AutopilotSetupModal({
       ...stockExtras(),
       break_even_acos: breakEven,
       aggressiveness: push,
-      ...goalPayload(goal),
+      ...(v2Enabled ? goalPayload(goal) : {}),
     }, true);
     setSaving(false);
     if (!res.status) {
@@ -419,6 +421,18 @@ export default function AutopilotSetupModal({
   };
 
   const body = (() => {
+    if (step === 0 && !v2Enabled) {
+      const saved = settings?.goal_type && settings.goal_type !== "ACOS";
+      return (
+        <div className="text-gray-800">
+          <div className="fw-bold mb-2">Your goal</div>
+          <div className="fs-7">
+            Autopilot works to the target ACoS you set on the next step.
+            {saved ? " The goal saved earlier on this account keeps running as it is." : ""}
+          </div>
+        </div>
+      );
+    }
     if (step === 0) {
       return (
         <GoalStep
@@ -654,10 +668,10 @@ export default function AutopilotSetupModal({
 
         <div className="rounded bg-light px-4 py-3 mb-5 fs-7 text-gray-800">
           <div className="fw-bold mb-1">{editing ? "Your settings" : "You are switching on"}</div>
-          <div>Goal: <b>{goal.goal_type === "ACOS" ? "ACoS target" : goal.goal_type === "ROAS" ? `ROAS ${goal.goal_value ?? "?"}x` : goal.goal_type === "TACOS" ? `TACoS ${goal.goal_value ?? "?"}%` : goal.goal_type === "SALES_GROWTH" ? `grow sales ${goal.goal_value ?? "?"}% a month` : "clear stock"}</b>
+          {v2Enabled && <div>Goal: <b>{goal.goal_type === "ACOS" ? "ACoS target" : goal.goal_type === "ROAS" ? `ROAS ${goal.goal_value ?? "?"}x` : goal.goal_type === "TACOS" ? `TACoS ${goal.goal_value ?? "?"}%` : goal.goal_type === "SALES_GROWTH" ? `grow sales ${goal.goal_value ?? "?"}% a month` : "clear stock"}</b>
             {goal.do_not_advertise.length ? <>, {goal.do_not_advertise.length} products not advertised</> : null}
             {goal.protected_campaigns.length ? <>, {goal.protected_campaigns.length} campaigns left alone</> : null}
-            {goal.product_overrides.length ? <>, {goal.product_overrides.length} product rules</> : null}.</div>
+            {goal.product_overrides.length ? <>, {goal.product_overrides.length} product rules</> : null}.</div>}
           <div>Bids toward <b>{v.target_acos}% ACoS</b>, {ownLimits ? <>between <b>{currencySign}{v.bid_floor}</b> and <b>{currencySign}{v.bid_ceiling}</b></> : "within limits the AI sets"}
             {capOn && v.monthly_budget_cap ? <>, up to <b>{currencySign}{Number(v.monthly_budget_cap).toLocaleString()}</b> a month</> : ", no monthly limit"}.</div>
           <div>Stock rules: <b>{!stockEditable ? (stockRule ? `your rule "${stockRule.name}"` : "unchanged") : v.stock_rules_enabled ? (stock.action === "cap" ? "only lowers max bids" : `pause below ${v.stock_pause_below_days} days of stock${v.stock_resume_at_days != null ? `, back on at ${v.stock_resume_at_days}` : ""}`) + (!sellerStockRule && stock.scope === "some" ? ", chosen products" : "") : "off"}</b>.</div>

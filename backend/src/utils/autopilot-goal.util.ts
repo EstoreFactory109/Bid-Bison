@@ -62,6 +62,24 @@ export type GoalFields = Pick<AutopilotSettings,
 
 const num = (v: unknown): number | null => (v == null || v === '' ? null : Number(v));
 
+/** Every settings field only an account with Autopilot prompt v2 opened may set (users.autopilot_v2_at). */
+export const V2_INPUT_KEYS: ReadonlyArray<keyof GoalFields> = [
+  'goal_type', 'goal_value', 'growth_max_acos', 'client_notes', 'upcoming_events', 'do_not_advertise',
+  'protected_campaigns', 'product_overrides', 'lock_days', 'growth_step_pct',
+  'allow_budget_changes', 'allow_placement_changes', 'allow_new_campaigns', 'max_budget_step_pct',
+  'max_placement_step_pct', 'new_campaign_daily_budget',
+];
+
+/**
+ * The request without the prompt v2 fields, for an account it is not opened for: what the seller
+ * saved before stays as it is, and the ACoS-only setup works exactly as it did.
+ */
+export function withoutV2Input<T extends object>(input: T): T {
+  const out = { ...input } as Record<string, unknown>;
+  for (const k of V2_INPUT_KEYS) delete out[k];
+  return out as T;
+}
+
 /**
  * The goal fields present in a settings save, cleaned and checked. Only fields given are
  * returned (a partial save never blanks the others); every problem is named in `errors`.

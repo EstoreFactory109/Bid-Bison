@@ -21,6 +21,8 @@ import { subscriptionPauseGate } from '../services/subscription-pause-gate.servi
 import { onboardingAutomationService, stockExtrasOf, type StockRuleExtrasInput } from '../services/onboarding-automation.service.js';
 import type { AutopilotSettings, PlanStatus } from '../types/autopilot.types.js';
 import { clientErrorMessage } from '../utils/client-error.util.js';
+import { userRepository } from '../repositories/user.repository.js';
+import { withoutV2Input } from '../utils/autopilot-goal.util.js';
 
 /**
  * Validation failures and missing rows must not read as server faults — a seller who
@@ -152,7 +154,7 @@ export const autopilotController = {
   async getSettings(req: Request, res: Response): Promise<void> {
     try {
       const marketplaceId = requireMarketplace(req);
-      const [data, platformEnabled, harvestRule, stockRule] = await Promise.all([
+      const [data, platformEnabled, harvestRule, stockRule, v2Enabled] = await Promise.all([
         autopilotService.getSettings(req.user!.id, marketplaceId),
         resolvePlatformEnabled(req.user!.id),
         // Null until the first plan is staged. The Keyword Harvesting page uses this to
@@ -167,6 +169,8 @@ export const autopilotController = {
             logger.warn(`autopilot-controller: stock rule read failed userId=${req.user!.id}: ${err instanceof Error ? err.message : String(err)}`);
             return undefined;
           }),
+        // Whether this account may use goals other than ACoS, rules and levers (Goal step).
+        userRepository.autopilotV2Enabled(req.user!.id),
       ]);
       // `platform_enabled` rides along so the UI can say so plainly. Without it a seller
       // during beta would switch Autopilot on, see it reported as on, and watch nothing
@@ -182,8 +186,8 @@ export const autopilotController = {
         // the server knows the table. Sent on the unconfigured branch too — that is exactly
         // when the seller is typing the two figures for the first time.
         data: data
-          ? { ...data, platform_enabled: platformEnabled, harvest_rule: harvestRule, stock_rule: stockRule, ...bidLimitFields(marketplaceId), ...planDayFields(req.user!.id, marketplaceId) }
-          : { platform_enabled: platformEnabled, harvest_rule: harvestRule, stock_rule: stockRule, ...bidLimitFields(marketplaceId), ...planDayFields(req.user!.id, marketplaceId) },
+          ? { ...data, platform_enabled: platformEnabled, v2_enabled: v2Enabled, harvest_rule: harvestRule, stock_rule: stockRule, ...bidLimitFields(marketplaceId), ...planDayFields(req.user!.id, marketplaceId) }
+          : { platform_enabled: platformEnabled, v2_enabled: v2Enabled, harvest_rule: harvestRule, stock_rule: stockRule, ...bidLimitFields(marketplaceId), ...planDayFields(req.user!.id, marketplaceId) },
       });
     } catch (err) {
       fail(res, err, 'getSettings', req.correlationId);
@@ -205,8 +209,11 @@ export const autopilotController = {
         ai_bid_limits?: boolean; stock_rules_enabled?: boolean;
         stock_pause_below_days?: number | null; stock_resume_at_days?: number | null;
       };
+      // Goals other than ACoS, rules and levers only where an admin opened Autopilot prompt v2;
+      // elsewhere those fields are ignored and what is saved stays as it is.
+      const v2 = await userRepository.autopilotV2Enabled(req.user!.id);
       const [data, platformEnabled] = await Promise.all([
-        autopilotService.saveSettings(req.user!.id, marketplaceId, body, { aiBidLimits: aiBidLimits === true }),
+        autopilotService.saveSettings(req.user!.id, marketplaceId, v2 ? body : withoutV2Input(body), { aiBidLimits: aiBidLimits === true }),
         resolvePlatformEnabled(req.user!.id),
       ]);
       logger.info(`autopilot: settings saved userId=${req.user!.id} mkt=${marketplaceId} mode=${data.mode}`);
@@ -237,7 +244,7 @@ export const autopilotController = {
         success: true,
         message: 'Autopilot settings saved.',
         data: {
-          ...data, platform_enabled: platformEnabled, ...bidLimitFields(marketplaceId), ...planDayFields(req.user!.id, marketplaceId),
+          ...data, platform_enabled: platformEnabled, v2_enabled: v2, ...bidLimitFields(marketplaceId), ...planDayFields(req.user!.id, marketplaceId),
           ...(stockRule !== undefined ? { stock_rule: stockRule } : {}), warnings,
         },
       });

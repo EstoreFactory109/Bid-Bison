@@ -524,6 +524,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
         open={setupOpen}
         marketplaceId={selectedMarketplace}
         currencySign={currencySign}
+        v2Enabled={settings?.v2_enabled === true}
         onClose={() => {
           setSetupOpen(false);
           // Not an answer, just "not now": the data-arrived email and this page stop
@@ -538,6 +539,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
         marketplaceId={selectedMarketplace}
         currencySign={currencySign}
         settings={settings}
+        v2Enabled={settings?.v2_enabled === true}
         onClose={() => setWizardOpen(false)}
         // The save answers without `stock_rule` when the stock step was left alone: keep the one we had.
         onDone={(next: any) => { setWizardOpen(false); if (next) setSettings((prev: any) => ({ ...next, stock_rule: next.stock_rule ?? prev?.stock_rule })); refreshAll(); }}

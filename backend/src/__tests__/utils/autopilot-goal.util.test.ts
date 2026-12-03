@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   budgetStatusOf, campaignTargets, effectiveTargetAcos, goalActual, goalInputsOf, goalProblems, goalStatusOf,
-  lockReasonOf, modeOf, normalizeGoalInput, type GoalInputs,
+  lockReasonOf, modeOf, normalizeGoalInput, withoutV2Input, type GoalInputs,
 } from '../../utils/autopilot-goal.util.js';
 import type { ProductOverride } from '../../types/autopilot.types.js';
 
@@ -123,5 +123,21 @@ describe('normalizeGoalInput and goalProblems', () => {
     expect(goalProblems({ goal_type: 'ROAS', goal_value: 300, growth_max_acos: null, break_even_acos: null })[0]).toContain('multiple');
     expect(goalProblems({ goal_type: 'SALES_GROWTH', goal_value: 10, growth_max_acos: null, break_even_acos: null })).toHaveLength(1);
     expect(goalProblems({ goal_type: 'CLEAR_STOCK', goal_value: null, growth_max_acos: null, break_even_acos: null })).toHaveLength(1);
+  });
+});
+
+describe("withoutV2Input", () => {
+  it("drops the goal, rule and lever fields and keeps everything else", () => {
+    const out = withoutV2Input({
+      target_acos: 25, mode: "auto", goal_type: "ROAS", goal_value: 4, client_notes: "x", protected_campaigns: ["1"],
+      allow_budget_changes: true, new_campaign_daily_budget: 10, harvesting_enabled: true,
+    } as any);
+    expect(out).toEqual({ target_acos: 25, mode: "auto", harvesting_enabled: true });
+  });
+
+  it("does not change the request it is given", () => {
+    const input = { goal_type: "TACOS", target_acos: 20 } as any;
+    withoutV2Input(input);
+    expect(input.goal_type).toBe("TACOS");
   });
 });
