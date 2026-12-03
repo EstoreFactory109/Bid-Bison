@@ -62,7 +62,7 @@ export type GoalFields = Pick<AutopilotSettings,
 
 const num = (v: unknown): number | null => (v == null || v === '' ? null : Number(v));
 
-/** Every settings field only an account with Autopilot prompt v2 opened may set (users.autopilot_v2_at). */
+/** Every settings field only Bid Bison staff inside the account may set while the goal options are in testing. */
 export const V2_INPUT_KEYS: ReadonlyArray<keyof GoalFields> = [
   'goal_type', 'goal_value', 'growth_max_acos', 'client_notes', 'upcoming_events', 'do_not_advertise',
   'protected_campaigns', 'product_overrides', 'lock_days', 'growth_step_pct',
