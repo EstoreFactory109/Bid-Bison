@@ -29,6 +29,22 @@ export const getAuthToken = (): { userType: string | null; tokenType: string | n
   return { userType, tokenType, token };
 };
 
+/**
+ * Runs one API call with the agency's OWN token. An agency session normally sends its selected
+ * client's token (`sub_user_token`, see getAuthToken), so an agency-level endpoint (All Clients,
+ * broadcasts, client list) must switch to the main token for the call and switch back after.
+ * Keep the call short: requests other code sends meanwhile also use the main token.
+ */
+export async function withAgencyToken<T>(call: () => Promise<T>): Promise<T> {
+  const previous = safeLocal.get(STORAGE_KEYS.TOKEN_TYPE);
+  safeLocal.set(STORAGE_KEYS.TOKEN_TYPE, "main_token");
+  try {
+    return await call();
+  } finally {
+    safeLocal.set(STORAGE_KEYS.TOKEN_TYPE, previous ?? "");
+  }
+}
+
 /** Returns true if the user has a valid auth cookie — use instead of localStorage.getItem("token"). */
 export const hasAuthToken = (): boolean =>
   !!safeCookie.get(STORAGE_KEYS.TOKEN);

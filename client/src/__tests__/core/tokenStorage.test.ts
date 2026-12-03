@@ -345,3 +345,20 @@ describe('STORAGE_KEYS', () => {
     }
   });
 });
+
+describe("withAgencyToken", () => {
+  it("sends the call with the agency's own token and puts the token type back after", async () => {
+    const { withAgencyToken } = await import("../../core/auth/tokenStorage");
+    localStorage.setItem("token_type", "");
+    const seen = await withAgencyToken(async () => localStorage.getItem("token_type"));
+    expect(seen).toBe("main_token");
+    expect(localStorage.getItem("token_type")).toBe("");
+  });
+
+  it("puts it back when the call fails", async () => {
+    const { withAgencyToken } = await import("../../core/auth/tokenStorage");
+    localStorage.setItem("token_type", "sub");
+    await expect(withAgencyToken(async () => { throw new Error("x"); })).rejects.toThrow("x");
+    expect(localStorage.getItem("token_type")).toBe("sub");
+  });
+});

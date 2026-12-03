@@ -7,6 +7,7 @@
 import { Alert, Segmented, Spin, Table, Tag } from "antd";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { httpClient } from "../../../core/api/httpClient";
+import { withAgencyToken } from "../../../core/auth/tokenStorage";
 
 interface Kpi { spend: number; sales: number; orders: number; acos: number | null }
 interface Attention { kind: string; severity: "high" | "medium"; text: string }
@@ -57,7 +58,9 @@ export default function AgencyOverview() {
     setLoading(true);
     setFailed(false);
     for (let attempt = 0; attempt < 60; attempt++) {
-      const res = await httpClient.get<any>("agency/overview", { days: d }, true);
+      // The agency's own token: the session otherwise sends its selected client's token, which
+      // the server refuses here (only an agency has "all clients").
+      const res = await withAgencyToken(() => httpClient.get<any>("agency/overview", { days: d }, true));
       if (mine !== seq.current) return;
       const body = res.status ? res.data?.data : null;
       if (body?.pending) { await new Promise((r) => setTimeout(r, 5000)); if (mine !== seq.current) return; continue; }
