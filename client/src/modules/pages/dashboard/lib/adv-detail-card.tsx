@@ -13,6 +13,14 @@ export default function (props) {
     boxStyle,
   } = props;
 
+  // The orders report is refused or failing: Total Sales and TACoS cannot be worked out, so say
+  // so instead of showing 0 (or the Ad Sales figure).
+  const storeSalesUnavailable =
+    performanceMetricsCardData?.store_sales_status?.available === false;
+  const storeSalesReason =
+    performanceMetricsCardData?.store_sales_status?.reason ||
+    "Total Sales is not available for this account yet.";
+
   return (
     <>
       {/* ------------------------------------------------------------------------------------------ Active Campaign Card */}
@@ -729,13 +737,21 @@ export default function (props) {
                             </label>
                           </div>
                           <div>
-                            <label className="fw-bold fs-2">
-                              {currency_sign}
-                              {NumberWithCommas(
-                                performanceMetricsCardData?.total_sales
-                                  ?.current || 0
-                              )}
-                            </label>
+                            {storeSalesUnavailable ? (
+                              <Tooltip title={storeSalesReason}>
+                                <label className="fw-bold fs-3 text-gray-600 cursor-pointer">
+                                  Not available
+                                </label>
+                              </Tooltip>
+                            ) : (
+                              <label className="fw-bold fs-2">
+                                {currency_sign}
+                                {NumberWithCommas(
+                                  performanceMetricsCardData?.total_sales
+                                    ?.current || 0
+                                )}
+                              </label>
+                            )}
                           </div>
                         </div>
                         <div className="symbol symbol-40px me-4">
@@ -765,12 +781,14 @@ export default function (props) {
                       <div className="separator separator-dashed my-2"></div>
                       <div className="d-flex justify-content-between">
                         <span className="text-muted fs-6">
+                          {storeSalesUnavailable ? "-" : (<>
                           {currency_sign}
                           {NumberWithCommas(
                             performanceMetricsCardData?.total_sales?.prev || 0
                           )}
+                          </>)}
                         </span>
-                        {performanceMetricsCardData?.total_sales
+                        {storeSalesUnavailable ? null : performanceMetricsCardData?.total_sales
                           ?.change_percentage > 0 ? (
                           <span className="badge badge-light-success fs-8">
                             <i className="ki-outline ki-arrow-up fs-5 text-success ms-n1" />
@@ -1074,11 +1092,17 @@ export default function (props) {
                       <div className="d-flex flex-stack flex-row-fluid d-grid gap-2">
                         <div className="me-5">
                           <span className="text-gray-800 fw-bolder fs-4 me-3 d-block">
+                            {storeSalesUnavailable ? (
+                              <Tooltip title={storeSalesReason}>
+                                <span className="cursor-pointer">Not available</span>
+                              </Tooltip>
+                            ) : (<>
                             $
                             {NumberWithCommas(
                               performanceMetricsCardData?.total_sales
                                 ?.current || 0
                             )}
+                            </>)}
                           </span>
                           <span className="fw-bold text-info fs-3">
                             Total Sales
@@ -1185,10 +1209,16 @@ export default function (props) {
                       <div className="d-flex flex-stack flex-row-fluid d-grid gap-2">
                         <div className="me-5">
                           <span className="text-gray-800 fw-bolder fs-4 me-3 d-block">
+                            {storeSalesUnavailable ? (
+                              <Tooltip title={storeSalesReason}>
+                                <span className="cursor-pointer">Not available</span>
+                              </Tooltip>
+                            ) : (<>
                             {NumberWithCommas(
                               performanceMetricsCardData?.tacos?.current || 0
                             )}
                             %
+                            </>)}
                           </span>
                           <span className="fw-bold text-info fs-3">TACoS</span>
                           <div className="d-flex align-items-center">

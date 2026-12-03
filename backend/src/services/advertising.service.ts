@@ -29,6 +29,7 @@ import {
   ZERO_CAMPAIGN_METRICS,
 } from '../utils/metrics.util.js';
 import { buildMatchTypeBlock, mergeGraphDataByDate } from '../utils/analytics-grouping.util.js';
+import { storeSalesStatus } from '../utils/store-sales-status.util.js';
 import { buildPerformanceMetrics, kpiDelta } from '../utils/dashboard-metrics.util.js';
 import { computeChangePercentage } from '../utils/time-series.util.js';
 import { rowsToCsv } from '../utils/export.util.js';
@@ -1230,7 +1231,14 @@ export const advertisingService = {
         ...(adTypes.has('SD') ? prevMetrics.sd : []),
       ] as Record<string, unknown>[];
 
-      return buildPerformanceMetrics(allCurRows, allPrevRows, curOrderSales, prevOrderSales);
+      const metrics = buildPerformanceMetrics(allCurRows, allPrevRows, curOrderSales, prevOrderSales);
+      // No order in the period: say whether that is a real zero or missing data (refused / failing report).
+      if (curOrderSales === 0) {
+        const evidence = await advertisingRepository.orderReportEvidence(dbName, mid, start_date, end_date)
+          .catch(() => null);
+        if (evidence) metrics.store_sales_status = storeSalesStatus(evidence);
+      }
+      return metrics;
     });
   },
 

@@ -20,7 +20,8 @@
         {
           "jobId": "rule-evaluation_42_ATVPDKIKX0DER_daily",
           "repeat": {
-            "pattern": "7 12 * * *"
+            "pattern": "7 12 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -36,7 +37,8 @@
         {
           "jobId": "rule-evaluation_42_A1F83G8C2ARO7P_daily",
           "repeat": {
-            "pattern": "26 12 * * *"
+            "pattern": "26 12 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -64,7 +66,8 @@
         {
           "jobId": "token-refresh_42_ATVPDKIKX0DER_sp-api",
           "repeat": {
-            "pattern": "7 * * * *"
+            "pattern": "7 * * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -80,7 +83,8 @@
         {
           "jobId": "token-refresh_42_ATVPDKIKX0DER_ad-api",
           "repeat": {
-            "pattern": "37 * * * *"
+            "pattern": "37 * * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -96,7 +100,8 @@
         {
           "jobId": "token-refresh_42_A1F83G8C2ARO7P_sp-api",
           "repeat": {
-            "pattern": "26 * * * *"
+            "pattern": "26 * * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -112,7 +117,8 @@
         {
           "jobId": "token-refresh_42_A1F83G8C2ARO7P_ad-api",
           "repeat": {
-            "pattern": "56 * * * *"
+            "pattern": "56 * * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -141,7 +147,8 @@
         {
           "jobId": "recommendation-generation_42_ATVPDKIKX0DER_daily",
           "repeat": {
-            "pattern": "7 4 * * *"
+            "pattern": "7 4 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -172,7 +179,8 @@
         {
           "jobId": "recommendation-generation_42_A1F83G8C2ARO7P_daily",
           "repeat": {
-            "pattern": "26 4 * * *"
+            "pattern": "26 4 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -213,7 +221,8 @@
         {
           "jobId": "campaign-sync_42_ATVPDKIKX0DER_daily",
           "repeat": {
-            "pattern": "7 9 * * *"
+            "pattern": "7 9 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -240,7 +249,8 @@
         {
           "jobId": "campaign-sync_42_A1F83G8C2ARO7P_daily",
           "repeat": {
-            "pattern": "26 9 * * *"
+            "pattern": "26 9 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -281,7 +291,8 @@
         {
           "jobId": "report-sync_42_ATVPDKIKX0DER_SP",
           "repeat": {
-            "pattern": "7 11 * * *"
+            "pattern": "7 11 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -298,7 +309,8 @@
         {
           "jobId": "report-sync_42_ATVPDKIKX0DER_SB",
           "repeat": {
-            "pattern": "7 11 * * *"
+            "pattern": "7 11 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -315,7 +327,8 @@
         {
           "jobId": "report-sync_42_ATVPDKIKX0DER_SD",
           "repeat": {
-            "pattern": "7 11 * * *"
+            "pattern": "7 11 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -332,7 +345,8 @@
         {
           "jobId": "report-sync_42_ATVPDKIKX0DER_ST",
           "repeat": {
-            "pattern": "7 11 * * *"
+            "pattern": "7 11 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -349,7 +363,8 @@
         {
           "jobId": "report-sync_42_A1F83G8C2ARO7P_SP",
           "repeat": {
-            "pattern": "26 11 * * *"
+            "pattern": "26 11 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -366,7 +381,8 @@
         {
           "jobId": "report-sync_42_A1F83G8C2ARO7P_SB",
           "repeat": {
-            "pattern": "26 11 * * *"
+            "pattern": "26 11 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -383,7 +399,8 @@
         {
           "jobId": "report-sync_42_A1F83G8C2ARO7P_SD",
           "repeat": {
-            "pattern": "26 11 * * *"
+            "pattern": "26 11 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -400,7 +417,8 @@
         {
           "jobId": "report-sync_42_A1F83G8C2ARO7P_ST",
           "repeat": {
-            "pattern": "26 11 * * *"
+            "pattern": "26 11 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -426,7 +444,8 @@
         {
           "jobId": "targeting-sync_42_repeat",
           "repeat": {
-            "pattern": "42 */4 * * *"
+            "pattern": "42 */4 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -451,7 +470,8 @@
         {
           "jobId": "targeting-sync_7_repeat",
           "repeat": {
-            "pattern": "55 */4 * * *"
+            "pattern": "55 */4 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -489,7 +509,8 @@
         {
           "jobId": "bid-sync_42_ATVPDKIKX0DER_daily",
           "repeat": {
-            "pattern": "42 5 * * *"
+            "pattern": "42 5 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -504,7 +525,8 @@
         {
           "jobId": "bid-sync_42_A1F83G8C2ARO7P_daily",
           "repeat": {
-            "pattern": "42 5 * * *"
+            "pattern": "42 5 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -531,7 +553,8 @@
         {
           "jobId": "negative-sync_42_ATVPDKIKX0DER_daily",
           "repeat": {
-            "pattern": "7 8 * * *"
+            "pattern": "7 8 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -546,7 +569,8 @@
         {
           "jobId": "negative-sync_42_A1F83G8C2ARO7P_daily",
           "repeat": {
-            "pattern": "26 8 * * *"
+            "pattern": "26 8 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -573,7 +597,8 @@
         {
           "jobId": "dayparting-execution:42:ATVPDKIKX0DER",
           "repeat": {
-            "pattern": "7 * * * *"
+            "pattern": "7 * * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -588,7 +613,8 @@
         {
           "jobId": "dayparting-execution:42:A1F83G8C2ARO7P",
           "repeat": {
-            "pattern": "26 * * * *"
+            "pattern": "26 * * * *",
+            "tz": "UTC"
           }
         }
       ]
@@ -613,7 +639,8 @@
         {
           "jobId": "keyword-harvesting:42:ATVPDKIKX0DER",
           "repeat": {
-            "pattern": "7 6 * * *"
+            "pattern": "7 6 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -629,7 +656,8 @@
         {
           "jobId": "keyword-harvesting:42:A1F83G8C2ARO7P",
           "repeat": {
-            "pattern": "26 6 * * *"
+            "pattern": "26 6 * * *",
+            "tz": "UTC"
           }
         }
       ]
@@ -654,7 +682,8 @@
         {
           "jobId": "autopilot_42_ATVPDKIKX0DER_weekly",
           "repeat": {
-            "pattern": "7 7 * * 1"
+            "pattern": "7 7 * * 1",
+            "tz": "UTC"
           }
         }
       ],
@@ -671,7 +700,8 @@
         {
           "jobId": "autopilot_42_ATVPDKIKX0DER_pace",
           "repeat": {
-            "pattern": "7 8 * * *"
+            "pattern": "7 8 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -687,7 +717,8 @@
         {
           "jobId": "autopilot_42_A1F83G8C2ARO7P_weekly",
           "repeat": {
-            "pattern": "26 7 * * 0"
+            "pattern": "26 7 * * 0",
+            "tz": "UTC"
           }
         }
       ],
@@ -704,7 +735,8 @@
         {
           "jobId": "autopilot_42_A1F83G8C2ARO7P_pace",
           "repeat": {
-            "pattern": "26 8 * * *"
+            "pattern": "26 8 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -830,7 +862,8 @@
         {
           "jobId": "email-weekly-42",
           "repeat": {
-            "pattern": "42 8 * * 1"
+            "pattern": "42 8 * * 1",
+            "tz": "UTC"
           }
         }
       ],
@@ -847,7 +880,8 @@
         {
           "jobId": "email-weekly-7",
           "repeat": {
-            "pattern": "55 8 * * 1"
+            "pattern": "55 8 * * 1",
+            "tz": "UTC"
           }
         }
       ],
@@ -901,7 +935,8 @@
         {
           "jobId": "rule-evaluation_42_ATVPDKIKX0DER_daily",
           "repeat": {
-            "pattern": "7 12 * * *"
+            "pattern": "7 12 * * *",
+            "tz": "UTC"
           }
         }
       ],
@@ -917,7 +952,8 @@
         {
           "jobId": "rule-evaluation_42_A1F83G8C2ARO7P_daily",
           "repeat": {
-            "pattern": "26 12 * * *"
+            "pattern": "26 12 * * *",
+            "tz": "UTC"
           }
         }
       ]
@@ -934,7 +970,8 @@
       {
         "jobId": "targeting-sync_42_repeat",
         "repeat": {
-          "pattern": "42 */4 * * *"
+          "pattern": "42 */4 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -950,7 +987,8 @@
       {
         "jobId": "token-refresh_42_ATVPDKIKX0DER_sp-api",
         "repeat": {
-          "pattern": "7 * * * *"
+          "pattern": "7 * * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -966,7 +1004,8 @@
       {
         "jobId": "token-refresh_42_ATVPDKIKX0DER_ad-api",
         "repeat": {
-          "pattern": "37 * * * *"
+          "pattern": "37 * * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -983,7 +1022,8 @@
       {
         "jobId": "recommendation-generation_42_ATVPDKIKX0DER_daily",
         "repeat": {
-          "pattern": "7 4 * * *"
+          "pattern": "7 4 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -999,7 +1039,8 @@
       {
         "jobId": "rule-evaluation_42_ATVPDKIKX0DER_daily",
         "repeat": {
-          "pattern": "7 12 * * *"
+          "pattern": "7 12 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1014,7 +1055,8 @@
       {
         "jobId": "campaign-sync_42_ATVPDKIKX0DER_daily",
         "repeat": {
-          "pattern": "7 9 * * *"
+          "pattern": "7 9 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1078,7 +1120,8 @@
       {
         "jobId": "report-sync_42_ATVPDKIKX0DER_SP",
         "repeat": {
-          "pattern": "7 11 * * *"
+          "pattern": "7 11 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1095,7 +1138,8 @@
       {
         "jobId": "report-sync_42_ATVPDKIKX0DER_SB",
         "repeat": {
-          "pattern": "7 11 * * *"
+          "pattern": "7 11 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1112,7 +1156,8 @@
       {
         "jobId": "report-sync_42_ATVPDKIKX0DER_SD",
         "repeat": {
-          "pattern": "7 11 * * *"
+          "pattern": "7 11 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1129,7 +1174,8 @@
       {
         "jobId": "report-sync_42_ATVPDKIKX0DER_ST",
         "repeat": {
-          "pattern": "7 11 * * *"
+          "pattern": "7 11 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1144,7 +1190,8 @@
       {
         "jobId": "bid-sync_42_ATVPDKIKX0DER_daily",
         "repeat": {
-          "pattern": "42 5 * * *"
+          "pattern": "42 5 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1171,7 +1218,8 @@
       {
         "jobId": "negative-sync_42_ATVPDKIKX0DER_daily",
         "repeat": {
-          "pattern": "7 8 * * *"
+          "pattern": "7 8 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1199,7 +1247,8 @@
       {
         "jobId": "keyword-harvesting:42:ATVPDKIKX0DER",
         "repeat": {
-          "pattern": "7 6 * * *"
+          "pattern": "7 6 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1214,7 +1263,8 @@
       {
         "jobId": "dayparting-execution:42:ATVPDKIKX0DER",
         "repeat": {
-          "pattern": "7 * * * *"
+          "pattern": "7 * * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1230,7 +1280,8 @@
       {
         "jobId": "autopilot_42_ATVPDKIKX0DER_weekly",
         "repeat": {
-          "pattern": "7 7 * * 1"
+          "pattern": "7 7 * * 1",
+          "tz": "UTC"
         }
       }
     ],
@@ -1247,7 +1298,8 @@
       {
         "jobId": "autopilot_42_ATVPDKIKX0DER_pace",
         "repeat": {
-          "pattern": "7 8 * * *"
+          "pattern": "7 8 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1263,7 +1315,8 @@
       {
         "jobId": "token-refresh_42_A1F83G8C2ARO7P_sp-api",
         "repeat": {
-          "pattern": "26 * * * *"
+          "pattern": "26 * * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1279,7 +1332,8 @@
       {
         "jobId": "token-refresh_42_A1F83G8C2ARO7P_ad-api",
         "repeat": {
-          "pattern": "56 * * * *"
+          "pattern": "56 * * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1296,7 +1350,8 @@
       {
         "jobId": "recommendation-generation_42_A1F83G8C2ARO7P_daily",
         "repeat": {
-          "pattern": "26 4 * * *"
+          "pattern": "26 4 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1312,7 +1367,8 @@
       {
         "jobId": "rule-evaluation_42_A1F83G8C2ARO7P_daily",
         "repeat": {
-          "pattern": "26 12 * * *"
+          "pattern": "26 12 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1327,7 +1383,8 @@
       {
         "jobId": "campaign-sync_42_A1F83G8C2ARO7P_daily",
         "repeat": {
-          "pattern": "26 9 * * *"
+          "pattern": "26 9 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1391,7 +1448,8 @@
       {
         "jobId": "report-sync_42_A1F83G8C2ARO7P_SP",
         "repeat": {
-          "pattern": "26 11 * * *"
+          "pattern": "26 11 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1408,7 +1466,8 @@
       {
         "jobId": "report-sync_42_A1F83G8C2ARO7P_SB",
         "repeat": {
-          "pattern": "26 11 * * *"
+          "pattern": "26 11 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1425,7 +1484,8 @@
       {
         "jobId": "report-sync_42_A1F83G8C2ARO7P_SD",
         "repeat": {
-          "pattern": "26 11 * * *"
+          "pattern": "26 11 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1442,7 +1502,8 @@
       {
         "jobId": "report-sync_42_A1F83G8C2ARO7P_ST",
         "repeat": {
-          "pattern": "26 11 * * *"
+          "pattern": "26 11 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1457,7 +1518,8 @@
       {
         "jobId": "bid-sync_42_A1F83G8C2ARO7P_daily",
         "repeat": {
-          "pattern": "42 5 * * *"
+          "pattern": "42 5 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1484,7 +1546,8 @@
       {
         "jobId": "negative-sync_42_A1F83G8C2ARO7P_daily",
         "repeat": {
-          "pattern": "26 8 * * *"
+          "pattern": "26 8 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1512,7 +1575,8 @@
       {
         "jobId": "keyword-harvesting:42:A1F83G8C2ARO7P",
         "repeat": {
-          "pattern": "26 6 * * *"
+          "pattern": "26 6 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1527,7 +1591,8 @@
       {
         "jobId": "dayparting-execution:42:A1F83G8C2ARO7P",
         "repeat": {
-          "pattern": "26 * * * *"
+          "pattern": "26 * * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1543,7 +1608,8 @@
       {
         "jobId": "autopilot_42_A1F83G8C2ARO7P_weekly",
         "repeat": {
-          "pattern": "26 7 * * 0"
+          "pattern": "26 7 * * 0",
+          "tz": "UTC"
         }
       }
     ],
@@ -1560,7 +1626,8 @@
       {
         "jobId": "autopilot_42_A1F83G8C2ARO7P_pace",
         "repeat": {
-          "pattern": "26 8 * * *"
+          "pattern": "26 8 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1577,7 +1644,8 @@
       {
         "jobId": "email-weekly-42",
         "repeat": {
-          "pattern": "42 8 * * 1"
+          "pattern": "42 8 * * 1",
+          "tz": "UTC"
         }
       }
     ]
@@ -1593,7 +1661,8 @@
       {
         "jobId": "targeting-sync_42_repeat",
         "repeat": {
-          "pattern": "42 */4 * * *"
+          "pattern": "42 */4 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1609,7 +1678,8 @@
       {
         "jobId": "token-refresh_42_ATVPDKIKX0DER_sp-api",
         "repeat": {
-          "pattern": "7 * * * *"
+          "pattern": "7 * * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1625,7 +1695,8 @@
       {
         "jobId": "token-refresh_42_ATVPDKIKX0DER_ad-api",
         "repeat": {
-          "pattern": "37 * * * *"
+          "pattern": "37 * * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1640,7 +1711,8 @@
       {
         "jobId": "recommendation-generation_42_ATVPDKIKX0DER_daily",
         "repeat": {
-          "pattern": "7 4 * * *"
+          "pattern": "7 4 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1656,7 +1728,8 @@
       {
         "jobId": "rule-evaluation_42_ATVPDKIKX0DER_daily",
         "repeat": {
-          "pattern": "7 12 * * *"
+          "pattern": "7 12 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1671,7 +1744,8 @@
       {
         "jobId": "campaign-sync_42_ATVPDKIKX0DER_daily",
         "repeat": {
-          "pattern": "7 9 * * *"
+          "pattern": "7 9 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1735,7 +1809,8 @@
       {
         "jobId": "report-sync_42_ATVPDKIKX0DER_SP",
         "repeat": {
-          "pattern": "7 11 * * *"
+          "pattern": "7 11 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1752,7 +1827,8 @@
       {
         "jobId": "report-sync_42_ATVPDKIKX0DER_SB",
         "repeat": {
-          "pattern": "7 11 * * *"
+          "pattern": "7 11 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1769,7 +1845,8 @@
       {
         "jobId": "report-sync_42_ATVPDKIKX0DER_SD",
         "repeat": {
-          "pattern": "7 11 * * *"
+          "pattern": "7 11 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1786,7 +1863,8 @@
       {
         "jobId": "report-sync_42_ATVPDKIKX0DER_ST",
         "repeat": {
-          "pattern": "7 11 * * *"
+          "pattern": "7 11 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1801,7 +1879,8 @@
       {
         "jobId": "bid-sync_42_ATVPDKIKX0DER_daily",
         "repeat": {
-          "pattern": "42 5 * * *"
+          "pattern": "42 5 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1828,7 +1907,8 @@
       {
         "jobId": "negative-sync_42_ATVPDKIKX0DER_daily",
         "repeat": {
-          "pattern": "7 8 * * *"
+          "pattern": "7 8 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1856,7 +1936,8 @@
       {
         "jobId": "keyword-harvesting:42:ATVPDKIKX0DER",
         "repeat": {
-          "pattern": "7 6 * * *"
+          "pattern": "7 6 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1871,7 +1952,8 @@
       {
         "jobId": "dayparting-execution:42:ATVPDKIKX0DER",
         "repeat": {
-          "pattern": "7 * * * *"
+          "pattern": "7 * * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1887,7 +1969,8 @@
       {
         "jobId": "autopilot_42_ATVPDKIKX0DER_weekly",
         "repeat": {
-          "pattern": "7 7 * * 1"
+          "pattern": "7 7 * * 1",
+          "tz": "UTC"
         }
       }
     ],
@@ -1904,7 +1987,8 @@
       {
         "jobId": "autopilot_42_ATVPDKIKX0DER_pace",
         "repeat": {
-          "pattern": "7 8 * * *"
+          "pattern": "7 8 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1920,7 +2004,8 @@
       {
         "jobId": "token-refresh_42_A1F83G8C2ARO7P_sp-api",
         "repeat": {
-          "pattern": "26 * * * *"
+          "pattern": "26 * * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1936,7 +2021,8 @@
       {
         "jobId": "token-refresh_42_A1F83G8C2ARO7P_ad-api",
         "repeat": {
-          "pattern": "56 * * * *"
+          "pattern": "56 * * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1951,7 +2037,8 @@
       {
         "jobId": "recommendation-generation_42_A1F83G8C2ARO7P_daily",
         "repeat": {
-          "pattern": "26 4 * * *"
+          "pattern": "26 4 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1967,7 +2054,8 @@
       {
         "jobId": "rule-evaluation_42_A1F83G8C2ARO7P_daily",
         "repeat": {
-          "pattern": "26 12 * * *"
+          "pattern": "26 12 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -1982,7 +2070,8 @@
       {
         "jobId": "campaign-sync_42_A1F83G8C2ARO7P_daily",
         "repeat": {
-          "pattern": "26 9 * * *"
+          "pattern": "26 9 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -2046,7 +2135,8 @@
       {
         "jobId": "report-sync_42_A1F83G8C2ARO7P_SP",
         "repeat": {
-          "pattern": "26 11 * * *"
+          "pattern": "26 11 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -2063,7 +2153,8 @@
       {
         "jobId": "report-sync_42_A1F83G8C2ARO7P_SB",
         "repeat": {
-          "pattern": "26 11 * * *"
+          "pattern": "26 11 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -2080,7 +2171,8 @@
       {
         "jobId": "report-sync_42_A1F83G8C2ARO7P_SD",
         "repeat": {
-          "pattern": "26 11 * * *"
+          "pattern": "26 11 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -2097,7 +2189,8 @@
       {
         "jobId": "report-sync_42_A1F83G8C2ARO7P_ST",
         "repeat": {
-          "pattern": "26 11 * * *"
+          "pattern": "26 11 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -2112,7 +2205,8 @@
       {
         "jobId": "bid-sync_42_A1F83G8C2ARO7P_daily",
         "repeat": {
-          "pattern": "42 5 * * *"
+          "pattern": "42 5 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -2139,7 +2233,8 @@
       {
         "jobId": "negative-sync_42_A1F83G8C2ARO7P_daily",
         "repeat": {
-          "pattern": "26 8 * * *"
+          "pattern": "26 8 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -2167,7 +2262,8 @@
       {
         "jobId": "keyword-harvesting:42:A1F83G8C2ARO7P",
         "repeat": {
-          "pattern": "26 6 * * *"
+          "pattern": "26 6 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -2182,7 +2278,8 @@
       {
         "jobId": "dayparting-execution:42:A1F83G8C2ARO7P",
         "repeat": {
-          "pattern": "26 * * * *"
+          "pattern": "26 * * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -2198,7 +2295,8 @@
       {
         "jobId": "autopilot_42_A1F83G8C2ARO7P_weekly",
         "repeat": {
-          "pattern": "26 7 * * 0"
+          "pattern": "26 7 * * 0",
+          "tz": "UTC"
         }
       }
     ],
@@ -2215,7 +2313,8 @@
       {
         "jobId": "autopilot_42_A1F83G8C2ARO7P_pace",
         "repeat": {
-          "pattern": "26 8 * * *"
+          "pattern": "26 8 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -2232,7 +2331,8 @@
       {
         "jobId": "email-weekly-42",
         "repeat": {
-          "pattern": "42 8 * * 1"
+          "pattern": "42 8 * * 1",
+          "tz": "UTC"
         }
       }
     ]
@@ -2248,7 +2348,8 @@
       {
         "jobId": "targeting-sync_7_repeat",
         "repeat": {
-          "pattern": "55 */4 * * *"
+          "pattern": "55 */4 * * *",
+          "tz": "UTC"
         }
       }
     ],
@@ -2265,7 +2366,8 @@
       {
         "jobId": "email-weekly-7",
         "repeat": {
-          "pattern": "55 8 * * 1"
+          "pattern": "55 8 * * 1",
+          "tz": "UTC"
         }
       }
     ]

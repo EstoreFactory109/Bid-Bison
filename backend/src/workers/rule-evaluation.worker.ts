@@ -22,6 +22,8 @@ import { Worker }                       from 'bullmq';
 import { registerWorker } from '../lib/bullmq-lifecycle.js';
 import type { Pool, RowDataPacket }     from 'mysql2/promise';
 import { redisConnection }              from '../queues/redis.js';
+import { ruleEvalSlotDay } from '../utils/schedule-catchup.util.js';
+import { ruleEvalHeartbeat }            from '../services/rule-eval-heartbeat.service.js';
 import { getTenantPool }                from '../lib/tenant-db.js';
 import { ensureAppliedRuleLogSchema } from '../lib/applied-rule-log-schema.js';
 import { recordBaseline, type BaselineEntityType, type BaselineRow } from '../lib/automation-baseline.js';
@@ -3723,16 +3725,29 @@ const ruleEvaluationWorker = registerWorker(new Worker<RuleEvaluationJobData>(
   async (job) => {
     if (await dataFetchGate.shouldSkip(job.data.userId, 'rule-evaluation')) return;
     if (await subscriptionPauseGate.shouldSkip(job.data.userId, 'rule-evaluation')) return;
+    // The daily run of a whole account: once per slot day, whoever starts it (the scheduled job or a catch-up).
+    const daily = job.data.mode === 'live' && !job.data.masterRuleId && !job.data.aiCheckNow;
+    if (daily && !(await ruleEvalHeartbeat.claim(job.data.userId, job.data.marketplaceId, ruleEvalSlotDay(new Date())))) {
+      logger.info(`rule-evaluation: today's run already taken, skipping jobId=${job.id} userId=${job.data.userId} marketplace=${job.data.marketplaceId}`);
+      return;
+    }
     await runRuleEvaluation(job.data);
   },
   { connection: redisConnection, concurrency: 2, autorun: false },
 ));
 
 ruleEvaluationWorker.on('completed', (job) => {
+  // The daily run of the whole account (not one rule, not "Check now"): the scheduler's catch-up reads it.
+  if (job.data.mode === 'live' && !job.data.masterRuleId && !job.data.aiCheckNow) {
+    void ruleEvalHeartbeat.mark(job.data.userId, job.data.marketplaceId);
+  }
   logger.info(`rule-evaluation completed jobId=${job.id} userId=${job.data.userId} mode=${job.data.mode}`);
 });
 
 ruleEvaluationWorker.on('failed', (job, err) => {
+  if (job && job.data.mode === 'live' && !job.data.masterRuleId && !job.data.aiCheckNow) {
+    void ruleEvalHeartbeat.release(job.data.userId, job.data.marketplaceId, ruleEvalSlotDay(new Date()));
+  }
   logger.error(`rule-evaluation failed jobId=${job?.id} attempt=${job?.attemptsMade}: ${err.message}`);
 });
 

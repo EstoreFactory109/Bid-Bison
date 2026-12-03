@@ -20,6 +20,7 @@ import { sdBidControlRepository } from './sd-bid-control.repository.js';
 import { logger } from '../utils/logger.js';
 import { noteIncomplete } from '../utils/memory-cache.util.js';
 import { negateLogSql } from '../utils/harvest-log.util.js';
+import { reportAccessIssues } from '../utils/sp-report-access.util.js';
 import { daypartingRestoreService } from '../services/dayparting-restore.service.js';
 
 /**
@@ -1031,6 +1032,44 @@ export const advertisingRepository = {
       return noRowsIncomplete();
     });
     return rows as RowDataPacket[];
+  },
+
+  /**
+   * What the orders report says about a period that came back with no sales, so the dashboard can
+   * tell "no orders" from "no data": order lines in the period, whether Amazon refuses the report
+   * for the marketplace's SP-API connection, and how the last 7 days of orders report runs ended.
+   * Every read fails open (an unreadable table never turns Total Sales into "not available").
+   */
+  async orderReportEvidence(dbName: string, marketplaceId: string, startDate: string, endDate: string): Promise<{
+    rowsInPeriod: number; accessDenied: boolean; failedRecent: number; doneRecent: number;
+  }> {
+    const pool = getTenantPool(dbName);
+    const [lineRows, credRows, eventRows] = await Promise.all([
+      pool.query<RowDataPacket[]>(
+        `SELECT 1 AS present FROM order_report_data WHERE marketplace_id = ? AND purchase_date_n BETWEEN ? AND ? LIMIT 1`,
+        [marketplaceId, startDate, endDate],
+      ).then(([r]) => r).catch(() => [{ present: 1 }] as RowDataPacket[]),
+      pool.query<RowDataPacket[]>(
+        `SELECT marketplace_id, marketplace, credential_details, report_access_denied
+           FROM user_credentials
+          WHERE credential_type = 'SP-API' AND status = 1 AND deleted_at IS NULL
+            AND marketplace_id = ? AND report_access_denied IS NOT NULL`,
+        [marketplaceId],
+      ).then(([r]) => r).catch(() => [] as RowDataPacket[]),
+      pool.query<RowDataPacket[]>(
+        `SELECT SUM(event_status = 'FAILED') AS failed, SUM(event_status IN ('DONE', 'NO_DATA')) AS done
+           FROM system_event_processes
+          WHERE marketplace_id = ? AND event_name LIKE '%all_orders%' AND event_date >= DATE_SUB(CURDATE(), INTERVAL 7 DAY)`,
+        [marketplaceId],
+      ).then(([r]) => r).catch(() => [] as RowDataPacket[]),
+    ]);
+    const accessDenied = reportAccessIssues(credRows as RowDataPacket[]).some((i) => /order/i.test(i.report_type));
+    return {
+      rowsInPeriod: lineRows.length,
+      accessDenied,
+      failedRecent: Number(eventRows[0]?.['failed'] ?? 0),
+      doneRecent: Number(eventRows[0]?.['done'] ?? 0),
+    };
   },
 
   // COUNT DISTINCT enabled campaigns per ad type for active-campaigns card.

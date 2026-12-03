@@ -18,6 +18,8 @@ import {
   QUEUE_NAMES,
 } from '../lib/queue.js';
 import { jitterDay } from '../utils/jitter.util.js';
+import { catchUpDue, dailyPatternOf } from '../utils/schedule-catchup.util.js';
+import { ruleEvalHeartbeat } from './rule-eval-heartbeat.service.js';
 import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { eventSeederService } from './event-seeder.service.js';
@@ -427,7 +429,12 @@ export function jobSpecsFor(
 /** Adds one job. Never rejects: a failure is logged with the job and its tenant, and the rest go on. */
 async function addJob(spec: JobSpec): Promise<void> {
   try {
-    await spec.queue.add(spec.name, spec.data, spec.opts);
+    // Every recurring pattern is in UTC, whichever process registers it. Without a timezone BullMQ
+    // reads the pattern in the registering process's own zone: a developer machine in India that
+    // started against the shared Redis moved the 12:xx rule evaluation to 12:xx IST (7:xx UTC) and
+    // the day's run was lost or run at the wrong time (That Mouse, 2 Dec 2026).
+    const opts = spec.opts.repeat?.pattern ? { ...spec.opts, repeat: { ...spec.opts.repeat, tz: 'UTC' } } : spec.opts;
+    await spec.queue.add(spec.name, spec.data, opts);
   } catch (err) {
     logger.warn(
       `scheduler: failed to add ${spec.label} job for ${spec.owner}: ${err instanceof Error ? err.message : String(err)}`,
@@ -658,6 +665,37 @@ async function scheduleOpsDigest(): Promise<void> {
 // is an inactive/disconnected advertising credential (getActiveMarketplaces returns nothing)
 // or the tenant being filtered out by migration_status. We only pay a DB round-trip for the
 // anomaly (tenants with zero scheduled marketplaces), so this is cheap.
+/**
+ * Runs the daily rule evaluation (stock rules, the 48-hour AI check) once for every account and
+ * marketplace whose slot passed with no run since: a backend start while it was due, or a lost
+ * job, used to cost a whole day (That Mouse, 2 Dec 2026). Looks at the last finished run kept by
+ * `ruleEvalHeartbeat`; no record = left alone. The job id carries the day, so it is added once a
+ * day at most. Returns how many were queued.
+ */
+export async function catchUpRuleEvaluations(specs: JobSpec[], now: Date = new Date()): Promise<number> {
+  const daily = specs.filter((s) => s.queue === ruleEvaluationQueue && dailyPatternOf(s.opts.repeat?.pattern));
+  const pairs = daily.map((s) => ({ userId: String((s.data as { userId: string }).userId), marketplaceId: String((s.data as { marketplaceId: string }).marketplaceId) }));
+  const last = await ruleEvalHeartbeat.lastRuns(pairs);
+  const day = now.toISOString().slice(0, 10);
+  let queued = 0;
+  for (const [i, spec] of daily.entries()) {
+    const slot = dailyPatternOf(spec.opts.repeat?.pattern)!;
+    if (!catchUpDue({ now, lastRunMs: last[i] ?? null, ...slot })) continue;
+    const p = pairs[i]!;
+    logger.warn(
+      `scheduler: daily rule evaluation missed for userId=${p.userId} marketplace=${p.marketplaceId} ` +
+      `(last finished ${new Date(last[i]!).toISOString()}), running it now`,
+    );
+    try {
+      await spec.queue.add(spec.name, spec.data, { jobId: makeMarketplaceJobId(QUEUE_NAMES.RULE_EVALUATION, p.userId, p.marketplaceId, 'catchup', day) });
+      queued++;
+    } catch (err) {
+      logger.warn(`scheduler: could not queue the catch-up for ${spec.owner}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return queued;
+}
+
 async function reconcileRuleScheduling(users: UserWithMarketplaces[]): Promise<void> {
   for (const user of users) {
     if (user.marketplaces.length > 0) continue; // scheduled normally
@@ -718,6 +756,12 @@ async function warnOnSchedulerBloat(users: UserWithMarketplaces[]): Promise<void
 
 export const schedulerService = {
   async start(): Promise<void> {
+    // A process that only needs the API (a developer machine on the shared Redis) must not
+    // purge and re-add the live schedules: set SCHEDULER_DISABLED=true there.
+    if (process.env['SCHEDULER_DISABLED'] === 'true') {
+      logger.warn('scheduler: SCHEDULER_DISABLED=true, not registering or purging any recurring job');
+      return;
+    }
     logger.info('scheduler: initialising recurring jobs...');
 
     // Fetch every user's marketplaces ONCE — sequentially, one tenant-DB
@@ -772,6 +816,10 @@ export const schedulerService = {
 
     logger.info('scheduler: all recurring jobs registered');
 
+    // A daily run that was due and never happened (start while due, lost job): run it now.
+    await catchUpRuleEvaluations(specs).catch((e) =>
+      logger.warn(`scheduler: rule-eval catch-up failed: ${e instanceof Error ? e.message : String(e)}`));
+
     // C6: flag any active tenant that has rules but received no rule-eval job.
     await reconcileRuleScheduling(users).catch((e) =>
       logger.warn(`scheduler: reconciliation pass failed: ${e instanceof Error ? e.message : String(e)}`));
@@ -787,7 +835,8 @@ export const schedulerService = {
     // Add-only, never a purge: see purgedPerUserQueues.
     setInterval(() => {
       void addQueueJobs(specs, ruleEvaluationQueue)
-        .then(() => logger.info('scheduler: rule-eval repeatables re-ensured (self-heal tick)'))
+        .then(() => catchUpRuleEvaluations(specs))
+        .then((n) => logger.info(`scheduler: rule-eval repeatables re-ensured (self-heal tick)${n ? `, ${n} missed run(s) queued` : ''}`))
         .catch((e) => logger.warn(`scheduler: self-heal tick failed: ${e instanceof Error ? e.message : String(e)}`));
     }, 60 * 60 * 1000).unref();
   },
