@@ -18,9 +18,10 @@ import { getBidLimits } from '../utils/bid-limits.util.js';
 import { jitterDay } from '../services/scheduler.service.js';
 import { logger } from '../utils/logger.js';
 import { subscriptionPauseGate } from '../services/subscription-pause-gate.service.js';
-import { onboardingAutomationService } from '../services/onboarding-automation.service.js';
+import { onboardingAutomationService, stockExtrasOf, type StockRuleExtrasInput } from '../services/onboarding-automation.service.js';
 import type { AutopilotSettings, PlanStatus } from '../types/autopilot.types.js';
 import { clientErrorMessage } from '../utils/client-error.util.js';
+import { withoutV2Input } from '../utils/autopilot-goal.util.js';
 
 /**
  * Validation failures and missing rows must not read as server faults — a seller who
@@ -198,13 +199,19 @@ export const autopilotController = {
       // (Change settings edits it with the rest, like the setup dialog does).
       const {
         ai_bid_limits: aiBidLimits, stock_rules_enabled: stockOn, stock_pause_below_days: pauseDays,
-        stock_resume_at_days: resumeDays, ...body
-      } = req.body as Partial<AutopilotSettings> & {
+        stock_resume_at_days: resumeDays,
+        stock_action, stock_scope, stock_campaigns, stock_asins, stock_bands,
+        ...body
+      } = req.body as Partial<AutopilotSettings> & StockRuleExtrasInput & {
         ai_bid_limits?: boolean; stock_rules_enabled?: boolean;
         stock_pause_below_days?: number | null; stock_resume_at_days?: number | null;
       };
+      // Goals other than ACoS, rules and levers only for Bid Bison staff inside the account (the
+      // token's `imp` claim, like the Profit page); for a seller those fields are ignored and what
+      // is saved stays as it is.
+      const v2 = req.impersonated === true;
       const [data, platformEnabled] = await Promise.all([
-        autopilotService.saveSettings(req.user!.id, marketplaceId, body, { aiBidLimits: aiBidLimits === true }),
+        autopilotService.saveSettings(req.user!.id, marketplaceId, v2 ? body : withoutV2Input(body), { aiBidLimits: aiBidLimits === true }),
         resolvePlatformEnabled(req.user!.id),
       ]);
       logger.info(`autopilot: settings saved userId=${req.user!.id} mkt=${marketplaceId} mode=${data.mode}`);
@@ -215,6 +222,8 @@ export const autopilotController = {
           const { dbName } = await autopilotService.resolveDb(req.user!.id);
           const synced = await onboardingAutomationService.syncStockRule(dbName, marketplaceId, {
             enabled: stockOn, pauseBelowDays: Number(pauseDays ?? 0), resumeAtDays: resumeDays ?? null,
+            editSellerRule: true,
+            ...stockExtrasOf({ stock_action, stock_scope, stock_campaigns, stock_asins, stock_bands }),
           });
           if (synced.warning) warnings.push(synced.warning);
         } catch (err) {
@@ -276,6 +285,18 @@ export const autopilotController = {
     }
   },
 
+  // GET /api/v1/autopilot/plans/:id/dry-run?marketplace_id=
+  async getPlanDryRun(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = requireMarketplace(req);
+      const data = await autopilotService.dryRun(req.user!.id, Number(req.params['id']), marketplaceId);
+      if (!data) { res.status(404).json({ success: false, message: 'Plan not found' }); return; }
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      fail(res, err, 'getPlanDryRun', req.correlationId);
+    }
+  },
+
   // GET /api/v1/autopilot/automation?marketplace_id=
   async getAutomationSummary(req: Request, res: Response): Promise<void> {
     try {
@@ -310,7 +331,7 @@ export const autopilotController = {
       const data = await autopilotService.activatePlan(req.user!.id, Number(req.params['id']));
       // Activation can partially or wholly fail (Amazon rejects, a master vanished). Saying
       // "Plan applied" regardless is the one thing a feature built on trust cannot do.
-      if (data.activated === 0) {
+      if (data.activated === 0 && data.expected > 0) {
         res.status(502).json({
           success: false,
           message: 'No strategy could be activated. Your previous strategies were left running.',
@@ -321,6 +342,22 @@ export const autopilotController = {
       res.status(200).json({ success: true, message: 'Plan applied.', data });
     } catch (err) {
       fail(res, err, 'activatePlan', req.correlationId);
+    }
+  },
+
+  // POST /api/v1/autopilot/plans/:id/new-campaigns/:index/create  (prompt v2 Phase 2: one click, one campaign)
+  async createProposedCampaign(req: Request, res: Response): Promise<void> {
+    try {
+      const planId = Number(req.params['id']);
+      const index = Number(req.params['index']);
+      if (!Number.isInteger(planId) || !Number.isInteger(index) || index < 0) {
+        res.status(400).json({ success: false, message: 'A plan id and a proposal number are required.' });
+        return;
+      }
+      const data = await autopilotService.createProposedCampaign(req.user!.id, planId, index);
+      res.status(201).json({ success: true, message: 'Campaign created.', data });
+    } catch (err) {
+      fail(res, err, 'createProposedCampaign', req.correlationId);
     }
   },
 

@@ -20,6 +20,105 @@ export type PlanSource = 'ai' | 'rule_based';
 export type PlanStatus = 'pending' | 'staged' | 'applied' | 'discarded' | 'failed' | 'superseded';
 export type AdType = 'SPONSORED_PRODUCTS' | 'SPONSORED_BRANDS' | 'SPONSORED_DISPLAY';
 
+/** The seller's goal (prompt v2). ACOS is the default and behaves as Autopilot always did. */
+export type GoalType = 'ACOS' | 'ROAS' | 'TACOS' | 'SALES_GROWTH' | 'CLEAR_STOCK';
+export const GOAL_TYPES: readonly GoalType[] = ['ACOS', 'ROAS', 'TACOS', 'SALES_GROWTH', 'CLEAR_STOCK'];
+export type ProductPriority = 'HIGH' | 'NORMAL' | 'LOW';
+
+/** A seller rule for one product: its own target / bid cap / priority, or marked for clearing. */
+export interface ProductOverride {
+  asin:         string;
+  target_acos?: number | null;   // PERCENT
+  bid_ceiling?: number | null;   // CURRENCY
+  priority?:    ProductPriority | null;
+  clear_stock?: boolean;
+}
+
+export interface UpcomingEvent { name: string; start: string; end: string }   // YYYY-MM-DD
+
+export type GoalStatus = 'MET' | 'CLOSE' | 'MISSED';
+export type BudgetStatus = 'UNDER' | 'ON_PACE' | 'OVER' | 'NO_LIMIT';
+export type AccountMode = 'PROTECT' | 'HOLD' | 'GROW';
+export type LockReason = 'OUTSIDE_CHANGE' | 'PROTECTED' | 'DO_NOT_ADVERTISE' | 'MEASURING';
+export type ChangeResult = 'WORKED' | 'NO_DIFFERENCE' | 'WORSE' | 'MEASURING';
+
+/** Prompt v2, account block: computed by code (utils/autopilot-goal.util.ts), read by the planner. */
+export interface PlanGoalBlock {
+  goalType:            GoalType;
+  goalValue:           number | null;
+  effectiveTargetAcos: number;
+  /** Why the target fell back (no TACoS data...), or null. */
+  targetNote:          string | null;
+  goalActual30d:       number | null;
+  goalActual7d:        number | null;
+  goalStatus:          GoalStatus;
+  monthlyBudget:       number | null;
+  spendMtd:            number;
+  daysLeft:            number;
+  projectedMonthSpend: number | null;
+  budgetStatus:        BudgetStatus;
+  mode:                AccountMode;
+  /** Store sales (orders report) and ad sales, last 30 days; TACoS %. Null = not known. */
+  totalSales30d:       number | null;
+  adSales30d:          number;
+  tacos30d:            number | null;
+  growthStepPct:       number;
+  lockDays:            number;
+  clientNotes:         string | null;
+  upcomingEvents:      UpcomingEvent[];
+  doNotAdvertise:      string[];
+  /** Phase 2 levers, from the seller's switches (budget changes stay off while a monthly cap is paced). */
+  allowBudgetChanges:    boolean;
+  allowPlacementChanges: boolean;
+  allowNewCampaigns:     boolean;
+  /** Why a lever the seller switched on is off for this plan, or null. */
+  leverNote?:            string | null;
+  maxBudgetStepPct?:     number;
+  maxPlacementStepPct?:  number;
+  newCampaignDailyBudget?: number | null;
+  /** Growth lists, sent only while new campaigns are allowed. */
+  uncoveredProducts?:    UncoveredProduct[];
+  orphanWinners?:        OrphanWinner[];
+}
+
+/** An in-stock product with no campaign at all. */
+export interface UncoveredProduct { asin: string; title: string | null; stock: number; stock_days: number | null; price: number | null; sales_30d: number | null }
+
+/** A search term or ASIN that sold in an automatic campaign with no manual campaign for its product. */
+export interface OrphanWinner { term: string; is_asin: boolean; source_campaign_id: string; asin: string | null; clicks: number; orders: number; acos: number | null }
+
+/** Prompt v2 Phase 2 outputs (checked by utils/autopilot-levers.util.ts). */
+export type PlacementName = 'TOP' | 'REST' | 'PRODUCT_PAGE';
+// `campaignName` / `oldDailyBudget` are filled in by the guard for the review screen (the model never writes them).
+export interface PlanBudgetChange { campaignId: string; newDailyBudget: number; reason: string; campaignName?: string; oldDailyBudget?: number }
+export interface PlanPlacementChange { campaignId: string; placement: PlacementName; newModifier: number; reason: string; campaignName?: string }
+export interface PlanNewCampaign {
+  asin: string;
+  type: 'EXACT' | 'PRODUCT_TARGET' | 'AUTO';
+  seeds: string[];
+  dailyBudget: number;
+  reason: string;
+  /** Set once a person approved it and Amazon created it. */
+  created_campaign_id?: string | null;
+  created_at?: number | null;
+}
+
+/** Prompt v2, per campaign: what code knows about it beyond the 30-day numbers. */
+export interface CampaignV2 {
+  target_acos:   number;
+  bid_ceiling:   number | null;
+  priority:      ProductPriority | null;
+  match_type:    string | null;
+  asins:         Array<{ asin: string; stock_days: number | null; price: number | null; product_tacos: number | null; priority: ProductPriority | null }>;
+  cvr_30d:       number | null;
+  cvr_7d:        number | null;
+  cpc_30d:       number | null;
+  out_of_budget_days_7d: number | null;
+  placements:    Array<{ placement: 'TOP' | 'REST' | 'PRODUCT_PAGE'; clicks: number; spend: number; sales: number; acos: number | null; modifier: number | null }>;
+  last_ai_change: { at: string; raised: number; lowered: number; result: ChangeResult } | null;
+  locked:        LockReason | null;
+}
+
 /** A row of `autopilot_settings`, as the service sees it. */
 export interface AutopilotSettings {
   id?:                  number;
@@ -65,6 +164,34 @@ export interface AutopilotSettings {
   safety_clear_since?:  number | null;
   safety_detail?:       SafetyDetail | null;
   created_at?:          number | null;
+  // ── Prompt v2: the seller's goal and rules ──
+  goal_type?:           GoalType;
+  /** In the goal's own unit: ACoS % / ROAS x / TACoS % / sales growth % a month. Null = target_acos (ACOS). */
+  goal_value?:          number | null;
+  /** SALES_GROWTH: the highest ACoS the seller accepts while growing (PERCENT). */
+  growth_max_acos?:     number | null;
+  client_notes?:        string | null;
+  upcoming_events?:     UpcomingEvent[];
+  /** ASINs the seller does not want advertised. */
+  do_not_advertise?:    string[];
+  /** Campaign ids Autopilot must leave alone. */
+  protected_campaigns?: string[];
+  product_overrides?:   ProductOverride[];
+  /** Days a campaign stays locked after a change made outside Autopilot. */
+  lock_days?:           number;
+  /** GROW mode: how much total spend may rise in a month, %. */
+  growth_step_pct?:     number;
+  // ── Prompt v2 Phase 2: the levers beyond bid strategies (off by default) ──
+  allow_budget_changes?:      boolean;
+  allow_placement_changes?:   boolean;
+  /** Also a client rule: "no new campaigns". */
+  allow_new_campaigns?:       boolean;
+  /** Largest single budget change, % of the current daily budget. */
+  max_budget_step_pct?:       number;
+  /** Largest single placement change, percentage points. */
+  max_placement_step_pct?:    number;
+  /** Daily budget cap of a proposed campaign (CURRENCY); null = the account's median campaign budget. */
+  new_campaign_daily_budget?: number | null;
 }
 
 /** What tripped the spend safety check, for the banner and the emails. ACoS in percent. */
@@ -102,6 +229,8 @@ export interface AutopilotCampaignSnapshot {
   currentStrategy: { presetKey: string; appliedAt: number } | null;
   /** Deferred to Phase 3 — always null for now. It is what makes the loop self-correcting. */
   lastPlanOutcome: { acosBefore: number; acosAfter: number } | null;
+  /** Prompt v2 fields; absent on snapshots stored before v2. */
+  v2?: CampaignV2;
 }
 
 export interface AutopilotSnapshot {
@@ -117,6 +246,8 @@ export interface AutopilotSnapshot {
   dateRange: { start: string; end: string };
   account:   KpiSnapshot;
   campaigns: AutopilotCampaignSnapshot[];
+  /** Prompt v2 account block; absent on snapshots stored before v2. */
+  goal?:     PlanGoalBlock;
 }
 
 export interface PlanAssignment {
@@ -146,12 +277,26 @@ export interface PlanNegation {
   matchType:       'NEGATIVE_EXACT' | 'NEGATIVE_PHRASE';
 }
 
+/** Prompt v2: something advertising cannot fix, for a person. */
+export interface PlanFlag {
+  campaignId: string | null;
+  asin:       string | null;
+  type:       string;
+  message:    string;
+}
+
 export interface AutopilotPlan {
   summary:     string;
   assignments: PlanAssignment[];
   harvesting:  PlanHarvesting;
   negation:    PlanNegation;
   notes:       string[];
+  /** Prompt v2; absent on plans made before it. */
+  flags?:      PlanFlag[];
+  /** Prompt v2 Phase 2; absent or empty unless the seller allowed the lever. */
+  budget_changes?:    PlanBudgetChange[];
+  placement_changes?: PlanPlacementChange[];
+  new_campaigns?:     PlanNewCampaign[];
 }
 
 export const REJECTION_CODES = [
@@ -161,6 +306,10 @@ export const REJECTION_CODES = [
   'CAMPAIGN_NOT_ELIGIBLE',
   'CAMPAIGN_MANUALLY_MANAGED',
   'CAMPAIGN_RULE_MANAGED',
+  'CAMPAIGN_LOCKED',
+  'LEVER_OFF',
+  'LEVER_INVALID',
+  'LEVER_LIMIT',
   'CONTRADICTS_METRICS',
   'UNKNOWN_PRESET',
   'AD_TYPE_MISMATCH',
@@ -206,7 +355,16 @@ export interface GuardContext {
      * and the plan can never come out worse than thresholds alone would have produced.
      */
     fallbackPresetKey:      string | null;
+    /** Prompt v2: why the campaign must be left alone (outside change, protected...), or null. */
+    locked?:                string | null;
+    /** Prompt v2: this campaign's own target ACoS (product rules); else the account's. PERCENT. */
+    targetAcos?:            number;
+    /** Prompt v2 Phase 2: current daily budget and placement figures, for the lever checks. */
+    dailyBudget?:           number;
+    placements?:            Partial<Record<PlacementName, { clicks: number; modifier: number | null }>>;
   }>;
+  /** Prompt v2 Phase 2: what the lever checks need (utils/autopilot-levers.util.ts). Absent = levers off. */
+  levers?: import('../utils/autopilot-levers.util.js').LeverContext;
   /** PERCENT. The account's target, which every contradiction is measured against. */
   targetAcos:          number;
   excludedCampaignIds: string[];

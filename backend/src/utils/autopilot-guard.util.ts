@@ -26,6 +26,7 @@ import { RULE_PRESETS, getPresetByKey } from '../config/rule-presets.js';
 // Type-only: the bid-limit TABLE is passed in, never imported here, so this file keeps its
 // no-dependency property and its tests keep needing no mocks.
 import type { BidLimits } from './bid-limits.util.js';
+import { validateLevers } from './autopilot-levers.util.js';
 import type {
   AutopilotPlan,
   AutopilotSettings,
@@ -271,6 +272,8 @@ export function contradictsMetrics(
 }
 const SECONDS_PER_DAY = 86_400;
 const MAX_REASON_LENGTH = 200;
+/** Prompt v2 flags kept per plan at most. */
+const MAX_FLAGS = 50;
 
 const AssignmentSchema = z.object({
   campaignId: z.string().min(1),
@@ -297,6 +300,30 @@ export const AutopilotPlanSchema = z.object({
     matchType:       z.enum(['NEGATIVE_EXACT', 'NEGATIVE_PHRASE']).default('NEGATIVE_EXACT'),
   }).default({ enabled: false, minClicksNoSale: 15, matchType: 'NEGATIVE_EXACT' }),
   notes: z.array(z.string()).default([]),
+  budget_changes: z.array(z.object({
+    campaignId:     z.string(),
+    newDailyBudget: z.number(),
+    reason:         z.string().default(''),
+  })).default([]),
+  placement_changes: z.array(z.object({
+    campaignId:  z.string(),
+    placement:   z.enum(['TOP', 'REST', 'PRODUCT_PAGE']),
+    newModifier: z.number(),
+    reason:      z.string().default(''),
+  })).default([]),
+  new_campaigns: z.array(z.object({
+    asin:        z.string(),
+    type:        z.enum(['EXACT', 'PRODUCT_TARGET', 'AUTO']),
+    seeds:       z.array(z.string()).default([]),
+    dailyBudget: z.number().default(0),
+    reason:      z.string().default(''),
+  })).default([]),
+  flags: z.array(z.object({
+    campaignId: z.string().nullable().default(null),
+    asin:       z.string().nullable().default(null),
+    type:       z.string().default('other'),
+    message:    z.string().default(''),
+  })).default([]),
 });
 
 /**
@@ -572,14 +599,22 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
     // dropped. Dropping would leave the campaign unmanaged, which is a worse outcome than
     // the thresholds' own answer — and the thresholds are the floor this feature promises
     // never to fall below.
-    const contradiction = contradictsMetrics(a.presetKey, campaign, ctx.targetAcos);
+    // Prompt v2: a locked campaign (changed outside Autopilot, protected, not to be
+    // advertised, or still being measured) is left out of the plan, whatever was proposed.
+    if (campaign.locked) {
+      rejections.push({ code: 'CAMPAIGN_LOCKED', campaignId: a.campaignId, detail: `Locked (${campaign.locked}): left as it is.` });
+      continue;
+    }
+
+    const rowTarget = campaign.targetAcos ?? ctx.targetAcos;
+    const contradiction = contradictsMetrics(a.presetKey, campaign, rowTarget);
     if (contradiction) {
       const fallback = campaign.fallbackPresetKey;
       const usable = fallback
         && fallback !== a.presetKey
         && getPresetByKey(fallback)
         && (getPresetByKey(fallback)?.adType ?? 'SPONSORED_PRODUCTS') === campaign.adType
-        && !contradictsMetrics(fallback, campaign, ctx.targetAcos);
+        && !contradictsMetrics(fallback, campaign, rowTarget);
 
       rejections.push({
         code: 'CONTRADICTS_METRICS',
@@ -618,12 +653,20 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
   // The skips below mirror the loop above exactly, and deliberately raise no rejections: a
   // rejection records something that was PROPOSED and refused, and nothing here was ever
   // proposed. A campaign with no safe deterministic answer is simply left alone.
+  const leverTargets = new Set(ctx.levers
+    ? [...(plan.budget_changes ?? []), ...(plan.placement_changes ?? [])].map((x) => x.campaignId)
+    : []);
   if (ctx.fillCoverage) {
     for (const c of ctx.campaigns) {
       if (seen.has(c.campaignId)) continue;
       if (excluded.has(c.campaignId)) continue;
       if (manuallyManaged.has(c.campaignId)) continue;
       if (ruleManaged.has(c.campaignId)) continue;
+      if (c.locked) continue;
+      // Prompt v2 Phase 2: the planner chose a budget or placement change for this campaign
+      // instead of a new strategy; filling one in would make that change unmeasurable (and
+      // the lever check would drop it).
+      if (leverTargets.has(c.campaignId)) continue;
       if (c.state !== 'ENABLED') continue;
 
       const key = c.fallbackPresetKey;
@@ -687,7 +730,7 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
 
   // Harvesting may only target campaigns the planner actually saw, and only live ones —
   // harvesting a keyword into a paused campaign spends the API call for nothing.
-  const eligibleHarvest = (id: string) => byId.has(id) && !excluded.has(id) && byId.get(id)?.state === 'ENABLED';
+  const eligibleHarvest = (id: string) => byId.has(id) && !excluded.has(id) && byId.get(id)?.state === 'ENABLED' && !byId.get(id)?.locked;
   const unknownHarvest = harvesting.campaignIds.filter((id) => !eligibleHarvest(id));
   if (unknownHarvest.length) {
     for (const id of unknownHarvest) {
@@ -695,6 +738,21 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
     }
     harvesting.campaignIds = harvesting.campaignIds.filter(eligibleHarvest);
   }
+
+  // Prompt v2 Phase 2: budget moves, placement changes and new campaigns, checked against the
+  // final assignments (one change per campaign) and the account's mode, steps and budget.
+  const strategyChanged = new Set(capped.filter((a) => a.presetKey !== byId.get(a.campaignId)?.currentPresetKey).map((a) => a.campaignId));
+  const levers = ctx.levers
+    ? validateLevers(plan, new Map(ctx.campaigns.map((c) => [c.campaignId, {
+      campaignId: c.campaignId, adType: c.adType, state: c.state, dailyBudget: c.dailyBudget ?? 0,
+      locked: c.locked ?? null, strategyChanged: strategyChanged.has(c.campaignId), placements: c.placements ?? {},
+    }])), ctx.levers)
+    : { budget_changes: [], placement_changes: [], new_campaigns: [], rejections: [] as Rejection[] };
+  if (!ctx.levers) {
+    const n = (plan.budget_changes?.length ?? 0) + (plan.placement_changes?.length ?? 0) + (plan.new_campaigns?.length ?? 0);
+    if (n) rejections.push({ code: 'LEVER_OFF', detail: `${n} budget / placement / new campaign item(s) dropped: no lever is available for this plan.` });
+  }
+  rejections.push(...levers.rejections);
 
   return {
     ok: true,
@@ -704,6 +762,15 @@ export function validatePlan(raw: unknown, ctx: GuardContext): GuardResult {
       harvesting,
       negation,
       notes: plan.notes,
+      // Prompt v2 flags: kept only for campaigns the planner saw (or none), at most MAX_FLAGS,
+      // messages trimmed. A flag changes nothing; it is for a person to read.
+      flags: (plan.flags ?? [])
+        .filter((f) => f.message.trim() && (!f.campaignId || byId.has(f.campaignId)))
+        .slice(0, MAX_FLAGS)
+        .map((f) => ({ ...f, message: f.message.trim().slice(0, MAX_REASON_LENGTH * 2) })),
+      budget_changes: levers.budget_changes.map((b) => ({ ...b, oldDailyBudget: byId.get(b.campaignId)?.dailyBudget ?? undefined })),
+      placement_changes: levers.placement_changes,
+      new_campaigns: levers.new_campaigns,
     },
     rejections,
   };

@@ -26,13 +26,15 @@ import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { autopilotService, defaultBidLimits, normalizeAsins } from './autopilot.service.js';
 import { validateSettings } from '../utils/autopilot-guard.util.js';
+import { goalProblems, normalizeGoalInput, type GoalFields } from '../utils/autopilot-goal.util.js';
+import type { AutopilotSettings } from '../types/autopilot.types.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { STOCK_RULE_NAME } from '../constants/automation-rule-names.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import {
   DEFAULT_STOCK_BID_BANDS, DEFAULT_STOCK_PAUSE_DAYS, DEFAULT_STOCK_RESUME_DAYS,
-  autopilotStockRule, ownStockRule, sellerAllProductsStockRule, type AutopilotStockRule,
+  autopilotStockRule, ownStockRule, sellerAllProductsStockRule, stockBidBandsProblem, stockScopeKey, type AutopilotStockRule,
 } from '../utils/stock-rule.util.js';
 import { logger } from '../utils/logger.js';
 import { INTERNAL_USER_TYPES, USER_TYPE } from '../constants/user-types.js';
@@ -47,7 +49,7 @@ export const AUTOMATION_CONSENT_VERSION = '2026-10-beta-1';
 /** How long a dismissed prompt stays away. Long enough not to nag, short enough to return. */
 export const PROMPT_SNOOZE_SECONDS = 24 * 60 * 60;
 
-export interface AutomationChoiceInput {
+export interface AutomationChoiceInput extends Partial<GoalFields> {
   choice: 'auto' | 'manual';
   marketplace_id?: string;
   accepted_beta_terms?: boolean;
@@ -83,6 +85,38 @@ export interface AutomationChoiceInput {
   stock_rules_enabled?: boolean;
   stock_pause_below_days?: number | null;
   stock_resume_at_days?: number | null;
+  /** The Stock Rules page's other options (see StockRuleExtrasInput). */
+  stock_action?: 'pause' | 'cap';
+  stock_scope?: 'all' | 'some';
+  stock_campaigns?: Array<{ id: string; name?: string }>;
+  stock_asins?: string[];
+  stock_bands?: unknown[];
+}
+
+/** The request fields that carry the stock rule's action, scope and bands (settings save and first set-up). */
+export interface StockRuleExtrasInput {
+  stock_action?: 'pause' | 'cap';
+  stock_scope?: 'all' | 'some';
+  stock_campaigns?: Array<{ id: string; name?: string }>;
+  stock_asins?: string[];
+  stock_bands?: unknown[];
+}
+
+/** The action, scope and bands of a request as a StockRuleSpec fragment. Fields left out stay undefined = unchanged / default. */
+export function stockExtrasOf(input: StockRuleExtrasInput): Pick<StockRuleSpec, 'action' | 'scope' | 'bands'> {
+  const out: Pick<StockRuleSpec, 'action' | 'scope' | 'bands'> = {};
+  if (input.stock_action === 'pause' || input.stock_action === 'cap') out.action = input.stock_action;
+  if (input.stock_scope === 'all') out.scope = { campaigns: {}, asins: [] };
+  else if (input.stock_scope === 'some') {
+    const campaigns: Record<string, string> = {};
+    for (const c of (Array.isArray(input.stock_campaigns) ? input.stock_campaigns : []).slice(0, 500)) {
+      const id = String(c?.id ?? '').trim();
+      if (/^\d{1,20}$/.test(id)) campaigns[id] = String(c?.name ?? id).slice(0, 200);
+    }
+    out.scope = { campaigns, asins: [...new Set(normalizeAsins(input.stock_asins ?? []))] };
+  }
+  if (Array.isArray(input.stock_bands)) out.bands = input.stock_bands;
+  return out;
 }
 
 export interface AutomationChoiceResult {
@@ -184,6 +218,14 @@ export const onboardingAutomationService = {
     }
     const check = validateSettings(merged, getBidLimits(marketplaceId));
     if (!check.ok) throw new Error(check.errors.join(' '));
+    // Prompt v2: the seller's goal and rules, cleaned and checked like Change settings does.
+    const goal = normalizeGoalInput(input as Partial<AutopilotSettings>);
+    if (goal.errors.length) throw new Error(goal.errors.join(' '));
+    const goalCheck = goalProblems({
+      goal_type: goal.patch.goal_type ?? 'ACOS', goal_value: goal.patch.goal_value ?? null,
+      growth_max_acos: goal.patch.growth_max_acos ?? null, break_even_acos: merged.break_even_acos,
+    });
+    if (goalCheck.length) throw new Error(goalCheck.join(' '));
 
     // Settings first. If the stock rule fails afterwards the account still has working bid
     // automation and a warning, rather than an answer recorded against nothing.
@@ -200,6 +242,7 @@ export const onboardingAutomationService = {
       harvest_max_acos_multiple:   input.harvest_max_acos_multiple ?? null,
       negation_min_clicks_no_sale: input.negation_min_clicks_no_sale ?? null,
       negation_match_type:         input.negation_match_type ?? null,
+      ...goal.patch,
     });
 
     let stockRuleId: number | null = null;
@@ -209,6 +252,7 @@ export const onboardingAutomationService = {
         pauseBelowDays: input.stock_pause_below_days ?? DEFAULT_STOCK_PAUSE_DAYS,
         // Left out = the default; an explicit null = "as soon as it clears the pause level".
         resumeAtDays:   input.stock_resume_at_days === undefined ? DEFAULT_STOCK_RESUME_DAYS : input.stock_resume_at_days,
+        ...stockExtrasOf(input),
       });
       stockRuleId = synced.id;
       if (synced.warning) warnings.push(synced.warning);
@@ -250,12 +294,27 @@ export const onboardingAutomationService = {
    */
   async syncStockRule(
     dbName: string, marketplaceId: string,
-    opts: { enabled: boolean; pauseBelowDays: number; resumeAtDays: number | null },
+    opts: StockRuleSpec,
   ): Promise<{ id: number | null; warning?: string }> {
-    if (opts.enabled) {
+    const action = opts.action ?? 'pause';
+    if (opts.enabled && action === 'pause') {
       if (!(opts.pauseBelowDays > 0)) throw new Error('The days of stock to pause at must be more than 0.');
       if (opts.resumeAtDays != null && opts.resumeAtDays <= opts.pauseBelowDays) {
         throw new Error('Ads must come back at more days of stock than they pause at.');
+      }
+    }
+    if (opts.enabled) {
+      // The same checks the Stock Rules page makes: readable bands, none under Amazon's minimum bid,
+      // bids-only needs a band, a limited scope needs a campaign or an ASIN.
+      if (opts.bands !== undefined) {
+        const problem = stockBidBandsProblem(opts.bands, getBidLimits(marketplaceId).minBid);
+        if (problem) throw new Error(problem);
+      }
+      if (action === 'cap' && !(Array.isArray(opts.bands) && opts.bands.length)) {
+        throw new Error('Add at least one max bid band, or choose to pause the ads.');
+      }
+      if (opts.scope && !Object.keys(opts.scope.campaigns).length && !opts.scope.asins.length) {
+        throw new Error('Pick the campaigns or ASINs to limit the stock rule to, or switch it back to every product.');
       }
     }
     const pool = getTenantPool(dbName);
@@ -267,33 +326,79 @@ export const onboardingAutomationService = {
       }
       return { id: null };
     }
+    const { criteria, negative } = stockLevelCriteria(action, opts.pauseBelowDays, opts.resumeAtDays);
+    const scopeSql = opts.scope && (Object.keys(opts.scope.campaigns).length || opts.scope.asins.length)
+      ? { campaignList: JSON.stringify(opts.scope.campaigns), asinIncluded: JSON.stringify(opts.scope.asins) }
+      : opts.scope ? { campaignList: '{}', asinIncluded: '[]' } : null;
+    const filteredBy = opts.bands === undefined ? null : JSON.stringify(opts.bands.length ? { max_bid_bands: opts.bands } : []);
+
     if (!own || own.rule_status !== 'ACTIVE') {
       const seller = sellerAllProductsStockRule(rules);
-      if (seller) {
+      if (seller && !opts.editSellerRule) {
         return {
           id: seller.id,
           warning: `Your stock rule "${seller.name}" already covers every product, so Autopilot uses it. Change its levels on the Stock Rules page.`,
         };
       }
+      if (seller) {
+        // Change settings shows this rule's levels and bands and lets the seller edit them, so the
+        // answer is written to the rule itself. Its products (scope) stay: they are what made it
+        // the rule that covers every product.
+        const ts = nowSec();
+        await pool.query(
+          `UPDATE rule_management SET criteria = ?, negative_criteria = ?, ${filteredBy === null ? '' : 'filtered_by = ?, '}updated_at = ?
+            WHERE master_rule_id = ? AND rule_type = 'products'`,
+          [JSON.stringify(criteria), JSON.stringify(negative), ...(filteredBy === null ? [] : [filteredBy]), ts, seller.id],
+        );
+        await pool.query(`UPDATE master_rule_data SET updated_at = ? WHERE id = ?`, [ts, seller.id]);
+        return { id: seller.id };
+      }
     }
-    if (!own) return { id: await createStockRule(dbName, marketplaceId, opts) };
+
+    // Two rules on exactly the same products would switch each other's ads on and off.
+    if (opts.scope && scopeSql) {
+      const mine = stockScopeKey({ campaign_list: scopeSql.campaignList, asin_included: scopeSql.asinIncluded });
+      const clash = rules.find((r) => r.id !== own?.id && r.rule_status === 'ACTIVE'
+        && r.subs.some((sub) => stockScopeKey(sub) === mine));
+      if (clash) throw new Error(`Your stock rule "${clash.name}" already covers exactly these products. Pick different ones or change that rule.`);
+    }
+
+    if (!own) return { id: await createStockRule(dbName, marketplaceId, { ...opts, criteria, negative, scopeSql, filteredBy }) };
 
     const ts = nowSec();
-    const { criteria, negative } = stockLevelCriteria(opts.pauseBelowDays, opts.resumeAtDays);
     await pool.query(
-      `UPDATE rule_management SET criteria = ?, negative_criteria = ?, rule_status = 'ACTIVE', updated_at = ?
+      `UPDATE rule_management SET criteria = ?, negative_criteria = ?, ${scopeSql ? 'campaign_list = ?, asin_included = ?, ' : ''}${filteredBy === null ? '' : 'filtered_by = ?, '}rule_status = 'ACTIVE', updated_at = ?
         WHERE master_rule_id = ? AND rule_type = 'products'`,
-      [JSON.stringify(criteria), JSON.stringify(negative), ts, own.id],
+      [JSON.stringify(criteria), JSON.stringify(negative), ...(scopeSql ? [scopeSql.campaignList, scopeSql.asinIncluded] : []),
+        ...(filteredBy === null ? [] : [filteredBy]), ts, own.id],
     );
     await pool.query(`UPDATE master_rule_data SET rule_status = 'ACTIVE', updated_at = ? WHERE id = ?`, [ts, own.id]);
     return { id: own.id };
   },
 };
 
+/**
+ * What Autopilot's stock rule is asked to be: the days levels plus the Stock Rules page's other
+ * options. `bands` undefined = leave the saved bands alone (a client that does not send them);
+ * `scope` undefined = every product / unchanged.
+ */
+export interface StockRuleSpec {
+  enabled: boolean;
+  pauseBelowDays: number;
+  resumeAtDays: number | null;
+  editSellerRule?: boolean;
+  /** 'pause' (default) or 'cap': no pause level, bids held under the bands only. */
+  action?: 'pause' | 'cap';
+  scope?: { campaigns: Record<string, string>; asins: string[] };
+  bands?: unknown[];
+}
+
 export type { AutopilotStockRule };
 
 /** Pause below / back on at, as the guard and the Stock Rules page read them. */
-function stockLevelCriteria(pauseBelowDays: number, resumeAtDays: number | null) {
+function stockLevelCriteria(action: 'pause' | 'cap', pauseBelowDays: number, resumeAtDays: number | null) {
+  // Bids only: no pause level, so nothing is paused (the Stock Rules page saves it the same way).
+  if (action === 'cap') return { criteria: [], negative: [] };
   return {
     criteria: [{ attribute: 'days_of_stock', operator: '<', value: pauseBelowDays }],
     // Empty rather than a guessed figure: the Stock Rules page treats no resume criterion as
@@ -313,7 +418,12 @@ function stockLevelCriteria(pauseBelowDays: number, resumeAtDays: number | null)
 async function createStockRule(
   dbName: string,
   marketplaceId: string,
-  opts: { pauseBelowDays: number; resumeAtDays: number | null },
+  opts: {
+    criteria: unknown[]; negative: unknown[];
+    scopeSql: { campaignList: string; asinIncluded: string } | null;
+    /** JSON text for filtered_by, or null = the default bands. */
+    filteredBy: string | null;
+  },
 ): Promise<number> {
   // Called by syncStockRule only, after it found no rule of Autopilot's and no switched-on
   // rule of the seller's for every product (That Mouse had two identical stock rules, both on).
@@ -329,18 +439,19 @@ async function createStockRule(
   );
   const masterId = master.insertId;
 
-  const { criteria, negative } = stockLevelCriteria(opts.pauseBelowDays, opts.resumeAtDays);
+  const { criteria, negative } = opts;
 
   await pool.query(
     `INSERT INTO rule_management
        (master_rule_id, rule_name, rule_type, bid_change_type, campaign_list,
         asin_included, criteria, negative_criteria, filtered_by, time_periods,
         rule_status, marketplace_id, created_at, updated_at)
-     VALUES (?, ?, 'products', 'paused', '{}', '[]', ?, ?, ?, '[]', 'ACTIVE', ?, ?, ?)`,
+     VALUES (?, ?, 'products', 'paused', ?, ?, ?, ?, ?, '[]', 'ACTIVE', ?, ?, ?)`,
     // The default max bid bands (75% of the bid under 30 days, 50% under 14), in filtered_by
     // like the Stock Rules page writes them.
-    [masterId, STOCK_RULE_NAME, JSON.stringify(criteria), JSON.stringify(negative),
-      JSON.stringify({ max_bid_bands: DEFAULT_STOCK_BID_BANDS }), marketplaceId, ts, ts],
+    [masterId, STOCK_RULE_NAME, opts.scopeSql?.campaignList ?? '{}', opts.scopeSql?.asinIncluded ?? '[]',
+      JSON.stringify(criteria), JSON.stringify(negative),
+      opts.filteredBy ?? JSON.stringify({ max_bid_bands: DEFAULT_STOCK_BID_BANDS }), marketplaceId, ts, ts],
   );
 
   return masterId;

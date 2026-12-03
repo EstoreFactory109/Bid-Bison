@@ -8,6 +8,7 @@ import {
   AUTOMATION_CONSENT_VERSION,
   type AutomationChoiceInput,
 } from '../services/onboarding-automation.service.js';
+import { withoutV2Input } from '../utils/autopilot-goal.util.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { logger } from '../utils/logger.js';
 import { MARKETPLACE_LIST } from '../utils/marketplace.data.js';
@@ -149,7 +150,9 @@ router.post('/onboarding/automation', async (req, res) => {
         return;
       }
     }
-    const data = await onboardingAutomationService.apply(req.user!.id, body);
+    // Goals other than ACoS, rules and levers only for Bid Bison staff inside the account.
+    const input = req.impersonated === true ? body : withoutV2Input(body);
+    const data = await onboardingAutomationService.apply(req.user!.id, input);
     res.json({ status: true, message: 'Saved.', data });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to save automation choice';

@@ -34,6 +34,8 @@ import type {
   SafetyDetail,
 } from '../types/autopilot.types.js';
 import { raisesStoppedFrom, type SafetyMark } from '../utils/autopilot-guard.util.js';
+import { GOAL_TYPES, type GoalType, type ProductOverride, type UpcomingEvent } from '../types/autopilot.types.js';
+import { DEFAULT_GROWTH_STEP_PCT, DEFAULT_LOCK_DAYS, DEFAULT_MAX_STEP_PCT, type GoalFields } from '../utils/autopilot-goal.util.js';
 import { nowSec } from '../utils/time.util.js';
 import { negateLogSql } from '../utils/harvest-log.util.js';
 import { chunk } from '../utils/number.util.js';
@@ -102,6 +104,17 @@ function safeJsonArray(raw: unknown): string[] {
   }
 }
 
+/** A JSON array column of objects; anything unreadable reads as empty. */
+function safeJsonObjects<T>(raw: unknown): T[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(String(raw));
+    return Array.isArray(parsed) ? parsed.filter((x) => x && typeof x === 'object') as T[] : [];
+  } catch {
+    return [];
+  }
+}
+
 function parseSafetyDetail(raw: unknown): SafetyDetail | null {
   if (raw == null || raw === '') return null;
   try {
@@ -147,6 +160,22 @@ function toSettings(row: RowDataPacket): AutopilotSettings {
     safety_clear_since:  row['safety_clear_since'] == null ? null : Number(row['safety_clear_since']),
     safety_detail:       parseSafetyDetail(row['safety_detail']),
     created_at:          row['created_at'] == null ? null : Number(row['created_at']),
+    goal_type:           GOAL_TYPES.includes(String(row['goal_type'] ?? '') as GoalType) ? String(row['goal_type']) as GoalType : 'ACOS',
+    goal_value:          row['goal_value'] == null ? null : Number(row['goal_value']),
+    growth_max_acos:     row['growth_max_acos'] == null ? null : Number(row['growth_max_acos']),
+    client_notes:        row['client_notes'] == null || row['client_notes'] === '' ? null : String(row['client_notes']),
+    upcoming_events:     safeJsonObjects<UpcomingEvent>(row['upcoming_events']),
+    do_not_advertise:    safeJsonArray(row['do_not_advertise']).map((a) => a.toUpperCase()),
+    protected_campaigns: safeJsonArray(row['protected_campaigns']),
+    product_overrides:   safeJsonObjects<ProductOverride>(row['product_overrides']),
+    lock_days:           row['lock_days'] == null ? DEFAULT_LOCK_DAYS : Number(row['lock_days']),
+    growth_step_pct:     row['growth_step_pct'] == null ? DEFAULT_GROWTH_STEP_PCT : Number(row['growth_step_pct']),
+    allow_budget_changes:      Number(row['allow_budget_changes'] ?? 0) === 1,
+    allow_placement_changes:   Number(row['allow_placement_changes'] ?? 0) === 1,
+    allow_new_campaigns:       Number(row['allow_new_campaigns'] ?? 0) === 1,
+    max_budget_step_pct:       row['max_budget_step_pct'] == null ? DEFAULT_MAX_STEP_PCT : Number(row['max_budget_step_pct']),
+    max_placement_step_pct:    row['max_placement_step_pct'] == null ? DEFAULT_MAX_STEP_PCT : Number(row['max_placement_step_pct']),
+    new_campaign_daily_budget: row['new_campaign_daily_budget'] == null ? null : Number(row['new_campaign_daily_budget']),
   };
 }
 
@@ -238,7 +267,7 @@ function digestOf(row: RowDataPacket): Partial<AutopilotPlanRow> {
   };
 }
 
-export interface SettingsPatch {
+export interface SettingsPatch extends Partial<GoalFields> {
   mode?:                AutopilotMode;
   target_acos?:         number | null;
   break_even_acos?:     number | null;
@@ -362,6 +391,22 @@ export const autopilotRepository = {
     if (patch.included_asins      !== undefined) cols['included_asins']      = JSON.stringify(patch.included_asins);
     if (patch.monthly_budget_cap  !== undefined) cols['monthly_budget_cap']  = patch.monthly_budget_cap;
     if (patch.pause_at_cap        !== undefined) cols['pause_at_cap']        = patch.pause_at_cap ? 1 : 0;
+    if (patch.goal_type           !== undefined) cols['goal_type']           = patch.goal_type;
+    if (patch.goal_value          !== undefined) cols['goal_value']          = patch.goal_value;
+    if (patch.growth_max_acos     !== undefined) cols['growth_max_acos']     = patch.growth_max_acos;
+    if (patch.client_notes        !== undefined) cols['client_notes']        = patch.client_notes;
+    if (patch.upcoming_events     !== undefined) cols['upcoming_events']     = JSON.stringify(patch.upcoming_events);
+    if (patch.do_not_advertise    !== undefined) cols['do_not_advertise']    = JSON.stringify(patch.do_not_advertise);
+    if (patch.protected_campaigns !== undefined) cols['protected_campaigns'] = JSON.stringify(patch.protected_campaigns);
+    if (patch.product_overrides   !== undefined) cols['product_overrides']   = JSON.stringify(patch.product_overrides);
+    if (patch.lock_days           !== undefined) cols['lock_days']           = patch.lock_days;
+    if (patch.growth_step_pct     !== undefined) cols['growth_step_pct']     = patch.growth_step_pct;
+    if (patch.allow_budget_changes      !== undefined) cols['allow_budget_changes']      = patch.allow_budget_changes ? 1 : 0;
+    if (patch.allow_placement_changes   !== undefined) cols['allow_placement_changes']   = patch.allow_placement_changes ? 1 : 0;
+    if (patch.allow_new_campaigns       !== undefined) cols['allow_new_campaigns']       = patch.allow_new_campaigns ? 1 : 0;
+    if (patch.max_budget_step_pct       !== undefined) cols['max_budget_step_pct']       = patch.max_budget_step_pct;
+    if (patch.max_placement_step_pct    !== undefined) cols['max_placement_step_pct']    = patch.max_placement_step_pct;
+    if (patch.new_campaign_daily_budget !== undefined) cols['new_campaign_daily_budget'] = patch.new_campaign_daily_budget;
 
     const names  = Object.keys(cols);
     const insertCols = ['marketplace_id', ...names, 'created_at', 'updated_at'];
@@ -591,6 +636,20 @@ export const autopilotRepository = {
 
     const pool = getTenantPool(dbName);
     await pool.query(`UPDATE autopilot_plans SET ${sets.join(', ')} WHERE id = ?`, [...params, id]);
+  },
+
+  /** The dry-run rows of several strategies in one query (uses the marketplace + master + time index). */
+  async listDryRunRows(dbName: string, marketplaceId: string, masterIds: number[], limit: number): Promise<RowDataPacket[]> {
+    if (!masterIds.length) return [];
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, master_rule_id, campaign_id, campaign_name, keyword_text, target_text, match_type, old_bid, new_bid, display_change_text
+         FROM adv_applied_rule_logs
+        WHERE marketplace_id = ? AND master_rule_id IN (?) AND status = 'dry_run'
+        ORDER BY created_at DESC, id DESC LIMIT ?`,
+      [marketplaceId, masterIds, limit],
+    ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+    return rows as RowDataPacket[];
   },
 
   async getPlanById(dbName: string, id: number): Promise<AutopilotPlanRow | null> {
@@ -873,6 +932,115 @@ export const autopilotRepository = {
    * product ads and the Sponsored Products advertised-product report (which also covers ads
    * the product-ad sync has not reached yet).
    */
+  /** The ASINs each campaign advertises (synced product ads + advertised-product report). Never throws. */
+  async asinsByCampaign(dbName: string, marketplaceId: string, campaignIds: string[]): Promise<Map<string, string[]>> {
+    const out = new Map<string, string[]>();
+    for (const r of await productAdRows(getTenantPool(dbName), marketplaceId, 'campaign_id', campaignIds)) {
+      const list = out.get(r.campaign_id) ?? [];
+      if (!list.includes(r.asin)) list.push(r.asin);
+      out.set(r.campaign_id, list);
+    }
+    return out;
+  },
+
+  /**
+   * Prompt v2: campaigns a person or another tool changed since `sinceSec` (History sources
+   * you / bmate / outside, not undone): their campaign must be left alone for the lock days.
+   */
+  async campaignsChangedOutside(dbName: string, marketplaceId: string, sinceSec: number): Promise<Set<string>> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT DISTINCT campaign_id FROM change_events
+        WHERE marketplace_id = ? AND source IN ('you', 'bmate', 'outside') AND status <> 'undone'
+          AND created_at >= ? AND campaign_id IS NOT NULL AND campaign_id <> ''`,
+      [marketplaceId, sinceSec]);
+    return new Set((rows as RowDataPacket[]).map((r) => String(r['campaign_id'])));
+  },
+
+  /**
+   * Prompt v2 memory: per campaign, the newest AI check (since `sinceSec`) that raised or
+   * lowered bids there, and the verdicts recorded since for the keywords the AI changed.
+   */
+  async lastAiChanges(dbName: string, marketplaceId: string, sinceSec: number): Promise<Map<string, { at: number; raised: number; lowered: number; worked: number; flat: number; worse: number }>> {
+    const pool = getTenantPool(dbName);
+    const [[changes], [verdicts]] = await Promise.all([
+      pool.query<RowDataPacket[]>(
+        `SELECT d.campaign_id, MAX(r.created_at) AS at, SUM(d.action = 'raise') AS raised, SUM(d.action = 'lower') AS lowered
+           FROM bid_decisions d JOIN ai_check_runs r ON r.id = d.check_id
+          WHERE d.marketplace_id = ? AND d.action IN ('raise', 'lower') AND r.created_at >= ? AND d.campaign_id IS NOT NULL
+          GROUP BY d.campaign_id`, [marketplaceId, sinceSec]),
+      pool.query<RowDataPacket[]>(
+        `SELECT k.campaign_id, o.verdict, COUNT(*) AS n
+           FROM bid_outcomes o
+           JOIN (SELECT DISTINCT entity_id, campaign_id FROM bid_decisions
+                  WHERE marketplace_id = ? AND action IN ('raise', 'lower') AND campaign_id IS NOT NULL) k ON k.entity_id = o.entity_id
+          WHERE o.marketplace_id = ? AND o.created_at >= ?
+          GROUP BY k.campaign_id, o.verdict`, [marketplaceId, marketplaceId, sinceSec]),
+    ]);
+    const out = new Map<string, { at: number; raised: number; lowered: number; worked: number; flat: number; worse: number }>();
+    for (const r of changes as RowDataPacket[]) {
+      out.set(String(r['campaign_id']), { at: Number(r['at'] ?? 0), raised: Number(r['raised'] ?? 0), lowered: Number(r['lowered'] ?? 0), worked: 0, flat: 0, worse: 0 });
+    }
+    for (const r of verdicts as RowDataPacket[]) {
+      const e = out.get(String(r['campaign_id']));
+      const v = String(r['verdict']);
+      if (e && (v === 'worked' || v === 'flat' || v === 'worse')) e[v] += Number(r['n'] ?? 0);
+    }
+    return out;
+  },
+
+  /** Sponsored Products daily spend and budget per campaign over [start, end], for "ran out of budget" days. */
+  async spBudgetDays(dbName: string, marketplaceId: string, start: string, end: string): Promise<Map<string, Array<{ cost: number; budget: number | null }>>> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT campaign_id, report_date, SUM(cost) AS cost, MAX(campaign_budget_amount) AS budget FROM sp_campaigns_report
+        WHERE marketplace_id = ? AND report_date BETWEEN ? AND ? GROUP BY campaign_id, report_date`,
+      [marketplaceId, start, end]);
+    const out = new Map<string, Array<{ cost: number; budget: number | null }>>();
+    for (const r of rows as RowDataPacket[]) {
+      const id = String(r['campaign_id']);
+      out.set(id, [...(out.get(id) ?? []), { cost: Number(r['cost']) || 0, budget: r['budget'] == null ? null : Number(r['budget']) }]);
+    }
+    return out;
+  },
+
+  /**
+   * Prompt v2 growth list: search terms (and ASINs) that sold in these automatic campaigns over
+   * [start, end], per source campaign: clicks, 7-day orders, sales and spend. `minOrders` and up.
+   */
+  async autoSearchTermWinners(
+    dbName: string, marketplaceId: string, campaignIds: string[], start: string, end: string, minOrders: number,
+  ): Promise<Array<{ term: string; campaign_id: string; clicks: number; orders: number; sales: number; spend: number }>> {
+    if (!campaignIds.length) return [];
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT LOWER(TRIM(search_term)) AS term, campaign_id, SUM(clicks) AS clicks, SUM(purchases7d) AS orders, SUM(sales7d) AS sales, SUM(cost) AS spend
+         FROM sp_search_term_report
+        WHERE marketplace_id = ? AND report_date BETWEEN ? AND ? AND campaign_id IN (?) AND search_term IS NOT NULL AND search_term <> ''
+        GROUP BY LOWER(TRIM(search_term)), campaign_id
+       HAVING orders >= ?
+        ORDER BY orders DESC LIMIT 500`,
+      [marketplaceId, start, end, campaignIds, minOrders]);
+    return (rows as RowDataPacket[]).map((r) => ({
+      term: String(r['term']), campaign_id: String(r['campaign_id']), clicks: Number(r['clicks'] ?? 0),
+      orders: Number(r['orders'] ?? 0), sales: Number(r['sales'] ?? 0), spend: Number(r['spend'] ?? 0),
+    }));
+  },
+
+  /** Every keyword text the account already runs (lower case), from the keyword mirror. */
+  async keywordTexts(dbName: string, marketplaceId: string): Promise<Set<string>> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT DISTINCT LOWER(TRIM(keyword_text)) AS k FROM advertising_keyword_targeting
+        WHERE marketplace_id = ? AND keyword_text IS NOT NULL AND UPPER(COALESCE(state, '')) <> 'ARCHIVED'`, [marketplaceId]);
+    return new Set((rows as RowDataPacket[]).map((r) => String(r['k'])));
+  },
+
+  /** Sponsored Products spend per advertised ASIN over [start, end]. */
+  async spSpendByAsin(dbName: string, marketplaceId: string, start: string, end: string): Promise<Map<string, number>> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT UPPER(advertised_asin) AS asin, SUM(cost) AS spend FROM sp_advertised_product_report
+        WHERE marketplace_id = ? AND report_date BETWEEN ? AND ? AND advertised_asin IS NOT NULL AND advertised_asin <> ''
+        GROUP BY UPPER(advertised_asin)`, [marketplaceId, start, end]);
+    return new Map((rows as RowDataPacket[]).map((r) => [String(r['asin']), Number(r['spend'] ?? 0)]));
+  },
+
   async campaignsAdvertising(dbName: string, marketplaceId: string, asins: string[]): Promise<string[]> {
     const rows = await productAdRows(getTenantPool(dbName), marketplaceId, 'asin', asins);
     return [...new Set(rows.map((r) => r.campaign_id))];

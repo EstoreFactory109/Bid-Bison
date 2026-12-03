@@ -105,6 +105,34 @@ export const autopilotSettings = mysqlTable(
     // Kill switch. Non-null means "stop", whatever `mode` says.
     paused_at:           bigint('paused_at', { mode: 'number' }),
     paused_reason:       varchar('paused_reason', { length: 255 }),
+    // ── Prompt v2: the seller's goal and rules (utils/autopilot-goal.util.ts) ──
+    // ACOS | ROAS | TACOS | SALES_GROWTH | CLEAR_STOCK. ACOS (default) = target_acos, as before.
+    goal_type:           varchar('goal_type', { length: 16 }).default('ACOS'),
+    // The goal in its own unit (ROAS 3, TACoS 12%, growth 10% a month). Null = target_acos.
+    goal_value:          float('goal_value'),
+    // SALES_GROWTH: the highest ACoS the seller accepts while growing (PERCENT).
+    growth_max_acos:     float('growth_max_acos'),
+    client_notes:        text('client_notes'),
+    // JSON [{ name, start, end }] (YYYY-MM-DD).
+    upcoming_events:     text('upcoming_events'),
+    // JSON array of ASINs the seller does not want advertised.
+    do_not_advertise:    text('do_not_advertise'),
+    // JSON array of campaign ids Autopilot must leave alone.
+    protected_campaigns: text('protected_campaigns'),
+    // JSON [{ asin, target_acos?, bid_ceiling?, priority?, clear_stock? }].
+    product_overrides:   text('product_overrides'),
+    // Days a campaign stays locked after a change made outside Autopilot.
+    lock_days:           int('lock_days').default(3),
+    // GROW mode: how much total spend may rise in a month, %.
+    growth_step_pct:     float('growth_step_pct').default(10),
+    // Prompt v2 Phase 2 levers, off by default. Amazon is only changed with
+    // AUTOPILOT_LEVERS_LIVE=true; new campaigns always wait for a person's click.
+    allow_budget_changes:      tinyint('allow_budget_changes').default(0),
+    allow_placement_changes:   tinyint('allow_placement_changes').default(0),
+    allow_new_campaigns:       tinyint('allow_new_campaigns').default(0),
+    max_budget_step_pct:       float('max_budget_step_pct').default(20),
+    max_placement_step_pct:    float('max_placement_step_pct').default(20),
+    new_campaign_daily_budget: float('new_campaign_daily_budget'),
     created_at:          bigint('created_at', { mode: 'number' }),
     updated_at:          bigint('updated_at', { mode: 'number' }),
   },

@@ -1,6 +1,7 @@
 import { Button, Popconfirm, Select, Spin, Tabs } from "antd";
 import React, { useContext, useEffect, useState } from "react";
 import { httpClient } from "../../../core/api/httpClient";
+import { isAdminSession } from "../../../core/auth/adminSession";
 import { isDemoMode } from "../../../core/demo/demo-mode";
 import { DEMO_MARKETPLACE } from "./lib/demo";
 import BetaBadge from "../../../component/beta-badge";
@@ -524,6 +525,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
         open={setupOpen}
         marketplaceId={selectedMarketplace}
         currencySign={currencySign}
+        v2Enabled={isAdminSession()}
         onClose={() => {
           setSetupOpen(false);
           // Not an answer, just "not now": the data-arrived email and this page stop
@@ -538,6 +540,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
         marketplaceId={selectedMarketplace}
         currencySign={currencySign}
         settings={settings}
+        v2Enabled={isAdminSession()}
         onClose={() => setWizardOpen(false)}
         // The save answers without `stock_rule` when the stock step was left alone: keep the one we had.
         onDone={(next: any) => { setWizardOpen(false); if (next) setSettings((prev: any) => ({ ...next, stock_rule: next.stock_rule ?? prev?.stock_rule })); refreshAll(); }}

@@ -456,7 +456,8 @@ describe('stagePlan, inert until approved', () => {
 
   it('enqueues a dry-run for each staged master so the seller can preview', async () => {
     await autopilotService.stagePlan(USER, DB, 7);
-    expect(rulePresetService.previewStrategy).toHaveBeenCalledWith(USER, 900, MKT);
+    // A known job id (the review screen asks which previews are still queued), ahead of the sweeps.
+    expect(rulePresetService.previewStrategy).toHaveBeenCalledWith(USER, 900, MKT, { jobId: 'autopilot-preview-7-900', urgent: true });
   });
 
   it('records the created master ids for later activation and revert', async () => {

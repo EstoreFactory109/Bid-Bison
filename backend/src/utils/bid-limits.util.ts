@@ -120,3 +120,8 @@ export function minBidFromRefusal(text: string | null | undefined): number | nul
   const v = m ? Number(m[1]) : NaN;
   return Number.isFinite(v) && v > 0 ? v : null;
 }
+
+/** Amazon's smallest daily campaign budget in this marketplace (1, or 100 where the currency has no decimals). */
+export function minDailyBudget(marketplaceId: string): number {
+  return getBidLimits(marketplaceId).decimals === 0 ? 100 : 1;
+}

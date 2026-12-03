@@ -61,6 +61,37 @@ const SettingsSchema = z.object({
   stock_rules_enabled:    z.boolean().optional(),
   stock_pause_below_days: z.number().min(1).max(365).nullable().optional(),
   stock_resume_at_days:   z.number().min(1).max(365).nullable().optional(),
+  stock_action:           z.enum(['pause', 'cap']).optional(),
+  stock_scope:            z.enum(['all', 'some']).optional(),
+  stock_campaigns:        z.array(z.object({ id: z.union([z.string(), z.number()]).transform(String), name: z.string().optional() })).max(500).optional(),
+  stock_asins:            z.array(z.string()).max(500).optional(),
+  stock_bands:            z.array(z.record(z.string(), z.unknown())).max(10).optional(),
+  // Prompt v2: the seller's goal, rules and Phase 2 levers. The shapes are only kept loose
+  // here on purpose: `validate` REPLACES the body with the parsed one, so a field this schema
+  // does not name is silently dropped (the Goal step saved nothing); the real checks and
+  // limits are normalizeGoalInput / goalProblems (utils/autopilot-goal.util.ts).
+  goal_type:                 z.string().max(20).optional(),
+  goal_value:                z.number().nullable().optional(),
+  growth_max_acos:           z.number().nullable().optional(),
+  client_notes:              z.string().max(5000).nullable().optional(),
+  upcoming_events:           z.array(z.object({ name: z.string(), start: z.string(), end: z.string() })).max(50).optional(),
+  do_not_advertise:          z.array(z.string().max(20)).max(1000).optional(),
+  protected_campaigns:       z.array(z.union([z.string(), z.number()])).max(5000).optional(),
+  product_overrides:         z.array(z.object({
+    asin: z.string().max(20),
+    target_acos: z.number().nullable().optional(),
+    bid_ceiling: z.number().nullable().optional(),
+    priority: z.string().max(10).nullable().optional(),
+    clear_stock: z.boolean().optional(),
+  })).max(500).optional(),
+  lock_days:                 z.number().optional(),
+  growth_step_pct:           z.number().optional(),
+  allow_budget_changes:      z.boolean().optional(),
+  allow_placement_changes:   z.boolean().optional(),
+  allow_new_campaigns:       z.boolean().optional(),
+  max_budget_step_pct:       z.number().optional(),
+  max_placement_step_pct:    z.number().optional(),
+  new_campaign_daily_budget: z.number().nullable().optional(),
 });
 
 const MarketplaceBodySchema = MarketplaceParamSchema;
@@ -103,8 +134,14 @@ router.post('/autopilot/plans/generate', authMiddleware, validate({ body: Market
 router.get('/autopilot/plans/:id', authMiddleware, (req, res) =>
   autopilotController.getPlan(req, res),
 );
+router.get('/autopilot/plans/:id/dry-run', authMiddleware, (req, res) =>
+  autopilotController.getPlanDryRun(req, res),
+);
 router.post('/autopilot/plans/:id/activate', authMiddleware, (req, res) =>
   autopilotController.activatePlan(req, res),
+);
+router.post('/autopilot/plans/:id/new-campaigns/:index/create', authMiddleware, (req, res) =>
+  autopilotController.createProposedCampaign(req, res),
 );
 router.post('/autopilot/plans/:id/discard', authMiddleware, (req, res) =>
   autopilotController.discardPlan(req, res),

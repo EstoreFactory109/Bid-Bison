@@ -39,7 +39,7 @@ import { advertisingRepository } from '../repositories/advertising.repository.js
 import { changeEventRepository } from '../repositories/change-event.repository.js';
 import { changeEventService, acceptedIds, adTypeOf, type ChangeEventInput } from './change-event.service.js';
 import { flattenBuckets } from './autopilot.service.js';
-import { getBidLimits } from '../utils/bid-limits.util.js';
+import { getBidLimits, minDailyBudget } from '../utils/bid-limits.util.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
 import { ymd } from '../utils/time.util.js';
@@ -194,9 +194,8 @@ export function withFloors(shares: number[], floors: number[], allowed: number):
 }
 
 /** The smallest daily budget Amazon takes: 1 in most currencies, 100 in yen. */
-export function minDailyBudget(marketplaceId: string): number {
-  return getBidLimits(marketplaceId).decimals === 0 ? 100 : 1;
-}
+// minDailyBudget lives in utils/bid-limits.util.ts (pure, shared with Autopilot's levers).
+export { minDailyBudget };
 
 /**
  * What the pacer does today. Pure, for the tests: `pace` below BUDGET_TIGHT_PCT shares the
