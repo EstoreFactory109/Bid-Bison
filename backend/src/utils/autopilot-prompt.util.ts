@@ -309,6 +309,18 @@ function goalFigure(type: GoalType, v: number | null): string {
   return `${round(v, 1)}%`;
 }
 
+/** The goal in plain words, so the model is never handed a bare enum name. */
+function goalWords(g: PlanGoalBlock): string {
+  const v = g.goalValue == null ? null : goalFigure(g.goalType, g.goalValue);
+  switch (g.goalType) {
+    case 'ROAS': return `ROAS ${v ?? 'target'}`;
+    case 'TACOS': return `TACoS ${v ?? 'target'} (ad spend as a share of ALL sales)`;
+    case 'SALES_GROWTH': return `grow sales ${g.goalValue == null ? 'month on month' : `${round(g.goalValue, 1)}% a month`}, at an ACoS no higher than the target below`;
+    case 'CLEAR_STOCK': return 'sell down the products marked for clearing, up to break-even ACoS (the figures below are the account ACoS); every other product keeps the normal target';
+    default: return `keep ACoS at the target ACoS (${v ?? `${g.effectiveTargetAcos}%`})`;
+  }
+}
+
 /** A goal block for snapshots without one (the seller's target ACoS, nothing else known). */
 function goalOf(s: AutopilotSnapshot): PlanGoalBlock {
   return s.goal ?? {
@@ -344,7 +356,7 @@ export function autopilotSystemPrompt(s: AutopilotSnapshot): string {
     ] : ['  3. flag what advertising cannot fix.']),
     '',
     "THE SELLER'S GOAL (this decides everything else):",
-    `- Goal: ${g.goalType} = ${g.goalValue == null ? 'the target ACoS' : goalFigure(g.goalType, g.goalValue)}. Right now it is ${goalFigure(g.goalType, g.goalActual30d)} over 30 days and`,
+    `- Goal: ${goalWords(g)}. Right now it is ${goalFigure(g.goalType, g.goalActual30d)} over 30 days and`,
     `  ${goalFigure(g.goalType, g.goalActual7d)} over 7 days. Status: ${g.goalStatus}.`,
     `- To reach that goal the account should run at about ${g.effectiveTargetAcos}% ACoS.${g.targetNote ? ` (${g.targetNote})` : ''}`,
     "  Each campaign row carries its own target_acos; use the row's figure, because some",

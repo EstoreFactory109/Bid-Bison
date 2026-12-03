@@ -505,7 +505,7 @@ describe('prompt v2', () => {
 
   it('puts the goal, mode, notes and events in the system prompt', () => {
     const text = autopilotSystemPrompt({ ...snapshot([]), goal });
-    expect(text).toContain('Goal: ROAS = 3x');
+    expect(text).toContain('Goal: ROAS 3x');
     expect(text).toContain('about 33.3% ACoS');
     expect(text).toContain('ACCOUNT MODE: GROW');
     expect(text).toContain('Seller notes: client wants more sales');
