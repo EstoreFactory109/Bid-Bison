@@ -62,7 +62,7 @@ const STALE_SWEEP_MS = 10 * 60_000;
  * no change runs on its own: a crafted search term or title could otherwise steer a small
  * change past the admin. The change still becomes a card for the admin to confirm.
  */
-export const THIRD_PARTY_TEXT_TOOLS = new Set(['list_search_terms', 'list_listings', 'get_product', 'list_orders', 'keyword_ideas']);
+export const THIRD_PARTY_TEXT_TOOLS = new Set(['list_search_terms', 'search_term_ngrams', 'branded_split', 'search_term_trend', 'list_listings', 'get_product', 'list_orders', 'keyword_ideas']);
 
 /** Small changes run without Confirm unless BMATE_AUTO_SMALL_CHANGES=false. */
 const autoSmallChanges = (): boolean => process.env['BMATE_AUTO_SMALL_CHANGES'] !== 'false';
@@ -199,6 +199,17 @@ const PAGE_OF_TOOL: Record<string, { path: string; label: string }> = {
   list_keywords: { path: '/keyword-report', label: 'Keyword report' },
   live_keywords: { path: '/keyword-report', label: 'Keyword report' },
   list_search_terms: { path: '/keyword-search-terms-report', label: 'Search terms' },
+  search_term_ngrams: { path: '/keyword-search-terms-report', label: 'Search terms' },
+  branded_split: { path: '/keyword-search-terms-report', label: 'Search terms' },
+  search_term_trend: { path: '/keyword-search-terms-report', label: 'Search terms' },
+  match_type_compare: { path: '/keyword-report', label: 'Keyword report' },
+  organic_vs_paid: { path: '/product-list', label: 'Products' },
+  budget_today: { path: '/campaign', label: 'Campaigns' },
+  ppc_audit: { path: '/dashboard', label: 'Dashboard' },
+  compare_periods: { path: '/dashboard', label: 'Dashboard' },
+  profit_by_asin: { path: '/profit', label: 'Profit' },
+  asin_sales_change: { path: '/product-list', label: 'Products' },
+  hourly_performance: { path: '/automation/day-parting', label: 'Day parting' },
   list_products: { path: '/product-list', label: 'Products' },
   get_product: { path: '/product-list', label: 'Products' },
   list_listings: { path: '/product-list', label: 'Products' },

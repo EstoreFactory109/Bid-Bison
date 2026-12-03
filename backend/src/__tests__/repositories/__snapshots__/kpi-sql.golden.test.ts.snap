@@ -99,7 +99,7 @@ exports[`KPI SQL golden (7d attribution) > getCampaignMetricsSnapshot 1`] = `
       "2026-10-31",
       "c1",
     ],
-    "sql": "SELECT campaign_id,campaign_name,IFNULL(SUM(impressions),0)AS impressions,IFNULL(SUM(clicks),0)AS clicks,IFNULL(SUM(purchases7d),0)AS orders,ROUND(IFNULL(SUM(sales7d),0),2)AS sales,ROUND(IFNULL(SUM(cost),0),2)AS spend,ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2)AS cpc,ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2)AS ctr,ROUND(IFNULL((SUM(purchases7d)/NULLIF(SUM(clicks),0))*100,0),2)AS cvr,ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2)AS roas,ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2)AS acos FROM sp_targeting_report WHERE marketplace_id = ? AND report_date BETWEEN ? AND ? AND campaign_id = ? GROUP BY campaign_id",
+    "sql": "SELECT/*+ INDEX(sp_targeting_report \`idx-sp_targeting_report-marketplace_report_date\`)*/campaign_id,campaign_name,IFNULL(SUM(impressions),0)AS impressions,IFNULL(SUM(clicks),0)AS clicks,IFNULL(SUM(purchases7d),0)AS orders,ROUND(IFNULL(SUM(sales7d),0),2)AS sales,ROUND(IFNULL(SUM(cost),0),2)AS spend,ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2)AS cpc,ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2)AS ctr,ROUND(IFNULL((SUM(purchases7d)/NULLIF(SUM(clicks),0))*100,0),2)AS cvr,ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2)AS roas,ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2)AS acos FROM sp_targeting_report WHERE marketplace_id = ? AND report_date BETWEEN ? AND ? AND campaign_id = ? GROUP BY campaign_id",
   },
   {
     "params": [
@@ -1212,7 +1212,7 @@ exports[`KPI SQL golden (14d attribution) > getCampaignMetricsSnapshot 1`] = `
       "2026-10-31",
       "c1",
     ],
-    "sql": "SELECT campaign_id,campaign_name,IFNULL(SUM(impressions),0)AS impressions,IFNULL(SUM(clicks),0)AS clicks,IFNULL(SUM(purchases7d),0)AS orders,ROUND(IFNULL(SUM(sales7d),0),2)AS sales,ROUND(IFNULL(SUM(cost),0),2)AS spend,ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2)AS cpc,ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2)AS ctr,ROUND(IFNULL((SUM(purchases7d)/NULLIF(SUM(clicks),0))*100,0),2)AS cvr,ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2)AS roas,ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2)AS acos FROM sp_targeting_report WHERE marketplace_id = ? AND report_date BETWEEN ? AND ? AND campaign_id = ? GROUP BY campaign_id",
+    "sql": "SELECT/*+ INDEX(sp_targeting_report \`idx-sp_targeting_report-marketplace_report_date\`)*/campaign_id,campaign_name,IFNULL(SUM(impressions),0)AS impressions,IFNULL(SUM(clicks),0)AS clicks,IFNULL(SUM(purchases7d),0)AS orders,ROUND(IFNULL(SUM(sales7d),0),2)AS sales,ROUND(IFNULL(SUM(cost),0),2)AS spend,ROUND(IFNULL(SUM(cost)/NULLIF(SUM(clicks),0),0),2)AS cpc,ROUND(IFNULL((SUM(clicks)/NULLIF(SUM(impressions),0))*100,0),2)AS ctr,ROUND(IFNULL((SUM(purchases7d)/NULLIF(SUM(clicks),0))*100,0),2)AS cvr,ROUND(IFNULL(SUM(sales7d)/NULLIF(SUM(cost),0),0),2)AS roas,ROUND(IFNULL((SUM(cost)/NULLIF(SUM(sales7d),0))*100,0),2)AS acos FROM sp_targeting_report WHERE marketplace_id = ? AND report_date BETWEEN ? AND ? AND campaign_id = ? GROUP BY campaign_id",
   },
   {
     "params": [

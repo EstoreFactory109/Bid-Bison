@@ -36,6 +36,7 @@ import { automationBaseline } from '../migration/user_migrations/automation_base
 import { automationChangeSummary } from '../migration/user_migrations/automation_change_summary.js';
 import { changeEvents } from '../migration/user_migrations/change_events.js';
 import { accountMaxBids } from '../migration/user_migrations/account_max_bids.js';
+import { productCosts } from '../migration/user_migrations/product_costs.js';
 import { stockBidCaps } from '../migration/user_migrations/stock_bid_caps.js';
 import { stockBidPctCaps } from '../migration/user_migrations/stock_bid_pct_caps.js';
 import { allCampaignList } from '../migration/user_migrations/all_campaign_list.js';
@@ -1006,6 +1007,20 @@ export const maxBidSchemaService = {
       await applyTable(connection, advertisingCampaignAdGroups as unknown as DrizzleTable);
     } finally {
       await releaseOnMainDb(connection, mainDb, 'maxBidSchema');
+    }
+  },
+};
+
+/** Creates `product_costs` (the seller's COGS per product) on one tenant; called lazily by product-cost.repository. */
+export const productCostSchemaService = {
+  async ensureForTenant(dbName: string): Promise<void> {
+    const mainDb = process.env['DB_NAME'] ?? 'bidbison';
+    const connection = await pool.getConnection();
+    try {
+      await connection.query(`USE ${quoteIdentifier(dbName)}`);
+      await applyTable(connection, productCosts as unknown as DrizzleTable);
+    } finally {
+      await releaseOnMainDb(connection, mainDb, 'productCostSchema');
     }
   },
 };

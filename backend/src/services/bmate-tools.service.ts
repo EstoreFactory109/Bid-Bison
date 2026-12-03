@@ -40,6 +40,18 @@ import { filterLive, liveCampaignsByIds, liveEnabledCampaigns, liveTargets, live
 import { UNKNOWN_OUTCOME_PREFIX } from '../utils/amazon-retry.util.js';
 import { attributionOf, combineCoverage, coverageOf, pageInfo, spWindowOf, type Coverage } from '../utils/bmate-data-quality.util.js';
 import { spCols } from '../utils/attribution-window.util.js';
+import { SEARCH_TERM_REPORT } from '../utils/targeting-report.util.js';
+import { brandedSplit, matchTypeCompare, ngramInsights, searchTermTrend, type NgramSort, type SearchTermAdType } from './search-insights.service.js';
+import { organicVsPaid } from './product-insights.service.js';
+import { budgetToday, type BudgetAdType } from './budget-today.service.js';
+import { buildPpcAudit } from './ppc-audit.service.js';
+import { periodFigures } from './period-compare.service.js';
+import { profitService } from './profit.service.js';
+import { asinSalesChange } from './product-insights.service.js';
+import { salesHeatmapService } from './sales-heatmap.service.js';
+import { compareKpis, comparisonPeriod, type CompareAgainst, type PeriodKpis } from '../utils/period-compare.util.js';
+import { rollupHeatmap } from '../utils/sales-heatmap.util.js';
+import type { PaceLevel } from '../utils/budget-pace.util.js';
 import { normalizedSql } from '../repositories/keyword-entity.repository.js';
 import { searchTermTargeting } from './search-term-targeting.service.js';
 import { looksLikeTarget, targetLabel } from '../utils/target-label.util.js';
@@ -166,6 +178,13 @@ async function coverage(ctx: ToolContext, table: string, per: { from: string; to
   return coverageFields(await sourceCoverage(ctx, table, per, { dateCol, countDays: dateCol === 'report_date' }), per);
 }
 
+/** True when a coverage() answer shows stored rows somewhere inside `per`. */
+function periodHasData(cov: Record<string, unknown>, per: { from: string; to: string }): boolean {
+  const c = cov['coverage'] as Coverage | undefined;
+  const from = c?.available?.from, through = c?.available?.through;
+  return !!from && !!through && from <= per.to && through >= per.from;
+}
+
 /** A row's sales: null when the report carried no figure at all (not the same as 0). */
 const salesOf = (v: unknown): number | null => (v == null ? null : r2(Number(v)));
 const acosOrNull = (spend: number, sales: number | null): number | null => (sales == null ? null : acos(spend, sales));
@@ -189,11 +208,6 @@ const KEYWORD_REPORTS: Record<string, { table: string; id: string; sales: string
     table: 'sd_targeting_report', id: "NULLIF(targeting_id, '')", sales: 'sales', orders: 'purchases',
     label: "MAX(COALESCE(NULLIF(targeting_text, ''), NULLIF(targeting_expression, '')))", type: 'SPONSORED_DISPLAY',
   },
-};
-/** Where each ad type keeps search terms. Sponsored Display has none. */
-const SEARCH_TERM_REPORTS: Record<string, { table: string; sales: string; orders: string }> = {
-  SP: { table: 'sp_search_term_report', sales: 'sales7d', orders: 'purchases7d' },
-  SB: { table: 'sb_search_term_report', sales: 'sales', orders: 'purchases' },
 };
 
 /** The reports export_report can build, mapped to report-export.service slugs and their tables. */
@@ -284,7 +298,7 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'read', name: 'list_keywords',
-    description: 'Keywords and targets with their current bid and numbers, for Sponsored Products (default), Sponsored Brands or Sponsored Display. Filter by campaign, text, or only those with spend but no sales. Returns keyword_id needed for bid changes.',
+    description: 'Keywords and targets with their current bid and numbers, for Sponsored Products (default), Sponsored Brands or Sponsored Display. Filter by campaign, text, only those with spend but no sales, at most N orders, at least N clicks, or a cost per click well above the account average (for "expensive keywords with almost no orders": cpc_above_average 1.5, max_orders 1, min_clicks 10). Returns keyword_id needed for bid changes.',
     parameters: {
       type: 'object',
       properties: {
@@ -293,7 +307,10 @@ export const BMATE_TOOLS: ToolDef[] = [
         campaign_id: { type: 'string' },
         text_contains: { type: 'string' },
         only_no_sales: { type: 'boolean', description: 'Only keywords that spent money without a sale.' },
-        sort_by: { type: 'string', enum: ['spend', 'sales', 'acos', 'orders', 'clicks'] },
+        max_orders: { type: 'integer', minimum: 0, description: 'Only keywords with at most this many orders.' },
+        min_clicks: { type: 'integer', minimum: 1, description: 'Only keywords with at least this many clicks.' },
+        cpc_above_average: { type: 'number', minimum: 1, maximum: 10, description: 'Only keywords whose cost per click is at least this multiple of the account average for this ad type and period (1.5 = 50% above).' },
+        sort_by: { type: 'string', enum: ['spend', 'sales', 'acos', 'orders', 'clicks', 'cpc'] },
         order: { type: 'string', enum: ['desc', 'asc'] },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
         offset: offsetParam,
@@ -357,6 +374,158 @@ export const BMATE_TOOLS: ToolDef[] = [
         sort_by: { type: 'string', enum: ['spend', 'sales', 'orders', 'clicks', 'acos'], description: 'Default spend.' },
         order: { type: 'string', enum: ['desc', 'asc'] },
         campaign_id: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+        offset: offsetParam,
+        attribution: attributionParam,
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'search_term_ngrams',
+    description: 'N-gram analysis: the single words, word pairs and triples inside every search term of the period, with their spend, sales, orders and ACoS summed across all the terms they appear in (SP and SB together by default). Use it to find words that waste money across many terms (only_wasted: no order in any term, past the account own click threshold, in 2+ terms: negative phrase candidates) and words that sell. A term adds to each of its grams, so gram totals overlap: never add grams together. ASIN search terms are left out.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ad_type: { type: 'string', enum: ['SP', 'SB', 'ALL'], description: 'Default ALL (SP and SB). Sponsored Display has no search terms.' },
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
+        size: { type: 'integer', enum: [1, 2, 3], description: 'Only single words (1), pairs (2) or triples (3). Default all three.' },
+        only_wasted: { type: 'boolean', description: 'Only grams with no order, past the waste threshold, in 2+ terms.' },
+        contains: { type: 'string', description: 'Only grams containing this text.' },
+        sort_by: { type: 'string', enum: ['spend', 'sales', 'orders', 'acos'], description: 'Default spend.' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+        offset: offsetParam,
+        attribution: attributionParam,
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'branded_split',
+    description: 'Branded vs non-branded search terms: spend, sales, orders and ACoS of the search terms that hold the seller brand name (or target their own ASIN) against all the others, with each side share of search-term spend and sales and its top terms. Brand names come from the listings; pass extra_brands for names they do not carry (a sub-brand, a misspelling). SP and SB together by default.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ad_type: { type: 'string', enum: ['SP', 'SB', 'ALL'], description: 'Default ALL (SP and SB).' },
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
+        extra_brands: { type: 'string', description: 'More brand names, comma separated.' },
+        top: { type: 'integer', minimum: 0, maximum: 25, description: 'Top terms per side by spend. Default 10.' },
+        attribution: attributionParam,
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'search_term_trend',
+    description: 'Search terms month by month: spend, sales, orders, clicks, ACoS and conversion rate per calendar month for chosen terms (terms) or the period top terms by spend, with the month total of every search term beside them. The last month is marked partial when it is not over. Use it for "how did this term do over the last months" or seasonality. SP and SB together by default.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ad_type: { type: 'string', enum: ['SP', 'SB', 'ALL'], description: 'Default ALL (SP and SB).' },
+        terms: { type: 'array', items: { type: 'string' }, maxItems: 10, description: 'Search terms to follow. Left out = the top terms by spend.' },
+        months: { type: 'integer', minimum: 2, maximum: 18, description: 'Calendar months ending with the end_date month. Default 6.' },
+        end_date: endDateParam,
+        top: { type: 'integer', minimum: 1, maximum: 10, description: 'How many top terms when terms is left out. Default 5.' },
+        attribution: attributionParam,
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'match_type_compare',
+    description: 'Sponsored Products keywords and targets compared by how they match: exact, phrase and broad keywords, product (ASIN) targets, category targets and each automatic group (close match, loose match, substitutes, complements), with spend, sales, orders, CPC, CTR, conversion rate, ACoS, ROAS and share of spend. Optionally for one campaign.',
+    parameters: {
+      type: 'object',
+      properties: {
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
+        campaign_id: { type: 'string' },
+        attribution: attributionParam,
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'profit_by_asin',
+    description: 'Profit after ads per product and for the account: store sales minus the seller unit cost (COGS) times units, minus Sponsored Products spend of that product, minus Amazon fees only when fee_pct is given (an estimate; Bid Bison has no Amazon fee data). Sponsored Brands and Display spend is taken off at account level only. Compared with the period before (a month-to-date period with the same days of last month). only=losing lists products that lose money after ads, only=missing_cogs lists products with sales but no unit cost (no profit is shown for them, and no account profit while any is missing). Unit costs are entered on the Profit page.',
+    parameters: {
+      type: 'object',
+      properties: {
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
+        fee_pct: { type: 'number', minimum: 1, maximum: 60, description: 'Average Amazon fee as % of sales, for an estimate. Leave out unless the admin gives it.' },
+        only: { type: 'string', enum: ['losing', 'missing_cogs'] },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+        offset: offsetParam,
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'compare_periods',
+    description: 'Compare a period with the same dates last year (default) or with the period just before it: ad spend, ad sales, ad orders, ACoS, store sales and TACoS side by side, also per ad type (SP, SB, SD), with the change of each. Use for "this November vs last November", "this week vs the same week last year", "last week vs the week before". Says when the earlier period has no stored data, which is not the same as zero sales.',
+    parameters: {
+      type: 'object',
+      properties: {
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
+        against: { type: 'string', enum: ['last_year', 'previous_period'], description: 'Default last_year.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'asin_sales_change',
+    description: 'Why one product sold more or less: its store sales, units, average price, Sponsored Products spend, ad sales, impressions and clicks, out-of-stock days and sales without ads in the period against the earlier period of the same length (or the same dates last year), with the likely reasons (stock-out, ads cut or stopped, ads shown less, price change, organic sales). It names what changed; it does not prove the cause.',
+    parameters: {
+      type: 'object',
+      properties: {
+        asin: { type: 'string', description: 'The product ASIN.' },
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
+        against: { type: 'string', enum: ['previous_period', 'last_year'], description: 'Default previous_period.' },
+        attribution: attributionParam,
+      },
+      required: ['asin'],
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'hourly_performance',
+    description: 'Performance by hour of day and by day of week in the marketplace local time: sales and orders per hour and per weekday, with ad cost and ACoS when the hourly ad data (Amazon Marketing Stream) exists, and the busiest slots. Without hourly ad data it uses order times (sales and orders only). Optional campaign_ids limit it to those campaigns.',
+    parameters: {
+      type: 'object',
+      properties: {
+        days: { type: 'integer', minimum: 14, maximum: 90, description: 'Default 60.' },
+        campaign_ids: { type: 'array', items: { type: 'string' }, maxItems: 50 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'ppc_audit',
+    description: 'A full PPC audit of the account in one read: ad spend, sales and ACoS against the period before, TACoS, wasted search-term spend (terms with enough clicks and no order), branded vs non-branded terms, Sponsored Products match types, organic vs paid sales, budgets running out today, the top and the worst-ACoS campaigns, and a list of findings with what to do. Use for "audit my account", "what is wrong with my ads", "where am I wasting money". Default period: the last 30 days. The same audit is a PDF on the Dashboard.',
+    parameters: { type: 'object', properties: { days: daysParam, start_date: startDateParam, end_date: endDateParam }, additionalProperties: false },
+  },
+  {
+    kind: 'read', name: 'budget_today',
+    description: 'Live budgets today, read from Amazon now: for each enabled campaign, the share of its daily budget spent so far in the local day of the marketplace, and whether it is out of budget, will run out before midnight at the pace so far (with the time), near it (80%+), on pace, or has spent nothing. Also portfolios with a monthly or date-range budget cap and how much of it is used (report spend so far plus today). Use for "which campaigns are out of budget", "will anything run out today", "portfolio budgets". A read only.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ad_types: { type: 'array', items: { type: 'string', enum: ['SP', 'SB', 'SD'] }, description: 'Default all three.' },
+        levels: { type: 'array', items: { type: 'string', enum: ['out', 'will_run_out', 'near', 'ok', 'idle'] }, description: 'Only campaigns at these levels. Default all.' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+        offset: offsetParam,
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'organic_vs_paid',
+    description: 'Organic vs paid sales per ASIN: the store sales of each product (orders report, the dashboard Total Sales rule), the ad sales credited to that same product, and the organic rest, with the paid share. Paid = Sponsored Products same-SKU sales, plus SP sales of other SKUs credited to the product bought and Sponsored Brands purchased-product sales when those reports are stored (paid_sources says which). Sponsored Display is not counted (no per-product sales stored). paid_above_total = ad-credited sales above the store sales (timing between click date and order date).',
+    parameters: {
+      type: 'object',
+      properties: {
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
+        asins: { type: 'array', items: { type: 'string' }, maxItems: 20, description: 'Only these products.' },
+        sort_by: { type: 'string', enum: ['total', 'paid', 'organic', 'paid_share'], description: 'Default total.' },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
         offset: offsetParam,
         attribution: attributionParam,
@@ -1255,32 +1424,52 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     const sp = spCols(spWindowOf(a['attribution']));
     const R = adType === 'SP' ? { ...base, sales: sp.sales, orders: sp.orders } : base;
     const by = String(a['sort_by'] ?? 'spend');
-    const col: Record<string, string> = { spend: 'spend', sales: 'sales', orders: 'orders', clicks: 'clicks', acos: 'acos_v' };
+    const col: Record<string, string> = { spend: 'spend', sales: 'sales', orders: 'orders', clicks: 'clicks', acos: 'acos_v', cpc: 'cpc_v' };
     const where = ['marketplace_id = ?', 'report_date BETWEEN ? AND ?', `${R.id} IS NOT NULL`];
     const params: unknown[] = [ctx.marketplaceId, per.from, per.to];
     if (a['campaign_id']) { where.push('campaign_id = ?'); params.push(String(a['campaign_id'])); }
+    const pool = getTenantPool(ctx.dbName);
     // A NULL sales sum (no figure in the report) is not "no sales": only a real 0 counts.
-    const having = a['only_no_sales'] ? 'HAVING spend > 0 AND sales = 0' : '';
+    const having: string[] = [];
+    const havingParams: unknown[] = [];
+    if (a['only_no_sales']) having.push('spend > 0 AND sales = 0');
+    if (a['max_orders'] != null) { having.push('orders IS NOT NULL AND orders <= ?'); havingParams.push(clampInt(a['max_orders'], 0, 1_000_000, 0)); }
+    if (a['min_clicks'] != null) { having.push('clicks >= ?'); havingParams.push(clampInt(a['min_clicks'], 1, 1_000_000, 1)); }
+    // The account's own average cost per click for this ad type and period (whole account, not
+    // the campaign filter), so "expensive" means expensive for this seller.
+    let accountAvgCpc: number | null = null;
+    const cpcMultiple = Number(a['cpc_above_average']);
+    if (Number.isFinite(cpcMultiple) && cpcMultiple >= 1) {
+      const [avg] = await pool.query<RowDataPacket[]>(
+        `SELECT SUM(cost) / NULLIF(SUM(clicks), 0) AS cpc FROM ${R.table} WHERE marketplace_id = ? AND report_date BETWEEN ? AND ?`,
+        [ctx.marketplaceId, per.from, per.to]);
+      accountAvgCpc = finiteOrNull(Number((avg as RowDataPacket[])[0]?.['cpc']));
+      if (accountAvgCpc != null && accountAvgCpc > 0) {
+        having.push('clicks > 0 AND spend / clicks >= ?');
+        havingParams.push(accountAvgCpc * Math.min(10, cpcMultiple));
+      }
+    }
     const textFilter = String(a['text_contains'] ?? '').trim();
     const limit = clampInt(a['limit'], 1, PAGE_MAX, 20);
     const offset = clampInt(a['offset'], 0, MAX_OFFSET, 0);
     const grouped = `SELECT ${R.id} AS keyword_id, ${R.label} AS label,
               SUM(cost) AS spend, SUM(${R.sales}) AS sales, SUM(${R.orders}) AS orders, SUM(clicks) AS clicks,
-              CASE WHEN SUM(${R.sales}) > 0 THEN SUM(cost) / SUM(${R.sales}) * 100 ELSE 999999 END AS acos_v
+              CASE WHEN SUM(${R.sales}) > 0 THEN SUM(cost) / SUM(${R.sales}) * 100 ELSE 999999 END AS acos_v,
+              CASE WHEN SUM(clicks) > 0 THEN SUM(cost) / SUM(clicks) ELSE 0 END AS cpc_v
          FROM ${R.table}
         WHERE ${where.join(' AND ')}
-        GROUP BY ${R.id} ${having}`;
+        GROUP BY ${R.id} ${having.length ? `HAVING ${having.join(' AND ')}` : ''}`;
+    const allParams = [...params, ...havingParams];
     // Text is matched after the names are looked up, so a text search scans a bounded set.
     const TEXT_SCAN = 2000;
-    const pool = getTenantPool(ctx.dbName);
     const [[rows], [tot]] = await Promise.all([
       pool.query<RowDataPacket[]>(
         `${grouped} ORDER BY ${col[by] ?? 'spend'} ${a['order'] === 'asc' ? 'ASC' : 'DESC'}, keyword_id ASC LIMIT ? OFFSET ?`,
-        [...params, textFilter ? TEXT_SCAN : limit, textFilter ? 0 : offset],
+        [...allParams, textFilter ? TEXT_SCAN : limit, textFilter ? 0 : offset],
       ),
       pool.query<RowDataPacket[]>(
         `SELECT COUNT(*) AS n, SUM(spend) AS spend, SUM(sales) AS sales, SUM(orders) AS orders, SUM(clicks) AS clicks, SUM(sales IS NULL) AS no_sales FROM (${grouped}) x`,
-        params,
+        allParams,
       ),
     ]);
     const ids = (rows as RowDataPacket[]).map((r) => String(r['keyword_id']));
@@ -1310,7 +1499,8 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     }
     return {
       period: per.label, ...(await coverage(ctx, R.table, per)), attribution: attributionOf(adType as 'SP' | 'SB' | 'SD', a['attribution'], per),
-      currency: currencySymbolFor(ctx.marketplaceId), result, totals_all_matching: totals, keywords: out,
+      currency: currencySymbolFor(ctx.marketplaceId), result, totals_all_matching: totals,
+      ...(accountAvgCpc != null ? { account_avg_cpc: r2(accountAvgCpc) } : {}), keywords: out,
     };
   },
 
@@ -1422,7 +1612,7 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
     const per = periodOf(a);
     if (a['ad_type'] === 'SD') throw new ToolRefused('Sponsored Display has no search terms. Use list_keywords with ad_type SD for its targets.');
     const adType = a['ad_type'] === 'SB' ? 'SB' : 'SP';
-    const base = SEARCH_TERM_REPORTS[adType]!;
+    const base = SEARCH_TERM_REPORT[adType];
     const sp = spCols(spWindowOf(a['attribution']));
     const R = adType === 'SP' ? { ...base, sales: sp.sales, orders: sp.orders } : base;
     const where = ['marketplace_id = ?', 'report_date BETWEEN ? AND ?', 'search_term IS NOT NULL', "search_term <> ''"];
@@ -1481,6 +1671,193 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
           ...(targeting ? { targeting: targeting.get(String(r['term'])) ?? null } : {}),
         };
       }),
+    };
+  },
+
+  async search_term_ngrams(ctx, a) {
+    const per = periodOf(a);
+    const adTypes: SearchTermAdType[] = a['ad_type'] === 'SP' ? ['SP'] : a['ad_type'] === 'SB' ? ['SB'] : ['SP', 'SB'];
+    const size = Number(a['size']);
+    const limit = clampInt(a['limit'], 1, PAGE_MAX, 25);
+    const offset = clampInt(a['offset'], 0, MAX_OFFSET, 0);
+    const r = await ngramInsights(ctx.dbName, ctx.marketplaceId, per, {
+      adTypes, spWindow: spWindowOf(a['attribution']), sizes: [1, 2, 3].includes(size) ? [size] : undefined,
+      sortBy: a['sort_by'] as NgramSort | undefined, onlyWasted: a['only_wasted'] === true,
+      contains: typeof a['contains'] === 'string' ? a['contains'] : undefined, limit, offset,
+    });
+    return {
+      period: per.label, ad_types: adTypes, ...(await coverage(ctx, SEARCH_TERM_REPORT[adTypes[0]!].table, per)),
+      attribution: attributionOf(adTypes.length === 1 ? adTypes[0]! : 'SP', a['attribution'], per),
+      currency: currencySymbolFor(ctx.marketplaceId),
+      search_terms_read: r.terms_read, totals_all_terms: r.totals,
+      waste_rule: `no order in any term, ${r.waste_min_clicks}+ clicks (from the account's conversion rate), in 2+ different terms`,
+      wasted_spend_by_size: r.wasted_spend,
+      note: 'A term adds to each of its words and pairs, so gram figures overlap: do not add grams together or compare a gram with the account total as a share.',
+      result: pageInfo(offset, r.grams.length, r.total_matching),
+      grams: r.grams.map((g) => ({ gram: g.gram, words: g.size, terms: g.terms, spend: g.spend, sales: g.sales, orders: g.orders, clicks: g.clicks, acos: g.acos, cvr: g.cvr, wasted: g.wasted })),
+    };
+  },
+
+  async branded_split(ctx, a) {
+    const per = periodOf(a);
+    const adTypes: SearchTermAdType[] = a['ad_type'] === 'SP' ? ['SP'] : a['ad_type'] === 'SB' ? ['SB'] : ['SP', 'SB'];
+    const r = await brandedSplit(ctx.dbName, ctx.marketplaceId, per, {
+      adTypes, spWindow: spWindowOf(a['attribution']),
+      extraBrands: typeof a['extra_brands'] === 'string' ? a['extra_brands'] : undefined, top: clampInt(a['top'], 0, 25, 10),
+    });
+    return {
+      period: per.label, ad_types: adTypes, ...(await coverage(ctx, SEARCH_TERM_REPORT[adTypes[0]!].table, per)),
+      attribution: attributionOf(adTypes.length === 1 ? adTypes[0]! : 'SP', a['attribution'], per),
+      currency: currencySymbolFor(ctx.marketplaceId),
+      brands_used: r.brands_used.length ? r.brands_used : 'none found in the listings: ask the admin for the brand name and pass it as extra_brands',
+      own_asins: r.own_asins, branded: r.branded, non_branded: r.non_branded,
+    };
+  },
+
+  async search_term_trend(ctx, a) {
+    const per = periodOf({ end_date: a['end_date'], days: 1 });
+    const adTypes: SearchTermAdType[] = a['ad_type'] === 'SP' ? ['SP'] : a['ad_type'] === 'SB' ? ['SB'] : ['SP', 'SB'];
+    const terms = Array.isArray(a['terms']) ? (a['terms'] as unknown[]).map(String).filter(Boolean).slice(0, 10) : undefined;
+    const r = await searchTermTrend(ctx.dbName, ctx.marketplaceId, per.to, {
+      adTypes, spWindow: spWindowOf(a['attribution']), terms,
+      months: clampInt(a['months'], 2, 18, 6), top: clampInt(a['top'], 1, 10, 5),
+    });
+    return {
+      period: `${r.from} to ${r.to}`, ad_types: adTypes, ...(await coverage(ctx, SEARCH_TERM_REPORT[adTypes[0]!].table, { from: r.from, to: r.to })),
+      attribution: attributionOf(adTypes.length === 1 ? adTypes[0]! : 'SP', a['attribution'], { from: r.from, to: r.to }),
+      currency: currencySymbolFor(ctx.marketplaceId),
+      note: 'A month before data_available_from has no data, it is not a month without sales.',
+      terms: r.terms, all_search_terms: r.all_terms,
+    };
+  },
+
+  async match_type_compare(ctx, a) {
+    const per = periodOf(a);
+    const rows = await matchTypeCompare(ctx.dbName, ctx.marketplaceId, per, {
+      spWindow: spWindowOf(a['attribution']), campaignId: a['campaign_id'] ? String(a['campaign_id']) : undefined,
+    });
+    return {
+      period: per.label, ...(await coverage(ctx, 'sp_targeting_report', per)), attribution: attributionOf('SP', a['attribution'], per),
+      currency: currencySymbolFor(ctx.marketplaceId), match_types: rows,
+    };
+  },
+
+  async profit_by_asin(ctx, a) {
+    const per = periodOf(a);
+    const fee = Number(a['fee_pct']);
+    const r = await profitService.report(ctx.dbName, ctx.marketplaceId, { from: per.from, to: per.to }, { feePct: Number.isFinite(fee) ? fee : null });
+    const rows = a['only'] === 'losing' ? r.rows.filter((x) => x.loses_money_after_ads)
+      : a['only'] === 'missing_cogs' ? r.rows.filter((x) => x.missing_cogs && x.sales > 0) : r.rows;
+    const limit = clampInt(a['limit'], 1, PAGE_MAX, 20);
+    const offset = clampInt(a['offset'], 0, MAX_OFFSET, 0);
+    return {
+      period: per.label, currency: r.currency, compared_with: r.compared_with, fee_pct: r.fee_pct,
+      totals: r.totals, previous_totals: r.previous, notes: r.notes,
+      result: pageInfo(offset, rows.slice(offset, offset + limit).length, rows.length),
+      products: rows.slice(offset, offset + limit).map(({ image: _image, ...x }) => x),
+    };
+  },
+
+  async compare_periods(ctx, a) {
+    const per = periodOf(a);
+    const against: CompareAgainst = a['against'] === 'previous_period' ? 'previous_period' : 'last_year';
+    const earlier = comparisonPeriod(per, against);
+    const [now, before, coverNow, coverBefore, ordersBefore] = await Promise.all([
+      periodFigures(ctx.dbName, ctx.marketplaceId, per),
+      periodFigures(ctx.dbName, ctx.marketplaceId, earlier),
+      coverage(ctx, 'sp_targeting_report', per),
+      coverage(ctx, 'sp_targeting_report', earlier),
+      coverage(ctx, 'order_report_data', earlier, 'purchase_date_n'),
+    ]);
+    const types = ['SP', 'SB', 'SD'] as const;
+    // A period the stored reports do not reach has no figures: unknown, never 0.
+    const adsMissing = !periodHasData(coverBefore, earlier);
+    const storeMissing = !periodHasData(ordersBefore, earlier);
+    const unknown = (k: PeriodKpis): PeriodKpis => ({ spend: Number.NaN, sales: Number.NaN, orders: Number.NaN, store_sales: k.store_sales });
+    const beforeKpis: PeriodKpis = { ...(adsMissing ? unknown(before) : before), store_sales: storeMissing ? null : before.store_sales };
+    const clean = (rows: ReturnType<typeof compareKpis>) => rows.map((r) => ({ ...r, before: r.before != null && Number.isFinite(r.before) ? r.before : null }));
+    return {
+      period: per.label, compared_with: { ...earlier, against }, currency: currencySymbolFor(ctx.marketplaceId),
+      ...(adsMissing || storeMissing ? {
+        earlier_period_note: `No stored ${[adsMissing ? 'advertising reports' : '', storeMissing ? 'orders' : ''].filter(Boolean).join(' or ')} for ${earlier.from} to ${earlier.to}: those figures are unknown, not zero.`,
+      } : {}),
+      comparison: clean(compareKpis(now, beforeKpis)),
+      by_ad_type: types.map((t) => ({
+        ad_type: t,
+        rows: clean(compareKpis({ ...now.by_ad_type[t], store_sales: null }, adsMissing ? unknown(before) : { ...before.by_ad_type[t], store_sales: null }))
+          .filter((r) => !r.metric.startsWith('store') && !r.metric.startsWith('tacos')),
+      })),
+      data_now: coverNow, data_earlier: coverBefore, orders_data_earlier: ordersBefore,
+      note: 'Ad figures come from the campaign reports (SP 7-day, SB and SD 14-day attribution); the newest days can still be settling.',
+    };
+  },
+
+  async asin_sales_change(ctx, a) {
+    const asin = String(a['asin'] ?? '').trim();
+    if (!/^[A-Za-z0-9]{10}$/.test(asin)) return { error: 'Give a 10-character ASIN.' };
+    const per = periodOf(a);
+    const against: CompareAgainst = a['against'] === 'last_year' ? 'last_year' : 'previous_period';
+    const r = await asinSalesChange(ctx.dbName, ctx.marketplaceId, asin, { from: per.from, to: per.to }, against, spWindowOf(a['attribution']));
+    return {
+      period_label: per.label, currency: currencySymbolFor(ctx.marketplaceId), ...r,
+      ...(r.reasons.length ? {} : { reasons_note: 'No figure moved enough to name a reason (20% for ads and sales, 5% for price).' }),
+      note: 'Ad figures are Sponsored Products for this product only; Sponsored Brands and Display are not split by product.',
+    };
+  },
+
+  async hourly_performance(ctx, a) {
+    const ids = Array.isArray(a['campaign_ids']) ? (a['campaign_ids'] as unknown[]).map(String) : undefined;
+    const h = await salesHeatmapService.heatmap(ctx.userId, { marketplaceId: ctx.marketplaceId, campaignIds: ids, days: clampInt(a['days'], 14, 90, 60) });
+    const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const roll = rollupHeatmap(h.cells);
+    return {
+      source: h.source, source_note: h.source === 'ads' ? 'Hourly ad data (Amazon Marketing Stream).' : 'Order times from the orders report: sales and orders only, no ad cost.',
+      timezone: h.timezone, currency: h.currency, start_date: h.start_date, end_date: h.end_date,
+      total_sales: h.total_sales, total_orders: h.total_orders, enough_data: h.enough,
+      busiest: h.peaks.map((p) => ({ day: DAYS[p.dow], hour: p.hour, vs_average: p.ratio })),
+      by_hour: roll.by_hour, by_weekday: roll.by_weekday,
+    };
+  },
+
+  async ppc_audit(ctx, a) {
+    const per = periodOf(a);
+    const r = await buildPpcAudit(ctx.dbName, ctx.marketplaceId, { from: per.from, to: per.to });
+    return {
+      period: per.label, currency: currencySymbolFor(ctx.marketplaceId), compared_with: r.prior_period,
+      kpis: r.kpis, findings: r.findings, wasted_terms: r.wasted_terms, branded: r.branded, match_types: r.match_types,
+      budgets_today: r.budgets_today, organic_vs_paid: r.organic, top_campaigns: r.top_campaigns, worst_acos_campaigns: r.worst_acos_campaigns,
+      unavailable: r.unavailable, pdf: 'The Dashboard has a "PPC audit (PDF)" button for the same audit.',
+    };
+  },
+
+  async budget_today(ctx, a) {
+    const limit = clampInt(a['limit'], 1, PAGE_MAX, 20);
+    const offset = clampInt(a['offset'], 0, MAX_OFFSET, 0);
+    const list = (v: unknown) => (Array.isArray(v) ? (v as unknown[]).map(String) : undefined);
+    const r = await budgetToday(ctx.dbName, ctx.marketplaceId, {
+      adTypes: list(a['ad_types']) as BudgetAdType[] | undefined, levels: list(a['levels']) as PaceLevel[] | undefined, limit, offset,
+    });
+    return {
+      currency: currencySymbolFor(ctx.marketplaceId), local_date: r.local_date, time_zone: r.time_zone, day_gone_pct: r.day_gone_pct,
+      counts: r.counts, result: pageInfo(offset, r.campaigns.length, r.total_matching), campaigns: r.campaigns,
+      portfolios: r.portfolios, unavailable: r.unavailable, not_answered: r.not_answered,
+      note: 'Campaign figures are the live budget usage from Amazon. Portfolio spend uses reports, which run a day or more behind, plus the live spend of today.',
+    };
+  },
+
+  async organic_vs_paid(ctx, a) {
+    const per = periodOf(a);
+    const limit = clampInt(a['limit'], 1, PAGE_MAX, 20);
+    const offset = clampInt(a['offset'], 0, MAX_OFFSET, 0);
+    const r = await organicVsPaid(ctx.dbName, ctx.marketplaceId, per, {
+      spWindow: spWindowOf(a['attribution']), asins: Array.isArray(a['asins']) ? (a['asins'] as unknown[]).map(String) : undefined,
+      sortBy: a['sort_by'] as 'total' | 'paid' | 'organic' | 'paid_share' | undefined, limit, offset,
+    });
+    return {
+      period: per.label, ...(await coverage(ctx, 'order_report_data', per, 'purchase_date_n')), attribution: attributionOf('SP', a['attribution'], per),
+      currency: currencySymbolFor(ctx.marketplaceId), totals: r.totals, paid_sources: r.paid_sources,
+      note: 'Ads count sales by click date, orders by order date: recent days and slow products can show paid above total.',
+      result: pageInfo(offset, r.rows.length, r.total_matching), products: r.rows,
     };
   },
 

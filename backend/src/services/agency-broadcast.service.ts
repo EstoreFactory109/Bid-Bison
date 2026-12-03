@@ -11,6 +11,7 @@ import { parseStrategyAdType } from '../utils/ad-type.util.js';
 import { withLock } from '../utils/keyed-mutex.util.js';
 import { agencyBroadcastStatusRepository, type BroadcastType } from '../repositories/agency-broadcast-status.repository.js';
 import { getExchangeRates } from '../lib/exchange-rate.client.js';
+import { mapWithConcurrency } from '../utils/concurrency.util.js';
 import type { MasterRuleInput } from '../types/advertising.types.js';
 
 // Caps how many client tenant-DB operations run simultaneously per broadcast call. Without
@@ -23,26 +24,6 @@ import type { MasterRuleInput } from '../types/advertising.types.js';
 // only how many run at once. Results are returned in input order (not completion order),
 // which is a *stronger* guarantee than before: nothing here previously guaranteed any order.
 const BROADCAST_CONCURRENCY = 5;
-
-async function mapWithConcurrency<T, R>(
-  items: T[],
-  limit: number,
-  fn: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let nextIndex = 0;
-
-  async function worker(): Promise<void> {
-    for (;;) {
-      const i = nextIndex++;
-      if (i >= items.length) return;
-      results[i] = await fn(items[i], i);
-    }
-  }
-
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
-  return results;
-}
 
 // Last-resort seed only — used when neither a live fetch nor the Redis cache has ever
 // produced a rate (see exchange-rate.client.ts's getExchangeRates). Not meant to stay

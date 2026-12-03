@@ -745,3 +745,4 @@ describe('pageLinks (details buttons)', () => {
     expect(links.get(9)).toEqual([{ path: '/history', label: 'History' }]);
   });
 });
+

@@ -2,6 +2,10 @@ import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { reportExportService } from '../services/report-export.service.js';
 import { authMiddleware } from '../middleware/auth.middleware.js';
+import { switchedAdminMiddleware } from '../middleware/switched-admin.middleware.js';
+import { AUDIT_MAX_DAYS, ppcAuditPdfForUser } from '../services/ppc-audit.service.js';
+import { addDays, todayYmd } from '../utils/time.util.js';
+import { clientErrorMessage } from '../utils/client-error.util.js';
 
 const router = Router();
 
@@ -51,6 +55,34 @@ async function handleExport(req: Request, res: Response, slug: string): Promise<
     }
   }
 }
+
+// PPC audit (PDF). Defaults to the last 30 days ending yesterday. Staff only while it is tested
+// (an admin's "Login as user"); a seller's own login is refused.
+router.get('/ppc-audit-export', switchedAdminMiddleware, async (req: Request, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) { res.status(401).json({ success: false, message: 'Unauthorized' }); return; }
+    const { start_date, end_date, marketplace_id } = req.query as Record<string, string | undefined>;
+    if (!marketplace_id) { res.status(400).json({ success: false, message: 'Missing required parameter: marketplace_id' }); return; }
+    const isDay = (v?: string): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v);
+    if ((start_date && !isDay(start_date)) || (end_date && !isDay(end_date))) {
+      res.status(400).json({ success: false, message: 'Dates must be YYYY-MM-DD.' }); return;
+    }
+    const to = end_date ?? addDays(todayYmd(), -1);
+    const from = start_date ?? addDays(to, -29);
+    if (from > to || (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 + 1 > AUDIT_MAX_DAYS) {
+      res.status(400).json({ success: false, message: `Choose a period of 1 to ${AUDIT_MAX_DAYS} days.` }); return;
+    }
+    const pdf = await ppcAuditPdfForUser(userId, marketplace_id, { from, to });
+    if (!pdf) { res.status(404).json({ success: false, message: 'No data found for the selected filters.' }); return; }
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="ppc-audit_${from}_to_${to}.pdf"`);
+    res.send(pdf);
+  } catch (err) {
+    console.error('[report-export] PPC audit failed:', err instanceof Error ? err.message : err);
+    if (!res.headersSent) res.status(500).json({ success: false, message: clientErrorMessage(err, 'The audit could not be built. Please try again.') });
+  }
+});
 
 // Sponsored Products
 router.get('/sp-campaigns-report-export',          (req, res) => handleExport(req, res, 'sp-campaigns-report-export'));
