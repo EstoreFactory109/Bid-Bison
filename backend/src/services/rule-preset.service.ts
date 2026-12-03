@@ -290,8 +290,7 @@ export async function removeFromStrategy(
   let meta: Partial<StrategyMeta> = {};
   try { meta = JSON.parse(String(m.description ?? '{}')) as Partial<StrategyMeta>; } catch { /* ignore */ }
   // "<preset> · N campaigns" follows the new count; a name the seller chose is kept.
-  const rename = meta.preset_name && m.name === strategyNameFor(meta.preset_name, Object.keys(list).length)
-    ? strategyNameFor(meta.preset_name, Object.keys(next).length) : undefined;
+  const rename = strategyRenameFor(m.name, meta.preset_name, Object.keys(next).length);
   await advertisingRepository.updateMasterRule(dbName, m.id, { campaign_list: json, ...(rename ? { name: rename } : {}) });
   await advertisingRepository.updateSubRulesCampaignList(dbName, m.id, json);
   return { next, name: rename ?? m.name };
@@ -584,6 +583,20 @@ async function writeTierRules(
 /** The name a strategy carries: "<preset name> · N campaigns". */
 export function strategyNameFor(presetName: string, campaignCount: number): string {
   return `${presetName} · ${campaignCount} campaign${campaignCount === 1 ? '' : 's'}`;
+}
+
+/**
+ * The new name of a strategy whose campaign list now holds `campaignCount` campaigns, or
+ * undefined to keep it: only a name of the "<preset name> · N campaigns" form is renamed (any N,
+ * so a count that went stale is put right), a name the seller chose is kept. Adding campaigns
+ * used to leave the count as it was (That Mouse, Nov 2026: "· 1 campaign" over 2). Pure.
+ */
+export function strategyRenameFor(name: unknown, presetName: unknown, campaignCount: number): string | undefined {
+  if (typeof name !== 'string' || typeof presetName !== 'string' || !presetName) return undefined;
+  const m = /^(.*) · \d+ campaigns?$/.exec(name);
+  if (!m || m[1] !== presetName) return undefined;
+  const next = strategyNameFor(presetName, campaignCount);
+  return next === name ? undefined : next;
 }
 
 /**

@@ -178,63 +178,96 @@ export class StripeClient {
   }
 
   /**
-   * The id of the card Stripe would charge, or null when there is none.
-   *
-   * Same lookup as hasDefaultPaymentMethod, returning the id instead of a yes/no, for
-   * callers that need to describe the card rather than merely know one exists. Kept
-   * separate so the boolean's many callers are not made to care about an id.
+   * The id of the payment method Stripe would charge, or null when there is none. Throws
+   * when Stripe cannot be asked. Counts, in order:
+   *  1. the customer's invoice default (or a legacy default source);
+   *  2. a live subscription's own default: Checkout puts a Stripe Link wallet there, not
+   *     on the customer (Andrew Knudsen, Nov 2026: paid $49 through Link, read as no card);
+   *  3. any payment method saved on the customer, of any type (card, Link, bank debit).
+   * The one lookup behind every "card on file" check below, so they never disagree.
+   */
+  private async findPaymentMethodId(customerId: string): Promise<string | null> {
+    const stripe = getStripe();
+    const customer = await stripe.customers.retrieve(customerId);
+    if (customer.deleted) return null;
+    const def = customer.invoice_settings?.default_payment_method;
+    if (def) return typeof def === 'string' ? def : def.id;
+    if (customer.default_source) {
+      return typeof customer.default_source === 'string' ? customer.default_source : customer.default_source.id;
+    }
+    const subs = await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 10 });
+    for (const sub of subs.data) {
+      if (sub.status === 'canceled' || sub.status === 'incomplete_expired') continue;
+      const pm = sub.default_payment_method ?? sub.default_source;
+      if (pm) return typeof pm === 'string' ? pm : pm.id;
+    }
+    const methods = await stripe.paymentMethods.list({ customer: customerId, limit: 1 });
+    return methods.data[0]?.id ?? null;
+  }
+
+  /**
+   * The id of the payment method Stripe would charge, or null when there is none (or
+   * Stripe cannot be asked). For callers that describe the card rather than only check it.
    */
   async getCustomerDefaultPaymentMethod(customerId: string): Promise<string | null> {
-    const stripe = getStripe();
     try {
-      const customer = await stripe.customers.retrieve(customerId);
-      if (!customer.deleted) {
-        const pm = customer.invoice_settings?.default_payment_method;
-        if (pm) return typeof pm === 'string' ? pm : pm.id;
-      }
-      const methods = await stripe.paymentMethods.list({ customer: customerId, type: 'card', limit: 1 });
-      return methods.data[0]?.id ?? null;
+      return await this.findPaymentMethodId(customerId);
     } catch {
       return null;
     }
   }
 
-  /** Whether the customer has any card Stripe could charge. */
+  /** Whether the customer has a payment method Stripe could charge (card, Link...). False on a Stripe error. */
   async hasDefaultPaymentMethod(customerId: string): Promise<boolean> {
-    const stripe = getStripe();
     try {
-      const customer = await stripe.customers.retrieve(customerId);
-      if (!customer.deleted && customer.invoice_settings?.default_payment_method) return true;
-      const methods = await stripe.paymentMethods.list({ customer: customerId, type: 'card', limit: 1 });
-      return methods.data.length > 0;
+      return (await this.findPaymentMethodId(customerId)) !== null;
     } catch {
       return false;
     }
   }
 
   /**
-   * The card Stripe would charge (the customer's default, else their first card), as the
-   * billing page shows it: brand, last 4 digits, expiry. Null when there is none or Stripe
-   * cannot be asked. One customer read with the payment method expanded.
+   * Same check as hasDefaultPaymentMethod, but null when Stripe could not be asked, so a
+   * caller that stores the answer never records "no card" during a Stripe outage.
+   */
+  async cardOnFile(customerId: string): Promise<boolean | null> {
+    try {
+      return (await this.findPaymentMethodId(customerId)) !== null;
+    } catch (err) {
+      // A customer Stripe no longer has (deleted, or from another mode) has no card.
+      if ((err as { code?: string })?.code === 'resource_missing') return false;
+      return null;
+    }
+  }
+
+  /**
+   * Unix seconds of the customer's first invoice that took money, null when none has.
+   * Throws when Stripe cannot be asked. Pages through every paid invoice.
+   */
+  async firstPaidAt(customerId: string): Promise<number | null> {
+    const stripe = getStripe();
+    let first: number | null = null;
+    for await (const inv of stripe.invoices.list({ customer: customerId, status: 'paid', limit: 100 })) {
+      if (!inv.amount_paid || inv.amount_paid <= 0) continue;
+      const at = inv.status_transitions?.paid_at ?? inv.created;
+      if (at && (first === null || at < first)) first = at;
+    }
+    return first;
+  }
+
+  /**
+   * The payment method Stripe would charge (findPaymentMethodId), as the billing page
+   * shows it: brand, last 4 digits, expiry. Null when there is none or Stripe cannot be asked.
    */
   async getDefaultCard(customerId: string): Promise<DefaultCard | null> {
     const stripe = getStripe();
     try {
-      const customer = await stripe.customers.retrieve(customerId, {
-        expand: ['invoice_settings.default_payment_method'],
-      });
-      let pm: Stripe.PaymentMethod | null = null;
-      if (!customer.deleted) {
-        const d = customer.invoice_settings?.default_payment_method;
-        if (d && typeof d !== 'string') pm = d;
-      }
-      if (!pm) {
-        const methods = await stripe.paymentMethods.list({ customer: customerId, type: 'card', limit: 1 });
-        pm = methods.data[0] ?? null;
-      }
-      if (!pm) return null;
-      // A default that is not a card (Link, a bank debit) still counts as "on file", as it
-      // does for hasDefaultPaymentMethod; it just has no digits to show.
+      const id = await this.findPaymentMethodId(customerId);
+      if (!id) return null;
+      // Legacy sources (card_...) and payment methods (pm_...) both read as a payment method.
+      const pm = await stripe.paymentMethods.retrieve(id).catch(() => null);
+      if (!pm) return { brand: 'card', last4: '', exp_month: null, exp_year: null };
+      // Link, a bank debit: still "on file", just no digits to show.
       if (!pm.card) return { brand: pm.type, last4: '', exp_month: null, exp_year: null };
       return {
         brand: pm.card.brand ?? 'card',
@@ -253,12 +286,8 @@ export class StripeClient {
    * lifecycle emails nudge card-less users), so an outage must not read as "no card".
    */
   async hasPaymentMethodOrUnknown(customerId: string): Promise<boolean | null> {
-    const stripe = getStripe();
     try {
-      const customer = await stripe.customers.retrieve(customerId);
-      if (!customer.deleted && customer.invoice_settings?.default_payment_method) return true;
-      const methods = await stripe.paymentMethods.list({ customer: customerId, type: 'card', limit: 1 });
-      return methods.data.length > 0;
+      return (await this.findPaymentMethodId(customerId)) !== null;
     } catch {
       return null;
     }

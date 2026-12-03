@@ -2,6 +2,7 @@ import { Modal, Table, Tag } from "antd";
 import React, { useEffect, useRef, useState } from "react";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { DisplayNotification } from "../../../../config";
+import { formatMoneyCents } from "../../../../utils/format";
 
 /**
  * Preview (dry-run) modal.
@@ -103,7 +104,7 @@ const PreviewModal = (props) => {
     {
       title: "Old bid",
       dataIndex: "old_bid",
-      render: (t) => (t === null || t === undefined ? "-" : `${currencySign}${t}`),
+      render: (t) => (t === null || t === undefined ? "-" : formatMoneyCents(Number(t), currencySign)),
     },
     {
       title: "New bid",
@@ -113,8 +114,7 @@ const PreviewModal = (props) => {
         const up = num(t) > num(r?.old_bid);
         return (
           <span className={up ? "text-success fw-bold" : "text-danger fw-bold"}>
-            {currencySign}
-            {t}
+            {formatMoneyCents(Number(t), currencySign)}
           </span>
         );
       },

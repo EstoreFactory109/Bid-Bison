@@ -102,12 +102,13 @@ type SortKey = "created_at" | "pending_reports" | "stripe_status" | "sales_30d";
 type SortOrder = "asc" | "desc";
 // "autopilot" / "esf" are not plan states: they filter by Autopilot switched on, and by the
 // ESF Pro plan (paid to eStore Factory). The server reads them from the same plan_status param.
-type PlanStatus = "all" | "active" | "canceling" | "trialing" | "canceled" | "expired" | "autopilot" | "esf";
+// "agency_client" lists the clients of live agencies (shown under their agency otherwise).
+type PlanStatus = "all" | "active" | "canceling" | "trialing" | "canceled" | "expired" | "autopilot" | "esf" | "agency_client";
 
 interface Filters {
   page: number;
   "per-page": number;
-  /** Server-side full-text search (name / email / contact_no). */
+  /** Server-side search: the whole phrase in name, email, phone, campaign or any connected brand. */
   search: string;
   /** Column to sort by — empty string means no explicit sort (default: created_at DESC). */
   sort_by: string;
@@ -222,6 +223,7 @@ const ManageUser = () => {
     canceled: 0,
     expired: 0,
     agencies: 0,
+    agency_clients: 0,
     autopilot: 0,
     esf: 0,
   });
@@ -1363,7 +1365,7 @@ const ManageUser = () => {
                       <span className="stat-pill-label">Total</span>
                       <span className="stat-pill-value">{loading ? "…" : memberStats.total}</span>
                     </button>
-                    <button type="button" className={`stat-pill active${planStatusFilter === "active" ? " stat-pill-active" : ""}`} onClick={() => onPlanFilterSelect("active")} title="Filter by Paid">
+                    <button type="button" className={`stat-pill active${planStatusFilter === "active" ? " stat-pill-active" : ""}`} onClick={() => onPlanFilterSelect("active")} title="Paying customers: active plan with a card on file or a payment in Stripe. Excludes agency clients and ESF Pro.">
                       <span className="stat-pill-label">Paid</span>
                       <span className="stat-pill-value">{loading ? "…" : memberStats.active}</span>
                     </button>
@@ -1382,6 +1384,10 @@ const ManageUser = () => {
                     <button type="button" className={`stat-pill agency${agencyFilterActive ? " stat-pill-active" : ""}`} onClick={onAgencyFilterSelect} title="Filter by Agency users">
                       <span className="stat-pill-label">Agency</span>
                       <span className="stat-pill-value">{loading ? "…" : memberStats.agencies}</span>
+                    </button>
+                    <button type="button" className={`stat-pill agency${planStatusFilter === "agency_client" ? " stat-pill-active" : ""}`} onClick={() => onPlanFilterSelect(planStatusFilter === "agency_client" ? "all" : "agency_client")} title="Clients of an agency: the agency pays, so they are not counted under Paid">
+                      <span className="stat-pill-label">Agency clients</span>
+                      <span className="stat-pill-value">{loading ? "…" : memberStats.agency_clients ?? 0}</span>
                     </button>
                     <button type="button" className={`stat-pill autopilot${planStatusFilter === "autopilot" ? " stat-pill-active" : ""}`} onClick={() => onPlanFilterSelect(planStatusFilter === "autopilot" ? "all" : "autopilot")} title="Accounts that have set up Autopilot and switched it on">
                       <span className="stat-pill-label">Autopilot</span>
@@ -1533,7 +1539,7 @@ const ManageUser = () => {
                                         opacity: 0.75,
                                       }}
                                     >
-                                      ({PLAN_STATUS_MAP[planStatusFilter]?.label ?? ({ autopilot: "Autopilot", esf: "ESF client" } as Record<string, string>)[planStatusFilter] ?? planStatusFilter})
+                                      ({PLAN_STATUS_MAP[planStatusFilter]?.label ?? ({ autopilot: "Autopilot", esf: "ESF client", agency_client: "Agency clients" } as Record<string, string>)[planStatusFilter] ?? planStatusFilter})
                                     </span>
                                   )}{" "}
                                   <span className="sort-indicator">
@@ -1552,6 +1558,7 @@ const ManageUser = () => {
                                         { key: "trialing",  label: "Trial",   dot: "●", bg: "rgba(251,191,36,.15)",  color: "#f59e0b" },
                                         { key: "canceling", label: "Cancel",  dot: "○", bg: "rgba(239,68,68,.12)",   color: "#ef4444" },
                                         { key: "expired",   label: "Expired", dot: "○", bg: "rgba(156,163,175,.12)", color: "#9ca3af" },
+                                        { key: "agency_client", label: "Agency client", dot: "●", bg: "rgba(99,102,241,.12)", color: "#6366f1" },
                                       ] as const
                                     ).map((item) => (
                                       <button
@@ -1729,9 +1736,30 @@ const ManageUser = () => {
                                         </Tooltip>
                                       );
                                     }
+                                    if (Number(d?.is_agency_client) === 1) {
+                                      return (
+                                        <Tooltip title="Client of an agency: the agency pays for this account">
+                                          <span className="badge" style={{ background: "rgba(99,102,241,.12)", color: "#6366f1", fontWeight: 600, fontSize: 12 }}>● Agency client</span>
+                                        </Tooltip>
+                                      );
+                                    }
+                                    // "Paid" only with a card on file or a payment taken in Stripe; an
+                                    // active plan with neither is not a paying customer.
+                                    const isSelfServe = d?.user_type === 3 || d?.user_type === 4;
+                                    if (d?.stripe_status === "active" && isSelfServe && !d?.card_on_file_at && !d?.first_paid_at) {
+                                      return (
+                                        <Tooltip title="Active plan, but Stripe has no card on file and no payment for this account">
+                                          <span className="badge" style={{ background: "rgba(156,163,175,.12)", color: "#6b7280", fontWeight: 600, fontSize: 12 }}>○ Active (no payment)</span>
+                                        </Tooltip>
+                                      );
+                                    }
                                     const ps = PLAN_STATUS_MAP[d?.stripe_status ?? ""];
                                     if (!ps) return <span className="text-muted" style={{ fontSize: 12 }}>{d?.stripe_status || "-"}</span>;
-                                    return <span className="badge" style={{ background: ps.bg, color: ps.color, fontWeight: 600, fontSize: 12 }}>{ps.dot} {ps.label}</span>;
+                                    const paidSince = d?.stripe_status === "active" && d?.first_paid_at
+                                      ? `Paying since ${moment(d.first_paid_at * 1000).format("MMM D, YYYY")}`
+                                      : null;
+                                    const badge = <span className="badge" style={{ background: ps.bg, color: ps.color, fontWeight: 600, fontSize: 12 }}>{ps.dot} {ps.label}</span>;
+                                    return paidSince ? <Tooltip title={paidSince}>{badge}</Tooltip> : badge;
                                   })()}
                                   {(d?.autopilot_status === "auto" || d?.autopilot_status === "suggest" || d?.autopilot_status === "paused") && (
                                     <div className="mt-1">
@@ -1951,7 +1979,7 @@ const ManageUser = () => {
                                           {renderSales(c)}
                                         </div>
                                       </td>
-                                      <td>{(() => { const ps = PLAN_STATUS_MAP[c?.stripe_status ?? ""]; return ps ? <span className="badge" style={{ background: ps.bg, color: ps.color, fontWeight: 600, fontSize: 12 }}>{ps.dot} {ps.label}</span> : <span className="text-muted" style={{ fontSize: 12 }}>{c?.stripe_status || "-"}</span>; })()}</td>
+                                      <td>{(() => { const ps = PLAN_STATUS_MAP[c?.stripe_status ?? ""]; return ps ? <span className="badge" style={{ background: ps.bg, color: ps.color, fontWeight: 600, fontSize: 12 }}>{ps.dot} {c?.stripe_status === "active" ? "Active (agency pays)" : ps.label}</span> : <span className="text-muted" style={{ fontSize: 12 }}>{c?.stripe_status || "-"}</span>; })()}</td>
                                       <td className="text-center">{renderConnIcon(c?.id, 'sp_connected')}</td>
                                       <td className="text-center">{renderConnIcon(c?.id, 'ads_connected')}</td>
                                       <td className="text-center">{renderConnIcon(c?.id, 'card_connected')}</td>

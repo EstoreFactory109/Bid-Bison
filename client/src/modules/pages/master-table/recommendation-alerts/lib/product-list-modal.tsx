@@ -53,6 +53,10 @@ export default function ({
   selectedType,
   subTabs,
   onTabChange,
+  // The alert's name and count, shown as the title ("Out Of Stock (2)").
+  title,
+  // The marketplace currency sign for the price columns.
+  currency,
 }) {
   // Debounced search over the (potentially 1000+ row) list for this alert type —
   // matched server-side against the stored product/ASIN/SKU/campaign data.
@@ -171,7 +175,7 @@ export default function ({
       title: "Price",
       dataIndex: "price",
       key: "price",
-      render: (text) => `$${NumberWithCommas(text)}`, // Format price with dollar sign and two decimal places
+      render: (text) => `${currency || "$"}${NumberWithCommas(text)}`,
       width: 300,
     },
     {
@@ -195,7 +199,7 @@ export default function ({
     <>
       <Modal show={show} onHide={onHide} size="xl" centered backdrop="static">
         <Modal.Header closeButton>
-          <Modal.Title>Product List</Modal.Title>
+          <Modal.Title>{title || "Product List"}</Modal.Title>
         </Modal.Header>
         <Modal.Body>
           <div style={{ minHeight: "300px" }}>
@@ -258,7 +262,7 @@ export default function ({
                 <NoDataTable columns={columns} type="loading" />
               ) : (
                 <EsfTable
-                  columns={GetColumns(selectedType, all_filters)?.map((d) => ({
+                  columns={GetColumns(selectedType, all_filters, currency || "$")?.map((d) => ({
                     ...d,
                     width: d?.title?.length * 13,
                   }))}

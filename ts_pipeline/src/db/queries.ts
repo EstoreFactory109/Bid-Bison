@@ -1,6 +1,6 @@
 import mysql from 'mysql2/promise';
 import { RETENTION_EDGE_DAYS, RETENTION_LIMITED_TYPES } from '../utils/advRetention';
-import { UserRow, EventRow, ParsedEventDetails, SP_CREDENTIALS, ADV_CREDENTIALS } from '../types';
+import { UserRow, EventRow, ParsedEventDetails, SP_CREDENTIALS, ADV_CREDENTIALS, ADVERTISING_REPORT } from '../types';
 
 // ─── Master DB ───────────────────────────────────────────────────────────────
 
@@ -140,6 +140,24 @@ export const RETRY_BACKOFF_SECONDS = Math.max(0, Number(process.env.RETRY_BACKOF
 const RETENTION_EDGE_FIRST_SQL =
   `(JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.campaign_type')) IN (${RETENTION_LIMITED_TYPES.map((t) => `'${t}'`).join(', ')})`
   + ` AND event_date < CURDATE() - INTERVAL ${60 - RETENTION_EDGE_DAYS} DAY AND event_date >= CURDATE() - INTERVAL 60 DAY) DESC`;
+
+/**
+ * Per Ads report name, the newest day any event of this profile holds (pending, in flight,
+ * done or failed) among the last few days. Multi-day planning gives only that day a report of
+ * its own: the newest PENDING day alone was the wrong test, since once yesterday is done the day
+ * before it became "newest" and went alone too (one extra report per type a day, 192, Nov 2026).
+ * Recent days only (`event_date` is indexed). Empty map on no rows.
+ */
+export async function getNewestAdvDays(conn: mysql.Connection, profileId: string, lookbackDays = 5): Promise<Map<string, string>> {
+  const [rows] = await conn.execute<mysql.RowDataPacket[]>(
+    `SELECT event_name, DATE_FORMAT(MAX(event_date), '%Y-%m-%d') AS d
+       FROM system_event_processes
+      WHERE event_type = ? AND profile_id = ? AND event_date >= CURDATE() - INTERVAL ${Math.max(1, Math.floor(lookbackDays))} DAY
+      GROUP BY event_name`,
+    [ADVERTISING_REPORT, profileId],
+  );
+  return new Map((rows as mysql.RowDataPacket[]).filter((r) => r['d']).map((r) => [String(r['event_name']), String(r['d'])]));
+}
 
 export async function getPhase1Events(
   conn: mysql.Connection,

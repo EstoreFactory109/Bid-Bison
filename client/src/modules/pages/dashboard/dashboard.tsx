@@ -5,7 +5,11 @@ import moment from "moment";
 import React, { useContext, useEffect, useRef, useState } from "react";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { GlobalContext } from "../../../commonContext";
-import RangePickerESF, { rangePresets } from "../../../component/range-picker";
+import RangePickerESF, {
+  getDataThroughDate,
+  loadDataStartDate,
+  rangePresets,
+} from "../../../component/range-picker";
 import {
   ConvertParams,
   DateFormat,
@@ -19,6 +23,8 @@ import ActiveKeywordModal from "./lib/active-keyword-modal";
 import AdvDahboardCard from "./lib/adv-dahboard-card";
 import AdvDetailCard from "./lib/adv-detail-card";
 import AdvSalesOverviewChart from "./lib/adv-sales-overview-chart";
+import PpcAuditButton from "./lib/ppc-audit-button";
+import { isAdminSession } from "../../../core/auth/adminSession";
 import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 import AttributionToggle from "../../../component/attribution-toggle";
 import { useAttributionWindow } from "../../../core/attribution/attributionWindow";
@@ -121,6 +127,21 @@ const Dashboard = () => {
     } catch {}
     return defaults;
   });
+  // The last day whose reports have landed for every running ad type (`GET advertising/data-range`,
+  // shared with the range picker). A range ending later shows a note on the trend chart.
+  const [dataThrough, setDataThrough] = useState(getDataThroughDate);
+  useEffect(() => {
+    let live = true;
+    loadDataStartDate().then(() => { if (live) setDataThrough(getDataThroughDate()); });
+    return () => { live = false; };
+    // Read again (from the picker's 30-minute cache) when the range or account changes.
+  }, [contextValue?.data?.selected_account, all_filter?.end_date]);
+
+  // The trend chart stops at the last loaded day: say so when the range runs past it.
+  const trendDataNote =
+    dataThrough && all_filter?.end_date && dayjs(all_filter.end_date).isAfter(dataThrough, "day")
+      ? `Data up to ${dataThrough.format("D MMM")}; later days not loaded yet.`
+      : null;
 
   // ---------------------------------------------------------------------------------------------------  Static Data State
 
@@ -603,6 +624,14 @@ const Dashboard = () => {
                 <div className="d-flex align-items-center" style={{ minHeight: 40 }}>
                   <AttributionToggle />
                 </div>
+                {/* Staff only while it is tested (an admin's "Login as user"). */}
+                {isAdminSession() && <div className="d-flex align-items-center" style={{ minHeight: 40 }}>
+                  <PpcAuditButton
+                    marketplaceId={all_filter?.marketplace_id}
+                    startDate={all_filter?.start_date ? dayjs(all_filter.start_date).format("YYYY-MM-DD") : undefined}
+                    endDate={all_filter?.end_date ? dayjs(all_filter.end_date).format("YYYY-MM-DD") : undefined}
+                  />
+                </div>}
                 <div className="position-relative">
                   {" "}
                   <label className="fw-bold">Current Date</label>
@@ -893,6 +922,7 @@ const Dashboard = () => {
                 }}
                 chartSeries={chartSeries}
                 chartXAxis={chartXAxis}
+                dataNote={trendDataNote}
                 advDailyTrendData={advDailyTrendData}
                 dailyPerformanceTrendChartLoading={
                   dailyPerformanceTrendChartLoading

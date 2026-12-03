@@ -44,6 +44,10 @@ export interface ChangeEffect {
   verdict: "measuring" | "worked" | "flat" | "worse" | null;
   reason: string | null;
   too_soon: boolean;
+  /** Blocked terms: whose numbers `before` holds (older servers send neither field). */
+  scope?: "campaign" | "account";
+  /** Blocked terms: the term was MOVED, added to this manual campaign and blocked here. */
+  moved_to?: { campaign_name: string | null; as: "keyword" | "target" } | null;
 }
 
 /** The verdict as a small coloured tag. Same words the AI check uses. */
@@ -79,8 +83,20 @@ export function effectLine(e: ChangeEffect | null | undefined, currency: string)
 
   if (e.kind === "blocked") {
     const b = e.before;
-    if (!b || (b.spend === 0 && b.clicks === 0)) return "It had no spend in the month before it was blocked.";
-    return `In the month before it was blocked it cost ${money(b.spend)} for ${b.orders} order${b.orders === 1 ? "" : "s"}. It costs nothing now.`;
+    const orders = (n: number): string => `${n} order${n === 1 ? "" : "s"}`;
+    // Whose numbers: the campaign it was blocked in (today's servers), the whole account (a row
+    // with no campaign), or unsaid (an older server, which summed the whole account).
+    const where = e.scope === "campaign" ? " in this campaign" : e.scope === "account" ? " across your account" : "";
+    if (e.moved_to) {
+      const to = e.moved_to.campaign_name ? `the manual campaign "${e.moved_to.campaign_name}"` : "a manual campaign";
+      const what = e.moved_to.as === "target" ? "a product target" : "a keyword";
+      const sold = b && (b.spend > 0 || b.orders > 0)
+        ? ` In the month before, it cost ${money(b.spend)} for ${orders(b.orders)}${where}.`
+        : "";
+      return `It was added as ${what} in ${to}, and blocked here so the two campaigns do not compete for it.${sold}`;
+    }
+    if (!b || (b.spend === 0 && b.clicks === 0)) return `It had no spend${where} in the month before it was blocked.`;
+    return `In the month before it was blocked it cost ${money(b.spend)} for ${orders(b.orders)}${where}. It costs nothing${where ? " here" : ""} now.`;
   }
   if (e.too_soon || !e.after) return "Too soon to tell. The results show up from tomorrow.";
   const a = e.after;
@@ -209,6 +225,10 @@ export function describe(i: HistoryItem, currency: string): Described {
 
   if (i.field === "created") {
     if (i.entity_type.startsWith("negative")) {
+      // Autopilot moved a SELLING term: added to a manual campaign, blocked in this automatic one.
+      if (i.effect?.moved_to) {
+        return { ...base, kind: "blocked", title: `${capital(thing)} was moved to a manual campaign, so it is blocked in this automatic campaign`, fromTo: null };
+      }
       return { ...base, kind: "blocked", title: `${capital(thing)} was blocked, your ads won't show for it`, fromTo: null };
     }
     const kind = i.entity_type === "target" ? "product target" : "keyword";
@@ -294,4 +314,29 @@ export function dayHeading(unixSeconds: number, now: Date = new Date()): string 
     weekday: "short", month: "short", day: "numeric",
     ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}),
   });
+}
+
+/** The History page's `?day=` value: the seller's own calendar day of a unix time. */
+export function localDay(unixSeconds: number): string {
+  const d = new Date(unixSeconds * 1000);
+  const p = (n: number): string => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/**
+ * A link to the History page showing Bid Bison's changes (`who=auto`) on the day of `at`, for
+ * the Autopilot and AI timelines ("Blocked 3 search terms" -> those rows). Uses the page's own
+ * URL params (`who`, `day`), never its list query.
+ */
+export function historyDayLink(unixSeconds: number, who: "auto" | "autopilot" = "auto"): string {
+  return `/history?who=${who}&day=${localDay(unixSeconds)}`;
+}
+
+/** Reads `?day=YYYY-MM-DD` back; null when missing or not a real date. Pure. */
+export function dayParam(search: string): string | null {
+  const v = new URLSearchParams(search).get("day");
+  if (!v || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return null;
+  const [y, m, d] = v.split("-").map(Number);
+  const dt = new Date(y!, m! - 1, d!);
+  return dt.getFullYear() === y && dt.getMonth() === m! - 1 && dt.getDate() === d ? v : null;
 }

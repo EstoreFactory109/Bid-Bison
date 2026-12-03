@@ -1,7 +1,8 @@
 import dayjs from "dayjs";
 import React, { useEffect, useState } from "react";
 import { Modal } from "react-bootstrap";
-import { Select } from "antd";
+import { Select, Tooltip } from "antd";
+import { logStatusOf } from "./log-status";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import EsfTable from "../../../../component/esf-table";
 import Pagination from "../../../../component/esf-table/lib/pagination";
@@ -104,35 +105,13 @@ export default function (props) {
       title: "Status",
       dataIndex: "status",
       key: "status",
-      width: 100,
-      render: (text) => {
-        // Legacy rows stored status as int 0 (the value was lost); render those
-        // — and any unrecognised value — as a neutral dash rather than a raw "0".
-        const label =
-          text === "success"
-            ? "Applied"
-            : text === "dry_run"
-            ? "Test"
-            : text === "failed"
-            ? "Failed"
-            // An explicit no-action the rule wants on the record: a stock pause
-            // waiting on its second consecutive day, or a product whose stock
-            // figures could not be established. Distinct from "Failed" — nothing
-            // went wrong — and from a quiet hold, which is never logged at all.
-            : text === "skipped"
-            ? "Skipped"
-            : "-";
-        const cls =
-          text === "success"
-            ? "badge-light-success"
-            : text === "dry_run"
-            ? "badge-light-warning"
-            : text === "failed"
-            ? "badge-light-danger"
-            : text === "skipped"
-            ? "badge-light-info"
-            : "badge-light";
-        return <span className={`badge ${cls}`}>{label}</span>;
+      width: 130,
+      // Label from the row (logStatusOf): a stock rule's summary and pending-pause rows are
+      // stored as skipped but are not skips.
+      render: (_text, record: any) => {
+        const { label, cls, hint } = logStatusOf(record);
+        const badge = <span className={`badge ${cls}`}>{label}</span>;
+        return hint ? <Tooltip title={hint}>{badge}</Tooltip> : badge;
       },
     },
     {
@@ -252,7 +231,7 @@ export default function (props) {
                   { value: "", label: "All" },
                   { value: "success", label: "Applied" },
                   { value: "failed", label: "Failed" },
-                  { value: "skipped", label: "Skipped" },
+                  { value: "skipped", label: "Skipped, summary or waiting" },
                   { value: "dry_run", label: "Test" },
                 ]}
               />

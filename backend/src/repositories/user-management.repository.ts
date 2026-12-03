@@ -1,10 +1,12 @@
-import { asc, desc, and, eq, gte, inArray, isNotNull, isNull, like, lte, ne, notInArray, or, sql } from 'drizzle-orm';
+import { asc, desc, and, eq, gte, inArray, isNotNull, isNull, lte, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
+import type { AnyMySqlColumn } from 'drizzle-orm/mysql-core';
 import { db } from '../config/db.js';
 import { agencySellerMapping, users } from '../db/schema.js';
 import type { User } from '../models/user.model.js';
 import { parseUserId } from '../lib/user-id.js';
 import { userRepository } from './user.repository.js';
 import { INTERNAL_USER_TYPES, USER_TYPE, userTypeFromBody } from '../constants/user-types.js';
+import { SEARCH_SEPARATORS, likeContains, normaliseSearch, squashSeparators } from '../utils/search-text.util.js';
 
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
@@ -20,7 +22,82 @@ const NOT_AGENCY_CLIENT = sql`${users.id} NOT IN (
   SELECT m.seller_id FROM agency_seller_mapping m
     JOIN users a ON a.id = m.agency_id AND a.deleted_at IS NULL AND a.user_type = ${USER_TYPE.ROLE_USER}
    WHERE m.seller_id IS NOT NULL AND m.seller_id <> 0)`;
+/** A client of a live agency: listed under the "Agency clients" pill, never under Paid. */
+const AGENCY_CLIENT = sql`${users.id} IN (
+  SELECT m.seller_id FROM agency_seller_mapping m
+    JOIN users a ON a.id = m.agency_id AND a.deleted_at IS NULL AND a.user_type = ${USER_TYPE.ROLE_USER}
+   WHERE m.seller_id IS NOT NULL AND m.seller_id <> 0)`;
+
+/** Billed through Stripe: not an agency client and not on the ESF Pro plan (paid to ESF). */
+const STRIPE_BILLED = sql`(${users.managed_plan_at} IS NULL AND ${NOT_AGENCY_CLIENT})`;
+
+/**
+ * A real paying customer: a self-serve seller/organization on an active Stripe plan with a
+ * card Stripe can charge or a payment already taken. Agency clients and ESF Pro accounts
+ * carry a made-up "active" plan and are counted under their own pills. Trials stay under
+ * Trial even with a card; a plan set to cancel stays under Cancelled.
+ */
+const REAL_PAID = sql`(${users.user_type} IN (${USER_TYPE.ROLE_SELLER}, ${USER_TYPE.ROLE_ORGANIZATION})
+  AND ${users.stripe_status} = 'active'
+  AND (${users.card_on_file_at} IS NOT NULL OR ${users.first_paid_at} IS NOT NULL)
+  AND ${STRIPE_BILLED})`;
+
+/** The Manage Users plan pill / plan_status param as a WHERE condition. Null = no filter. */
+export function planStatusCondition(status: string | undefined): SQL | null {
+  if (!status || status === 'all') return null;
+  switch (status) {
+    // 'Autopilot' chip: Autopilot set up and switched on (auto or ask-first, not paused).
+    case 'autopilot':     return inArray(users.autopilot_status, ['auto', 'suggest']);
+    // 'ESF client' chip: on the ESF Pro plan (paid to eStore Factory, the ★ Pro (ESF) badge).
+    case 'esf':           return isNotNull(users.managed_plan_at);
+    case 'agency_client': return AGENCY_CLIENT;
+    // 'Paid' chip: real paying customers only (see REAL_PAID).
+    case 'active':        return REAL_PAID;
+    // 'canceling' chip: all cancelled variants including legacy 'inactive'.
+    case 'canceling':
+      return and(inArray(users.stripe_status, ['canceling', 'canceled', 'inactive']), STRIPE_BILLED) ?? null;
+    // 'expired' chip: plan lapsed due to non-payment (not explicitly canceled).
+    case 'expired':
+      return and(inArray(users.stripe_status, ['past_due', 'incomplete_expired', 'unpaid']), STRIPE_BILLED) ?? null;
+    case 'trialing':
+      return and(eq(users.stripe_status, 'trialing'), STRIPE_BILLED) ?? null;
+    default:              return eq(users.stripe_status, status);
+  }
+}
+
 function clampSize(s: number): number { return Math.min(Math.max(1, s), MAX_PAGE_SIZE); }
+
+/** Columns the admin Manage Users search reads: name, email, phone, campaign and every brand. */
+const ADMIN_SEARCH_COLUMNS = [
+  users.name, users.email, users.contact_no, users.acq_campaign,
+  users.seller_name, users.company_name, users.brand_names,
+];
+/** The agency's own client list: name, email and brand. */
+const AGENCY_CLIENT_SEARCH_COLUMNS = [
+  users.name, users.email, users.seller_name, users.company_name, users.brand_names,
+];
+
+/** `column` with the search separators removed, the SQL side of `squashSeparators`. */
+function squashedColumn(column: AnyMySqlColumn): SQL {
+  return SEARCH_SEPARATORS.reduce<SQL>((expr, sep) => sql`REPLACE(${expr}, ${sep}, '')`, sql`${column}`);
+}
+
+/**
+ * The typed text, as one phrase (spaces included, LIKE wildcards escaped), found in any of
+ * `columns`; also with spaces, hyphens and underscores ignored on both sides, so "sleep mate"
+ * finds "Sleep-Mate" and "that mouse" finds "ThatMouse". Undefined for an empty search.
+ */
+export function searchCondition(raw: string | undefined, columns: AnyMySqlColumn[]): SQL | undefined {
+  const term = normaliseSearch(raw);
+  if (!term) return undefined;
+  const phrase = likeContains(term);
+  const squashed = squashSeparators(term);
+  const squashedPattern = squashed ? likeContains(squashed) : null;
+  return or(...columns.flatMap((col) => [
+    sql`${col} LIKE ${phrase}`,
+    ...(squashedPattern ? [sql`${squashedColumn(col)} LIKE ${squashedPattern}`] : []),
+  ]));
+}
 
 export interface CreateUserData {
   name: string;
@@ -79,6 +156,10 @@ const listColumns = {
   products_count:              users.products_count,
   sales_snapshot_at:           users.sales_snapshot_at,
   managed_plan_at:             users.managed_plan_at,
+  card_on_file_at:             users.card_on_file_at,
+  first_paid_at:               users.first_paid_at,
+  // 1 = client of a live agency (the "Agency clients" pill), shown as such instead of "Paid".
+  is_agency_client:            sql<number>`(${AGENCY_CLIENT})`.as('is_agency_client'),
   weekly_report_subscribed:    users.weekly_report_subscribed,
   autopilot_status:            users.autopilot_status,
   autopilot_on_at:             users.autopilot_on_at,
@@ -146,33 +227,10 @@ export const userManagementRepository = {
     if (opts.userType !== undefined) {
       conditions.push(eq(users.user_type, opts.userType));
     }
-    if (opts.search) {
-      conditions.push(
-        or(
-          like(users.name,       `%${opts.search}%`),
-          like(users.email,      `%${opts.search}%`),
-          like(users.contact_no, `%${opts.search}%`),
-          like(users.acq_campaign, `%${opts.search}%`),
-        )!,
-      );
-    }
-    if (opts.stripeStatus && opts.stripeStatus !== 'all') {
-      if (opts.stripeStatus === 'autopilot') {
-        // 'Autopilot' chip: Autopilot set up and switched on (auto or ask-first, not paused).
-        conditions.push(inArray(users.autopilot_status, ['auto', 'suggest']));
-      } else if (opts.stripeStatus === 'esf') {
-        // 'ESF client' chip: on the ESF Pro plan (paid to eStore Factory, the ★ Pro (ESF) badge).
-        conditions.push(isNotNull(users.managed_plan_at));
-      } else if (opts.stripeStatus === 'canceling') {
-        // 'canceling' chip: all cancelled variants including legacy 'inactive'
-        conditions.push(inArray(users.stripe_status, ['canceling', 'canceled', 'inactive']));
-      } else if (opts.stripeStatus === 'expired') {
-        // 'expired' chip: plan lapsed due to non-payment (not explicitly canceled)
-        conditions.push(inArray(users.stripe_status, ['past_due', 'incomplete_expired', 'unpaid']));
-      } else {
-        conditions.push(eq(users.stripe_status, opts.stripeStatus));
-      }
-    }
+    const searchCond = searchCondition(opts.search, ADMIN_SEARCH_COLUMNS);
+    if (searchCond) conditions.push(searchCond);
+    const planCond = planStatusCondition(opts.stripeStatus);
+    if (planCond) conditions.push(planCond);
     if (opts.createdFrom !== undefined) {
       conditions.push(gte(users.created_at, opts.createdFrom));
     }
@@ -223,29 +281,10 @@ export const userManagementRepository = {
     if (opts.userType !== undefined) {
       conditions.push(eq(users.user_type, opts.userType));
     }
-    if (opts.search) {
-      conditions.push(
-        or(
-          like(users.name,       `%${opts.search}%`),
-          like(users.email,      `%${opts.search}%`),
-          like(users.contact_no, `%${opts.search}%`),
-          like(users.acq_campaign, `%${opts.search}%`),
-        )!,
-      );
-    }
-    if (opts.stripeStatus && opts.stripeStatus !== 'all') {
-      if (opts.stripeStatus === 'autopilot') {
-        conditions.push(inArray(users.autopilot_status, ['auto', 'suggest']));
-      } else if (opts.stripeStatus === 'esf') {
-        conditions.push(isNotNull(users.managed_plan_at));
-      } else if (opts.stripeStatus === 'canceling') {
-        conditions.push(inArray(users.stripe_status, ['canceling', 'canceled', 'inactive']));
-      } else if (opts.stripeStatus === 'expired') {
-        conditions.push(inArray(users.stripe_status, ['past_due', 'incomplete_expired', 'unpaid']));
-      } else {
-        conditions.push(eq(users.stripe_status, opts.stripeStatus));
-      }
-    }
+    const searchCond = searchCondition(opts.search, ADMIN_SEARCH_COLUMNS);
+    if (searchCond) conditions.push(searchCond);
+    const planCond = planStatusCondition(opts.stripeStatus);
+    if (planCond) conditions.push(planCond);
     if (opts.createdFrom !== undefined) {
       conditions.push(gte(users.created_at, opts.createdFrom));
     }
@@ -315,6 +354,14 @@ export const userManagementRepository = {
              products_count           = ${snap?.products_count ?? null},
              sales_snapshot_at        = ${at}
        WHERE id = ${id}`);
+  },
+
+  /**
+   * Stores the account's connected brand names for the search. Raw SQL so updated_at (the
+   * list's default sort) does not move.
+   */
+  async setBrandNames(id: number, names: string | null): Promise<void> {
+    await db.execute(sql`UPDATE users SET brand_names = ${names} WHERE id = ${id}`);
   },
 
   async hasAnySalesSnapshot(): Promise<boolean> {
@@ -428,14 +475,8 @@ export const userManagementRepository = {
     const offset = (page - 1) * size;
 
     const conditions = [inArray(users.id, nums), isNull(users.deleted_at)];
-    if (opts.search) {
-      conditions.push(
-        or(
-          like(users.name,  `%${opts.search}%`),
-          like(users.email, `%${opts.search}%`),
-        )!,
-      );
-    }
+    const searchCond = searchCondition(opts.search, AGENCY_CLIENT_SEARCH_COLUMNS);
+    if (searchCond) conditions.push(searchCond);
     const where = and(...conditions);
 
     const [data, countRows] = await Promise.all([
@@ -526,7 +567,12 @@ export const userManagementRepository = {
     );
   },
 
-  /** Global member counts by stripe_status + agency count — always from the full DB (not filtered). */
+  /**
+   * Global member counts for the Manage Users pills, always from the full DB (not filtered).
+   * Each pill counts what its filter (planStatusCondition) lists: `active` is real paying
+   * customers only, `agency_clients` the clients of live agencies, and trial / expired /
+   * cancelled leave agency clients and ESF Pro accounts out.
+   */
   async getStatusCounts(): Promise<{
     total: number;
     active: number;
@@ -535,17 +581,15 @@ export const userManagementRepository = {
     canceled: number;
     expired: number;
     agencies: number;
+    agency_clients: number;
     autopilot: number;
     esf: number;
   }> {
-    const [rows, agencyRows, extraRows] = await Promise.all([
-      db.select({
-          stripe_status: users.stripe_status,
-          count: sql<number>`COUNT(*)`,
-        })
+    const n = (v: unknown): number => Number(v ?? 0);
+    const [totalRows, agencyRows, extraRows, planRows] = await Promise.all([
+      db.select({ count: sql<number>`COUNT(*)` })
         .from(users)
-        .where(isNull(users.deleted_at))
-        .groupBy(users.stripe_status),
+        .where(isNull(users.deleted_at)),
       db.select({ count: sql<number>`COUNT(*)` })
         .from(users)
         .where(and(isNull(users.deleted_at), eq(users.user_type, USER_TYPE.ROLE_USER))),
@@ -557,23 +601,70 @@ export const userManagementRepository = {
         .from(users)
         .where(and(isNull(users.deleted_at), notInArray(users.user_type, INTERNAL_USER_TYPES)))
         .catch(() => [{ autopilot: 0, esf: 0 }]),
+      // Plan pills, each the same condition its filter uses. Fails soft (zeros) until the
+      // boot-time schema sync adds the payment columns.
+      db.select({
+          active:         sql<number>`SUM(${REAL_PAID})`,
+          agency_clients: sql<number>`SUM(${AGENCY_CLIENT})`,
+          trialing:       sql<number>`SUM(${users.stripe_status} = 'trialing' AND ${STRIPE_BILLED})`,
+          canceling:      sql<number>`SUM(${users.stripe_status} = 'canceling' AND ${STRIPE_BILLED})`,
+          canceled:       sql<number>`SUM(${users.stripe_status} IN ('canceled','inactive') AND ${STRIPE_BILLED})`,
+          expired:        sql<number>`SUM(${users.stripe_status} IN ('past_due','incomplete_expired','unpaid') AND ${STRIPE_BILLED})`,
+        })
+        .from(users)
+        .where(and(isNull(users.deleted_at), notInArray(users.user_type, INTERNAL_USER_TYPES)))
+        .catch(() => [{ active: 0, agency_clients: 0, trialing: 0, canceling: 0, canceled: 0, expired: 0 }]),
     ]);
 
-    let total = 0, active = 0, trialing = 0, canceling = 0, canceled = 0, expired = 0;
-    for (const row of rows) {
-      const n = Number(row.count ?? 0);
-      total += n;
-      const s = (row.stripe_status ?? '').toLowerCase();
-      if      (s === 'active')                                       active    += n;
-      else if (s === 'trialing')                                     trialing  += n;
-      else if (s === 'canceling')                                    canceling += n;
-      else if (s === 'canceled' || s === 'inactive')                 canceled  += n;
-      else if (s === 'past_due' || s === 'incomplete_expired' || s === 'unpaid') expired += n;
+    const p = planRows[0];
+    return {
+      total:          n(totalRows[0]?.count),
+      active:         n(p?.active),
+      trialing:       n(p?.trialing),
+      canceling:      n(p?.canceling),
+      canceled:       n(p?.canceled),
+      expired:        n(p?.expired),
+      agencies:       n(agencyRows[0]?.count),
+      agency_clients: n(p?.agency_clients),
+      autopilot:      n(extraRows[0]?.autopilot),
+      esf:            n(extraRows[0]?.esf),
+    };
+  },
+
+  /** Live self-serve accounts with a Stripe customer: the ones whose payment state is stored. */
+  async findForPaymentStatus(): Promise<Array<{ id: number; stripe_id: string }>> {
+    const rows = await db
+      .select({ id: users.id, stripe_id: users.stripe_id })
+      .from(users)
+      .where(and(
+        isNull(users.deleted_at),
+        inArray(users.user_type, [USER_TYPE.ROLE_SELLER, USER_TYPE.ROLE_ORGANIZATION]),
+        isNotNull(users.stripe_id),
+        ne(users.stripe_id, ''),
+      ));
+    return rows.filter((r): r is { id: number; stripe_id: string } => !!r.stripe_id);
+  },
+
+  /**
+   * Stores what Stripe said about the account's payments. `undefined` = Stripe was not
+   * answered for that part: the stored value stays. first_paid_at only ever moves earlier.
+   * Raw SQL so updated_at (the list's default sort) does not move.
+   */
+  async savePaymentStatus(
+    id: number,
+    status: { cardOnFile?: boolean; firstPaidAt?: number | null },
+    at: number,
+  ): Promise<void> {
+    const sets: SQL[] = [sql`payment_checked_at = ${at}`];
+    if (status.cardOnFile !== undefined) {
+      sets.push(status.cardOnFile
+        ? sql`card_on_file_at = COALESCE(card_on_file_at, ${at})`
+        : sql`card_on_file_at = NULL`);
     }
-    const agencies = Number(agencyRows[0]?.count ?? 0);
-    const autopilot = Number(extraRows[0]?.autopilot ?? 0);
-    const esf = Number(extraRows[0]?.esf ?? 0);
-    return { total, active, trialing, canceling, canceled, expired, agencies, autopilot, esf };
+    if (status.firstPaidAt) {
+      sets.push(sql`first_paid_at = LEAST(COALESCE(first_paid_at, ${status.firstPaidAt}), ${status.firstPaidAt})`);
+    }
+    await db.execute(sql`UPDATE users SET ${sql.join(sets, sql`, `)} WHERE id = ${id}`);
   },
 
   /** Signup counts per acquisition source, for the admin Source filter. NULL → 'unknown'. */

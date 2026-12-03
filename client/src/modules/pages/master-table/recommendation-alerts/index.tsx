@@ -24,6 +24,18 @@ import { useReportPageInit } from "../../../../core/report/useReportPageInit";
 import { useLatestRequest } from "../../../../core/report/useLatestRequest";
 import { reportUrl } from "../../../../utils/report-query";
 
+/** One alert row of the page. `subTabs` splits a row's list into tabs inside the pop-up. */
+type AlertRow = {
+  type: string;
+  key_name: string;
+  icon: React.ReactNode;
+  color: string;
+  what: string;
+  why: string;
+  action: string;
+  subTabs?: { key: string; label: string; inBadge?: boolean }[];
+};
+
 const RecommendationAndAlerts = () => {
   const [alert_list, set_alert_list] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -33,7 +45,8 @@ const RecommendationAndAlerts = () => {
   const [isProductListLoading, setIsProductListLoading] = useState(false);
   const [selectedType, setselectedType] = useState("");
   const [activeSubTabs, setActiveSubTabs] = useState(null);
-  const [notification_list, set_notification_list] = useState("");
+  const [modalTitle, setModalTitle] = useState("");
+  const [notification_list, set_notification_list] = useState([]);
   const [notificationLoading, setNotificationLoading] = useState(true);
   const [unreadLoading, setUnreadLoading] = useState(false);
 
@@ -47,7 +60,7 @@ const RecommendationAndAlerts = () => {
   });
 
   // Start-up: subscription, agency client, marketplaces (the header account's first).
-  const { marketplaceList: marketplace_list, selectedMarketplace: selected_marketplace, selectMarketplace } =
+  const { marketplaceList: marketplace_list, selectedMarketplace: selected_marketplace, selectMarketplace, currencySign } =
     useReportPageInit({
       onReady: (marketplaceId) => {
         set_product_list_filter({ ...product_list_filter, marketplace_id: marketplaceId });
@@ -139,8 +152,8 @@ const RecommendationAndAlerts = () => {
     );
     if (response?.status) {
       message.destroy();
-
-      setIsProductListLoading(true);
+      // (It used to set the product-list loading flag here, which left every alert row
+      // unclickable until the page was reloaded.)
       setUnreadLoading(false);
       GetNotificationList(selected_marketplace);
     } else {
@@ -150,7 +163,7 @@ const RecommendationAndAlerts = () => {
     }
   };
 
-  const data = [
+  const data: AlertRow[] = [
     {
       type: "Out of Stock",
       key_name: "out_of_stock",
@@ -159,27 +172,17 @@ const RecommendationAndAlerts = () => {
       ),
       color: "#8d2ce1",
       what: "This listing currently has zero units available to sell.",
-      why: "Counts listings (SKUs) in your latest Amazon listings report with zero available stock, as Seller Central does. Incomplete listings with zero stock have their own tab but are not counted as out of stock.",
-      action: "Open the list and switch between the Active / Incomplete / Inactive tabs to see and resolve each category.",
-      // Sub-tabs shown inside the product-list modal — all three read from the
-      // same zero-stock dataset, just filtered by listing status server-side.
-      // The badge counts Active + Inactive only: an out-of-stock listing shows as
-      // "Inactive (Out of Stock)" in Seller Central, while an Incomplete listing is a
-      // setup problem, not a stockout — adding it inflated the count vs Seller Central.
-      subTabs: [
-        { key: "out_of_stock", label: "Active Products" },
-        { key: "incomplete_products", label: "Incomplete Products", inBadge: false },
-        { key: "inactive_products", label: "Inactive Products" },
-      ],
+      why: "Counts listings (SKUs) in your latest Amazon listings report with zero available stock: Active ones, and FBA ones Amazon shows as Inactive (Out of Stock). Parent listings, Incomplete listings and Inactive listings you fulfil yourself are left out: they are listed under Ineligible Ads. The Status column says which.",
+      action: "Restock the product, or pause its ads until stock arrives.",
     },
     {
       type: "Non-Advertised",
       key_name: "non_advertised",
       icon: <img src="/assets/media/megaphone.png" style={{ width: "30px" }} />,
       color: "#f2235f",
-      what: "This product hasn't received any Sponsored Products ad impressions recently.",
-      why: "No SP ad impressions were recorded for this product in the last 30 days.",
-      action: "Add this product to an active campaign, or raise its bid/budget so it starts getting traffic.",
+      what: "This product has stock but no campaign advertises it.",
+      why: "An active listing with stock and no product ad at all on Amazon (Sponsored Products, Display or Brands). The same list as the Dashboard pop-up \"products with stock and no campaign\".",
+      action: "Add this product to a campaign so it starts getting traffic.",
     },
     {
       type: "BuyBox Affected Products",
@@ -187,7 +190,7 @@ const RecommendationAndAlerts = () => {
       icon: <img src="/assets/media/box.png" style={{ width: "30px" }} />,
       color: "#11b391",
       what: "This product is losing the Buy Box for part of the time.",
-      why: "Its Buy Box win percentage has dropped below 100%.",
+      why: "Checked daily with Amazon's pricing data: you hold the Buy Box for less than 100% of shoppers, another seller has it, or Amazon shows no Buy Box at all.",
       action: "Review pricing, stock levels, and fulfillment, ad spend is wasted on clicks when you don't hold the Buy Box.",
     },
     {
@@ -291,6 +294,21 @@ const RecommendationAndAlerts = () => {
     },
   ];
 
+  // The bell counts the alert rows of this page that have alerts not yet marked as read,
+  // one per row (a row's sub-tab types count once with it). Alert types the page does not
+  // show are left out, so the bell never counts more than the page lists.
+  const rowKeys = (d) => (d?.subTabs ? d.subTabs.map((t) => t.key) : [d?.key_name]);
+  const unreadTotals = Object.fromEntries(
+    (Array.isArray(notification_list) ? notification_list : []).map((n) => [n?.alert_type, Number(n?.total) || 0])
+  );
+  const unreadRows = data
+    .map((d) => ({
+      type: d.type,
+      keys: rowKeys(d),
+      total: rowKeys(d).reduce((sum, k) => sum + (unreadTotals[k] || 0), 0),
+    }))
+    .filter((r) => r.total > 0);
+
   const loadingArr = [1, 2, 3, 4, 5, 6, 7, 8, 9];
   return (
     <>
@@ -305,9 +323,14 @@ const RecommendationAndAlerts = () => {
               <div className="card-header border-0">
                 <div className="d-flex flex-stack flex-wrap gap-4 p-2">
                   <div className="position-relative me-2">
+                    <Tooltip
+                      placement="right"
+                      title="Alert types on this page with alerts you have not marked as read. Hover the bell to see them."
+                    >
+                    <span>
                     <Dropdown
                       disabled={
-                        notification_list?.length === 0 || notificationLoading
+                        unreadRows.length === 0 || notificationLoading
                       }
                       trigger={["hover"]}
                       dropdownRender={() => (
@@ -330,10 +353,11 @@ const RecommendationAndAlerts = () => {
                               padding: "5px 20px",
                             }}
                           >
-                            {notification_list?.length > 0 ? (
-                              notification_list?.map((d) => {
+                            {unreadRows.length > 0 ? (
+                              unreadRows.map((d) => {
                                 return (
                                   <div
+                                    key={d.type}
                                     className="row p-2 mb-5"
                                     style={{
                                       border: "1px solid #634140",
@@ -344,14 +368,13 @@ const RecommendationAndAlerts = () => {
                                   >
                                     <div className="col-12">
                                       <label className="fw-bold">
-                                        {d?.alert_type}
+                                        {d.type}
                                       </label>
                                     </div>
                                     <div className="d-flex justify-content-between mt-3">
-                                      <div>{d?.total}</div>
+                                      <div>{d.total} unread</div>
                                       <div>
-                                        {d?.is_read === "0" &&
-                                          (unreadLoading ? (
+                                        {unreadLoading ? (
                                             <Skeleton.Button
                                               size="small"
                                               active
@@ -366,7 +389,7 @@ const RecommendationAndAlerts = () => {
                                                     dayjs().format(
                                                       "YYYY-MM-DD"
                                                     ),
-                                                  alert_type: d?.alert_type,
+                                                  alert_types: d.keys,
                                                 };
                                                 UpdateUnreadNotification(data);
                                               }}
@@ -378,7 +401,7 @@ const RecommendationAndAlerts = () => {
                                             >
                                               Mark as read
                                             </label>
-                                          ))}
+                                          )}
                                       </div>
                                     </div>
                                   </div>
@@ -392,7 +415,7 @@ const RecommendationAndAlerts = () => {
                                   },
                                 }}
                                 description={
-                                  <label>Notification not found</label>
+                                  <label>No unread alerts</label>
                                 }
                               ></Empty>
                             )}
@@ -405,7 +428,7 @@ const RecommendationAndAlerts = () => {
                           notificationLoading ? (
                             <Spin size="small" />
                           ) : (
-                            notification_list?.length
+                            unreadRows.length
                           )
                         }
                         showZero
@@ -426,6 +449,8 @@ const RecommendationAndAlerts = () => {
                         </Avatar>
                       </Badge>
                     </Dropdown>
+                    </span>
+                    </Tooltip>
                   </div>
                 </div>
                 <div className="card-toolbar">
@@ -446,6 +471,7 @@ const RecommendationAndAlerts = () => {
                           });
                           setLoading(true);
                           GetAlertsList(e);
+                          GetNotificationList(e);
                         }}
                       />
                     </div>
@@ -590,6 +616,7 @@ const RecommendationAndAlerts = () => {
                                   };
                                   setselectedType(initialType);
                                   setActiveSubTabs(d?.subTabs || null);
+                                  setModalTitle(`${d?.type} (${rowCount})`);
                                   set_product_list_filter(apiObj);
                                   setIsProductListLoading(true);
                                   message.destroy();
@@ -792,6 +819,8 @@ const RecommendationAndAlerts = () => {
           selectedType={selectedType}
           subTabs={activeSubTabs}
           onTabChange={onProductTabChange}
+          title={modalTitle}
+          currency={currencySign}
         />
       )}
     </>

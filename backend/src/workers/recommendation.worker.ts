@@ -10,6 +10,11 @@ import { logger } from '../utils/logger.js';
 import { dataFetchGate } from '../services/data-fetch-gate.service.js';
 import { sendRecommendationAlertEmail, type AlertChange, ALERT_LABELS } from '../services/mail.service.js';
 import { userRepository } from '../repositories/user.repository.js';
+import { unadvertisedProductsService, type UnadvertisedResult } from '../services/unadvertised-products.service.js';
+import { nonAdvertisedRecords } from '../utils/product-alert.util.js';
+import { chunk } from '../utils/number.util.js';
+import { LATEST_LISTING_SNAPSHOT_JOIN, OUT_OF_STOCK_STATUS_SQL } from '../utils/product-alert.util.js';
+import { buyBoxService } from '../services/buy-box.service.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { RecommendationJobData, KpiSnapshot } from '../types/advertising.types.js';
 
@@ -58,20 +63,28 @@ async function clearAlerts(
   ).catch(() => null);
 }
 
+/** Alert rows per INSERT statement. */
+const INSERT_BATCH = 500;
+
+/**
+ * Writes the alert rows, INSERT_BATCH a statement. They were written one statement per row:
+ * a large catalogue (account 326: 98,344 Non-Advertised rows) held a worker slot for over an
+ * hour, and with 4 slots the day's later accounts waited for hours (Dec 2026). A batch that
+ * fails is logged and the rest are still written (as before, one bad row never stops the list).
+ */
 async function insertAlerts(
   pool: ReturnType<typeof getTenantPool>,
   marketplaceId: string,
   alertType: string,
   records: Record<string, unknown>[],
 ): Promise<void> {
-  if (!records.length) return;
-  for (const record of records) {
+  for (const batch of chunk(records, INSERT_BATCH)) {
     await pool.query(
       `INSERT INTO recommendation_alerts_history
          (alert_type, marketplace_id, history_date, json_data, is_read, created_at, updated_at)
-       VALUES (?, ?, CURDATE(), ?, 0, UNIX_TIMESTAMP(), UNIX_TIMESTAMP())`,
-      [alertType, marketplaceId, JSON.stringify(record)],
-    ).catch(() => null);
+       VALUES ${batch.map(() => '(?, ?, CURDATE(), ?, 0, UNIX_TIMESTAMP(), UNIX_TIMESTAMP())').join(', ')}`,
+      batch.flatMap((record) => [alertType, marketplaceId, JSON.stringify(record)]),
+    ).catch((err: Error) => logger.warn(`recommendation: ${alertType} insert of ${batch.length} rows failed marketplace=${marketplaceId}: ${err.message}`));
   }
 }
 
@@ -151,55 +164,18 @@ const PRODUCT_COLS = `
   p.ineligible_status, p.fulfillment_channel, p.source, p.product_id
 `;
 
-// Zero-stock products split by listing status: `out_of_stock` used to be a single
-// bucket keyed only on stock_quantity=0, which silently mixed genuine stockouts
-// (status=Active) with Incomplete/Inactive listings that also report 0 stock
-// because they were never fully set up or were deliberately deactivated. Rows
-// with no status at all (e.g. catalog-only placeholder rows with no merchant
-// listing data yet) are excluded from all three — same convention as `ineligible_ads`,
-// which already treats a missing status as "unknown, don't classify".
-//
-// Counted per LISTING (seller SKU) from the LATEST merchant-listings snapshot only —
-// the same unit Seller Central's Manage Inventory counts. product_report_data has no
-// unique key: every GET_MERCHANT_LISTINGS_ALL_DATA fetch appends a full new copy of the
-// catalogue (tagged with its system_event_process_id) and nothing ever removes the old
-// copies. The previous "MAX(id) per ASIN across all rows" picked each ASIN's newest row
-// from ANY snapshot, so a listing that was closed or deleted in Seller Central (absent
-// from every report since) kept being reported on the strength of its last stale row,
-// and an ASIN with several SKUs was represented by whichever SKU happened to be inserted
-// last rather than by each listing. That over-counted Out of Stock against Seller
-// Central (102 vs 89 on a live account).
-//
-// The latest snapshot is the one whose rows were saved last (highest row id among rows
-// that came from a report, i.e. have an event id and a listing status) — event ids are
-// assigned when an event is seeded, not when its report lands, so MAX(event id) could
-// pick an older download. stock_quantity is the MFN `quantity`, or for FBA SKUs the
-// fulfillable units overlaid from the FBA inventory report (NULL when unknown, which is
-// never treated as zero).
-const LATEST_LISTING_SNAPSHOT_JOIN = `
-  INNER JOIN (
-    SELECT seller_sku, MAX(id) AS max_id
-    FROM product_report_data
-    WHERE marketplace_id = ?
-      AND seller_sku IS NOT NULL AND seller_sku <> ''
-      AND system_event_process_id = (
-        SELECT s.system_event_process_id
-        FROM product_report_data s
-        WHERE s.marketplace_id = ?
-          AND s.system_event_process_id IS NOT NULL
-          AND s.status IS NOT NULL AND s.status <> ''
-        ORDER BY s.id DESC
-        LIMIT 1
-      )
-    GROUP BY seller_sku
-  ) _snap ON p.id = _snap.max_id
-`;
 
-async function runZeroStockStatusAlert(
+// Out of Stock: listings with zero stock that are Active, or Inactive and fulfilled by Amazon
+// (Amazon marks an FBA listing "Inactive (Out of Stock)" when its stock reaches 0; the listings
+// report has no reason column to tell that from "closed by seller", so FBA + stock 0 is the rule).
+// Parent listings and Incomplete listings are left out: they are never sold themselves or are a
+// setup problem, not a stock-out (Ineligible Ads lists them). Inactive merchant-fulfilled listings
+// are left out too. Alfresco (Nov 2026): "Out of Stock 2" used to open on two Incomplete parents.
+// A parent is an ASIN some other row names as its parent_asin (the listings report leaves
+// parent_asin empty on the parent itself).
+async function runOutOfStockAlert(
   pool: ReturnType<typeof getTenantPool>,
   marketplaceId: string,
-  alertType: string,
-  status: string,
 ): Promise<void> {
   let rows: RowDataPacket[];
   try {
@@ -207,54 +183,113 @@ async function runZeroStockStatusAlert(
       `SELECT ${PRODUCT_COLS}
        FROM product_report_data p
        ${LATEST_LISTING_SNAPSHOT_JOIN}
-       WHERE p.marketplace_id = ? AND p.stock_quantity = 0 AND LOWER(TRIM(p.status)) = ?`,
-      [marketplaceId, marketplaceId, marketplaceId, status],
+       WHERE p.marketplace_id = ? AND p.stock_quantity = 0
+         AND ${OUT_OF_STOCK_STATUS_SQL}
+         AND NOT EXISTS (
+           SELECT 1 FROM product_report_data c
+           WHERE c.marketplace_id = p.marketplace_id AND c.parent_asin = p.asin1 AND c.asin1 <> p.asin1
+         )`,
+      [marketplaceId, marketplaceId, marketplaceId],
     );
   } catch (err) {
-    // A failed read must not wipe the existing alerts — clearAlerts below would
+    // A failed read must not wipe the existing alerts: clearAlerts below would
     // otherwise replace a good list with an empty one.
-    logger.warn(`recommendation-product: ${alertType} query failed marketplace=${marketplaceId}: ${(err as Error).message}`);
+    logger.warn(`recommendation-product: out_of_stock query failed marketplace=${marketplaceId}: ${(err as Error).message}`);
     return;
   }
-  await clearAlerts(pool, marketplaceId, alertType);
-  await insertAlerts(pool, marketplaceId, alertType, rows as Record<string, unknown>[]);
-  logger.info(`recommendation-product: ${alertType}=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+  await clearAlerts(pool, marketplaceId, 'out_of_stock');
+  await insertAlerts(pool, marketplaceId, 'out_of_stock', rows as Record<string, unknown>[]);
+  logger.info(`recommendation-product: out_of_stock=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+}
+
+/** How long the alert job waits for the pop-up's list (a large account's ad listing takes ~1 min). */
+const NON_ADVERTISED_WAIT_MS = 5 * 60 * 1000;
+
+// Non-Advertised: the Dashboard pop-up's list (unadvertisedProductsService, scope `any`: an active
+// listing with stock and no product ad at all in SP, SD or SB), so the two never disagree. It used to
+// be every catalogue ASIN without an SP impression in 30 days, Incomplete parents and Inactive
+// listings with no stock included (That Mouse: 207). When Amazon's ad list cannot be read the
+// previous alerts are kept: an empty list would read as "everything is advertised".
+async function runNonAdvertisedAlert(
+  pool: ReturnType<typeof getTenantPool>,
+  data: RecommendationJobData,
+): Promise<void> {
+  const marketplaceId = data.marketplaceId;
+  let result: UnadvertisedResult;
+  try {
+    result = await unadvertisedProductsService.list(String(data.userId), marketplaceId, {
+      scope: 'any', waitMs: NON_ADVERTISED_WAIT_MS, all: true,
+    });
+  } catch (err) {
+    logger.warn(`recommendation-product: non_advertised list failed marketplace=${marketplaceId}: ${(err as Error).message}`);
+    return;
+  }
+  if (result.pending || result.unavailable) {
+    logger.warn(`recommendation-product: non_advertised kept the previous list marketplace=${marketplaceId}: ${result.unavailable ?? 'still being worked out'}`);
+    return;
+  }
+  const listingByAsin = new Map<string, Record<string, unknown>>();
+  try {
+    for (const asins of chunk(result.products.map((p) => p.asin), 500)) {
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT ${PRODUCT_COLS}
+         FROM product_report_data p
+         INNER JOIN (
+           SELECT MAX(id) AS max_id FROM product_report_data
+           WHERE marketplace_id = ? AND UPPER(COALESCE(status, '')) = 'ACTIVE' AND asin1 IN (?)
+           GROUP BY UPPER(asin1)
+         ) _active ON p.id = _active.max_id`,
+        [marketplaceId, asins],
+      );
+      for (const r of rows as RowDataPacket[]) listingByAsin.set(String(r['asin1']).toUpperCase(), r as Record<string, unknown>);
+    }
+  } catch (err) {
+    logger.warn(`recommendation-product: non_advertised listing details failed marketplace=${marketplaceId}: ${(err as Error).message}`);
+    return;
+  }
+  const records = nonAdvertisedRecords(result.products, listingByAsin);
+  await clearAlerts(pool, marketplaceId, 'non_advertised');
+  await insertAlerts(pool, marketplaceId, 'non_advertised', records);
+  logger.info(`recommendation-product: non_advertised=${records.length} marketplace=${marketplaceId}`);
+}
+
+// ── buyBox_affected_products ─────────────────────────────────────────────────
+// Who holds the Buy Box now, from the Product Pricing API (services/buy-box.service.ts): the Sales
+// and Traffic report it used to read is no longer fetched (constants/sp-reports.ts). Rows keep the
+// shape the page reads. When the check cannot be made the previous alerts are kept.
+async function runBuyBoxAlert(
+  pool: ReturnType<typeof getTenantPool>,
+  data: RecommendationJobData,
+): Promise<void> {
+  const marketplaceId = data.marketplaceId;
+  const rows = await buyBoxService.alertRows(data.dbName, marketplaceId).catch((err: Error) => {
+    logger.warn(`recommendation-product: buyBox_affected_products failed marketplace=${marketplaceId}: ${err.message}`);
+    return null;
+  });
+  if (!rows) {
+    logger.warn(`recommendation-product: buyBox_affected_products kept the previous list marketplace=${marketplaceId}`);
+    return;
+  }
+  await clearAlerts(pool, marketplaceId, 'buyBox_affected_products');
+  await insertAlerts(pool, marketplaceId, 'buyBox_affected_products', rows);
+  logger.info(`recommendation-product: buyBox_affected_products=${rows.length} marketplace=${marketplaceId}`);
 }
 
 async function runProductAlerts(
   pool: ReturnType<typeof getTenantPool>,
-  marketplaceId: string,
+  data: RecommendationJobData,
 ): Promise<void> {
+  const marketplaceId = data.marketplaceId;
 
-  // ── out_of_stock / incomplete_products / inactive_products ──────────────
-  await runZeroStockStatusAlert(pool, marketplaceId, 'out_of_stock', 'active');
-  await runZeroStockStatusAlert(pool, marketplaceId, 'incomplete_products', 'incomplete');
-  await runZeroStockStatusAlert(pool, marketplaceId, 'inactive_products', 'inactive');
+  // ── out_of_stock ─────────────────────────────────────────────────────────
+  await runOutOfStockAlert(pool, marketplaceId);
+  // The Incomplete / Inactive sub-lists of Out of Stock are gone (see runOutOfStockAlert):
+  // remove their old rows so the bell and the emails stop counting them.
+  await clearAlerts(pool, marketplaceId, 'incomplete_products');
+  await clearAlerts(pool, marketplaceId, 'inactive_products');
 
   // ── non_advertised ───────────────────────────────────────────────────────
-  // Products with no SP ad impression in the last 30 days
-  {
-    const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT ${PRODUCT_COLS}
-       FROM product_report_data p
-       ${LATEST_PRODUCT_JOIN}
-       WHERE p.marketplace_id = ?
-         AND p.asin1 NOT IN (
-           SELECT DISTINCT advertised_asin
-           FROM sp_advertised_product_report
-           WHERE marketplace_id = ?
-             AND advertised_asin IS NOT NULL AND advertised_asin != ''
-             AND report_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)
-         )`,
-      [marketplaceId, marketplaceId, marketplaceId],
-    ).catch((err: Error) => {
-      logger.warn(`recommendation-product: non_advertised query failed marketplace=${marketplaceId}: ${err.message}`);
-      return [[] as RowDataPacket[], null];
-    });
-    await clearAlerts(pool, marketplaceId, 'non_advertised');
-    await insertAlerts(pool, marketplaceId, 'non_advertised', rows as Record<string, unknown>[]);
-    logger.info(`recommendation-product: non_advertised=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
-  }
+  await runNonAdvertisedAlert(pool, data);
 
   // ── sales_price_changes ──────────────────────────────────────────────────
   // new_price is never written by the pipeline. Instead compare the current price
@@ -535,37 +570,6 @@ async function runProductAlerts(
     logger.info(`recommendation-product: adv_performance_reduced=${alerts.length} marketplace=${marketplaceId}`);
   }
 
-  // ── buyBox_affected_products ─────────────────────────────────────────────
-  // Latest row per ASIN from fba_sales_and_traffic_report where buy_box_percentage < 100
-  {
-    const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT f.child_asin AS asin, f.parent_asin, f.listing_sku AS sku, f.title AS item_name,
-              f.buy_box_percentage, f.date AS report_date,
-              (
-                SELECT p2.image_url FROM product_report_data p2
-                WHERE p2.asin1 = f.child_asin AND p2.marketplace_id = f.marketplace_id
-                  AND p2.image_url IS NOT NULL AND p2.image_url != ''
-                ORDER BY p2.id DESC LIMIT 1
-              ) AS image_url
-       FROM fba_sales_and_traffic_report f
-       INNER JOIN (
-         SELECT child_asin, MAX(date) AS max_date
-         FROM fba_sales_and_traffic_report
-         WHERE marketplace_id = ?
-         GROUP BY child_asin
-       ) _latest ON f.child_asin = _latest.child_asin AND f.date = _latest.max_date
-       WHERE f.marketplace_id = ? AND f.buy_box_percentage < 100
-         AND f.child_asin IS NOT NULL AND f.child_asin != ''`,
-      [marketplaceId, marketplaceId],
-    ).catch((err: Error) => {
-      logger.warn(`recommendation-product: buyBox_affected_products query failed marketplace=${marketplaceId}: ${err.message}`);
-      return [[] as RowDataPacket[], null];
-    });
-    await clearAlerts(pool, marketplaceId, 'buyBox_affected_products');
-    await insertAlerts(pool, marketplaceId, 'buyBox_affected_products', rows as Record<string, unknown>[]);
-    logger.info(`recommendation-product: buyBox_affected_products=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
-  }
-
   // ── ineligible_ads ───────────────────────────────────────────────────────
   // Products whose listing status is NOT Active (Inactive, Suppressed, Incomplete, etc).
   // ineligible_status column is never written by the pipeline, so we use status instead.
@@ -625,6 +629,9 @@ async function runProductAlerts(
     await clearAlerts(pool, marketplaceId, 'negative_product_review');
     logger.warn(`recommendation-product: negative_product_review skipped, no data source table marketplace=${marketplaceId}`);
   }
+
+  // Last: it waits on Amazon's Pricing API (about 30 s a request), so the other lists come first.
+  await runBuyBoxAlert(pool, data);
 }
 
 // ── Alert notification: email user when counts increase ───────────────────────
@@ -768,7 +775,7 @@ async function runRecommendations(data: RecommendationJobData): Promise<void> {
 
   await Promise.allSettled([
     runKpiAlerts(data),
-    runProductAlerts(pool, data.marketplaceId),
+    runProductAlerts(pool, data),
   ]);
 
   // After all alerts are written, compare counts with last-notified state
@@ -790,7 +797,9 @@ const recommendationWorker = registerWorker(new Worker<RecommendationJobData>(
   },
   {
     connection: redisConnection,
-    concurrency: 4,
+    // 6, was 4: a job now waits on Amazon (the Non-Advertised list, the Pricing API for the Buy Box
+    // alert, about 30 s a request per seller), and those limits are per seller, not shared.
+    concurrency: 6,
     autorun: false,
   },
 ));

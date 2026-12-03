@@ -264,6 +264,7 @@ const SetupStrategyModal = (props) => {
             size="large"
             min={0.02}
             step={0.05}
+            precision={2}
             placeholder="Automatic"
             value={bidFloor}
             onChange={(v) => setBidFloor(v)}
@@ -275,6 +276,7 @@ const SetupStrategyModal = (props) => {
             className="w-100"
             size="large"
             step={0.05}
+            precision={2}
             placeholder="Automatic"
             value={bidCeiling}
             onChange={(v) => setBidCeiling(v)}

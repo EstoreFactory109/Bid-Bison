@@ -33,6 +33,22 @@ const LIST_LIMIT = 500;
 
 export class MaxBidInputError extends Error {}
 
+const AD_TYPE_NAME: Record<MaxBidAdType, string> = { SP: 'Sponsored Products', SB: 'Sponsored Brands', SD: 'Sponsored Display' };
+const yes = (v: unknown): boolean => v === true || v === 1 || v === '1' || v === 'true';
+
+/** The typed max bids, checked (Amazon's minimum) and rounded; blank = no limit for that ad type. */
+function parseMaxBids(input: Partial<Record<MaxBidAdType, unknown>> & { lower_existing?: unknown; keep_winners?: unknown }, marketplaceId: string): MaxBids {
+  const minBid = getBidLimits(marketplaceId).minBid;
+  const value: MaxBids = { SP: null, SB: null, SD: null, lower_existing: yes(input.lower_existing), keep_winners: yes(input.keep_winners) };
+  for (const t of MAX_BID_AD_TYPES) {
+    const problem = maxBidProblem(input[t], minBid);
+    if (problem) throw new MaxBidInputError(`The ${AD_TYPE_NAME[t]} max bid ${problem}.`);
+    const raw = input[t];
+    value[t] = raw === null || raw === undefined || raw === '' ? null : Math.round(Number(raw) * 10000) / 10000;
+  }
+  return value;
+}
+
 async function requireDb(userId: string): Promise<string> {
   const user = await userRepository.findById(Number(userId));
   if (!user?.db_name) throw new MaxBidInputError('No data is available for this account yet.');
@@ -175,16 +191,7 @@ export const maxBidService = {
     lower_existing?: unknown; keep_winners?: unknown; max_placement_pct?: unknown; max_daily_budget?: Partial<Record<MaxBidAdType, unknown>>;
   }) {
     const dbName = await requireDb(userId);
-    const minBid = getBidLimits(marketplaceId).minBid;
-    const yes = (v: unknown): boolean => v === true || v === 1 || v === '1' || v === 'true';
-    const value: MaxBids = { SP: null, SB: null, SD: null, lower_existing: yes(input.lower_existing), keep_winners: yes(input.keep_winners) };
-    const names: Record<MaxBidAdType, string> = { SP: 'Sponsored Products', SB: 'Sponsored Brands', SD: 'Sponsored Display' };
-    for (const t of MAX_BID_AD_TYPES) {
-      const problem = maxBidProblem(input[t], minBid);
-      if (problem) throw new MaxBidInputError(`The ${names[t]} max bid ${problem}.`);
-      const raw = input[t];
-      value[t] = raw === null || raw === undefined || raw === '' ? null : Math.round(Number(raw) * 10000) / 10000;
-    }
+    const value = parseMaxBids(input, marketplaceId);
     // The placement and budget limits: only the ones sent are changed (older pages send none).
     const current = await maxBidRepository.getLimits(dbName, marketplaceId);
     const extra: Pick<AccountLimits, 'max_placement_pct' | 'max_daily_budget'> = { max_placement_pct: current.max_placement_pct, max_daily_budget: { ...current.max_daily_budget } };
@@ -197,7 +204,7 @@ export const maxBidService = {
     for (const t of MAX_BID_AD_TYPES) {
       const v = input.max_daily_budget?.[t];
       if (v === undefined) continue;
-      if (!blank(v) && !(Number(v) >= 1)) throw new MaxBidInputError(`The ${names[t]} daily budget limit must be at least 1.`);
+      if (!blank(v) && !(Number(v) >= 1)) throw new MaxBidInputError(`The ${AD_TYPE_NAME[t]} daily budget limit must be at least 1.`);
       extra.max_daily_budget[t] = blank(v) ? null : Math.round(Number(v) * 100) / 100;
     }
     await maxBidRepository.save(dbName, marketplaceId, value, Number(userId) || null);
@@ -212,6 +219,24 @@ export const maxBidService = {
     // Budgets and placements above the new limits, brought down as the bids are.
     if (value.lower_existing) await outsideChangeService.enforceCampaignLimits(userId, dbName, marketplaceId);
     return { ...(await this.status(userId, marketplaceId)), lowered };
+  },
+
+  /**
+   * The bids that WOULD be above these max bids, before they are saved (the settings dialog
+   * shows them while the seller types, so the list is there before a cap is set; Basecamp,
+   * That Mouse). Same list as `status` (live keywords and targets, enabled and paused, archived
+   * campaigns left out, vCPM and Amazon-set SD bids left out). Nothing is saved or sent.
+   */
+  async preview(userId: string, marketplaceId: string, input: Partial<Record<MaxBidAdType, unknown>>) {
+    const dbName = await requireDb(userId);
+    const value = parseMaxBids(input, marketplaceId);
+    const rows = hasAnyMax(value) ? await maxBidRepository.overMax(dbName, marketplaceId, value) : [];
+    return {
+      currency: currencySymbolFor(marketplaceId),
+      over_total: rows.length,
+      over_by_type: counts(rows),
+      rows: rows.slice(0, LIST_LIMIT),
+    };
   },
 
   /** "Lower them to the max" on the page: every bid above the max, as the seller's change. */

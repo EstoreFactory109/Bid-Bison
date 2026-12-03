@@ -480,6 +480,22 @@ async function withWindowTotal(
 /** Statuses written to adv_applied_rule_logs: applied, test run, refused, and an explicit no-action. */
 const APPLIED_LOG_STATUSES = new Set(['success', 'dry_run', 'failed', 'skipped']);
 
+/**
+ * One row per order line of the orders report, cancellations dropped, duplicates collapsed:
+ * the one definition of a store sale (getOrderSales, getOrderSalesByAsin). `extraCols` adds
+ * aggregated columns (each starting with ", "). Params: marketplace_id, start date, end date.
+ */
+function orderLinesSql(extraCols = ''): string {
+  return `
+      SELECT purchase_date_n AS report_date, amazon_order_id, sku,
+             MAX(item_price) AS item_price${extraCols}
+      FROM order_report_data
+      WHERE marketplace_id = ? AND purchase_date_n BETWEEN ? AND ?
+        AND COALESCE(order_status, '') NOT LIKE 'Cancel%'
+        AND COALESCE(item_status, '')  NOT LIKE 'Cancel%'
+      GROUP BY purchase_date_n, amazon_order_id, sku`;
+}
+
 export const advertisingRepository = {
 
   async listCampaigns(
@@ -502,10 +518,11 @@ export const advertisingRepository = {
     const col = q.order_column && CAMPAIGN_ORDER_COLS.has(q.order_column) ? q.order_column : 'id';
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
+    // Counted with this list's own conditions (not countCampaigns), so the total matches the rows.
     const [countRows] = await pool.query<RowDataPacket[]>(
       `SELECT COUNT(*) as total FROM (SELECT DISTINCT campaign_id, ad_type FROM all_campaign_list ${where}) _sub`, params,
     );
-    const total = Number((countRows[0] as Record<string, unknown>)['total'] ?? 0);
+    const total = Number((countRows[0] as Record<string, unknown> | undefined)?.['total'] ?? 0);
 
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT t.id, t.ad_type, t.campaign_id, t.portfolio_id, t.campaign_name, t.start_date, t.end_date,
@@ -964,6 +981,26 @@ export const advertisingRepository = {
    * A failure is logged rather than silently returning nothing — a zero
    * denominator turns TACoS into 0%, which reads like a real answer.
    */
+  /**
+   * Store sales per ASIN from the orders report, by the same order-line rule as getOrderSales
+   * (the dashboard's Total Sales): sales and units per ASIN for the period.
+   */
+  async getOrderSalesByAsin(
+    dbName: string,
+    marketplaceId: string,
+    startDate: string,
+    endDate: string,
+  ): Promise<Array<{ asin: string; sales: number; units: number }>> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT UPPER(asin) AS asin, ROUND(IFNULL(SUM(item_price), 0), 2) AS sales, IFNULL(SUM(quantity), 0) AS units
+         FROM (${orderLinesSql(', MAX(asin) AS asin, MAX(quantity) AS quantity')}) _lines
+        WHERE asin IS NOT NULL AND asin <> ''
+        GROUP BY UPPER(asin)`,
+      [marketplaceId, startDate, endDate],
+    );
+    return (rows as RowDataPacket[]).map((r) => ({ asin: String(r['asin']), sales: Number(r['sales'] ?? 0), units: Number(r['units'] ?? 0) }));
+  },
+
   async getOrderSales(
     dbName: string,
     marketplaceId: string,
@@ -972,16 +1009,7 @@ export const advertisingRepository = {
     groupByDate: boolean,
   ): Promise<RowDataPacket[]> {
     const pool = getTenantPool(dbName);
-
-    // One row per order line, cancellations dropped, duplicates collapsed.
-    const lines = `
-      SELECT purchase_date_n AS report_date, amazon_order_id, sku,
-             MAX(item_price) AS item_price
-      FROM order_report_data
-      WHERE marketplace_id = ? AND purchase_date_n BETWEEN ? AND ?
-        AND COALESCE(order_status, '') NOT LIKE 'Cancel%'
-        AND COALESCE(item_status, '')  NOT LIKE 'Cancel%'
-      GROUP BY purchase_date_n, amazon_order_id, sku`;
+    const lines = orderLinesSql();
 
     const sql = groupByDate
       ? `SELECT report_date, ROUND(IFNULL(SUM(item_price), 0), 2) AS sales
@@ -1553,10 +1581,7 @@ export const advertisingRepository = {
     const col = q.order_column && SAFE_COLS.has(q.order_column) ? q.order_column : 'id';
     const dir = q.order_value === 'SORT_ASC' ? 'ASC' : 'DESC';
 
-    const [countRows] = await pool.query<RowDataPacket[]>(
-      `SELECT COUNT(*) as total FROM (SELECT DISTINCT campaign_id, ad_type FROM all_campaign_list ${where}) _sub`, params,
-    );
-    const total = Number((countRows[0] as Record<string, unknown>)['total'] ?? 0);
+    const total = await this.countCampaigns(dbName, q);
 
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT t.id, t.campaign_id, t.campaign_name, t.ad_type, t.state, t.bid_strategy, t.budget_type,
@@ -1579,6 +1604,16 @@ export const advertisingRepository = {
       [...params, limit, offset],
     );
     return { rows, total };
+  },
+
+  /** Campaigns matching these filters, one per (campaign_id, ad_type) like both lists. */
+  async countCampaigns(dbName: string, q: CampaignMetaFilter): Promise<number> {
+    const pool = getTenantPool(dbName);
+    const { where, params } = campaignMetaFilters(q);
+    const [countRows] = await pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) as total FROM (SELECT DISTINCT campaign_id, ad_type FROM all_campaign_list ${where}) _sub`, params,
+    );
+    return Number((countRows[0] as Record<string, unknown> | undefined)?.['total'] ?? 0);
   },
 
   // All campaigns (no pagination) from all_campaign_list for the no_pagination=true case.
@@ -2231,8 +2266,11 @@ export const advertisingRepository = {
     const runSB = !advertisingType || advertisingType === 'SPONSORED_BRANDS';
     const runSD = !advertisingType || advertisingType === 'SPONSORED_DISPLAY';
 
+    // Read through (marketplace_id, report_date): MySQL often picks a full scan of the table
+    // instead (account 593, 30 days: 6.4 s, 0.9 s with the hint, same rows; the agency "All
+    // Clients" overview reads it for every client). A missing index only makes MySQL ignore it.
     const [sp] = runSP ? await pool.query<RowDataPacket[]>(
-      `SELECT campaign_id, campaign_name,
+      `SELECT /*+ INDEX(sp_targeting_report \`idx-sp_targeting_report-marketplace_report_date\`) */ campaign_id, campaign_name,
               IFNULL(SUM(impressions),0) AS impressions,
               IFNULL(SUM(clicks),0) AS clicks,
               IFNULL(SUM(purchases7d),0) AS orders,
