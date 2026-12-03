@@ -42,3 +42,15 @@ export function dailyPatternOf(pattern: string | undefined): { minute: number; h
   const hour = Number(m[2]);
   return minute < 60 && hour < 24 ? { minute, hour } : null;
 }
+
+/** The hour (UTC) the daily rule evaluation fires; the scheduler's pattern and the same-day claim share it. */
+export const RULE_EVAL_HOUR_UTC = 12;
+
+/**
+ * The day a daily run serves: the UTC date of the slot it belongs to. A run between 12:00 on day D
+ * and 11:59 on D+1 serves day D, so a catch-up at 00:30 shares the claim of the missed 12:21 run
+ * and does not use up the next day's.
+ */
+export function ruleEvalSlotDay(now: Date, hour = RULE_EVAL_HOUR_UTC): string {
+  return new Date(now.getTime() - hour * 60 * 60 * 1000).toISOString().slice(0, 10);
+}

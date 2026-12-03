@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { CATCH_UP_GRACE_MS, catchUpDue, dailyPatternOf, lastDailySlot } from '../../utils/schedule-catchup.util.js';
+import { CATCH_UP_GRACE_MS, catchUpDue, dailyPatternOf, lastDailySlot, ruleEvalSlotDay } from '../../utils/schedule-catchup.util.js';
 
 const at = (iso: string) => new Date(iso);
 
@@ -62,5 +62,17 @@ describe('dailyPatternOf', () => {
     expect(dailyPatternOf('5 */4 * * *')).toBeNull();
     expect(dailyPatternOf('61 12 * * *')).toBeNull();
     expect(dailyPatternOf(undefined)).toBeNull();
+  });
+});
+
+describe('ruleEvalSlotDay', () => {
+  it('gives the scheduled run and a same-day catch-up the same day', () => {
+    expect(ruleEvalSlotDay(at('2026-12-03T12:21:00Z'))).toBe('2026-12-03');
+    expect(ruleEvalSlotDay(at('2026-12-03T18:00:00Z'))).toBe('2026-12-03');
+  });
+
+  it('lets a catch-up after midnight share the missed run' + "'" + 's day, not the next one' + "'" + 's', () => {
+    expect(ruleEvalSlotDay(at('2026-12-04T00:30:00Z'))).toBe('2026-12-03');
+    expect(ruleEvalSlotDay(at('2026-12-04T12:21:00Z'))).toBe('2026-12-04');
   });
 });
