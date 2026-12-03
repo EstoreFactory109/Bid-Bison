@@ -63,20 +63,28 @@ async function clearAlerts(
   ).catch(() => null);
 }
 
+/** Alert rows per INSERT statement. */
+const INSERT_BATCH = 500;
+
+/**
+ * Writes the alert rows, INSERT_BATCH a statement. They were written one statement per row:
+ * a large catalogue (account 326: 98,344 Non-Advertised rows) held a worker slot for over an
+ * hour, and with 4 slots the day's later accounts waited for hours (Dec 2026). A batch that
+ * fails is logged and the rest are still written (as before, one bad row never stops the list).
+ */
 async function insertAlerts(
   pool: ReturnType<typeof getTenantPool>,
   marketplaceId: string,
   alertType: string,
   records: Record<string, unknown>[],
 ): Promise<void> {
-  if (!records.length) return;
-  for (const record of records) {
+  for (const batch of chunk(records, INSERT_BATCH)) {
     await pool.query(
       `INSERT INTO recommendation_alerts_history
          (alert_type, marketplace_id, history_date, json_data, is_read, created_at, updated_at)
-       VALUES (?, ?, CURDATE(), ?, 0, UNIX_TIMESTAMP(), UNIX_TIMESTAMP())`,
-      [alertType, marketplaceId, JSON.stringify(record)],
-    ).catch(() => null);
+       VALUES ${batch.map(() => '(?, ?, CURDATE(), ?, 0, UNIX_TIMESTAMP(), UNIX_TIMESTAMP())').join(', ')}`,
+      batch.flatMap((record) => [alertType, marketplaceId, JSON.stringify(record)]),
+    ).catch((err: Error) => logger.warn(`recommendation: ${alertType} insert of ${batch.length} rows failed marketplace=${marketplaceId}: ${err.message}`));
   }
 }
 
@@ -789,7 +797,9 @@ const recommendationWorker = registerWorker(new Worker<RecommendationJobData>(
   },
   {
     connection: redisConnection,
-    concurrency: 4,
+    // 6, was 4: a job now waits on Amazon (the Non-Advertised list, the Pricing API for the Buy Box
+    // alert, about 30 s a request per seller), and those limits are per seller, not shared.
+    concurrency: 6,
     autorun: false,
   },
 ));
