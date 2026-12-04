@@ -6,6 +6,9 @@ import MarketplaceStep from '../onboarding/steps/MarketplaceStep';
 import SellerStep from '../onboarding/steps/SellerStep';
 import AdsStep from '../onboarding/steps/AdsStep';
 import { PageJsWrapper } from '../style';
+// The step components (marketplace cards, Connect boxes) are styled here. Pages are lazy loaded,
+// so without this import the page was unstyled unless the onboarding page had been opened first.
+import '../onboarding/onboarding.css';
 
 const STEPS = ['Choose Marketplace', 'Connect Seller', 'Connect Ads', 'Select Profile'];
 
