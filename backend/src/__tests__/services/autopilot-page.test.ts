@@ -137,7 +137,7 @@ describe('nextWeeklyCheck', () => {
 
 describe('dailySummary', () => {
   const none = { campaigns: 0, ad_groups: 0, keywords: 0, product_ads: 0, other: 0 };
-  const base = { up: 0, down: 0, budgets: 0, added: 0, blocked: 0, moved: 0, paused: none, resumed: 0 };
+  const base = { up: 0, down: 0, rule_up: 0, rule_down: 0, budgets: 0, added: 0, blocked: 0, moved: 0, paused: none, resumed: 0 };
   it('reads like a sentence', () => {
     expect(dailySummary({ ...base, up: 12, down: 1, added: 4 }))
       .toBe('Bid Bison raised 12 bids, lowered 1 bid, added 4 keywords.');
@@ -149,6 +149,14 @@ describe('dailySummary', () => {
       .toBe('Bid Bison raised 44 bids, lowered 26 bids, added 2 keywords, blocked 3 search terms, paused 21 product ads.');
     expect(dailySummary({ ...base, paused: { ...none, campaigns: 1, keywords: 2 } }))
       .toBe('Bid Bison paused 1 campaign, 2 keywords.');
+  });
+
+  it('keeps the AI check bids apart from Rule Book rules (That Mouse 3 Dec: 85 vs 18)', () => {
+    expect(dailySummary({ ...base, up: 18, down: 31, rule_up: 67 }))
+      .toBe('Bid Bison AI strategies raised 18 bids, lowered 31 bids, Rule Book rules raised 67 bids.');
+    expect(dailySummary({ ...base, rule_up: 3, rule_down: 1 }))
+      .toBe('Bid Bison Rule Book rules raised 3 bids, lowered 1 bid.');
+    expect(dailySummary({ ...base, up: 2 })).toBe('Bid Bison raised 2 bids.');
   });
 
   it('says a move is a move, not a block of a term that does not sell', () => {
@@ -167,6 +175,14 @@ describe('dayCountsOf', () => {
     expect(c.moved).toBe(2);
     expect(c.paused).toEqual({ campaigns: 0, ad_groups: 0, keywords: 1, product_ads: 21, other: 1 });
     expect(c.up).toBe(0);
+  });
+
+  it('counts AI bids (Autopilot rows and AI strategy masters) apart from Rule Book rule bids', () => {
+    const sql = dayCountsSql('ce', [7, 9]);
+    expect(sql).toContain(`(ce.source = 'autopilot' OR (ce.source = 'rule' AND ce.source_id IN (7,9)))`);
+    expect(sql).toMatch(/AS rule_up/);
+    expect(dayCountsSql('ce')).toContain(`ce.source = 'autopilot'`);
+    expect(dayCountsOf({ up: '18', down: '31', rule_up: '67' })).toMatchObject({ up: 18, down: 31, rule_up: 67, rule_down: 0 });
   });
 
   it('builds its blocked and moved columns from the one moved-term predicate', () => {

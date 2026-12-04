@@ -17,7 +17,11 @@ export const plural = (n: number, one: string, many: string): string => `${n} ${
 
 /** One day of Bid Bison's changes, counted by kind. */
 export interface DayCounts {
-  up: number; down: number; budgets: number;
+  /** Bids raised / lowered by AI strategies (Autopilot included): what the AI check reports. */
+  up: number; down: number;
+  /** Bids raised / lowered by Rule Book rules (not the AI check). */
+  rule_up: number; rule_down: number;
+  budgets: number;
   /** Keywords / product targets added, not counting the ones a move added (`moved` says those). */
   added: number;
   /** Search terms blocked as waste (not moved). */
@@ -33,11 +37,29 @@ export interface DayCounts {
  * The per-day counts as SQL select columns over change_events alias `a` (with SUM), read back
  * by dayCountsOf. Shared by the Autopilot diary and the AI timeline so both count alike.
  */
-export function dayCountsSql(a: string): string {
+/**
+ * A bid change made by an AI strategy, which is what an AI check counts: Autopilot's own rows,
+ * or a rule row whose master is an AI strategy (`aiMasterIds`). Every other `rule` bid row is a
+ * Rule Book rule. They used to be summed together, so the timeline said 85 raised against the
+ * check's 18 (That Mouse, 3 Dec 2026).
+ */
+export function aiBidSql(a: string, aiMasterIds: readonly number[]): string {
+  const ids = aiMasterIds.filter((n) => Number.isInteger(n) && n > 0);
+  return ids.length
+    ? `(${a}.source = 'autopilot' OR (${a}.source = 'rule' AND ${a}.source_id IN (${ids.join(',')})))`
+    : `${a}.source = 'autopilot'`;
+}
+
+export function dayCountsSql(a: string, aiMasterIds: readonly number[] = []): string {
   const neg = `${a}.field = 'created' AND ${a}.entity_type LIKE 'negative%'`;
   const paused = (types: string) => `SUM(${a}.field = 'state' AND ${a}.new_value = 'PAUSED' AND ${a}.entity_type IN (${types}))`;
-  return `SUM(${a}.field = 'bid' AND CAST(${a}.new_value AS DECIMAL(12,2)) > CAST(${a}.old_value AS DECIMAL(12,2))) AS up,
-              SUM(${a}.field = 'bid' AND CAST(${a}.new_value AS DECIMAL(12,2)) < CAST(${a}.old_value AS DECIMAL(12,2))) AS down,
+  const ai = aiBidSql(a, aiMasterIds);
+  const rise = `${a}.field = 'bid' AND CAST(${a}.new_value AS DECIMAL(12,2)) > CAST(${a}.old_value AS DECIMAL(12,2))`;
+  const fall = `${a}.field = 'bid' AND CAST(${a}.new_value AS DECIMAL(12,2)) < CAST(${a}.old_value AS DECIMAL(12,2))`;
+  return `SUM(${rise} AND ${ai}) AS up,
+              SUM(${fall} AND ${ai}) AS down,
+              SUM(${rise} AND NOT ${ai}) AS rule_up,
+              SUM(${fall} AND NOT ${ai}) AS rule_down,
               SUM(${a}.field = 'budget') AS budgets,
               SUM(${a}.field = 'created' AND ${a}.entity_type IN ('keyword','target') AND NOT ${movedIntoSql(a)}) AS added,
               MAX(CASE WHEN ${a}.field = 'created' AND ${a}.entity_type IN ('keyword','target') AND NOT ${movedIntoSql(a)} THEN ${a}.created_at END) AS added_at,
@@ -58,7 +80,7 @@ export function dayCountsOf(r: Record<string, unknown>): DayCounts {
   const n = (k: string): number => Number(r[k] ?? 0) || 0;
   const campaigns = n('paused_campaigns'), adGroups = n('paused_ad_groups'), keywords = n('paused_keywords'), productAds = n('paused_product_ads');
   return {
-    up: n('up'), down: n('down'), budgets: n('budgets'),
+    up: n('up'), down: n('down'), rule_up: n('rule_up'), rule_down: n('rule_down'), budgets: n('budgets'),
     // A move adds the keyword(s) AND blocks the term: one action, said once, as a move. Its
     // keyword rows (one per match type) are left out of `added` in the SQL (movedIntoSql).
     added: n('added'),

@@ -212,7 +212,7 @@ describe('successRate', () => {
 describe('timeline lines', () => {
   it('describes a check from its counts only', () => {
     expect(checkLine({ n: 14, seen: 312, raised: 11, lowered: 7, measuring: 48, kept: 6, left_alone: 240 }))
-      .toBe('Check #14 · 312 keywords checked · 18 bids adjusted · 240 left alone · 6 kept · 48 measuring');
+      .toBe('Check #14 · 312 keywords checked · 11 raised, 7 lowered · 240 left alone · 6 kept · 48 measuring');
     expect(checkLine({ n: 2, seen: 1, raised: 0, lowered: 0, measuring: 0, kept: 0, left_alone: 1 }))
       .toBe('Check #2 · 1 keyword checked · 1 left alone');
   });

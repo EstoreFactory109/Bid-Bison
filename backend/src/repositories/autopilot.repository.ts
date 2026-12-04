@@ -762,6 +762,18 @@ export const autopilotRepository = {
   },
 
   /**
+   * Every AI strategy master of the marketplace (Autopilot's and the seller's own AI Strategies
+   * page): the ones an AI check covers, so their bid changes are "the AI's" and every other rule's
+   * are Rule Book changes. Fails open to an empty list (then only Autopilot's own rows count).
+   */
+  async listAiMasterIds(dbName: string, marketplaceId: string): Promise<number[]> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT id FROM master_rule_data WHERE marketplace_id = ? AND rule_mode = 'AI_STRATEGY'`, [marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+    return (rows as RowDataPacket[]).map((r) => Number(r['id'])).filter((n) => Number.isFinite(n));
+  },
+
+  /**
    * Autopilot strategies that a later plan replaced: every master any plan created, minus
    * the ones in each marketplace's latest applied plan. Every plan switches the previous
    * plan's strategies off and starts its own, so without this the AI Strategies list fills
