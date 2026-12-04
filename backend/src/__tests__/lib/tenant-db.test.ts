@@ -26,6 +26,7 @@ import {
   assertSafeDbName,
   evictTenantPool,
   getTenantPool,
+  runAsApiRequest,
   sweepIdleTenantPools,
 } from '../../lib/tenant-db.js';
 import { buildDbName } from '../../services/db-provisioner.service.js';
@@ -398,5 +399,26 @@ describe('idle pool reclamation', () => {
     expect(sweepIdleTenantPools(Date.now() + 2 * 60_000)).toContain(name);
     expect(pool.end).toHaveBeenCalledOnce();
     delete process.env['TENANT_POOL_IDLE_MINUTES'];
+  });
+});
+
+describe('page requests and background jobs use separate pools (4 Dec 2026: a job held all 5)', () => {
+  it('gives an API request its own pool of the tenant, reused within requests, and evicts both', async () => {
+    const name = freshName();
+    const job = getTenantPool(name);
+    const api = runAsApiRequest(() => getTenantPool(name));
+    expect(api).not.toBe(job);
+    expect(runAsApiRequest(() => getTenantPool(name))).toBe(api);
+    expect(getTenantPool(name)).toBe(job);
+    await evictTenantPool(name);
+    expect(getTenantPool(name)).not.toBe(job);
+    expect(runAsApiRequest(() => getTenantPool(name))).not.toBe(api);
+  });
+
+  it('keeps the request context across awaits', async () => {
+    const name = freshName();
+    const api = runAsApiRequest(() => getTenantPool(name));
+    const later = await runAsApiRequest(async () => { await new Promise((r) => setTimeout(r, 1)); return getTenantPool(name); });
+    expect(later).toBe(api);
   });
 });

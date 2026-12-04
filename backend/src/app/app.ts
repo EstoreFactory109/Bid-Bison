@@ -39,6 +39,7 @@ import emailPreferenceRoutes from '../routes/email-preference.routes.js';
 import emailTrackRoutes from '../routes/email-track.routes.js';
 import lifecycleActionRoutes from '../routes/lifecycle-action.routes.js';
 import { correlationMiddleware } from '../utils/trace.util.js';
+import { apiPoolMiddleware } from '../lib/tenant-db.js';
 import { apiLimiter, exportLimiter } from '../middleware/rate-limit.middleware.js';
 import { errorMiddleware } from '../middleware/error.middleware.js';
 import { attributionWindowMiddleware } from '../middleware/attribution-window.middleware.js';
@@ -131,6 +132,8 @@ app.use(express.urlencoded({ extended: true, limit: '16mb' }));
 
 // Attach correlation ID to every request/response
 app.use(correlationMiddleware);
+// Page requests use their own tenant pools, so a long background job never makes a page wait.
+app.use(apiPoolMiddleware);
 
 // ── General API rate limiter (300 req / 1 min per IP) ────────────────────
 // Applied once before all /api/v1 route groups.

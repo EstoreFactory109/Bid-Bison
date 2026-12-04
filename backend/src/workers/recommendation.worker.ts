@@ -15,7 +15,7 @@ import { nonAdvertisedRecords } from '../utils/product-alert.util.js';
 import { chunk } from '../utils/number.util.js';
 import { LATEST_LISTING_SNAPSHOT_JOIN, OUT_OF_STOCK_STATUS_SQL } from '../utils/product-alert.util.js';
 import { buyBoxService } from '../services/buy-box.service.js';
-import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
+import type { PoolConnection, RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import type { RecommendationJobData, KpiSnapshot } from '../types/advertising.types.js';
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -140,6 +140,16 @@ async function runKpiAlerts(data: RecommendationJobData): Promise<void> {
   logger.info(`recommendation-kpi: generated ${generated} alerts userId=${data.userId} marketplace=${data.marketplaceId}`);
 }
 
+/**
+ * A read that failed (timed out under the 10-minute statement cap, lost its connection...) keeps
+ * the previous alerts: clearing them and writing nothing would read as "no problems". Shared
+ * sentinel, compared by identity.
+ */
+const READ_FAILED: RowDataPacket[] = [];
+function keepPrevious(marketplaceId: string, alertType: string): void {
+  logger.warn(`recommendation-product: ${alertType} kept the previous alerts, the read failed marketplace=${marketplaceId}`);
+}
+
 // ── Product-level alerts ──────────────────────────────────────────────────────
 
 // Latest row per ASIN from product_report_data
@@ -151,6 +161,44 @@ const LATEST_PRODUCT_JOIN = `
     GROUP BY asin1
   ) _latest ON p.id = _latest.max_id
 `;
+
+/**
+ * The latest row per ASIN, worked out ONCE per job into a temporary table on one connection, and
+ * the join that reads it (same one `?` marketplace parameter as LATEST_PRODUCT_JOIN, so callers'
+ * parameters do not change). Four alerts used to recompute it from the whole listings history:
+ * 86 s each on Trueline Automotive (9.6M rows, 98k ASINs), past the 10-minute statement cap with
+ * the other reads, holding the tenant's connections (4 Dec 2026). If the temporary table cannot be
+ * made, the plain pool and LATEST_PRODUCT_JOIN are used, as before.
+ */
+async function openLatestRows(
+  pool: ReturnType<typeof getTenantPool>,
+  marketplaceId: string,
+): Promise<{ db: Pick<ReturnType<typeof getTenantPool>, 'query'>; join: string; release: () => Promise<void> }> {
+  let conn: PoolConnection | null = null;
+  try {
+    conn = await pool.getConnection();
+    await conn.query('DROP TEMPORARY TABLE IF EXISTS _rec_latest');
+    await conn.query(
+      `CREATE TEMPORARY TABLE _rec_latest (PRIMARY KEY (max_id))
+       SELECT CAST(? AS CHAR(64)) AS marketplace_id, MAX(id) AS max_id
+         FROM product_report_data WHERE marketplace_id = ? GROUP BY asin1`,
+      [marketplaceId, marketplaceId],
+    );
+    const held = conn;
+    return {
+      db: held,
+      join: `INNER JOIN (SELECT max_id FROM _rec_latest WHERE marketplace_id = ?) _latest ON p.id = _latest.max_id`,
+      release: async () => {
+        await held.query('DROP TEMPORARY TABLE IF EXISTS _rec_latest').catch(() => undefined);
+        held.release();
+      },
+    };
+  } catch (err) {
+    logger.warn(`recommendation-product: latest-row table failed marketplace=${marketplaceId}, reading per alert: ${(err as Error).message}`);
+    conn?.release();
+    return { db: pool, join: LATEST_PRODUCT_JOIN, release: async () => undefined };
+  }
+}
 
 const PRODUCT_COLS = `
   p.asin1, p.parent_asin, p.seller_sku, p.item_name,
@@ -291,12 +339,14 @@ async function runProductAlerts(
   // ── non_advertised ───────────────────────────────────────────────────────
   await runNonAdvertisedAlert(pool, data);
 
+  const latest = await openLatestRows(pool, marketplaceId);
+  try {
   // ── sales_price_changes ──────────────────────────────────────────────────
   // new_price is never written by the pipeline. Instead compare the current price
   // (latest row per ASIN) with the price from the oldest row created > 7 days ago.
   // If prices differ, a price change occurred in the last 7 days.
   {
-    const [rows] = await pool.query<RowDataPacket[]>(
+    const [rows] = await latest.db.query<RowDataPacket[]>(
       `SELECT
          p.asin1, p.parent_asin, p.seller_sku, p.item_name,
          (
@@ -309,10 +359,7 @@ async function runProductAlerts(
          p.price AS current_price, p_hist.price AS previous_price,
          p.stock_quantity, p.ineligible_status, p.fulfillment_channel, p.source, p.product_id
        FROM product_report_data p
-       INNER JOIN (
-         SELECT asin1, MAX(id) AS max_id
-         FROM product_report_data WHERE marketplace_id = ? GROUP BY asin1
-       ) _latest ON p.id = _latest.max_id
+       ${latest.join}
        INNER JOIN (
          SELECT asin1, MAX(id) AS hist_id
          FROM product_report_data
@@ -326,18 +373,22 @@ async function runProductAlerts(
       [marketplaceId, marketplaceId, marketplaceId],
     ).catch((err: Error) => {
       logger.warn(`recommendation-product: sales_price_changes query failed marketplace=${marketplaceId}: ${err.message}`);
-      return [[] as RowDataPacket[], null];
+      return [READ_FAILED, null] as [RowDataPacket[], null];
     });
-    await clearAlerts(pool, marketplaceId, 'sales_price_changes');
-    await insertAlerts(pool, marketplaceId, 'sales_price_changes', rows as Record<string, unknown>[]);
-    logger.info(`recommendation-product: sales_price_changes=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+    if (rows === READ_FAILED) {
+      keepPrevious(marketplaceId, 'sales_price_changes');
+    } else {
+      await clearAlerts(pool, marketplaceId, 'sales_price_changes');
+      await insertAlerts(pool, marketplaceId, 'sales_price_changes', rows as Record<string, unknown>[]);
+      logger.info(`recommendation-product: sales_price_changes=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+    }
   }
 
   // ── diff_sku_of_same_asin ────────────────────────────────────────────────
   // ASINs that have more than one distinct seller_sku in the product catalog.
   // Returns one row per ASIN (latest product data) plus sku_count and all_skus.
   {
-    const [rows] = await pool.query<RowDataPacket[]>(
+    const [rows] = await latest.db.query<RowDataPacket[]>(
       `SELECT
          p.asin1, p.parent_asin, p.seller_sku, p.item_name,
          (
@@ -351,12 +402,7 @@ async function runProductAlerts(
          _multi.sku_count,
          _multi.all_skus
        FROM product_report_data p
-       INNER JOIN (
-         SELECT asin1, MAX(id) AS max_id
-         FROM product_report_data
-         WHERE marketplace_id = ?
-         GROUP BY asin1
-       ) _latest ON p.id = _latest.max_id
+       ${latest.join}
        INNER JOIN (
          SELECT asin1,
                 COUNT(DISTINCT seller_sku)            AS sku_count,
@@ -370,11 +416,15 @@ async function runProductAlerts(
       [marketplaceId, marketplaceId, marketplaceId],
     ).catch((err: Error) => {
       logger.warn(`recommendation-product: diff_sku_of_same_asin query failed marketplace=${marketplaceId}: ${err.message}`);
-      return [[] as RowDataPacket[], null];
+      return [READ_FAILED, null] as [RowDataPacket[], null];
     });
-    await clearAlerts(pool, marketplaceId, 'diff_sku_of_same_asin');
-    await insertAlerts(pool, marketplaceId, 'diff_sku_of_same_asin', rows as Record<string, unknown>[]);
-    logger.info(`recommendation-product: diff_sku_of_same_asin=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+    if (rows === READ_FAILED) {
+      keepPrevious(marketplaceId, 'diff_sku_of_same_asin');
+    } else {
+      await clearAlerts(pool, marketplaceId, 'diff_sku_of_same_asin');
+      await insertAlerts(pool, marketplaceId, 'diff_sku_of_same_asin', rows as Record<string, unknown>[]);
+      logger.info(`recommendation-product: diff_sku_of_same_asin=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+    }
   }
 
   // ── product_issue_duration ───────────────────────────────────────────────
@@ -382,10 +432,10 @@ async function runProductAlerts(
   // updated_at is refreshed on every sync so it cannot detect duration — we use
   // the presence of an older historical row with stock=0 instead.
   {
-    const [rows] = await pool.query<RowDataPacket[]>(
+    const [rows] = await latest.db.query<RowDataPacket[]>(
       `SELECT ${PRODUCT_COLS}, _oos.first_oos_at
        FROM product_report_data p
-       ${LATEST_PRODUCT_JOIN}
+       ${latest.join}
        INNER JOIN (
          SELECT asin1, MIN(created_at) AS first_oos_at
          FROM product_report_data
@@ -397,11 +447,15 @@ async function runProductAlerts(
       [marketplaceId, marketplaceId, marketplaceId],
     ).catch((err: Error) => {
       logger.warn(`recommendation-product: product_issue_duration query failed marketplace=${marketplaceId}: ${err.message}`);
-      return [[] as RowDataPacket[], null];
+      return [READ_FAILED, null] as [RowDataPacket[], null];
     });
-    await clearAlerts(pool, marketplaceId, 'product_issue_duration');
-    await insertAlerts(pool, marketplaceId, 'product_issue_duration', rows as Record<string, unknown>[]);
-    logger.info(`recommendation-product: product_issue_duration=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+    if (rows === READ_FAILED) {
+      keepPrevious(marketplaceId, 'product_issue_duration');
+    } else {
+      await clearAlerts(pool, marketplaceId, 'product_issue_duration');
+      await insertAlerts(pool, marketplaceId, 'product_issue_duration', rows as Record<string, unknown>[]);
+      logger.info(`recommendation-product: product_issue_duration=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+    }
   }
 
   // ── campaigns_rejected ───────────────────────────────────────────────────
@@ -446,11 +500,15 @@ async function runProductAlerts(
       [marketplaceId, marketplaceId, marketplaceId, marketplaceId, marketplaceId, marketplaceId],
     ).catch((err: Error) => {
       logger.warn(`recommendation-product: campaigns_rejected query failed marketplace=${marketplaceId}: ${err.message}`);
-      return [[] as RowDataPacket[], null];
+      return [READ_FAILED, null] as [RowDataPacket[], null];
     });
-    await clearAlerts(pool, marketplaceId, 'campaigns_rejected');
-    await insertAlerts(pool, marketplaceId, 'campaigns_rejected', rows as Record<string, unknown>[]);
-    logger.info(`recommendation-product: campaigns_rejected=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+    if (rows === READ_FAILED) {
+      keepPrevious(marketplaceId, 'campaigns_rejected');
+    } else {
+      await clearAlerts(pool, marketplaceId, 'campaigns_rejected');
+      await insertAlerts(pool, marketplaceId, 'campaigns_rejected', rows as Record<string, unknown>[]);
+      logger.info(`recommendation-product: campaigns_rejected=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+    }
   }
 
   // ── acos_increasing_by_higher_margin ─────────────────────────────────────
@@ -574,21 +632,25 @@ async function runProductAlerts(
   // Products whose listing status is NOT Active (Inactive, Suppressed, Incomplete, etc).
   // ineligible_status column is never written by the pipeline, so we use status instead.
   {
-    const [rows] = await pool.query<RowDataPacket[]>(
+    const [rows] = await latest.db.query<RowDataPacket[]>(
       `SELECT ${PRODUCT_COLS}
        FROM product_report_data p
-       ${LATEST_PRODUCT_JOIN}
+       ${latest.join}
        WHERE p.marketplace_id = ?
          AND p.status IS NOT NULL AND p.status != ''
          AND LOWER(p.status) != 'active'`,
       [marketplaceId, marketplaceId],
     ).catch((err: Error) => {
       logger.warn(`recommendation-product: ineligible_ads query failed marketplace=${marketplaceId}: ${err.message}`);
-      return [[] as RowDataPacket[], null];
+      return [READ_FAILED, null] as [RowDataPacket[], null];
     });
-    await clearAlerts(pool, marketplaceId, 'ineligible_ads');
-    await insertAlerts(pool, marketplaceId, 'ineligible_ads', rows as Record<string, unknown>[]);
-    logger.info(`recommendation-product: ineligible_ads=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+    if (rows === READ_FAILED) {
+      keepPrevious(marketplaceId, 'ineligible_ads');
+    } else {
+      await clearAlerts(pool, marketplaceId, 'ineligible_ads');
+      await insertAlerts(pool, marketplaceId, 'ineligible_ads', rows as Record<string, unknown>[]);
+      logger.info(`recommendation-product: ineligible_ads=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+    }
   }
 
   // ── payment_billing_notifications ────────────────────────────────────────
@@ -606,6 +668,10 @@ async function runProductAlerts(
     await clearAlerts(pool, marketplaceId, 'payment_billing_notifications');
     await insertAlerts(pool, marketplaceId, 'payment_billing_notifications', rows as Record<string, unknown>[]);
     logger.info(`recommendation-product: payment_billing_notifications=${(rows as RowDataPacket[]).length} marketplace=${marketplaceId}`);
+  }
+
+  } finally {
+    await latest.release();
   }
 
   // ── negative_seller_feedbacks ────────────────────────────────────────────

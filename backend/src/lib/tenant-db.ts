@@ -1,6 +1,30 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import mysql from 'mysql2/promise';
 
 const poolCache = new Map<string, mysql.Pool>();
+
+/**
+ * Page requests and background jobs get SEPARATE pools per tenant. With one shared pool of 5, a
+ * tenant's recommendation job (minutes-long product_report_data reads on a 9.6M-row table) held
+ * every connection and the Dashboard's requests queued behind it: 0 of 5 sections after 124 s
+ * (Trueline Automotive, Master Tops, 4 Dec 2026). The API middleware marks a request with
+ * `runAsApiRequest`; everything else (workers, scheduler, scripts) keeps the plain pool.
+ */
+const apiRequest = new AsyncLocalStorage<true>();
+const API_SUFFIX = '#api';
+
+/** Runs `fn` (an API request's handler chain) on the tenants' page-request pools. */
+export function runAsApiRequest<T>(fn: () => T): T {
+  return apiRequest.run(true, fn);
+}
+
+/** Express middleware form of runAsApiRequest. */
+export function apiPoolMiddleware(_req: unknown, _res: unknown, next: () => void): void {
+  apiRequest.run(true, next);
+}
+
+const poolKey = (dbName: string): string => (apiRequest.getStore() ? `${dbName}${API_SUFFIX}` : dbName);
+const dbOfKey = (key: string): string => (key.endsWith(API_SUFFIX) ? key.slice(0, -API_SUFFIX.length) : key);
 
 /**
  * Last time each tenant pool was actually *used* — not merely handed out.
@@ -87,9 +111,10 @@ function trackUsage(pool: mysql.Pool, dbName: string): mysql.Pool {
  */
 export function getTenantPool(dbName: string): mysql.Pool {
   assertSafeDbName(dbName);
-  lastUsed.set(dbName, Date.now());
+  const key = poolKey(dbName);
+  lastUsed.set(key, Date.now());
 
-  if (!poolCache.has(dbName)) {
+  if (!poolCache.has(key)) {
     const pool = mysql.createPool({
       host:               process.env['DB_HOST'] ?? 'localhost',
       port:               Number(process.env['DB_PORT'] ?? '3306'),
@@ -129,10 +154,10 @@ export function getTenantPool(dbName: string): mysql.Pool {
           .query(`SET SESSION max_execution_time = ${maxMs}`, () => undefined);
       });
     }
-    poolCache.set(dbName, trackUsage(pool, dbName));
+    poolCache.set(key, trackUsage(pool, key));
   }
 
-  return poolCache.get(dbName)!;
+  return poolCache.get(key)!;
 }
 
 /**
@@ -151,12 +176,12 @@ export function getTenantPool(dbName: string): mysql.Pool {
 export function sweepIdleTenantPools(now = Date.now()): string[] {
   const cutoff = now - idleEvictMs();
   const evicted: string[] = [];
-  for (const [dbName, ts] of [...lastUsed]) {
+  for (const [key, ts] of [...lastUsed]) {
     if (ts > cutoff) continue;
-    const pool = poolCache.get(dbName);
-    poolCache.delete(dbName);
-    lastUsed.delete(dbName);
-    evicted.push(dbName);
+    const pool = poolCache.get(key);
+    poolCache.delete(key);
+    lastUsed.delete(key);
+    evicted.push(dbOfKey(key));
     // end() drains active connections before closing; nothing waits on it here.
     // Wrapped in Promise.resolve because a pool that is already broken can throw
     // synchronously rather than returning a promise, and a throw in this loop
@@ -187,10 +212,12 @@ export function tenantPoolCount(): number {
  * are released and the bad pool is not reused on the next job attempt.
  */
 export async function evictTenantPool(dbName: string): Promise<void> {
-  const pool = poolCache.get(dbName);
-  lastUsed.delete(dbName);
-  if (pool) {
-    poolCache.delete(dbName);
+  // Both the job pool and the page-request pool of the tenant.
+  for (const key of [dbName, `${dbName}${API_SUFFIX}`]) {
+    const pool = poolCache.get(key);
+    lastUsed.delete(key);
+    if (!pool) continue;
+    poolCache.delete(key);
     try {
       await pool.end();
     } catch {
