@@ -186,7 +186,7 @@ const ManageUser = () => {
   const [autopilotEnabled, setAutopilotEnabled] = useState<boolean | null>(null);
   const [autopilotToggleLoading, setAutopilotToggleLoading] = useState(false);
   const [exportLoading, setExportLoading] = useState(false);
-  const [connectionStatus, setConnectionStatus] = useState<Record<number, { sp_connected: boolean; ads_connected: boolean; amz_seller_type?: string | null; card_connected?: boolean; brand_name?: string | null } | null>>({});
+  const [connectionStatus, setConnectionStatus] = useState<Record<number, { sp_connected: boolean; sp_refused?: boolean; sp_refused_reason?: string | null; ads_connected: boolean; amz_seller_type?: string | null; card_connected?: boolean; brand_name?: string | null } | null>>({});
   const [expandedAgencies, setExpandedAgencies] = useState<Set<number>>(new Set());
   const [agencyClients, setAgencyClients] = useState<Record<number, any[]>>({});
   const [agencyClientsLoading, setAgencyClientsLoading] = useState<Set<number>>(new Set());
@@ -1054,6 +1054,18 @@ const ManageUser = () => {
     const status = connectionStatus[userId];
     if (!status) return <span className="text-muted" style={{ fontSize: 12 }}>-</span>;
     const connected = !!status[field];
+    // Connected, but Amazon refuses the account's reports (403 / needs reconnecting): not a green tick.
+    if (connected && field === 'sp_connected' && status.sp_refused) {
+      return (
+        <i
+          className="ki-duotone ki-information-5 fs-1"
+          style={{ color: "#f59e0b" }}
+          title={status.sp_refused_reason || "Connected, but Amazon refuses its reports. The seller must reconnect Amazon Selling Partner."}
+        >
+          <span className="path1" /><span className="path2" /><span className="path3" />
+        </i>
+      );
+    }
     return connected ? (
       <i className="ki-duotone ki-check-circle fs-1" style={{ color: "#22c55e" }} title="Connected">
         <span className="path1" /><span className="path2" /><span className="path3" />
