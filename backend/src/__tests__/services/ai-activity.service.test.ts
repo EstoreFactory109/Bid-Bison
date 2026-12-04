@@ -41,7 +41,7 @@ describe('timeline', () => {
     ]);
     const items = await aiActivityService.timeline('esf_db_x', 'MP1', 40);
     expect(items.map((i) => i.kind)).toEqual(['check', 'found', 'results', 'check']);
-    expect(items[0]!.title).toBe('Check #14 · 100 keywords checked · 3 bids adjusted · 93 left alone · 4 measuring');
+    expect(items[0]!.title).toBe('Check #14 · 100 keywords checked · 2 raised, 1 lowered · 93 left alone · 4 measuring');
     expect(items[0]!.check_id).toBe(9);
     expect(items[3]!.title.startsWith('Check #13')).toBe(true);
     expect(items[1]!.title).toBe('Found 2 new profitable keywords and added them to your campaigns.');

@@ -29,6 +29,7 @@ import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 import AttributionToggle from "../../../component/attribution-toggle";
 import { useAttributionWindow } from "../../../core/attribution/attributionWindow";
 import CheckReportCard from "../../../component/ai-activity/check-report-card";
+import SlowLoadNote from "./lib/slow-load-note";
 import { advertisingProfileId } from "../../../utils/profile-id";
 const getSelectedProfileId = (contextValue: any): string | undefined =>
   advertisingProfileId(contextValue?.data?.selected_account);
@@ -549,6 +550,15 @@ const Dashboard = () => {
       id="kt_content_container"
     >
       <CheckReportCard marketplaceId={all_filter?.marketplace_id} />
+      <SlowLoadNote
+        panels={[
+          activeCampaignCardLoading,
+          performanceMetricsCardLoading,
+          dailyPerformanceTrendChartLoading,
+          targetingCardLoading,
+          targetingCardGraphLoading,
+        ]}
+      />
       <div className="row gy-5 g-xl-5 mb-5 px-0 mx-0">
         <div className="col-xxl-12 px-0 mx-0">
           <div

@@ -1,4 +1,5 @@
 import React from "react";
+import { formatMoneyCents } from "../../../../utils/format";
 import { NumberWithCommas } from "../../../../config";
 import { Skeleton, Tooltip } from "antd";
 import { Icon } from "@iconify/react/dist/iconify.js";
@@ -576,10 +577,7 @@ export default function (props) {
                           </div>
                           <div>
                             <label className="fw-bold fs-2">
-                              {currency_sign}
-                              {NumberWithCommas(
-                                performanceMetricsCardData?.spend?.current || 0
-                              )}
+                              {formatMoneyCents(Number(performanceMetricsCardData?.spend?.current || 0), currency_sign)}
                             </label>
                           </div>
                         </div>
@@ -607,10 +605,7 @@ export default function (props) {
                       <div className="separator separator-dashed my-2"></div>
                       <div className="d-flex justify-content-between">
                         <span className="text-muted fs-6">
-                          {currency_sign}
-                          {NumberWithCommas(
-                            performanceMetricsCardData?.spend?.prev || 0
-                          )}
+                          {formatMoneyCents(Number(performanceMetricsCardData?.spend?.prev || 0), currency_sign)}
                         </span>
                         {performanceMetricsCardData?.spend?.change_percentage >
                         0 ? (
@@ -655,10 +650,7 @@ export default function (props) {
                           </div>
                           <div>
                             <label className="fw-bold fs-2">
-                              {currency_sign}
-                              {NumberWithCommas(
-                                performanceMetricsCardData?.sales?.current || 0
-                              )}
+                              {formatMoneyCents(Number(performanceMetricsCardData?.sales?.current || 0), currency_sign)}
                             </label>
                           </div>
                         </div>
@@ -687,10 +679,7 @@ export default function (props) {
                       <div className="separator separator-dashed my-2"></div>
                       <div className="d-flex justify-content-between">
                         <span className="text-muted fs-6">
-                          {currency_sign}
-                          {NumberWithCommas(
-                            performanceMetricsCardData?.sales?.prev || 0
-                          )}
+                          {formatMoneyCents(Number(performanceMetricsCardData?.sales?.prev || 0), currency_sign)}
                         </span>
                         {performanceMetricsCardData?.sales?.change_percentage >
                         0 ? (
@@ -738,18 +727,20 @@ export default function (props) {
                           </div>
                           <div>
                             {storeSalesUnavailable ? (
-                              <Tooltip title={storeSalesReason}>
-                                <label className="fw-bold fs-3 text-gray-600 cursor-pointer">
+                              <>
+                                <label className="fw-bold fs-3 text-gray-600">
                                   Not available
                                 </label>
-                              </Tooltip>
+                                <div
+                                  className="text-muted fs-8 mt-1"
+                                  style={{ maxWidth: "220px", lineHeight: 1.3 }}
+                                >
+                                  {storeSalesReason}
+                                </div>
+                              </>
                             ) : (
                               <label className="fw-bold fs-2">
-                                {currency_sign}
-                                {NumberWithCommas(
-                                  performanceMetricsCardData?.total_sales
-                                    ?.current || 0
-                                )}
+                                {formatMoneyCents(Number(performanceMetricsCardData?.total_sales?.current || 0), currency_sign)}
                               </label>
                             )}
                           </div>
@@ -782,10 +773,7 @@ export default function (props) {
                       <div className="d-flex justify-content-between">
                         <span className="text-muted fs-6">
                           {storeSalesUnavailable ? "-" : (<>
-                          {currency_sign}
-                          {NumberWithCommas(
-                            performanceMetricsCardData?.total_sales?.prev || 0
-                          )}
+                          {formatMoneyCents(Number(performanceMetricsCardData?.total_sales?.prev || 0), currency_sign)}
                           </>)}
                         </span>
                         {storeSalesUnavailable ? null : performanceMetricsCardData?.total_sales
@@ -1097,11 +1085,7 @@ export default function (props) {
                                 <span className="cursor-pointer">Not available</span>
                               </Tooltip>
                             ) : (<>
-                            $
-                            {NumberWithCommas(
-                              performanceMetricsCardData?.total_sales
-                                ?.current || 0
-                            )}
+                            {formatMoneyCents(Number(performanceMetricsCardData?.total_sales?.current || 0), currency_sign)}
                             </>)}
                           </span>
                           <span className="fw-bold text-info fs-3">
@@ -1732,10 +1716,7 @@ export default function (props) {
                           </div>
                           <div>
                             <label className="fw-bold fs-2">
-                              {currency_sign}
-                              {NumberWithCommas(
-                                performanceMetricsCardData?.cpc?.current || 0
-                              )}
+                              {formatMoneyCents(Number(performanceMetricsCardData?.cpc?.current || 0), currency_sign)}
                             </label>
                           </div>
                         </div>
@@ -1767,10 +1748,7 @@ export default function (props) {
                       <div className="separator separator-dashed my-2"></div>
                       <div className="d-flex justify-content-between">
                         <span className="text-muted fs-6">
-                          {currency_sign}{" "}
-                          {NumberWithCommas(
-                            performanceMetricsCardData?.cpc?.prev || 0
-                          )}{" "}
+                          {formatMoneyCents(Number(performanceMetricsCardData?.cpc?.prev || 0), currency_sign)}
                         </span>
                         {performanceMetricsCardData?.cpc?.change_percentage >
                         0 ? (
@@ -1813,10 +1791,7 @@ export default function (props) {
                           </div>
                           <div>
                             <label className="fw-bold fs-2">
-                              {currency_sign}
-                              {NumberWithCommas(
-                                performanceMetricsCardData?.spc?.current || 0
-                              )}
+                              {formatMoneyCents(Number(performanceMetricsCardData?.spc?.current || 0), currency_sign)}
                             </label>
                           </div>
                         </div>
@@ -1848,10 +1823,7 @@ export default function (props) {
                       <div className="separator separator-dashed my-2"></div>
                       <div className="d-flex justify-content-between">
                         <span className="text-muted fs-6">
-                          {currency_sign}{" "}
-                          {NumberWithCommas(
-                            performanceMetricsCardData?.spc?.prev || 0
-                          )}{" "}
+                          {formatMoneyCents(Number(performanceMetricsCardData?.spc?.prev || 0), currency_sign)}
                         </span>
                         {performanceMetricsCardData?.spc?.change_percentage >
                         0 ? (

@@ -28,6 +28,14 @@ function tenantDbPoolLimit(): number {
   return Number.isFinite(n) && n >= 1 ? Math.min(n, 50) : d;
 }
 
+/** Longest a read-only statement may run on a tenant connection, ms (default 10 minutes; 0 = no limit). */
+export function tenantQueryMaxMs(): number {
+  const raw = process.env['TENANT_QUERY_MAX_MS'];
+  if (raw === undefined || raw === '') return 10 * 60_000;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n >= 0 ? n : 10 * 60_000;
+}
+
 /** How long a pool may sit completely unused before it is closed. */
 function idleEvictMs(): number {
   const d = 30 * 60_000;
@@ -110,6 +118,17 @@ export function getTenantPool(dbName: string): mysql.Pool {
       // instead of waiting forever (which cascades into MySQL max_connections).
       queueLimit:         50,
     });
+    // A SELECT that runs for hours keeps burning the shared server's CPU and cache for every
+    // other tenant (4 Dec 2026: Out of Stock queries on one 9.6M-row tenant ran for 20 to 31 hours,
+    // 13 at once, while Master Tops' Dashboard took a minute). MySQL stops a read-only statement
+    // past this many ms; writes are untouched. TENANT_QUERY_MAX_MS=0 turns it off.
+    const maxMs = tenantQueryMaxMs();
+    if (maxMs > 0 && typeof (pool as { on?: unknown }).on === 'function') {
+      pool.on('connection', (conn) => {
+        (conn as unknown as { query: (sql: string, cb: (err: Error | null) => void) => void })
+          .query(`SET SESSION max_execution_time = ${maxMs}`, () => undefined);
+      });
+    }
     poolCache.set(dbName, trackUsage(pool, dbName));
   }
 

@@ -420,7 +420,7 @@ export function successRate(o: { worked: number; flat: number; worse: number }):
 export function checkLine(c: { n: number; seen: number; raised: number; lowered: number; measuring: number; kept: number; left_alone: number }): string {
   const changed = c.raised + c.lowered;
   const bits = [`${plural(c.seen, 'keyword')} checked`];
-  if (changed) bits.push(`${plural(changed, 'bid')} adjusted`);
+  if (changed) bits.push(`${c.raised.toLocaleString('en-US')} raised, ${c.lowered.toLocaleString('en-US')} lowered`);
   if (c.left_alone) bits.push(`${c.left_alone.toLocaleString('en-US')} left alone`);
   if (c.kept) bits.push(`${c.kept.toLocaleString('en-US')} kept`);
   if (c.measuring) bits.push(`${c.measuring.toLocaleString('en-US')} measuring`);

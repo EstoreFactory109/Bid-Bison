@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import { reportAccessIssues } from '../utils/sp-report-access.util.js';
 import { salesCurrency } from "../services/user-management.service.js";
 import type { RowDataPacket } from "mysql2/promise";
 import { adminService } from "../services/admin.service.js";
@@ -357,6 +358,9 @@ export class AdminController {
           amz_seller_type: string | null;
           card_connected: boolean;
           brand_name: string | null;
+          /** SP-API is connected but Amazon refuses its reports (orders, inventory, listings): the seller must reconnect. */
+          sp_refused?: boolean;
+          sp_refused_reason?: string | null;
         }
       > = {};
 
@@ -398,7 +402,8 @@ export class AdminController {
             const [rows] = await pool.query<RowDataPacket[]>(
               `SELECT credential_type,
                       JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.seller_type')) AS seller_type,
-                      JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.seller_name')) AS brand_seller_name
+                      JSON_UNQUOTE(JSON_EXTRACT(credential_details, '$.seller_name')) AS brand_seller_name,
+                      marketplace_id, credential_details, reconnect_required_at, report_access_denied
                FROM user_credentials WHERE status = 1 AND deleted_at IS NULL`,
             );
             const types = new Set(
@@ -417,7 +422,19 @@ export class AdminController {
                   !!r["brand_seller_name"],
               ) ??
               (rows as RowDataPacket[]).find((r) => !!r["brand_seller_name"]);
+            // A connected SP-API that Amazon refuses reports for (403 / revoked) is not healthy:
+            // the green tick hid it (Simply Clean AU, Dec 2026).
+            const spRows = (rows as RowDataPacket[]).filter((r) => String(r["credential_type"]) === "SP-API");
+            const refusedReports = reportAccessIssues(spRows);
+            const needsReconnect = spRows.some((r) => r["reconnect_required_at"] != null);
+            const sp_refused = refusedReports.length > 0 || needsReconnect;
             result[id] = {
+              sp_refused,
+              sp_refused_reason: sp_refused
+                ? needsReconnect
+                  ? "The Amazon Selling Partner connection needs to be reconnected."
+                  : `Amazon refuses ${refusedReports.length} report(s) for this connection (${[...new Set(refusedReports.map((i) => i.report))].slice(0, 3).join(", ")}). The seller must reconnect Amazon Selling Partner.`
+                : null,
               sp_connected: types.has("SP-API"),
               ads_connected: types.has("Advertising-API"),
               amz_seller_type: (advRow?.["seller_type"] as string) ?? null,

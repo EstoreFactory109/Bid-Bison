@@ -442,11 +442,14 @@ export const autopilotInsightsService = {
     at: number; kind: string; message: string; plan_id: number | null;
   }>> {
     const pool = getTenantPool(dbName);
-    const events = await autopilotRepository.listEvents(dbName, marketplaceId, limit);
+    const [events, aiIds] = await Promise.all([
+      autopilotRepository.listEvents(dbName, marketplaceId, limit),
+      autopilotRepository.listAiMasterIds(dbName, marketplaceId),
+    ]);
     const since = Math.floor(Date.now() / 1000) - 60 * DAY;
     const [days] = await pool.query<RowDataPacket[]>(
       `SELECT DATE(FROM_UNIXTIME(ce.created_at)) AS d, MAX(ce.created_at) AS at,
-              ${dayCountsSql('ce')}
+              ${dayCountsSql('ce', aiIds)}
          FROM change_events ce
         WHERE ce.marketplace_id = ? AND ${autoSources('ce')} AND ce.created_at >= ?
         GROUP BY DATE(FROM_UNIXTIME(ce.created_at))
@@ -487,8 +490,19 @@ export function wastedSpend(rows: Array<Record<string, unknown>>): number {
 /** "Raised 12 bids, lowered 30, added 4 keywords" — one day of Bid Bison's work. Pure. */
 export function dailySummary(c: DayCounts): string {
   const parts: string[] = [];
-  if (c.up) parts.push(`raised ${plural(c.up, 'bid', 'bids')}`);
-  if (c.down) parts.push(`lowered ${plural(c.down, 'bid', 'bids')}`);
+  // The AI check's bids and Rule Book rules' bids are told apart when both made some, so one
+  // line never mixes two counts (the check card said 18 raised, the day said 85).
+  const ruleBids = (c.rule_up ?? 0) + (c.rule_down ?? 0) > 0;
+  const aiBids = c.up + c.down > 0;
+  const aiWho = ruleBids && aiBids ? 'AI strategies ' : '';
+  const bidParts = (who: string, up: number, down: number): string[] => {
+    const out: string[] = [];
+    if (up) out.push(`${out.length ? '' : who}raised ${plural(up, 'bid', 'bids')}`);
+    if (down) out.push(`${out.length ? '' : who}lowered ${plural(down, 'bid', 'bids')}`);
+    return out;
+  };
+  parts.push(...bidParts(aiWho, c.up, c.down));
+  parts.push(...bidParts('Rule Book rules ', c.rule_up ?? 0, c.rule_down ?? 0));
   if (c.budgets) parts.push(`changed ${plural(c.budgets, 'budget', 'budgets')}`);
   if (c.added) parts.push(`added ${plural(c.added, 'keyword', 'keywords')}`);
   if (c.moved) parts.push(`moved ${plural(c.moved, 'selling search term', 'selling search terms')} to manual campaigns`);
