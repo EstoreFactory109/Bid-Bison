@@ -87,6 +87,9 @@ export const listingRetentionService = {
     const conn = await getTenantPool(dbName).getConnection();
     try {
       await conn.query('SET SESSION information_schema_stats_expiry = 0');
+      // OPTIMIZE needs a short exclusive lock; while it waits behind a long read, every new query
+      // on the table queues behind it. Give up after 20 s instead (the caller reports a skip).
+      await conn.query('SET SESSION lock_wait_timeout = 20');
       const size = async (): Promise<number> => {
         const [[r]] = await conn.query<RowDataPacket[]>(
           `SELECT ROUND((DATA_LENGTH + INDEX_LENGTH) / 1048576) AS mb FROM information_schema.TABLES
@@ -157,25 +160,31 @@ export const listingRetentionService = {
           GROUP BY marketplace_id, asin1`,
         [maxId],
       );
-      const [fill] = await conn.query<ResultSetHeader>(
-        `UPDATE product_report_data p
-           JOIN _lr_attr a ON a.marketplace_id <=> p.marketplace_id AND a.asin1 = p.asin1
-            SET p.parent_asin = COALESCE(NULLIF(p.parent_asin, ''), a.parent_asin),
-                p.brand_name  = COALESCE(NULLIF(p.brand_name, ''), a.brand_name),
-                p.image_url   = COALESCE(NULLIF(p.image_url, ''), a.image_url)
-          WHERE p.id <= ?
-            AND (p.id IN (SELECT id FROM _lr_keep) OR p.created_at >= ? OR p.system_event_process_id IS NULL
-                 ${newest.length ? `OR p.system_event_process_id IN (${newest.join(',')})` : ''})
-            AND ((NULLIF(p.parent_asin, '') IS NULL AND a.parent_asin IS NOT NULL)
-              OR (NULLIF(p.brand_name, '') IS NULL AND a.brand_name IS NOT NULL)
-              OR (NULLIF(p.image_url, '') IS NULL AND a.image_url IS NOT NULL))`,
-        [maxId, cutoff],
-      );
-      result.filled = fill.affectedRows;
+      // In primary key batches, like the delete: one UPDATE over a large table holds row locks for
+      // minutes and the pipeline's own listings writes would wait on them.
+      const [[lo]] = await conn.query<RowDataPacket[]>(`SELECT MIN(id) AS min_id FROM product_report_data`);
+      const minId = Number(lo?.['min_id'] ?? 1);
+      for (let from = minId; from <= maxId; from += DELETE_BATCH_IDS) {
+        const to = Math.min(from + DELETE_BATCH_IDS - 1, maxId);
+        const [fill] = await conn.query<ResultSetHeader>(
+          `UPDATE product_report_data p
+             JOIN _lr_attr a ON a.marketplace_id <=> p.marketplace_id AND a.asin1 = p.asin1
+              SET p.parent_asin = COALESCE(NULLIF(p.parent_asin, ''), a.parent_asin),
+                  p.brand_name  = COALESCE(NULLIF(p.brand_name, ''), a.brand_name),
+                  p.image_url   = COALESCE(NULLIF(p.image_url, ''), a.image_url)
+            WHERE p.id BETWEEN ? AND ?
+              AND (p.id IN (SELECT id FROM _lr_keep) OR p.created_at >= ? OR p.system_event_process_id IS NULL
+                   ${newest.length ? `OR p.system_event_process_id IN (${newest.join(',')})` : ''})
+              AND ((NULLIF(p.parent_asin, '') IS NULL AND a.parent_asin IS NOT NULL)
+                OR (NULLIF(p.brand_name, '') IS NULL AND a.brand_name IS NOT NULL)
+                OR (NULLIF(p.image_url, '') IS NULL AND a.image_url IS NOT NULL))`,
+          [from, to, cutoff],
+        );
+        result.filled += fill.affectedRows;
+      }
 
       // 3. Delete in primary key batches.
-      const [[lo]] = await conn.query<RowDataPacket[]>(`SELECT MIN(id) AS min_id FROM product_report_data`);
-      for (let from = Number(lo?.['min_id'] ?? 1); from <= maxId; from += DELETE_BATCH_IDS) {
+      for (let from = minId; from <= maxId; from += DELETE_BATCH_IDS) {
         const to = Math.min(from + DELETE_BATCH_IDS - 1, maxId);
         const [del] = await conn.query<ResultSetHeader>(
           `DELETE p FROM product_report_data p LEFT JOIN _lr_keep k ON k.id = p.id WHERE p.id BETWEEN ? AND ? AND ${where}`,

@@ -61,8 +61,12 @@ for (const db of dbs) {
     console.log(`${db}: rows=${r.rows} kept_pairs=${r.kept_pairs} deletable=${r.deletable} (${pct}%) deleted=${r.deleted} filled=${r.filled} ${Math.round(r.ms / 1000)}s`);
     totalDeleted += r.deleted;
     if (optimize && r.deleted > 0) {
-      const o = await listingRetentionService.optimize(db);
-      console.log(`${db}: optimized ${o.before_mb} MB -> ${o.after_mb} MB ${Math.round(o.ms / 1000)}s`);
+      try {
+        const o = await listingRetentionService.optimize(db);
+        console.log(`${db}: optimized ${o.before_mb} MB -> ${o.after_mb} MB ${Math.round(o.ms / 1000)}s`);
+      } catch (err) {
+        console.log(`${db}: OPTIMIZE SKIPPED (${err instanceof Error ? err.message : String(err)}); rows are deleted, run --optimize again later`);
+      }
     }
   } catch (err) {
     console.log(`${db}: FAILED ${err instanceof Error ? err.message : String(err)}`);
