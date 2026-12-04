@@ -77,6 +77,33 @@ async function newestEventIds(conn: PoolConnection): Promise<number[]> {
 }
 
 export const listingRetentionService = {
+  /**
+   * Gives the space of deleted rows back to the disk (InnoDB rebuilds the table online; reads and
+   * writes carry on). Run after `run` with dryRun false. Returns the table size before / after.
+   */
+  async optimize(dbName: string): Promise<{ before_mb: number; after_mb: number; ms: number }> {
+    const started = Date.now();
+    // One connection: the size is read with the statistics cache off, else MySQL shows the old size.
+    const conn = await getTenantPool(dbName).getConnection();
+    try {
+      await conn.query('SET SESSION information_schema_stats_expiry = 0');
+      const size = async (): Promise<number> => {
+        const [[r]] = await conn.query<RowDataPacket[]>(
+          `SELECT ROUND((DATA_LENGTH + INDEX_LENGTH) / 1048576) AS mb FROM information_schema.TABLES
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'product_report_data'`,
+        );
+        return Number(r?.['mb'] ?? 0);
+      };
+      const before = await size();
+      await conn.query('OPTIMIZE TABLE product_report_data');
+      const after = await size();
+      logger.info(`listing-retention: ${dbName} optimized ${before} MB -> ${after} MB, ${Date.now() - started} ms`);
+      return { before_mb: before, after_mb: after, ms: Date.now() - started };
+    } finally {
+      conn.release();
+    }
+  },
+
   async run(dbName: string, opts: { dryRun?: boolean; keepDays?: number } = {}): Promise<ListingRetentionResult> {
     const dryRun = opts.dryRun !== false;
     const started = Date.now();

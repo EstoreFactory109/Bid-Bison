@@ -3,10 +3,11 @@
  * DRY RUN unless --apply: prints rows, kept pairs and how many rows would go.
  *
  * Usage:
- *   npx tsx scripts/listing-retention.ts <userId[,userId...]|all> [--apply] [--keep-days=14] [--min-rows=100000]
+ *   npx tsx scripts/listing-retention.ts <userId[,userId...]|all> [--apply] [--optimize] [--keep-days=14] [--min-rows=100000]
  *
  * `all` takes every tenant with at least --min-rows rows (default 100,000), largest first.
- * Run --apply only after the dry run numbers have been checked.
+ * Run --apply only after the dry run numbers have been checked. --optimize (with --apply) then
+ * rebuilds the table of every tenant that had rows deleted, so the disk space comes back.
  */
 import 'dotenv/config';
 import type { RowDataPacket } from 'mysql2/promise';
@@ -17,6 +18,7 @@ const { listingRetentionService } = await import('../src/services/listing-retent
 const args = process.argv.slice(2);
 const target = (args.find((a) => !a.startsWith('--')) ?? '').trim();
 const apply = args.includes('--apply');
+const optimize = apply && args.includes('--optimize');
 const num = (name: string, d: number) => {
   const v = args.find((a) => a.startsWith(`--${name}=`));
   const n = v ? Number(v.split('=')[1]) : d;
@@ -26,7 +28,7 @@ const keepDays = num('keep-days', 14);
 const minRows = num('min-rows', 100_000);
 
 if (!target) {
-  console.error('Usage: listing-retention.ts <userId[,userId...]|all> [--apply] [--keep-days=14] [--min-rows=100000]');
+  console.error('Usage: listing-retention.ts <userId[,userId...]|all> [--apply] [--optimize] [--keep-days=14] [--min-rows=100000]');
   process.exit(1);
 }
 if (keepDays < 10) {
@@ -50,14 +52,21 @@ if (target === 'all') {
   dbs = rows.map((r) => String(r['db_name']));
 }
 
-console.log(`${apply ? 'APPLY' : 'DRY RUN'}: ${dbs.length} tenant(s), keep ${keepDays} days`);
+console.log(`${apply ? 'APPLY' : 'DRY RUN'}${optimize ? ' + OPTIMIZE' : ''}: ${dbs.length} tenant(s), keep ${keepDays} days`);
+let totalDeleted = 0;
 for (const db of dbs) {
   try {
     const r = await listingRetentionService.run(db, { dryRun: !apply, keepDays });
     const pct = r.rows ? Math.round((r.deletable / r.rows) * 100) : 0;
     console.log(`${db}: rows=${r.rows} kept_pairs=${r.kept_pairs} deletable=${r.deletable} (${pct}%) deleted=${r.deleted} filled=${r.filled} ${Math.round(r.ms / 1000)}s`);
+    totalDeleted += r.deleted;
+    if (optimize && r.deleted > 0) {
+      const o = await listingRetentionService.optimize(db);
+      console.log(`${db}: optimized ${o.before_mb} MB -> ${o.after_mb} MB ${Math.round(o.ms / 1000)}s`);
+    }
   } catch (err) {
     console.log(`${db}: FAILED ${err instanceof Error ? err.message : String(err)}`);
   }
 }
+console.log(`done: ${totalDeleted} rows deleted`);
 process.exit(0);
