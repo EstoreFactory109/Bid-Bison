@@ -844,7 +844,9 @@ const SubscriptionPlan = () => {
                 </div>
                 <div className="billing-active-grid">
                   <div>
-                    <span className="billing-label">Start date</span>
+                    {/* current_period_start is the start of THIS billing period, not of the
+                        subscription: labelled "Start date" it fell after the first payment. */}
+                    <span className="billing-label">Current period started</span>
                     <span className="billing-value">
                       {dayjs(
                         activePlanDetails?.subscription_details

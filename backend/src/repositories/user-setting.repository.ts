@@ -110,6 +110,27 @@ export const userSettingRepository = {
     }
   },
 
+  /**
+   * Unix seconds a report of this connection last finished arriving (DONE or NO_DATA), for the
+   * Settings page. Newest event by id, read backwards on the primary key: recent rows are almost
+   * all finished, so this stops after a few rows (a GROUP BY over the table took 4 s on a large
+   * tenant). Null when none arrived yet or the read failed.
+   */
+  async lastSyncAt(dbName: string, marketplaceId: string, kind: 'SP-API' | 'Advertising-API'): Promise<number | null> {
+    try {
+      const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+        `SELECT updated_at FROM system_event_processes FORCE INDEX (PRIMARY)
+         WHERE event_type = ? AND marketplace_id = ? AND event_status IN ('DONE', 'NO_DATA')
+         ORDER BY id DESC LIMIT 1`,
+        [kind === 'SP-API' ? 'SP API Report' : 'Advertising Report', marketplaceId],
+      );
+      const v = Number(rows[0]?.['updated_at']);
+      return Number.isFinite(v) && v > 0 ? v : null;
+    } catch {
+      return null;
+    }
+  },
+
   async findCredentialByTypeAndMarketplace(
     dbName: string,
     credentialType: string,

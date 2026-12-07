@@ -156,7 +156,7 @@ export const MANAGED_SERVICE = {
   name: "We run it for you",
   description: "Done-for-you management by the team that built the tool.",
   price: "$499",
-  note: "Flat monthly fee · cancel anytime · never free",
+  note: "Flat monthly fee · cancel anytime · no free trial",
   features: [
     "A dedicated Amazon PPC specialist on your account",
     "Strategy, bids, keywords and negatives handled for you",

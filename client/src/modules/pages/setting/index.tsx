@@ -46,7 +46,7 @@ const Setting = () => {
   const getList = async (type: string) => {
     const isAds = type === "Advertising-API";
     const response = await MakeApiCall(
-      `user-credentials?credential_type=${type}`,
+      `user-credentials?credential_type=${type}&with_sync=1`,
       "get",
       null,
       true

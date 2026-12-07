@@ -194,7 +194,7 @@ async function saveSpCredential(
 }
 
 export const userSettingService = {
-  async getUserCredentials(userId: string, credentialType?: string) {
+  async getUserCredentials(userId: string, credentialType?: string, opts: { withSync?: boolean } = {}) {
     const user = await userRepository.findById(userId);
     const dbName = user?.db_name;
 
@@ -223,6 +223,19 @@ export const userSettingService = {
       }
       return { ...row, profile_id: profileId };
     });
+
+    // Settings asks for when each connection's data last arrived; the header's account picker
+    // calls this on every page and does not, so it pays nothing for it.
+    if (opts.withSync && dbName) {
+      await Promise.all(list.map(async (cred) => {
+        const row = cred as Record<string, unknown>;
+        const kind = row['credential_type'] === 'SP-API' ? 'SP-API' : 'Advertising-API';
+        const mkt = String(row['marketplace_id'] ?? '');
+        row['last_sync_at'] = mkt
+          ? await userSettingRepository.lastSyncAt(dbName, mkt, kind)
+          : null;
+      }));
+    }
 
     return { list, app_config: appConfig };
   },

@@ -1,10 +1,25 @@
 import { ExclamationCircleFilled } from "@ant-design/icons";
 import { Modal, Tag, Tooltip, message } from "antd";
+import dayjs from "dayjs";
+import relativeTime from "dayjs/plugin/relativeTime";
 import React, { useEffect, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import NoDataTable from "../../../../component/no-data-table";
 import EsfTable from "../../../../component/esf-table";
+
+dayjs.extend(relativeTime);
+
+// Amazon's region codes mean nothing to a seller.
+const REGION_NAMES: Record<string, string> = {
+  "us-east-1": "North America", na: "North America", NA: "North America",
+  "eu-west-1": "Europe", eu: "Europe", EU: "Europe",
+  "us-west-2": "Far East", fe: "Far East", FE: "Far East",
+};
+export const regionName = (code: string): string => REGION_NAMES[code] ?? code ?? "";
+
+/** "2 hours ago", with the full time on hover; "No data yet" before the first report. */
+const lastSyncText = (at?: number | null) => (at ? dayjs.unix(at).fromNow() : "No data yet");
 
 interface CredRecord {
   id: number;
@@ -16,6 +31,8 @@ interface CredRecord {
   credential_details: string;
   /** Set when Amazon refused the refresh token — the seller has to re-authorise. */
   reconnect_required_at?: number | null;
+  /** Unix seconds this connection's last report arrived (Settings asks with with_sync=1). */
+  last_sync_at?: number | null;
 }
 
 interface AccountRow {
@@ -29,6 +46,8 @@ interface AccountRow {
   ads_id?: number;
   /** Which halves of this account have lost access, if any. */
   needs_reconnect: ('SP-API' | 'Advertising-API')[];
+  sp_last_sync?: number | null;
+  ads_last_sync?: number | null;
 }
 
 function safeParseJson(s: string): Record<string, any> {
@@ -53,6 +72,8 @@ function buildAccountRows(spList: CredRecord[], adList: CredRecord[]): AccountRo
       brand_name: adsDetails?.seller_name || '-',
       sp_id: sp?.id,
       ads_id: ads.id,
+      sp_last_sync: sp?.last_sync_at ?? null,
+      ads_last_sync: ads.last_sync_at ?? null,
       needs_reconnect: [
         ...(ads.reconnect_required_at ? ['Advertising-API' as const] : []),
         ...(sp?.reconnect_required_at ? ['SP-API' as const] : []),
@@ -74,6 +95,7 @@ function buildAccountRows(spList: CredRecord[], adList: CredRecord[]): AccountRo
         brand_name: '-',
         sp_id: sp.id,
         ads_id: undefined,
+        sp_last_sync: sp.last_sync_at ?? null,
         needs_reconnect: sp.reconnect_required_at ? ['SP-API'] : [],
       });
     }
@@ -136,36 +158,54 @@ export default function AmazonAccounts({ spList, adList, spLoading, adLoading, g
     },
     {
       title: 'Region',
-      render: (record: AccountRow) => record.region || '-',
+      render: (record: AccountRow) => regionName(record.region) || '-',
     },
     {
       title: 'Marketplace',
       render: (record: AccountRow) => record.marketplace || '-',
     },
     {
-      // Until this column existed the table looked identical whether an account was
-      // working or had had its access revoked — the only symptom was a raw Amazon error
-      // on some other page, which tells the seller nothing about what to do.
+      // One line per connection: the Seller account (SP-API) and the Ads account are
+      // authorised separately and can fail separately, so one "Connected" said too little.
       title: 'Status',
-      width: 190,
-      render: (record: AccountRow) =>
-        record.needs_reconnect.length ? (
-          <Tooltip
-            title={
-              `Amazon is refusing our access to ${record.needs_reconnect.join(' and ')}. ` +
-              `This usually means the connection was removed from your Amazon account. ` +
-              `Nothing will sync or update until you reconnect.`
-            }
-          >
-            <Tag color="error" className="m-0">Reconnect needed</Tag>
-          </Tooltip>
-        ) : (
-          <Tag color="success" className="m-0">Connected</Tag>
-        ),
+      width: 260,
+      render: (record: AccountRow) => {
+        const line = (label: string, connected: boolean, refused: boolean, at?: number | null) => (
+          <div className="d-flex align-items-center gap-2 mb-1">
+            <span className="text-gray-700 fs-7" style={{ minWidth: 92 }}>{label}</span>
+            {!connected ? (
+              <Tag className="m-0">Not connected</Tag>
+            ) : refused ? (
+              <Tooltip
+                title={
+                  `Amazon is refusing our access to this ${label.toLowerCase()}. ` +
+                  `This usually means the connection was removed from your Amazon account. ` +
+                  `Nothing will sync or update until you reconnect.`
+                }
+              >
+                <Tag color="error" className="m-0">Reconnect needed</Tag>
+              </Tooltip>
+            ) : (
+              <Tag color="success" className="m-0">Connected</Tag>
+            )}
+            {connected ? (
+              <Tooltip title={at ? `Last data received ${dayjs.unix(at).format('MMM DD, YYYY HH:mm')}` : 'No report has arrived yet'}>
+                <span className="text-muted fs-8">{lastSyncText(at)}</span>
+              </Tooltip>
+            ) : null}
+          </div>
+        );
+        return (
+          <div>
+            {line('Seller account', !!record.sp_id, record.needs_reconnect.includes('SP-API'), record.sp_last_sync)}
+            {line('Ads account', !!record.ads_id, record.needs_reconnect.includes('Advertising-API'), record.ads_last_sync)}
+          </div>
+        );
+      },
     },
     {
       title: 'Actions',
-      width: 150,
+      width: 200,
       render: (record: AccountRow) => (
         <div className="d-flex align-items-center gap-2">
           {record.needs_reconnect.length > 0 && (
@@ -178,11 +218,12 @@ export default function AmazonAccounts({ spList, adList, spLoading, adLoading, g
             </button>
           )}
           <button
-            className="btn btn-sm btn-icon btn-light-danger"
-            title="Remove account"
+            className="btn btn-sm btn-light-danger"
+            title="Remove this account from Bid Bison (asks first)"
             onClick={() => deleteCredential(record)}
           >
-            <i className="ki-outline ki-trash fs-4" />
+            <i className="ki-outline ki-trash fs-4 me-1" />
+            Remove
           </button>
         </div>
       ),

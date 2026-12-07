@@ -25,6 +25,10 @@ const PAGE_TITLES: Record<string, string> = {
   callbacksp: "Seller Account Details",
   callbackads: "Advertising Account Details",
   "recommendation-alerts": "Recommendation & Alerts",
+  // Tabs of the one Settings page: the title stays put when a tab is opened.
+  setting: "Settings",
+  "subscription-plan": "Settings",
+  support: "Settings",
 };
 
 const Header = (props) => {

@@ -4,7 +4,7 @@ import React, { useContext, useEffect, useState } from "react";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { GlobalContext } from "../../../commonContext";
 import NoData from "../../../component/no-data";
-import RangePickerESF from "../../../component/range-picker";
+import RangePickerESF, { readSharedRange, saveSharedRange } from "../../../component/range-picker";
 import { getAuthToken } from "../../../core/auth/tokenStorage";
 import {
   DateFormat,
@@ -42,6 +42,39 @@ const REPORT_TYPE_LABELS: Record<string, string> = {
   stTargeting: "Sponsored TV – Targeting",
   GET_MERCHANT_LISTINGS_ALL_DATA: "Product Report",
 };
+
+// One line on what each report holds, shown under the type picker.
+const REPORT_TYPE_HINTS: Record<string, string> = {
+  spCampaigns: "Spend, sales, clicks and ACoS per campaign, per day.",
+  spAdvertisedProduct: "Results per advertised product (ASIN / SKU) in each ad group.",
+  adGroups: "Results per ad group.",
+  keywords: "Results per keyword, with match type and bid.",
+  spSearchTerm: "What shoppers typed and the keyword or target that showed your ad.",
+  spTargeting: "Results per keyword and product target.",
+  campaignPlacement: "Results per placement: top of search, rest of search, product pages.",
+  spPurchasedProduct: "Products bought after an ad click, including ones you did not advertise.",
+  sbCampaigns: "Spend, sales, clicks and ACoS per Sponsored Brands campaign, per day.",
+  sbAdGroup: "Results per Sponsored Brands ad group.",
+  sbKeywords: "Results per Sponsored Brands keyword and target.",
+  sbPurchasedProduct: "Products bought after a Sponsored Brands ad.",
+  sdCampaigns: "Spend, sales, clicks and ACoS per Sponsored Display campaign, per day.",
+  sdAdGroup: "Results per Sponsored Display ad group.",
+  sdTargeting: "Results per Sponsored Display target or audience.",
+  sdAdvertisedProduct: "Results per product advertised in Sponsored Display.",
+  stCampaigns: "Spend, sales and views per Sponsored TV campaign, per day.",
+  stTargeting: "Results per Sponsored TV target.",
+  GET_MERCHANT_LISTINGS_ALL_DATA: "Every listing with its price, quantity and status.",
+};
+
+// Tile names come from the server as "sponsored_tv" etc.; capitalising each word made "Tv".
+const tileTitle = (raw: string): string =>
+  String(raw ?? "")
+    .replace(/_/g, " ")
+    .toLowerCase()
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+    .replace(/\bTv\b/g, "TV")
+    .replace(/\s+/g, " ")
+    .trim();
 
 const AD_TYPE_PREFIXES: Record<string, string> = {
   sp: "Sponsored Products",
@@ -98,9 +131,12 @@ const AdvertisementReport = () => {
   //   "inventory_report",
   // ]);
 
-  const [dateRange, setDateRange] = useState({
-    start_date: dayjs().subtract(30, "d"),
-    end_date: dayjs().subtract(1, "d"),
+  // Opens on the range picked on the Dashboard / Campaign list (shared), else the last 30 days.
+  const [dateRange, setDateRange] = useState(() => {
+    const shared = readSharedRange();
+    return shared
+      ? { start_date: shared[0], end_date: shared[1] }
+      : { start_date: dayjs().subtract(30, "d"), end_date: dayjs().subtract(1, "d") };
   });
   const [isFileDownload, setIsFileDownload] = useState(false);
   const [selectedReport, setSelectedReport] = useState(null);
@@ -437,7 +473,6 @@ const AdvertisementReport = () => {
                 })
               ) : Object?.entries(reportCardList)?.length > 0 ? (
                 Object?.entries(reportCardList)?.map((d) => {
-                  console.log(d, "-d");
 
                   return (
                     <div className="col-12 col-md-4 col-lg-3 mb-6 position-relative cornerCardReport ">
@@ -470,6 +505,7 @@ const AdvertisementReport = () => {
                                   filters_.start_date = e?.[0];
                                   filters_.end_date = e?.[1];
                                   setDateRange({ ...filters_ });
+                                  saveSharedRange(e?.[0], e?.[1]);
                                 }}
                               />
                             ) : (
@@ -494,11 +530,20 @@ const AdvertisementReport = () => {
                               placeholder="Select Type"
                               style={{ width: "290px" }}
                               className="mt-2"
+                              // Full names in the list: they were cut to "Campaign Pla...".
+                              popupMatchSelectWidth={380}
+                              optionLabelProp="title"
                               options={d[1]?.event_names?.map((en) => {
                                 return {
                                   label: (
-                                    <span>{getReportTypeLabel(en)}</span>
+                                    <div style={{ whiteSpace: "normal" }}>
+                                      <div>{getReportTypeLabel(en)}</div>
+                                      {REPORT_TYPE_HINTS[en] ? (
+                                        <div className="text-muted fs-8">{REPORT_TYPE_HINTS[en]}</div>
+                                      ) : null}
+                                    </div>
                                   ),
+                                  title: getReportTypeLabel(en),
                                   value: en,
                                 };
                               })}
@@ -507,6 +552,11 @@ const AdvertisementReport = () => {
                               }}
                               allowClear
                             />
+                            {selectedReport && REPORT_TYPE_HINTS[selectedReport] ? (
+                              <div className="text-muted fs-8 mt-2" style={{ maxWidth: 290 }}>
+                                {REPORT_TYPE_HINTS[selectedReport]}
+                              </div>
+                            ) : null}
                             <div className="text-center">
                               <button
                                 className="btn btn-primary mt-3 btn-sm"
@@ -539,11 +589,8 @@ const AdvertisementReport = () => {
                                 </i>
                               </div>
                             </div>
-                            <span
-                              className="text-gray-800 text-hover-gray-900 fs-5 fw-bold"
-                              style={{ textTransform: "capitalize" }}
-                            >
-                              {d?.[0]?.replace(/_/g, " ")?.toLowerCase()}
+                            <span className="text-gray-800 text-hover-gray-900 fs-5 fw-bold">
+                              {tileTitle(d?.[0])}
                             </span>
                           </div>
                         </div>

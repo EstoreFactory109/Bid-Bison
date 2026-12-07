@@ -121,6 +121,50 @@ export const rangePresets = presetDefs.map(({ label, filterKey, range }) => ({
   },
 }));
 
+// ── One date range across pages ──
+// The Dashboard, Campaign list and Advertisement Report open on the range the seller last
+// picked on any of them (they used to keep their own, so the Dashboard said Nov 1 to 30 while
+// the Campaign list said Nov 7 to Dec 6). Stored in the Dashboard's own key and format, so
+// the Dashboard needs no change: { type: "preset", key } is re-worked out with today's data,
+// { type: "custom", start_date, end_date, prev_* } is fixed dates.
+const SHARED_RANGE_KEY = "dashboard_date_filter";
+
+/** The shared range, or null when none was picked yet (or it cannot be read). */
+export const readSharedRange = (): PresetRange | null => {
+  try {
+    const raw = localStorage.getItem(SHARED_RANGE_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    if (p?.type === "preset" && p.key) {
+      return rangePresets.find((r) => r.filterKey === p.key)?.value ?? null;
+    }
+    if (p?.type === "custom" && p.start_date && p.end_date) {
+      const start = dayjs(p.start_date);
+      const end = dayjs(p.end_date);
+      return start.isValid() && end.isValid() ? [start, end] : null;
+    }
+  } catch { /* unreadable: no shared range */ }
+  return null;
+};
+
+/** Saves a range picked on a page other than the Dashboard; unchanged dates write nothing. */
+export const saveSharedRange = (start?: dayjs.Dayjs | null, end?: dayjs.Dayjs | null): void => {
+  if (!start || !end || !dayjs(start).isValid() || !dayjs(end).isValid()) return;
+  const cur = readSharedRange();
+  if (cur && cur[0].isSame(start, "day") && cur[1].isSame(end, "day")) return;
+  const days = dayjs(end).diff(dayjs(start), "day") + 1;
+  const prevEnd = dayjs(start).subtract(1, "day");
+  try {
+    localStorage.setItem(SHARED_RANGE_KEY, JSON.stringify({
+      type: "custom",
+      start_date: dayjs(start).format("YYYY-MM-DD"),
+      end_date: dayjs(end).format("YYYY-MM-DD"),
+      prev_start_date: prevEnd.subtract(days - 1, "day").format("YYYY-MM-DD"),
+      prev_end_date: prevEnd.format("YYYY-MM-DD"),
+    }));
+  } catch { /* storage full or blocked: pages keep their own range */ }
+};
+
 const RangePickerESF = (props) => {
   const { presets, id, value, onPresetSelect, ...rest } = props;
   const [isOpen, setIsOpen] = useState(false);

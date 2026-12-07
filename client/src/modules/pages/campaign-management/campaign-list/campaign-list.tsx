@@ -15,6 +15,7 @@ import {
   Tooltip,
 } from "antd";
 import dayjs from "dayjs";
+import { readSharedRange, saveSharedRange } from "../../../../component/range-picker";
 import moment from "moment";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -97,6 +98,9 @@ const COLUMN_SORTERS: Record<string, (a: any, b: any) => number> = {
   video_through_rate:              (a, b) => (a?.video_through_rate ?? 0) - (b?.video_through_rate ?? 0),
   click_through_rate_for_views:    (a, b) => (a?.click_through_rate_for_views ?? 0) - (b?.click_through_rate_for_views ?? 0),
 };
+
+/** Every percentage on the list with two decimals ("0.60%" beside "0.34%", not "0.6%"). */
+const pct2 = (v: unknown): string => `${(Number(v) || 0).toFixed(2)}%`;
 
 const CampaignList = (props) => {
   const {
@@ -231,25 +235,30 @@ const CampaignList = (props) => {
       no_pagination: true,
       portfolio_id: null,
     };
+    // The date range shared with the Dashboard and reports wins over this page's own copy.
+    const shared = readSharedRange();
+    const withShared = (f: Record<string, any>) =>
+      shared ? { ...f, start_date: shared[0], end_date: shared[1] } : f;
     try {
       const parsed = readForAccount<Record<string, any>>(CAMPAIGN_FILTERS_KEY, accountScope.current);
       if (parsed) {
-        return {
+        return withShared({
           ...defaults,
           ...parsed,
           // marketplace_id is derived from the active account, not persisted.
           marketplace_id: null,
           start_date: parsed.start_date ? dayjs(parsed.start_date) : defaults.start_date,
           end_date: parsed.end_date ? dayjs(parsed.end_date) : defaults.end_date,
-        };
+        });
       }
     } catch { /* ignore */ }
-    return defaults;
+    return withShared(defaults);
   });
 
   // Persist filters (dates serialized) and metric filters whenever they change,
   // so applied filters are restored after a page refresh.
   useEffect(() => {
+    saveSharedRange(all_filters?.start_date, all_filters?.end_date);
     writeForAccount(CAMPAIGN_FILTERS_KEY, accountScope.current, {
       ...all_filters,
       start_date: all_filters?.start_date?.format?.("YYYY-MM-DD") ?? all_filters?.start_date,
@@ -1037,7 +1046,7 @@ const CampaignList = (props) => {
       localSort: true,
       sorter: (a, b) => a?.impressions - b?.impressions,
       render: (text) => {
-        return <span>{text || "0"}</span>;
+        return <span>{numberWithCommas(Number(text) || 0) || "0"}</span>;
       },
     },
     {
@@ -1048,7 +1057,7 @@ const CampaignList = (props) => {
       localSort: true,
       sorter: (a, b) => a?.clicks - b?.clicks,
       render: (text) => {
-        return <span>{text || "0"}</span>;
+        return <span>{numberWithCommas(Number(text) || 0) || "0"}</span>;
       },
     },
     {
@@ -1059,7 +1068,7 @@ const CampaignList = (props) => {
       localSort: true,
       sorter: (a, b) => a?.CTR - b?.CTR,
       render: (text) => {
-        return <span>{parseFloat(text) || "0"}%</span>;
+        return <span>{pct2(text)}</span>;
       },
     },
     {
@@ -1099,7 +1108,7 @@ const CampaignList = (props) => {
       render: (text) => {
         // Fallback matches the sibling metric columns (CTR/CPC): without it a campaign with no
         // report data for the selected range rendered a bare "%" with no number in front.
-        return <span>{parseFloat(text) || "0"}%</span>;
+        return <span>{pct2(text)}</span>;
       },
     },
     {
@@ -1128,7 +1137,7 @@ const CampaignList = (props) => {
       localSort: true,
       sorter: (a, b) => a?.new_to_brand_orders - b?.new_to_brand_orders,
       render: (text) => {
-        return <span>{text || "0"}</span>;
+        return <span>{numberWithCommas(Number(text) || 0) || "0"}</span>;
       },
     },
     {
@@ -1139,7 +1148,7 @@ const CampaignList = (props) => {
       localSort: true,
       sorter: (a, b) => a?.unit_ordered - b?.unit_ordered,
       render: (text) => {
-        return <span>{text || "0"}</span>;
+        return <span>{numberWithCommas(Number(text) || 0) || "0"}</span>;
       },
     },
     {
@@ -1488,7 +1497,7 @@ const CampaignList = (props) => {
       dataIndex === "spend" || dataIndex === "sales" || dataIndex === "CPC"
         ? money(v)
         : dataIndex === "CTR" || dataIndex === "ACoS"
-        ? `${v}%`
+        ? pct2(v)
         : dataIndex === "RoAS"
         ? String(v)
         : dataIndex === "impressions" || dataIndex === "clicks" || dataIndex === "unit_ordered" || dataIndex === "new_to_brand_orders"

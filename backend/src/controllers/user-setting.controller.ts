@@ -8,7 +8,9 @@ export const userSettingController = {
   async getUserCredentials(req: Request, res: Response): Promise<void> {
     try {
       const credentialType = req.query['credential_type'] as string | undefined;
-      const data = await userSettingService.getUserCredentials(req.user!.id, credentialType);
+      const data = await userSettingService.getUserCredentials(req.user!.id, credentialType, {
+        withSync: req.query['with_sync'] === '1',
+      });
       // Return { list, app_config } directly — the frontend reads response.data.list
       // and response.data.app_config without an extra nesting level.
       res.status(200).json(data);
