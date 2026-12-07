@@ -29,14 +29,12 @@ export const OUT_OF_STOCK_STATUS_SQL =
 // pick an older download. stock_quantity is the MFN `quantity`, or for FBA SKUs the
 // fulfillable units overlaid from the FBA inventory report (NULL when unknown, which is
 // never treated as zero).
-/** Two `?` marketplace parameters, in order. */
-export const LATEST_LISTING_SNAPSHOT_JOIN = `
-  INNER JOIN (
-    SELECT seller_sku, MAX(id) AS max_id
-    FROM product_report_data
-    WHERE marketplace_id = ?
-      AND seller_sku IS NOT NULL AND seller_sku <> ''
-      AND system_event_process_id = (
+/**
+ * The event id of a marketplace's latest listings snapshot. One `?` marketplace parameter.
+ * Walks the primary key back from the newest row, so it stops at once even on a tenant with
+ * millions of listing rows (MAX(event id) over the marketplace read them all).
+ */
+export const LATEST_LISTING_EVENT_SQL = `(
         SELECT s.system_event_process_id
         FROM product_report_data s
         WHERE s.marketplace_id = ?
@@ -44,7 +42,16 @@ export const LATEST_LISTING_SNAPSHOT_JOIN = `
           AND s.status IS NOT NULL AND s.status <> ''
         ORDER BY s.id DESC
         LIMIT 1
-      )
+      )`;
+
+/** Two `?` marketplace parameters, in order. */
+export const LATEST_LISTING_SNAPSHOT_JOIN = `
+  INNER JOIN (
+    SELECT seller_sku, MAX(id) AS max_id
+    FROM product_report_data
+    WHERE marketplace_id = ?
+      AND seller_sku IS NOT NULL AND seller_sku <> ''
+      AND system_event_process_id = ${LATEST_LISTING_EVENT_SQL}
     GROUP BY seller_sku
   ) _snap ON p.id = _snap.max_id
 `;

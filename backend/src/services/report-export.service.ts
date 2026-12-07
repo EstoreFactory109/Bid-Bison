@@ -2,6 +2,7 @@ import XLSX from 'xlsx';
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { userRepository } from '../repositories/user.repository.js';
+import { LATEST_LISTING_EVENT_SQL } from '../utils/product-alert.util.js';
 
 // Maps URL slug → DB table name
 const SLUG_TO_TABLE: Record<string, string> = {
@@ -28,6 +29,9 @@ const SLUG_TO_TABLE: Record<string, string> = {
 
 // Columns excluded from Excel output (internal DB fields)
 const EXCLUDE_COLS = new Set(['id', 'system_event_process_id', 'brand_id', 'created_at', 'updated_at', 'created_by', 'updated_by']);
+
+/** The download stops here (an Excel file past it is too big to open comfortably). */
+const EXPORT_MAX_ROWS = 50000;
 
 /** Rows the Advertisement Report page shows on screen before a download. */
 export const PREVIEW_ROWS = 100;
@@ -61,7 +65,8 @@ function whereOf(q: ReportQuery): { table: string; where: string; params: unknow
     where += ' AND report_date BETWEEN ? AND ?';
     params.push(q.startDate, q.endDate);
   } else {
-    where += ` AND system_event_process_id = (SELECT MAX(system_event_process_id) FROM \`${table}\` WHERE marketplace_id = ?)`;
+    // The newest listings snapshot only (each product once), as the app reads it everywhere.
+    where += ` AND system_event_process_id = ${LATEST_LISTING_EVENT_SQL}`;
     params.push(q.marketplaceId);
   }
   if (q.profileId) {
@@ -115,7 +120,7 @@ export const reportExportService = {
     if (!pool || !q) return null;
 
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT * FROM \`${q.table}\` WHERE ${q.where} LIMIT 50000`,
+      `SELECT * FROM \`${q.table}\` WHERE ${q.where} LIMIT ${EXPORT_MAX_ROWS}`,
       q.params,
     ).catch(() => [[] as RowDataPacket[]]);
     if (!rows.length) return null;
@@ -150,13 +155,18 @@ export const reportExportService = {
         `SELECT * FROM \`${q.table}\` WHERE ${q.where}${order} LIMIT ${PREVIEW_ROWS}`,
         q.params,
       ),
-      pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS n FROM \`${q.table}\` WHERE ${q.where}`, q.params),
+      // Counted only up to just past the download's 50,000-row limit: a large account's
+      // full count read every row of the period and held the preview back.
+      pool.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS n FROM (SELECT 1 FROM \`${q.table}\` WHERE ${q.where} LIMIT ${EXPORT_MAX_ROWS + 1}) x`,
+        q.params,
+      ),
     ]);
     stripInternal(rows);
     showDates(rows);
     const total = Number(countRows[0]?.['n']) || 0;
     const columns = rows.length ? Object.keys(rows[0] as object) : [];
     // The download stops at 50,000 rows; say so rather than promise more.
-    return { columns, rows, total: Math.min(total, 50000), capped: total > 50000 };
+    return { columns, rows, total: Math.min(total, EXPORT_MAX_ROWS), capped: total > EXPORT_MAX_ROWS };
   },
 };

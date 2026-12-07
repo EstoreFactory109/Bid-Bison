@@ -166,6 +166,9 @@ const AdvertisementReport = () => {
   const [selectedReport, setSelectedReport] = useState(null);
   const [selectedMarketplace, setSelectedMarketplace] = useState(null);
   const [preview, setPreview] = useState<PreviewRequest | null>(null);
+  // The report card whose options panel is open. Closed when the preview or a download
+  // starts: it used to stay on screen over the preview.
+  const [openCard, setOpenCard] = useState<string | null>(null);
 
   // The same query the download sends; the product report has no dates.
   const reportQuery = (slug: string): string => {
@@ -187,6 +190,7 @@ const AdvertisementReport = () => {
       message.error("Please select a valid report type");
       return;
     }
+    setOpenCard(null);
     setPreview({ slug, title: getReportTypeLabel(selectedReport), query: reportQuery(slug) });
   };
 
@@ -594,6 +598,7 @@ const AdvertisementReport = () => {
                               <button
                                 className="btn btn-primary mt-3 btn-sm"
                                 onClick={() => {
+                                  if (selectedReport && REPORT_URL_MAP[selectedReport]) setOpenCard(null);
                                   GenerateReport();
                                 }}
                               >
@@ -604,6 +609,8 @@ const AdvertisementReport = () => {
                         }
                         placement="bottom"
                         trigger={"click"}
+                        open={openCard === d[0]}
+                        onOpenChange={(open) => setOpenCard(open ? d[0] : null)}
                       >
                         <div
                           style={{
