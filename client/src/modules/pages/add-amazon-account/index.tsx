@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Button, Input, message } from 'antd';
+import { Alert, Button, Input, message } from 'antd';
 import { MakeApiCall } from '../../../apis/make-api-call';
 import MarketplaceStep from '../onboarding/steps/MarketplaceStep';
 import SellerStep from '../onboarding/steps/SellerStep';
@@ -9,40 +9,28 @@ import { PageJsWrapper } from '../style';
 // The step components (marketplace cards, Connect boxes) are styled here. Pages are lazy loaded,
 // so without this import the page was unstyled unless the onboarding page had been opened first.
 import '../onboarding/onboarding.css';
+import {
+  ADD_ACCOUNT_ERROR_KEY,
+  clearAddAccountState,
+  readAddAccountProfiles,
+  readReconnect,
+} from './add-account-state';
 
 const STEPS = ['Choose Marketplace', 'Connect Seller', 'Connect Ads', 'Select Profile'];
-
-const ADD_ACCOUNT_KEYS = [
-  'add_account_current_step',
-  'add_account_marketplace',
-  'add_account_marketplace_name',
-  'add_account_sp_connected',
-  'add_account_ads_connected',
-  'add_account_profiles',
-  'add_account_oauth_in_progress',
-];
-
-// Profiles saved by the Ads OAuth callback. A corrupt value reads as no profiles instead of crashing the page.
-function readAddAccountProfiles(): any[] {
-  try {
-    const parsed = JSON.parse(localStorage.getItem('add_account_profiles') || '[]');
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function clearKeys() {
-  ADD_ACCOUNT_KEYS.forEach((k) => localStorage.removeItem(k));
-  sessionStorage.removeItem('add_account_oauth_in_progress');
-}
 
 export default function AddAmazonAccount() {
   const navigate = useNavigate();
 
-  const [step, setStep] = useState(() => {
-    return Number(localStorage.getItem('add_account_current_step') || '0');
-  });
+  // Set when Settings sent the seller here to re-authorise ONE existing connection
+  // (Seller or Ads of one marketplace) rather than to add a new account.
+  const [reconnect] = useState(readReconnect);
+  const firstStep = reconnect ? (reconnect.kind === 'SP-API' ? 1 : 2) : 0;
+
+  const [step, setStep] = useState(() =>
+    Math.max(firstStep, Number(localStorage.getItem('add_account_current_step') || '0')),
+  );
+  // A refusal the OAuth callback sent back (e.g. a different Amazon account), shown until dismissed.
+  const [flowError, setFlowError] = useState<string | null>(null);
 
   const [marketplaceId, setMarketplaceId] = useState(
     () => localStorage.getItem('add_account_marketplace') || ''
@@ -85,11 +73,41 @@ export default function AddAmazonAccount() {
       });
   }, []);
 
+  // A reconnect re-authorises a marketplace already counted, so the plan limit never blocks it.
   const atMarketplaceCap =
-    allowance != null && allowance.limit !== -1 && allowance.used >= allowance.limit;
+    !reconnect && allowance != null && allowance.limit !== -1 && allowance.used >= allowance.limit;
+
+  useEffect(() => {
+    // Reaching this page means no Amazon redirect is under way any more: a flag left by a seller
+    // who went to Amazon and came back without finishing must not steer a later callback here.
+    sessionStorage.removeItem('add_account_oauth_in_progress');
+    const err = sessionStorage.getItem(ADD_ACCOUNT_ERROR_KEY);
+    if (err) {
+      sessionStorage.removeItem(ADD_ACCOUNT_ERROR_KEY);
+      setFlowError(err);
+    }
+  }, []);
 
   // Load app config and existing SP marketplaces to exclude before showing the flow
   useEffect(() => {
+    // Re-read connection flags and move the step up to what the OAuth callbacks finished,
+    // so a seller who pressed back mid-flow and returned is never asked again for a done step.
+    const syncFlags = () => {
+      const sp = !!localStorage.getItem('add_account_sp_connected');
+      const ads = !!localStorage.getItem('add_account_ads_connected');
+      setSpConnected(sp);
+      setAdsConnected(ads);
+      setStep((prev) => {
+        let next = prev;
+        if (ads && next < 2) next = 2;
+        else if (sp && next < 1) next = 1;
+        // A reconnect has nothing to do between signing in and choosing its profile.
+        if (reconnect && ads && next === 2) next = 3;
+        if (next !== prev) localStorage.setItem('add_account_current_step', String(next));
+        return next;
+      });
+      setLoadingInit(false);
+    };
     (MakeApiCall('user-credentials?credential_type=SP-API', 'get', null, true) as Promise<any>)
       .then((res) => {
         if (res?.status) {
@@ -100,49 +118,50 @@ export default function AddAmazonAccount() {
             .filter(Boolean);
           setExistingSpIds(ids);
         }
-        // Re-read connection flags and auto-advance step to match OAuth state.
-        // This mirrors onboarding's init guard: if the user pressed back mid-flow
-        // and returned, the step is always at least as far as what was connected.
-        const sp = !!localStorage.getItem('add_account_sp_connected');
-        const ads = !!localStorage.getItem('add_account_ads_connected');
-        setSpConnected(sp);
-        setAdsConnected(ads);
-        setStep((prev) => {
-          let next = prev;
-          if (ads && next < 2) next = 2;
-          else if (sp && next < 1) next = 1;
-          if (next !== prev) localStorage.setItem('add_account_current_step', String(next));
-          return next;
-        });
-        setLoadingInit(false);
       })
-      .catch(() => {
-        const sp = !!localStorage.getItem('add_account_sp_connected');
-        const ads = !!localStorage.getItem('add_account_ads_connected');
-        setSpConnected(sp);
-        setAdsConnected(ads);
-        setStep((prev) => {
-          let next = prev;
-          if (ads && next < 2) next = 2;
-          else if (sp && next < 1) next = 1;
-          if (next !== prev) localStorage.setItem('add_account_current_step', String(next));
-          return next;
-        });
-        setLoadingInit(false);
-      });
+      .catch(() => { /* the steps say so themselves when the app config is missing */ })
+      .finally(syncFlags);
   }, []);
+
+  const finish = (text: string) => {
+    message.success(text);
+    clearAddAccountState();
+    sessionStorage.setItem('onboarding_credentials_ok', '1');
+    navigate('/setting?tab=accounts');
+  };
+
+  // A Seller reconnect is complete as soon as the callback saved the new tokens.
+  useEffect(() => {
+    if (!loadingInit && reconnect?.kind === 'SP-API' && spConnected) {
+      finish(`Seller account for ${reconnect.marketplace_name} reconnected.`);
+    }
+  }, [loadingInit, spConnected]);
+
+  // Profiles of this marketplace from the Ads callback; on a reconnect only the profile that
+  // was connected before, chosen for the seller.
+  const loadProfiles = () => {
+    const mktId = marketplaceId || localStorage.getItem('add_account_marketplace') || '';
+    const filtered = readAddAccountProfiles().filter(
+      (p) => p?.accountInfo?.marketplaceStringId === mktId &&
+        (!reconnect?.profile_id || String(p?.profileId) === reconnect.profile_id),
+    );
+    setProfiles(filtered);
+    if (filtered.length === 1) setSelectedProfileId(filtered[0].profileId);
+  };
+
+  // Back to the Ads step to sign in again (wrong Amazon login, or no profile found).
+  const retryAds = () => {
+    ['add_account_ads_connected', 'add_account_profiles'].forEach((k) => localStorage.removeItem(k));
+    localStorage.setItem('add_account_current_step', '2');
+    setAdsConnected(false);
+    setProfiles([]);
+    setSelectedProfileId('');
+    setStep(2);
+  };
 
   // Load profiles when at step 3 (handles page refresh mid-flow)
   useEffect(() => {
-    if (step === 3 && profiles.length === 0) {
-      const mktId = marketplaceId || localStorage.getItem('add_account_marketplace') || '';
-      const raw: any[] = readAddAccountProfiles();
-      const filtered = raw.filter(
-        (p) => p?.accountInfo?.marketplaceStringId === mktId
-      );
-      setProfiles(filtered);
-      if (filtered.length === 1) setSelectedProfileId(filtered[0].profileId);
-    }
+    if (step === 3 && profiles.length === 0) loadProfiles();
   }, [step]);
 
   const visibleProfiles = useMemo(() => {
@@ -180,11 +199,7 @@ export default function AddAmazonAccount() {
       return;
     }
     if (step === 2) {
-      const mktId = marketplaceId || localStorage.getItem('add_account_marketplace') || '';
-      const raw: any[] = readAddAccountProfiles();
-      const filtered = raw.filter((p) => p?.accountInfo?.marketplaceStringId === mktId);
-      setProfiles(filtered);
-      if (filtered.length === 1) setSelectedProfileId(filtered[0].profileId);
+      loadProfiles();
       localStorage.setItem('add_account_current_step', '3');
       setStep(3);
     }
@@ -201,10 +216,9 @@ export default function AddAmazonAccount() {
         true
       );
       if (res?.status) {
-        message.success('Amazon account connected successfully!');
-        clearKeys();
-        sessionStorage.setItem('onboarding_credentials_ok', '1');
-        navigate('/setting?tab=accounts');
+        finish(reconnect
+          ? `Ads account for ${reconnect.marketplace_name} reconnected.`
+          : 'Amazon account connected successfully!');
       } else {
         message.error(res?.message || 'Failed to save profile');
       }
@@ -216,7 +230,7 @@ export default function AddAmazonAccount() {
   };
 
   const handleCancel = () => {
-    clearKeys();
+    clearAddAccountState();
     navigate('/setting?tab=accounts');
   };
 
@@ -267,7 +281,25 @@ export default function AddAmazonAccount() {
 
   return (
     <div style={{ maxWidth: 740, margin: '0 auto', padding: '32px 16px' }}>
-      {allowance != null && allowance.limit !== -1 && (
+      {flowError && (
+        <Alert type="error" showIcon closable className="mb-4" message={flowError} onClose={() => setFlowError(null)} />
+      )}
+
+      {reconnect && (
+        <Alert
+          type="info"
+          showIcon
+          className="mb-6"
+          message={`Reconnect the ${reconnect.kind === 'SP-API' ? 'Seller' : 'Advertising'} account for ${reconnect.marketplace_name}`}
+          description={
+            'Sign in to Amazon with the same account as before' +
+            (reconnect.account_name && reconnect.account_name !== '-' ? ` (${reconnect.account_name})` : '') +
+            '. A different Amazon account is refused and nothing is changed. Your settings, rules and history stay as they are.'
+          }
+        />
+      )}
+
+      {!reconnect && allowance != null && allowance.limit !== -1 && (
         <div
           className="alert alert-light d-flex align-items-center gap-2 mb-4"
           style={{ fontSize: 13 }}
@@ -281,8 +313,8 @@ export default function AddAmazonAccount() {
         </div>
       )}
 
-      {/* Step indicator */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 36 }}>
+      {/* Step indicator (a reconnect is one step, so none) */}
+      {!reconnect && <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 36 }}>
         {STEPS.map((label, i) => (
           <React.Fragment key={i}>
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', minWidth: 120 }}>
@@ -320,7 +352,7 @@ export default function AddAmazonAccount() {
             )}
           </React.Fragment>
         ))}
-      </div>
+      </div>}
 
       <div className="card">
         <div className="card-body p-8">
@@ -365,8 +397,9 @@ export default function AddAmazonAccount() {
                   storagePrefix="add_account"
                 />
               )}
-              <div className="d-flex justify-content-end mt-8">
-                {spConnected && (
+              <div className="d-flex justify-content-between mt-8">
+                <Button onClick={handleCancel}>Cancel</Button>
+                {spConnected && !reconnect && (
                   <Button
                     onClick={handleNext}
                     style={{ background: '#FF9900', borderColor: '#FF9900', color: '#000', fontWeight: 600 }}
@@ -394,7 +427,8 @@ export default function AddAmazonAccount() {
                   storagePrefix="add_account"
                 />
               )}
-              <div className="d-flex justify-content-end mt-8">
+              <div className="d-flex justify-content-between mt-8">
+                <Button onClick={handleCancel}>Cancel</Button>
                 {adsConnected && (
                   <Button
                     onClick={handleNext}
@@ -417,9 +451,14 @@ export default function AddAmazonAccount() {
 
               {profiles.length === 0 ? (
                 <div className="text-center py-8 text-muted fs-6">
-                  No advertising profiles found for {marketplaceName}.
-                  <br />
-                  Please go back and re-authorize your Advertising account.
+                  {reconnect?.profile_id
+                    ? `The Amazon login you used cannot see the advertising profile connected before` +
+                      `${reconnect.account_name && reconnect.account_name !== '-' ? ` (${reconnect.account_name}, ` : ' ('}` +
+                      `profile ${reconnect.profile_id}). Sign in with the Amazon account that owns it.`
+                    : `No advertising profiles found for ${marketplaceName}. Sign in again with the Amazon account that runs its ads.`}
+                  <div className="mt-4">
+                    <Button onClick={retryAds}>Sign in again</Button>
+                  </div>
                 </div>
               ) : (
                 <>
@@ -480,14 +519,15 @@ export default function AddAmazonAccount() {
                 </>
               )}
 
-              <div className="d-flex justify-content-end mt-8">
+              <div className="d-flex justify-content-between mt-8">
+                <Button onClick={handleCancel}>Cancel</Button>
                 <Button
                   disabled={!selectedProfileId || saving}
                   loading={saving}
                   onClick={handleSaveProfile}
                   style={{ background: '#FF9900', borderColor: '#FF9900', color: '#000', fontWeight: 600 }}
                 >
-                  Connect Account
+                  {reconnect ? 'Reconnect' : 'Connect Account'}
                 </Button>
               </div>
             </>

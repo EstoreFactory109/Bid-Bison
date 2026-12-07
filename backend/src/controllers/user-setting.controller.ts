@@ -53,7 +53,8 @@ export const userSettingController = {
     } catch (err) {
       const msg = clientErrorMessage(err, 'Something went wrong on add user credentials');
       logger.error(`generateRefreshToken: failed for user ${req.user?.id}`, { error: msg });
-      const status = msg.includes('already') ? 400 : 500;
+      // A refused reconnect (different seller account) is the seller's to fix, not a server fault.
+      const status = /already|different Amazon seller|did not say which/.test(msg) ? 400 : 500;
       res.status(status).json({ success: false, message: msg });
     }
   },
@@ -145,7 +146,7 @@ export const userSettingController = {
     } catch (err) {
       const msg = clientErrorMessage(err, 'Something went wrong on add advertising profile id');
       logger.error(`saveAdProfile: failed for user ${req.user?.id}`, { error: msg });
-      const status = msg.includes('already') || msg.includes('allowed') || msg.includes('not found') ? 400 : 500;
+      const status = /already|allowed|not found|different advertising profile/.test(msg) ? 400 : 500;
       res.status(status).json({ success: false, message: msg });
     }
   },

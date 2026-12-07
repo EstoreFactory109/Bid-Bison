@@ -136,6 +136,18 @@ async function requireUserDb(userId: string): Promise<{ dbName: string }> {
   return { dbName: await requireTenantDbName(userId) };
 }
 
+/** Refusal when another advertising profile already holds the marketplace: names that profile so a reconnect picks it. */
+function marketplaceTaken(owner: Record<string, unknown>, marketplaceName: string): Error {
+  let details: Record<string, unknown> = {};
+  try { details = JSON.parse(String(owner['credential_details'] ?? '{}')) ?? {}; } catch { /* unreadable */ }
+  const name = details['seller_name'] ? `"${String(details['seller_name'])}" ` : '';
+  const id = String(owner['profile_id'] ?? details['profile_id'] ?? '');
+  return new Error(
+    `This is a different advertising profile: ${marketplaceName} already has a connected advertising profile ` +
+    `${name}${id ? `(profile ${id})` : ''}. Choose that profile to reconnect, or remove the marketplace in Settings first.`,
+  );
+}
+
 async function saveSpCredential(
   dbName: string,
   userId: string,
@@ -149,15 +161,32 @@ async function saveSpCredential(
   const existingMarketplace = await userSettingRepository.findCredentialByTypeAndMarketplace(
     dbName, 'SP-API', marketplaceId,
   );
+  const mkt = getMarketplaceById(marketplaceId);
+
+  // A live row here means a reconnect: allowed only for the SAME Amazon seller account
+  // (Amazon's selling_partner_id). A different account would silently mix two sellers'
+  // data under one marketplace, so it is refused and nothing is saved.
+  let oldDetails: Record<string, unknown> = {};
   if (existingMarketplace) {
-    throw new Error('This marketplace already has a connected seller account');
+    try { oldDetails = JSON.parse(String(existingMarketplace['credential_details'] ?? '{}')) ?? {}; } catch { /* unreadable: no stored id */ }
+    const oldId = String(existingMarketplace['profile_id'] ?? oldDetails['selling_partner_id'] ?? '') || null;
+    if (!sellingPartnerId) {
+      throw new Error('Amazon did not say which seller account was used. Please try again.');
+    }
+    if (oldId && oldId !== sellingPartnerId) {
+      throw new Error(
+        `This is a different Amazon seller account (${sellingPartnerId}) from the one connected to ` +
+        `${mkt?.name ?? marketplaceId} (${oldId}). Sign in to Seller Central with the account connected before, ` +
+        `or remove this marketplace in Settings and add it again.`,
+      );
+    }
+    if (!oldId) logger.warn(`user-setting: SP reconnect of ${marketplaceId} for user ${userId} has no stored seller id; accepted ${sellingPartnerId}`);
   }
 
-  const mkt = getMarketplaceById(marketplaceId);
   const credentialDetails = JSON.stringify({
     access_token:       tokenResponse.access_token,
     refresh_token:      tokenResponse.refresh_token,
-    seller_name:        sellerName || sellingPartnerId || null,
+    seller_name:        (oldDetails['seller_name'] as string | undefined) || sellerName || sellingPartnerId || null,
     client_id:          appCfg.lwa_client_id,
     client_secret:      appCfg.lwa_client_secret,
     access_key:         appCfg.aws_access_key,
@@ -167,7 +196,7 @@ async function saveSpCredential(
     region:             mkt?.region_name ?? null,
   });
 
-  await userSettingRepository.insertCredential(dbName, {
+  const row = {
     app_id:           null,
     app_type:         'Marketplace',
     credential_type:  'SP-API',
@@ -178,7 +207,10 @@ async function saveSpCredential(
     status:           1,
     is_cogs_consider: isCogsConsider,
     profile_id:       sellingPartnerId ?? null,
-  });
+  };
+  // Same row, new tokens; updateCredentialById also clears the reconnect flag and reason.
+  if (existingMarketplace) await userSettingRepository.updateCredentialById(dbName, existingMarketplace['id'] as number, row);
+  else await userSettingRepository.insertCredential(dbName, row);
 
   const timezone = TIMEZONE_BY_MARKETPLACE[marketplaceId] ?? null;
   const existing = await userSettingRepository.findTimezone(dbName, userId, marketplaceId);
@@ -461,7 +493,7 @@ export const userSettingService = {
             user.db_name, 'Advertising-API', marketplaceId,
           );
           if (marketplaceOwner && (marketplaceOwner['id'] as number) !== (existingByProfile['id'] as number)) {
-            throw new Error('This marketplace already has a connected advertising profile');
+            throw marketplaceTaken(marketplaceOwner, mkt?.name ?? marketplaceId);
           }
         }
         await userSettingRepository.updateCredentialById(user.db_name, existingByProfile['id'] as number, {
@@ -480,7 +512,7 @@ export const userSettingService = {
             user.db_name, 'Advertising-API', marketplaceId,
           );
           if (existingByMarketplace) {
-            throw new Error('This marketplace already has a connected advertising profile');
+            throw marketplaceTaken(existingByMarketplace, mkt?.name ?? marketplaceId);
           }
         }
 

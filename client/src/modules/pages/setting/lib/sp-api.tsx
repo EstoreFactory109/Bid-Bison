@@ -8,6 +8,7 @@ import { MakeApiCall } from "../../../../apis/make-api-call";
 import NoDataTable from "../../../../component/no-data-table";
 import EsfTable from "../../../../component/esf-table";
 import SpApiLwaModal from "./sp-api-lwa-modal";
+import { rememberAddAccountError } from "../../add-amazon-account/add-account-state";
 
 const SpApi = (props) => {
   const { loading, list, getList, cred, setLoading } = props;
@@ -56,6 +57,7 @@ const SpApi = (props) => {
           sessionStorage.getItem('add_account_oauth_in_progress') === 'sp' ? '/add-amazon-account' :
           sessionStorage.getItem('onboarding_oauth_in_progress') === 'sp' ? '/onboarding-user' :
           '/setting?tab=accounts';
+        rememberAddAccountError(dest, response?.message);
         sessionStorage.removeItem('add_account_oauth_in_progress');
         sessionStorage.removeItem('onboarding_oauth_in_progress');
         navigate(dest, { replace: true });
@@ -68,6 +70,7 @@ const SpApi = (props) => {
         sessionStorage.getItem('add_account_oauth_in_progress') === 'sp' ? '/add-amazon-account' :
         sessionStorage.getItem('onboarding_oauth_in_progress') === 'sp' ? '/onboarding-user' :
         '/setting?tab=accounts';
+      rememberAddAccountError(dest, "Failed to connect the seller account. Please try again.");
       sessionStorage.removeItem('add_account_oauth_in_progress');
       sessionStorage.removeItem('onboarding_oauth_in_progress');
       navigate(dest, { replace: true });

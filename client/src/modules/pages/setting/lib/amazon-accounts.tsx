@@ -7,6 +7,7 @@ import { useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import NoDataTable from "../../../../component/no-data-table";
 import EsfTable from "../../../../component/esf-table";
+import { CredentialKind, clearAddAccountState, startReconnect } from "../../add-amazon-account/add-account-state";
 
 dayjs.extend(relativeTime);
 
@@ -44,8 +45,10 @@ interface AccountRow {
   brand_name: string;
   sp_id?: number;
   ads_id?: number;
+  /** The Advertising profile, so a reconnect asks for that same profile. */
+  ads_profile_id?: string;
   /** Which halves of this account have lost access, if any. */
-  needs_reconnect: ('SP-API' | 'Advertising-API')[];
+  needs_reconnect: CredentialKind[];
   sp_last_sync?: number | null;
   ads_last_sync?: number | null;
 }
@@ -72,6 +75,7 @@ function buildAccountRows(spList: CredRecord[], adList: CredRecord[]): AccountRo
       brand_name: adsDetails?.seller_name || '-',
       sp_id: sp?.id,
       ads_id: ads.id,
+      ads_profile_id: String(ads.profile_id ?? adsDetails?.profile_id ?? '') || undefined,
       sp_last_sync: sp?.last_sync_at ?? null,
       ads_last_sync: ads.last_sync_at ?? null,
       needs_reconnect: [
@@ -111,16 +115,6 @@ interface Props {
   adLoading: boolean;
   getList: (type: string) => void;
 }
-
-const ADD_ACCOUNT_KEYS = [
-  'add_account_current_step',
-  'add_account_marketplace',
-  'add_account_marketplace_name',
-  'add_account_sp_connected',
-  'add_account_ads_connected',
-  'add_account_profiles',
-  'add_account_oauth_in_progress',
-];
 
 export default function AmazonAccounts({ spList, adList, spLoading, adLoading, getList }: Props) {
   const navigate = useNavigate();
@@ -168,9 +162,11 @@ export default function AmazonAccounts({ spList, adList, spLoading, adLoading, g
       // One line per connection: the Seller account (SP-API) and the Ads account are
       // authorised separately and can fail separately, so one "Connected" said too little.
       title: 'Status',
-      width: 260,
+      width: 330,
       render: (record: AccountRow) => {
-        const line = (label: string, connected: boolean, refused: boolean, at?: number | null) => (
+        const line = (label: string, kind: CredentialKind, connected: boolean, at?: number | null) => {
+          const refused = record.needs_reconnect.includes(kind);
+          return (
           <div className="d-flex align-items-center gap-2 mb-1">
             <span className="text-gray-700 fs-7" style={{ minWidth: 92 }}>{label}</span>
             {!connected ? (
@@ -180,10 +176,12 @@ export default function AmazonAccounts({ spList, adList, spLoading, adLoading, g
                 title={
                   `Amazon is refusing our access to this ${label.toLowerCase()}. ` +
                   `This usually means the connection was removed from your Amazon account. ` +
-                  `Nothing will sync or update until you reconnect.`
+                  `Nothing will sync or update until you reconnect. Click to reconnect it.`
                 }
               >
-                <Tag color="error" className="m-0">Reconnect needed</Tag>
+                <Tag color="error" className="m-0" role="button" style={{ cursor: 'pointer' }} onClick={() => reconnect(record, kind)}>
+                  Reconnect needed
+                </Tag>
               </Tooltip>
             ) : (
               <Tag color="success" className="m-0">Connected</Tag>
@@ -194,25 +192,26 @@ export default function AmazonAccounts({ spList, adList, spLoading, adLoading, g
               </Tooltip>
             ) : null}
           </div>
-        );
+          );
+        };
         return (
           <div>
-            {line('Seller account', !!record.sp_id, record.needs_reconnect.includes('SP-API'), record.sp_last_sync)}
-            {line('Ads account', !!record.ads_id, record.needs_reconnect.includes('Advertising-API'), record.ads_last_sync)}
+            {line('Seller account', 'SP-API', !!record.sp_id, record.sp_last_sync)}
+            {line('Ads account', 'Advertising-API', !!record.ads_id, record.ads_last_sync)}
           </div>
         );
       },
     },
     {
       title: 'Actions',
-      width: 200,
+      width: 220,
       render: (record: AccountRow) => (
         <div className="d-flex align-items-center gap-2">
           {record.needs_reconnect.length > 0 && (
             <button
               className="btn btn-sm btn-light-primary"
-              title="Authorise Bid Bison on Amazon again"
-              onClick={handleAddAccount}
+              title={`Authorise Bid Bison on Amazon again for the ${record.needs_reconnect[0] === 'SP-API' ? 'Seller' : 'Ads'} account`}
+              onClick={() => reconnect(record, record.needs_reconnect[0])}
             >
               Reconnect
             </button>
@@ -231,22 +230,37 @@ export default function AmazonAccounts({ spList, adList, spLoading, adLoading, g
   ];
 
   const handleAddAccount = () => {
-    ADD_ACCOUNT_KEYS.forEach((k) => localStorage.removeItem(k));
+    clearAddAccountState();
     navigate('/add-amazon-account');
   };
+
+  // Re-authorises one connection of this row in place (same marketplace, same Amazon account),
+  // not a new account: the flow skips the marketplace step and the plan limit.
+  function reconnect(row: AccountRow, kind: CredentialKind) {
+    startReconnect({
+      kind,
+      marketplace_id: row.marketplace_id,
+      marketplace_name: row.marketplace,
+      profile_id: kind === 'Advertising-API' ? row.ads_profile_id : undefined,
+      account_name: kind === 'SP-API' ? row.seller_name : row.brand_name,
+    });
+    navigate('/add-amazon-account');
+  }
 
   // Arrived here from the "needs reconnect" dialog, which links with ?reconnect=1 so the
   // seller lands on the authorisation flow rather than on a table with a button in it.
   // Only fires when a row actually needs it: a stale link in someone's history must not
   // drag a working account into re-authorising for no reason.
   useEffect(() => {
+    if (loading) return; // rows are empty until both lists arrive
     const params = new URLSearchParams(window.location.search);
     if (params.get('reconnect') !== '1') return;
     params.delete('reconnect');
     const qs = params.toString();
     window.history.replaceState({}, '', window.location.pathname + (qs ? `?${qs}` : ''));
-    if (rows.some((r) => r.needs_reconnect.length > 0)) handleAddAccount();
-  }, [rows]);
+    const row = rows.find((r) => r.needs_reconnect.length > 0);
+    if (row) reconnect(row, row.needs_reconnect[0]);
+  }, [rows, loading]);
 
   return (
     <div className="row mt-0 gy-7 g-xl-7 settings-account-page">
