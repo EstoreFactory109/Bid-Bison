@@ -1,4 +1,4 @@
-import { Drawer, Input, InputNumber, Select, Switch, Tag, Tooltip } from "antd";
+import { Drawer, Input, InputNumber, Modal, Select, Switch, Tag, Tooltip } from "antd";
 import dayjs from "dayjs";
 import moment from "moment";
 import React, { useContext, useEffect, useMemo, useState } from "react";
@@ -26,6 +26,24 @@ import { useLatestRequest } from "../../../../../core/report/useLatestRequest";
 // plus "harvest all matching" to act on the whole filtered set at once. `mode` switches
 // between promoting a term ("harvest") and blocking it ("negative").
 const HARVEST_ALL_CAP = 500; // matches the backend per-page cap (buildPagination MAX_PAGE_SIZE)
+
+// Preset threshold that narrows the list to the terms worth acting on. The page OPENS on it:
+// unfiltered, "Harvest all matching" would have acted on every term, the ones that only spent
+// money included (That Mouse: 11,553 terms, 500 at a click).
+export const presetFilterFor = (isNegative: boolean) =>
+  isNegative
+    ? [
+        { attribute: "clicks", operator: ">=", value: "15" },
+        { attribute: "sales", operator: "==", value: "0" },
+      ]
+    : [
+        { attribute: "unit_ordered", operator: ">=", value: "2" },
+        { attribute: "ACoS", operator: "<=", value: "30" },
+      ];
+
+const sameFilter = (a: any[], b: any[]) =>
+  a.length === b.length &&
+  a.every((f, i) => f.attribute === b[i].attribute && f.operator === b[i].operator && String(f.value) === String(b[i].value));
 
 const HarvestTable = (props) => {
   const {
@@ -105,7 +123,7 @@ const HarvestTable = (props) => {
   const [page, setPage] = useState(1);
   const [perPage, setPerPage] = useState(DefaultPerPage);
   const [total, setTotal] = useState(0);
-  const [activeMetricFilter, setActiveMetricFilter] = useState<any[]>([]);
+  const [activeMetricFilter, setActiveMetricFilter] = useState<any[]>(() => presetFilterFor(isNegative));
   const [sortColumn, setSortColumn] = useState("spend");
   const [sortDir, setSortDir] = useState<"SORT_ASC" | "SORT_DESC">("SORT_DESC");
   // Harvest tab only. Off by default: the list is for finding NEW keywords, so terms that are
@@ -141,16 +159,7 @@ const HarvestTable = (props) => {
       ];
   const DEFAULT_MATCH = isNegative ? "NEGATIVE_EXACT" : "EXACT";
 
-  // Preset threshold that narrows the list to the terms worth acting on.
-  const PRESET_FILTER = isNegative
-    ? [
-        { attribute: "clicks", operator: ">=", value: "15" },
-        { attribute: "sales", operator: "==", value: "0" },
-      ]
-    : [
-        { attribute: "unit_ordered", operator: ">=", value: "2" },
-        { attribute: "ACoS", operator: "<=", value: "30" },
-      ];
+  const PRESET_FILTER = presetFilterFor(isNegative);
   const PRESET_LABEL = isNegative ? "Wasteful terms" : "Recommended winners";
   const PRESET_WHY = isNegative
     ? "Terms wasting spend: enough clicks to judge but zero sales, worth blocking."
@@ -427,6 +436,26 @@ const HarvestTable = (props) => {
   // still be harvested deliberately (the per-row button stays enabled).
   const skipInBulk = (r) => isDone(r) || isDuplicateMatch(r);
 
+  // Would be sent by a bulk action but has no campaign, ad group or bid yet. A Sponsored Brands
+  // ASIN on the negative tab cannot be blocked here at all, so it is skipped, not "missing".
+  const needsSetup = (r) => !skipInBulk(r) && !r?.asin_unsupported && !rowReady(r);
+
+  // Nothing is created on Amazon before the seller has seen how many.
+  const confirmCreate = (count: number, extra?: string) =>
+    new Promise<boolean>((resolve) => {
+      const what = isNegative
+        ? `${NumberWithCommas(count)} negative keyword(s) / product target(s)`
+        : `${NumberWithCommas(count)} keyword(s) / product target(s)`;
+      Modal.confirm({
+        title: isNegative ? `Add ${what}?` : `Create ${what}?`,
+        content: `This creates ${what} on your live Amazon account right away.${extra ? ` ${extra}` : ""}`,
+        okText: isNegative ? `Add ${NumberWithCommas(count)}` : `Create ${NumberWithCommas(count)}`,
+        cancelText: "Cancel",
+        onOk: () => resolve(true),
+        onCancel: () => resolve(false),
+      });
+    });
+
   // Interpret the backend mutation summary (Part A): Amazon returns per-item codes inside a
   // 200, so a "success" HTTP response can still contain rejected keywords. Returns the set of
   // keyword_texts that actually succeeded + a human summary of failures.
@@ -483,6 +512,11 @@ const HarvestTable = (props) => {
         || "Nothing selected.");
       return;
     }
+    const skipNote = [
+      dupes.length ? `${dupes.length} already in that campaign` : "",
+      noTarget ? `${noTarget} without a campaign, ad group or bid` : "",
+    ].filter(Boolean).join(", ");
+    if (!(await confirmCreate(ready.length, skipNote ? `Skipped: ${skipNote}.` : undefined))) return;
     setBulkSaving(true);
     // Use each row's own values — they already reflect the destination panel and any manual
     // edits, so there is a single source of truth for what gets sent.
@@ -525,6 +559,15 @@ const HarvestTable = (props) => {
           : r;
       })
       .filter((r) => !skipInBulk(r)); // never re-attempt duplicates
+    // Every term must have somewhere to go: a half-set-up list is refused, not partly sent.
+    const missing = mapped.filter(needsSetup).length;
+    if (missing > 0) {
+      setAllSaving(false);
+      DisplayNotification("warning", "Nothing created",
+        `${NumberWithCommas(missing)} matching term(s) have no campaign, ad group or bid. ` +
+        `Pick them per row, turn on "Apply one campaign to all", or tick only the rows that are ready.`);
+      return;
+    }
     const ready = mapped.filter(rowReady);
     const skipped = mapped.length - ready.length;
     if (!ready.length) {
@@ -536,6 +579,8 @@ const HarvestTable = (props) => {
         : "No matching terms.");
       return;
     }
+    const capNote = total > HARVEST_ALL_CAP ? `Only the first ${HARVEST_ALL_CAP} of ${NumberWithCommas(total)} matching terms.` : undefined;
+    if (!(await confirmCreate(ready.length, capNote))) { setAllSaving(false); return; }
     const items = ready.map((r) => buildItem(r));
     const res = await postKeywords(items);
     setAllSaving(false);
@@ -551,7 +596,11 @@ const HarvestTable = (props) => {
     fetchList({ page: 1 });
   };
 
-  const applyPreset = () => fetchList({ page: 1, metric_filter: PRESET_FILTER });
+  const presetOn = sameFilter(activeMetricFilter || [], PRESET_FILTER);
+  const togglePreset = (on: boolean) => {
+    if (on) set_metrics_filter_obj([{ attribute: "", operator: "", value: "" }]);
+    fetchList({ page: 1, metric_filter: on ? PRESET_FILTER : [] });
+  };
   // Reset every applied filter (preset / drawer metric thresholds + search) back to the full list.
   const clearFilters = () => {
     set_metrics_filter_obj([{ attribute: "", operator: "", value: "" }]);
@@ -595,7 +644,8 @@ const HarvestTable = (props) => {
             {metric("Clicks", NumberWithCommas(r.clicks))}
             {metric("Spend", `${currency}${NumberWithCommas(r.spend)}`)}
             {metric("Orders", NumberWithCommas(r.orders))}
-            {metric("ACoS", NumberWithCommas(r.acos), "%")}
+            {/* No sales = no ACoS: 0% read as the best possible result. */}
+            {r.sales > 0 ? metric("ACoS", NumberWithCommas(r.acos), "%") : metric("ACoS", "no sales")}
             {metric("CPC", `${currency}${NumberWithCommas(r.cpc)}`)}
           </div>
         </div>
@@ -765,6 +815,16 @@ const HarvestTable = (props) => {
     (destEnabled && destComplete
       ? ` All go to ${destName} · ${destMatchType}${!isNegative && destBid ? ` · ${currency}${destBid}` : ""}.`
       : " Each goes to its own target campaign; terms without one are skipped.");
+  // "All matching" needs a filter (an unfiltered list holds every term, the ones that only
+  // spent money included) and every term on screen set up with a campaign, ad group and bid.
+  const pageMissing = rows.filter(needsSetup).length;
+  const allBlockedReason = hasSelection
+    ? ""
+    : !hasActiveFilter
+    ? `Turn on "${PRESET_LABEL}" or set a filter first: without one this would act on every search term.`
+    : pageMissing > 0
+    ? `${pageMissing} term(s) on this page have no campaign, ad group or bid. Pick them, turn on "Apply one campaign to all", or tick only the rows that are ready.`
+    : "";
   const SORT_OPTIONS = [
     { label: "Spend", value: "spend" },
     { label: "Orders", value: "orders" },
@@ -810,9 +870,14 @@ const HarvestTable = (props) => {
                   {sortDir === "SORT_DESC" ? "High → Low" : "Low → High"}
                 </button>
                 <Tooltip title={`${PRESET_WHY}  Applies: ${PRESET_DESC}`}>
-                  <button className="btn btn-light-primary btn-sm" onClick={applyPreset}>
-                    {PRESET_LABEL} <i className="ki-outline ki-information-5 fs-4 ms-1" />
-                  </button>
+                  <label
+                    className={`d-flex align-items-center gap-2 rounded px-3 py-2 mb-0 cursor-pointer border ${presetOn ? "border-primary bg-light-primary" : "border-gray-300"}`}
+                  >
+                    <Switch size="small" checked={presetOn} onChange={togglePreset} />
+                    <span className={`fw-semibold fs-7 ${presetOn ? "text-primary" : "text-gray-700"}`}>
+                      {PRESET_LABEL}: {presetOn ? "on" : "off"}
+                    </span>
+                  </label>
                 </Tooltip>
                 <button className="btn btn-primary btn-sm" onClick={() => setIsOpenFilterDrawer(true)}>
                   Filters <i className="ki-outline ki-filter fs-2 ms-1" />
@@ -980,10 +1045,11 @@ const HarvestTable = (props) => {
                 {/* ONE adaptive action. Scope comes from the selection, destination from the
                     panel / each row, the label always spells out exactly what will happen. */}
                 {total > 0 && (
-                  <Tooltip title={primaryActionHint}>
+                  <Tooltip title={allBlockedReason || primaryActionHint}>
+                    <span className="d-inline-block">
                     <button
                       className="btn btn-success btn-sm"
-                      disabled={allSaving || bulkSaving}
+                      disabled={allSaving || bulkSaving || !!allBlockedReason}
                       onClick={hasSelection ? saveBulk : saveAllMatching}
                     >
                       {(allSaving || bulkSaving) && (
@@ -991,6 +1057,7 @@ const HarvestTable = (props) => {
                       )}
                       {primaryActionLabel}
                     </button>
+                    </span>
                   </Tooltip>
                 )}
               </div>
