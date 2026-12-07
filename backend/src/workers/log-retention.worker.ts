@@ -4,6 +4,7 @@ import { redisConnection } from '../queues/redis.js';
 import { QUEUE_NAMES } from '../lib/queue.js';
 import { logRetentionService, LOG_RETENTION_DAYS } from '../services/log-retention.service.js';
 import { emailLogService, EMAIL_LOG_RETENTION_DAYS } from '../services/email-log.service.js';
+import { userActivityService, USER_ACTIVITY_RETENTION_DAYS } from '../services/user-activity.service.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -25,6 +26,13 @@ const logRetentionWorker = registerWorker(new Worker(
       if (removed > 0) logger.info(`log-retention: removed ${removed} email logs older than ${EMAIL_LOG_RETENTION_DAYS}d`);
     } catch (err) {
       logger.error(`log-retention: email log purge failed - ${(err as Error).message}`);
+    }
+    // Admin User Activity page visits (main DB), same reason for its own try/catch.
+    try {
+      const removed = await userActivityService.purgeExpired();
+      if (removed > 0) logger.info(`log-retention: removed ${removed} page visits older than ${USER_ACTIVITY_RETENTION_DAYS}d`);
+    } catch (err) {
+      logger.error(`log-retention: page visit purge failed - ${(err as Error).message}`);
     }
     logger.info(`log-retention: sweep done jobId=${job.id}`);
   },

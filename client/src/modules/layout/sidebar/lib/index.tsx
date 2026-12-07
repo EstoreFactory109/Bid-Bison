@@ -8,6 +8,7 @@ import keywordManagement from "./keyword-management";
 import manageUser from "./manage-user";
 import manageAgencies from "./manage-agencies";
 import emailLogs from "./email-logs";
+import userActivity from "./user-activity";
 import aiHealth from "./ai-health";
 import bMate from "./b-mate";
 import history from "./history";
@@ -60,7 +61,7 @@ const getSidebarPayload = () => {
       ...userAccounts,
       // ...dayParting
     ],
-    admin: [...manageUser, ...manageAgencies, ...accountManagers, ...emailLogs, ...aiHealth],
+    admin: [...manageUser, ...manageAgencies, ...accountManagers, ...userActivity, ...emailLogs, ...aiHealth],
     accountManager: [...myAccounts],
     // Agencies get a standalone console — client list plus the Automation menu (AI Strategies & Rules + Day Parting).
     // The full product menu appears only after they "log in" to a specific client (user_type 3).

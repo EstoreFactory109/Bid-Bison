@@ -29,6 +29,7 @@ import SubscriptionPausedModal from "./subscription-paused-modal";
 import { isSetupIncomplete } from "../../core/auth/setupStatus";
 import { rememberReturnTo } from "../../core/auth/returnTo";
 import { trackAmazonConnected } from "../../core/tracking/track";
+import { startActivityTracking, trackPage } from "../../core/tracking/activity";
 import { homePathForUserType, isAccountManagerUserType, isNonSellerUserType } from "../../core/auth/userTypes";
 
 /** Browser copy of the connect_amazon conversion; the server sends its own to Meta. */
@@ -92,6 +93,10 @@ const PageIndex = () => {
   );
   const contextValue = useContext(GlobalContext);
   const selectedAccountKey = (contextValue as any)?.data?.selected_account ?? "";
+
+  // Activity monitoring for the admin User Activity page (core/tracking/activity.ts).
+  useEffect(() => { startActivityTracking(); }, []);
+  useEffect(() => { trackPage(location.pathname); }, [location.pathname]);
 
   useEffect(() => {
     if (!hasAuthToken()) {

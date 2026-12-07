@@ -5,6 +5,7 @@ import { adminMiddleware } from '../middleware/admin.middleware.js';
 import { emailLogController } from '../controllers/email-log.controller.js';
 import { aiHealthController } from '../controllers/ai-health.controller.js';
 import { googleDriveController } from '../controllers/google-drive.controller.js';
+import { userActivityController } from '../controllers/user-activity.controller.js';
 
 const router = Router();
 
@@ -38,6 +39,10 @@ router.get('/admin/ai-health/:userId/impact',                    ...auth, (req, 
 // ── Email logs ────────────────────────────────────────────────────────────────
 router.get('/admin/email-logs',                                  ...auth, (req, res) => emailLogController.list(req, res));
 router.get('/admin/email-logs/:id',                              ...auth, (req, res) => emailLogController.get(req, res));
+
+// ── User activity (who is using Bid Bison, pages viewed) ───────────────────────
+router.get('/admin/user-activity',                               ...auth, (req, res) => userActivityController.overview(req, res));
+router.get('/admin/user-activity/users/:userId',                 ...auth, (req, res) => userActivityController.timeline(req, res));
 
 // ── Payment settings ────────────────────────────────────────────────────────
 router.get('/admin/settings/payment-collection',                 ...auth, (req, res) => adminController.getPaymentCollection(req, res));

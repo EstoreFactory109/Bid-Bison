@@ -468,6 +468,50 @@ export const emailLogs = mysqlTable('email_logs', {
 ]);
 
 /**
+ * Activity monitoring (admin "User Activity" page): one row per page visit by a customer
+ * (seller, organization, agency). Created when the page opens and kept alive by the browser's
+ * heartbeat while someone is really there (tab visible, recent input): time on page =
+ * last_seen_at - started_at (Unix seconds). Visits by Bid Bison staff (admin "Login as user",
+ * account manager) and by an agency inside its client are kept too, marked by `actor_kind`,
+ * but never count as the customer being active. Deleted after USER_ACTIVITY_RETENTION_DAYS
+ * (90) by the nightly log-retention job. See services/user-activity.service.ts.
+ */
+export const userPageViews = mysqlTable('user_page_views', {
+  id:           bigint('id', { mode: 'number' }).primaryKey().autoincrement(),
+  user_id:      int('user_id').notNull(),
+  // One page visit (browser generated).
+  visit_id:     varchar('visit_id', { length: 64 }).notNull(),
+  // Groups the visits made in one sitting (browser generated, 30 minutes without a ping = new).
+  activity_id:  varchar('activity_id', { length: 64 }).notNull(),
+  path:         varchar('path', { length: 200 }).notNull(),
+  label:        varchar('label', { length: 100 }),
+  started_at:   bigint('started_at', { mode: 'number' }).notNull(),
+  last_seen_at: bigint('last_seen_at', { mode: 'number' }).notNull(),
+  // 'owner' | 'admin' | 'account_manager' | 'agency'
+  actor_kind:   varchar('actor_kind', { length: 20 }).notNull(),
+  // The staff member's / agency's user id; NULL for the owner.
+  actor_id:     int('actor_id'),
+}, (t) => [
+  uniqueIndex('udx-user_page_views-user-visit').on(t.user_id, t.visit_id),
+  index('idx-user_page_views-user-started').on(t.user_id, t.started_at),
+  index('idx-user_page_views-started').on(t.started_at),
+]);
+
+/**
+ * The customer's own latest activity, one row per account (owner visits only), so the
+ * overview never scans page visits. Kept apart from users.last_active_at, which is the
+ * login stamp the lifecycle emails read. Written at most once a minute per account, plus on
+ * every page open.
+ */
+export const userActivityStatus = mysqlTable('user_activity_status', {
+  user_id:        int('user_id').primaryKey(),
+  last_seen_at:   bigint('last_seen_at', { mode: 'number' }).notNull(),
+  last_seen_path: varchar('last_seen_path', { length: 200 }),
+}, (t) => [
+  index('idx-user_activity_status-last_seen').on(t.last_seen_at),
+]);
+
+/**
  * B Mate: the admin-only AI assistant that reads a seller's account and, after the admin
  * confirms, makes changes on it. One conversation is about ONE seller account.
  */

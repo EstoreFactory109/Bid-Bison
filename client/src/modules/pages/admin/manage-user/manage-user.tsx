@@ -27,6 +27,7 @@ import AddUser from "./lib/add-user";
 import AmsModal from "./lib/ams-modal";
 import CancelSubscriptionModal from "./lib/cancel-subscription-modal";
 import GoogleDriveConnect from "./lib/google-drive-connect";
+import ActivityDrawer from "../user-activity/activity-drawer";
 import NoData from "../../../../component/no-data";
 import Pagination from "../../../../component/esf-table/lib/pagination";
 import { useLatestRequest } from "../../../../core/report/useLatestRequest";
@@ -195,6 +196,8 @@ const ManageUser = () => {
   const [openConnFilter, setOpenConnFilter] = useState<'card'|'sp'|'ads'|'source'|null>(null);
   // Which row's Actions "…" menu (Edit/Delete) is open — only one at a time.
   const [openActionMenu, setOpenActionMenu] = useState<number | null>(null);
+  // Actions -> View activity: the User Activity drawer for that account.
+  const [activityUser, setActivityUser] = useState<{ id: number; name: string } | null>(null);
   // Row whose "Cancel subscription" dialog is open.
   const [cancelTarget, setCancelTarget] = useState<any | null>(null);
   // Joining-date range filter UI state (YYYY-MM-DD, for the <input type="date"> value).
@@ -1939,6 +1942,18 @@ const ManageUser = () => {
                                               </button>
                                             </Popconfirm>
                                           )}
+                                          {[2, 3, 4].includes(Number(d?.user_type)) && (
+                                            <button
+                                              type="button"
+                                              className="plan-filter-option"
+                                              onClick={() => {
+                                                setOpenActionMenu(null);
+                                                setActivityUser({ id: Number(d?.id), name: d?.name || d?.email || "" });
+                                              }}
+                                            >
+                                              <i className="ki-outline ki-time fs-4 text-info me-2" /> View activity
+                                            </button>
+                                          )}
                                           <Popconfirm
                                             title="Delete User"
                                             description="Are you sure to delete this user?"
@@ -2066,6 +2081,7 @@ const ManageUser = () => {
       </Wrapper>
 
       <AmsModal open={isAmsOpen} onClose={() => setIsAmsOpen(false)} />
+      <ActivityDrawer userId={activityUser?.id ?? null} title={activityUser?.name} onClose={() => setActivityUser(null)} />
       <CancelSubscriptionModal
         user={cancelTarget}
         onClose={() => setCancelTarget(null)}

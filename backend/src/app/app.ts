@@ -32,6 +32,7 @@ import reportExportRoutes from '../routes/report-export.routes.js';
 import supportRoutes from '../routes/support.routes.js';
 import onboardingRoutes from '../routes/onboarding.routes.js';
 import accountNoticeRoutes from '../routes/account-notice.routes.js';
+import userActivityRoutes from '../routes/user-activity.routes.js';
 import agencyBroadcastRoutes from '../routes/agency-broadcast.routes.js';
 import agencyOverviewRoutes from '../routes/agency-overview.routes.js';
 import profitRoutes from '../routes/profit.routes.js';
@@ -195,6 +196,8 @@ app.use('/api/v1', supportRoutes);
 app.use('/api/v1', onboardingRoutes);
 // One-off account notices: a locked account must still see its notice.
 app.use('/api/v1', accountNoticeRoutes);
+// Activity monitoring pings (admin User Activity page): a locked account's visits count too.
+app.use('/api/v1', userActivityRoutes);
 // The Autopilot kill switch belongs up here for the same reason: the account most likely
 // to need the automation stopped is the one that just got locked out. Behind dataGuard it
 // would 403 exactly when it is needed. Every other Autopilot route is guarded below.
