@@ -17,6 +17,7 @@ const Forgotpassword = React.lazy(() => import("./modules/pages/reset-password/f
 const Resetpassword = React.lazy(() => import("./modules/pages/reset-password/reset-password"));
 const AcceptInvite = React.lazy(() => import("./modules/pages/auth/accept-invite"));
 const Pricing = React.lazy(() => import("./modules/pages/pricing"));
+const Unsubscribe = React.lazy(() => import("./modules/pages/unsubscribe"));
 
 /**
  * Meta PageView on every in-app navigation. index.html already counted the first
@@ -52,6 +53,8 @@ function AppRouter() {
           {/* Account manager invitation: set a password, then sign in. */}
           <Route path="/accept-invite" element={<AcceptInvite />} />
           <Route path="/pricing" element={<Pricing />} />
+          {/* Email Unsubscribe links land here; it asks the person to sign in as that account first. */}
+          <Route path="/unsubscribe" element={<Unsubscribe />} />
           {/* <Route path="/client-invitation" element={<ClientInvitation />} /> */}
           <Route path="/callback-ads" element={<ClientInvitation />} />
           {/* <Route path="/sign-up" component={SignUp} exact /> */}

@@ -8,7 +8,7 @@ import { Input } from "antd";
 import { setAuthToken, setSubUserToken, hasAuthToken } from "../../../core/auth/tokenStorage";
 import { isSetupIncomplete } from "../../../core/auth/setupStatus";
 import { safeLandingPath } from "../../../core/auth/subscriptionAccess";
-import { consumeReturnTo } from "../../../core/auth/returnTo";
+import { consumeReturnTo, takeReturnToIf } from "../../../core/auth/returnTo";
 import {
   capturePlanFromUrl,
   peekPendingPlan,
@@ -136,14 +136,18 @@ function Login() {
     });
     if (response?.status) {
       localStorage.clear();
+      SetUserInformation(contextValue, response?.data);
+      setLoading(false);
+      // Came from an email's Unsubscribe link: finish that first, whatever else is pending.
+      const unsubscribe = takeReturnToIf(["/unsubscribe"]);
+      if (unsubscribe) {
+        navigate(unsubscribe);
+        return;
+      }
       if (isSetupIncomplete(response?.data?.user_data)) {
-        SetUserInformation(contextValue, response?.data);
-        setLoading(false);
         navigate("/account-setup");
         return;
       }
-      SetUserInformation(contextValue, response?.data);
-      setLoading(false);
       // No delay before this. Everything the next call depends on — the auth cookie
       // (setAuthToken → safeCookie.set) and the localStorage keys — is written
       // synchronously by SetUserInformation above, so the 800ms wait that used to

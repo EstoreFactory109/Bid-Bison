@@ -39,3 +39,17 @@ export function consumeReturnTo(): string | null {
   safeSession.remove(RETURN_TO_KEY);
   return isSafeReturnPath(path) ? path : null;
 }
+
+/**
+ * The remembered path when it is one of `prefixes` (removed, used once); otherwise null and the
+ * path stays for the usual after-login rules. For pages that must open right after sign-in
+ * whatever else the account still has to do (e.g. /unsubscribe from an email).
+ */
+export function takeReturnToIf(prefixes: string[]): string | null {
+  const path = safeSession.get(RETURN_TO_KEY);
+  if (!isSafeReturnPath(path)) return null;
+  const pathname = path.split(/[?#]/)[0] ?? "";
+  if (!prefixes.includes(pathname)) return null;
+  safeSession.remove(RETURN_TO_KEY);
+  return path;
+}

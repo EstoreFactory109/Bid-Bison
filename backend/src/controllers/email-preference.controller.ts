@@ -2,6 +2,8 @@ import type { Request, Response } from 'express';
 import { verifyUnsubscribeToken } from '../utils/unsubscribe-token.util.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { escapeHtml } from '../utils/html.util.js';
+import { appBaseUrl } from '../services/mail.service.js';
+import { logger } from '../utils/logger.js';
 
 function unsubscribePage(title: string, message: string, success: boolean): string {
   const icon = success ? '&#10003;' : '&#10007;';
@@ -128,55 +130,56 @@ export const emailPreferenceController = {
     }
   },
 
+  /**
+   * GET /unsubscribe?token=[&list=weekly]: the link in every email footer, opened in a browser.
+   * It changes nothing here: the person must be signed in to Bid Bison as that account, which
+   * only the web app can tell (the session lives there), so the click is sent to the app's
+   * /unsubscribe page, which asks them to sign in first and then calls `confirmUnsubscribe`.
+   * Old emails keep working: their links point here too.
+   */
   async unsubscribe(req: Request, res: Response): Promise<void> {
-    const token = typeof req.query['token'] === 'string' ? req.query['token'] : undefined;
+    const token = typeof req.query['token'] === 'string' ? req.query['token'] : '';
+    const qs = new URLSearchParams({ token });
+    if (isWeeklyList(req)) qs.set('list', 'weekly');
+    res.redirect(302, `${appBaseUrl()}/unsubscribe?${qs.toString()}`);
+  },
 
-    if (!token) {
-      res.status(400).send(unsubscribePage('Invalid Link', 'This unsubscribe link is missing or malformed.', false));
-      return;
-    }
-
-    const userId = verifyUnsubscribeToken(token);
+  /**
+   * POST /email-preferences/unsubscribe { token, list? } (signed in). Unsubscribes only when the
+   * signed-in person is the account the link was sent to, never a staff session inside it.
+   */
+  async confirmUnsubscribe(req: Request, res: Response): Promise<void> {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const token = typeof body['token'] === 'string' ? body['token'] : '';
+    const weekly = body['list'] === 'weekly';
+    const userId = token ? verifyUnsubscribeToken(token) : null;
     if (!userId) {
-      res.status(400).send(unsubscribePage('Invalid Link', 'This unsubscribe link is invalid. Please contact support if you need help.', false));
+      res.status(400).json({ success: false, code: 'INVALID_LINK', message: 'This unsubscribe link is invalid or incomplete. Please use the link from your latest email.' });
       return;
     }
-
+    if (req.impersonated) {
+      res.status(403).json({ success: false, code: 'STAFF_SESSION', message: 'Only the account owner can unsubscribe. Sign in with your own account and open the link again.' });
+      return;
+    }
+    if (String(req.user?.id) !== String(userId)) {
+      res.status(403).json({ success: false, code: 'OTHER_ACCOUNT', message: 'This link is for a different Bid Bison account. Sign out, then sign in with the account the email was sent to.' });
+      return;
+    }
     try {
       const user = await userRepository.findById(userId);
       if (!user) {
-        res.status(404).send(unsubscribePage('Not Found', 'User account not found.', false));
+        res.status(404).json({ success: false, code: 'NOT_FOUND', message: 'Account not found.' });
         return;
       }
-
-      if (isWeeklyList(req)) {
-        await userRepository.setWeeklyReportSubscribed(userId, 0);
-        res.status(200).send(unsubscribePage(
-          'Weekly Report Turned Off',
-          `${user.email} will no longer get the weekly performance report. Your other Bid Bison emails are unchanged.`,
-          true,
-        ));
-        return;
+      const already = weekly ? user.weekly_report_subscribed === 0 : user.email_subscribed === 0;
+      if (!already) {
+        if (weekly) await userRepository.setWeeklyReportSubscribed(userId, 0);
+        else await userRepository.setEmailSubscribed(userId, 0);
       }
-
-      if (user.email_subscribed === 0) {
-        res.status(200).send(unsubscribePage(
-          'Already Unsubscribed',
-          `${user.email} is already unsubscribed from Bid Bison marketing emails. You will not receive further emails from us.`,
-          true,
-        ));
-        return;
-      }
-
-      await userRepository.setEmailSubscribed(userId, 0);
-
-      res.status(200).send(unsubscribePage(
-        'Unsubscribed Successfully',
-        `${user.email} has been unsubscribed from all Bid Bison marketing emails. You won&rsquo;t hear from us again (except for account security emails like password resets).`,
-        true,
-      ));
-    } catch {
-      res.status(500).send(unsubscribePage('Something Went Wrong', 'We could not process your request. Please try again or contact support.', false));
+      res.status(200).json({ success: true, data: { email: user.email, list: weekly ? 'weekly' : 'marketing', already } });
+    } catch (err) {
+      logger.error(`confirmUnsubscribe: failed for user ${userId}`, { error: err instanceof Error ? err.message : String(err) });
+      res.status(500).json({ success: false, message: 'We could not unsubscribe you just now. Please try again.' });
     }
   },
 
