@@ -29,6 +29,78 @@ const SLUG_TO_TABLE: Record<string, string> = {
 // Columns excluded from Excel output (internal DB fields)
 const EXCLUDE_COLS = new Set(['id', 'system_event_process_id', 'brand_id', 'created_at', 'updated_at', 'created_by', 'updated_by']);
 
+/** Rows the Advertisement Report page shows on screen before a download. */
+export const PREVIEW_ROWS = 100;
+
+export function isReportSlug(slug: string): boolean {
+  return Object.prototype.hasOwnProperty.call(SLUG_TO_TABLE, slug);
+}
+
+interface ReportQuery {
+  userId: string;
+  slug: string;
+  startDate: string;
+  endDate: string;
+  marketplaceId: string;
+  profileId?: string;
+}
+
+/**
+ * The WHERE clause both the download and the preview read, so the preview shows exactly the
+ * rows the file holds. The product report reads the newest listings snapshot only: every
+ * listings fetch stores a whole copy of the catalogue, so "all rows" repeated each product
+ * once per stored copy.
+ */
+function whereOf(q: ReportQuery): { table: string; where: string; params: unknown[]; dated: boolean } | null {
+  const table = SLUG_TO_TABLE[q.slug];
+  if (!table) return null;
+  const params: unknown[] = [q.marketplaceId];
+  let where = 'marketplace_id = ?';
+  const dated = q.slug !== 'product-report-export';
+  if (dated) {
+    where += ' AND report_date BETWEEN ? AND ?';
+    params.push(q.startDate, q.endDate);
+  } else {
+    where += ` AND system_event_process_id = (SELECT MAX(system_event_process_id) FROM \`${table}\` WHERE marketplace_id = ?)`;
+    params.push(q.marketplaceId);
+  }
+  if (q.profileId) {
+    where += ' AND profile_id = ?';
+    params.push(q.profileId);
+  }
+  return { table, where, params, dated };
+}
+
+/** Internal columns removed in place (keeps the remaining column order). */
+function stripInternal(rows: RowDataPacket[]): void {
+  for (const row of rows) {
+    for (const col of EXCLUDE_COLS) delete (row as Record<string, unknown>)[col];
+  }
+}
+
+/**
+ * A DATE column comes back from mysql2 as local midnight; toISOString() on a server that is not
+ * on UTC reads it as the day before. Shown as the day it holds (the file keeps real dates).
+ */
+function showDates(rows: RowDataPacket[]): void {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  for (const row of rows) {
+    const r = row as Record<string, unknown>;
+    for (const [k, v] of Object.entries(r)) {
+      if (!(v instanceof Date) || Number.isNaN(v.getTime())) continue;
+      const day = `${v.getFullYear()}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}`;
+      r[k] = v.getHours() || v.getMinutes() || v.getSeconds()
+        ? `${day} ${pad(v.getHours())}:${pad(v.getMinutes())}`
+        : day;
+    }
+  }
+}
+
+async function poolFor(userId: string) {
+  const user = await userRepository.findById(userId);
+  return user?.db_name ? getTenantPool(user.db_name) : null;
+}
+
 export const reportExportService = {
   async exportReport(
     userId: string,
@@ -38,43 +110,53 @@ export const reportExportService = {
     marketplaceId: string,
     profileId?: string,
   ): Promise<Buffer | null> {
-    const user = await userRepository.findById(userId);
-    if (!user?.db_name) return null;
+    const pool = await poolFor(userId);
+    const q = whereOf({ userId, slug, startDate, endDate, marketplaceId, profileId });
+    if (!pool || !q) return null;
 
-    const table = SLUG_TO_TABLE[slug];
-    if (!table) return null;
-
-    const pool = getTenantPool(user.db_name);
-
-    const isInventory = slug === 'product-report-export';
-    const profCond = profileId ? ' AND profile_id = ?' : '';
-    let rows: RowDataPacket[];
-
-    if (isInventory) {
-      [rows] = await pool.query<RowDataPacket[]>(
-        `SELECT * FROM \`${table}\` WHERE marketplace_id = ?${profCond} LIMIT 50000`,
-        profileId ? [marketplaceId, profileId] : [marketplaceId],
-      ).catch(() => [[] as RowDataPacket[]]);
-    } else {
-      [rows] = await pool.query<RowDataPacket[]>(
-        `SELECT * FROM \`${table}\` WHERE marketplace_id = ? AND report_date BETWEEN ? AND ?${profCond} LIMIT 50000`,
-        profileId ? [marketplaceId, startDate, endDate, profileId] : [marketplaceId, startDate, endDate],
-      ).catch(() => [[] as RowDataPacket[]]);
-    }
-
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT * FROM \`${q.table}\` WHERE ${q.where} LIMIT 50000`,
+      q.params,
+    ).catch(() => [[] as RowDataPacket[]]);
     if (!rows.length) return null;
-
-    // Strip internal columns in place — avoids allocating a second full-size array of new
-    // objects purely to drop a handful of known keys. delete() removes a key from a plain
-    // object's enumeration order without reordering the keys that remain, so column order
-    // in the exported sheet is unchanged.
-    for (const row of rows) {
-      for (const col of EXCLUDE_COLS) delete (row as Record<string, unknown>)[col];
-    }
+    stripInternal(rows);
 
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.json_to_sheet(rows);
     XLSX.utils.book_append_sheet(wb, ws, 'Report');
     return XLSX.write(wb, { bookType: 'xlsx', type: 'buffer' }) as Buffer;
+  },
+
+  /**
+   * The first PREVIEW_ROWS rows of a report (newest day first) and how many the download holds.
+   * Null when the account or report type is unknown. A read error throws, so the page can say
+   * the preview failed instead of "no data".
+   */
+  async previewReport(
+    userId: string,
+    slug: string,
+    startDate: string,
+    endDate: string,
+    marketplaceId: string,
+    profileId?: string,
+  ): Promise<{ columns: string[]; rows: RowDataPacket[]; total: number; capped: boolean } | null> {
+    const pool = await poolFor(userId);
+    const q = whereOf({ userId, slug, startDate, endDate, marketplaceId, profileId });
+    if (!pool || !q) return null;
+
+    const order = q.dated ? ' ORDER BY report_date DESC' : '';
+    const [[rows], [countRows]] = await Promise.all([
+      pool.query<RowDataPacket[]>(
+        `SELECT * FROM \`${q.table}\` WHERE ${q.where}${order} LIMIT ${PREVIEW_ROWS}`,
+        q.params,
+      ),
+      pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS n FROM \`${q.table}\` WHERE ${q.where}`, q.params),
+    ]);
+    stripInternal(rows);
+    showDates(rows);
+    const total = Number(countRows[0]?.['n']) || 0;
+    const columns = rows.length ? Object.keys(rows[0] as object) : [];
+    // The download stops at 50,000 rows; say so rather than promise more.
+    return { columns, rows, total: Math.min(total, 50000), capped: total > 50000 };
   },
 };

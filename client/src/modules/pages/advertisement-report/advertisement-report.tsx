@@ -5,6 +5,7 @@ import { MakeApiCall } from "../../../apis/make-api-call";
 import { GlobalContext } from "../../../commonContext";
 import NoData from "../../../component/no-data";
 import RangePickerESF, { readSharedRange, saveSharedRange } from "../../../component/range-picker";
+import ReportPreview, { PreviewRequest } from "./lib/report-preview";
 import { getAuthToken } from "../../../core/auth/tokenStorage";
 import {
   DateFormat,
@@ -41,6 +42,29 @@ const REPORT_TYPE_LABELS: Record<string, string> = {
   stCampaigns: "Sponsored TV – Campaigns",
   stTargeting: "Sponsored TV – Targeting",
   GET_MERCHANT_LISTINGS_ALL_DATA: "Product Report",
+};
+
+// Report type -> export slug, shared by Download and Preview.
+const REPORT_URL_MAP: Record<string, string> = {
+  spCampaigns:                    "sp-campaigns-report-export",
+  spAdvertisedProduct:            "sp-advertised-product-report-export",
+  adGroups:                       "sp-ad-group-report-export",
+  keywords:                       "sp-keywords-report-export",
+  spSearchTerm:                   "sp-search-term-report-export",
+  spTargeting:                    "sp-targeting-report-export",
+  campaignPlacement:              "sp-campaign-placement-report-export",
+  spPurchasedProduct:             "sp-purchased-product-report-export",
+  sbCampaigns:                    "sb-campaigns-report-export",
+  sbAdGroup:                      "sb-ad-group-report-export",
+  sbKeywords:                     "sb-keywords-report-export",
+  sbPurchasedProduct:             "sb-purchased-product-report-export",
+  sdCampaigns:                    "sd-campaigns-report-export",
+  sdAdGroup:                      "sd-ad-group-report-export",
+  sdTargeting:                    "sd-targeting-report-export",
+  sdAdvertisedProduct:            "sd-advertised-product-report-export",
+  stCampaigns:                    "st-campaigns-report-export",
+  stTargeting:                    "st-targeting-report-export",
+  GET_MERCHANT_LISTINGS_ALL_DATA: "product-report-export",
 };
 
 // One line on what each report holds, shown under the type picker.
@@ -141,6 +165,30 @@ const AdvertisementReport = () => {
   const [isFileDownload, setIsFileDownload] = useState(false);
   const [selectedReport, setSelectedReport] = useState(null);
   const [selectedMarketplace, setSelectedMarketplace] = useState(null);
+  const [preview, setPreview] = useState<PreviewRequest | null>(null);
+
+  // The same query the download sends; the product report has no dates.
+  const reportQuery = (slug: string): string => {
+    const profileId = getProfileId();
+    const parts = [`marketplace_id=${encodeURIComponent(String(selectedMarketplace ?? ""))}`];
+    if (slug !== "product-report-export") {
+      parts.unshift(
+        `start_date=${dayjs(dateRange?.start_date).format("YYYY-MM-DD")}`,
+        `end_date=${dayjs(dateRange?.end_date).format("YYYY-MM-DD")}`,
+      );
+    }
+    if (profileId) parts.push(`profile_id=${encodeURIComponent(String(profileId))}`);
+    return parts.join("&");
+  };
+
+  const openPreview = () => {
+    const slug = selectedReport ? REPORT_URL_MAP[selectedReport] : undefined;
+    if (!slug) {
+      message.error("Please select a valid report type");
+      return;
+    }
+    setPreview({ slug, title: getReportTypeLabel(selectedReport), query: reportQuery(slug) });
+  };
 
   useEffect(() => {
     localStorage.setItem("token_type", "");
@@ -226,27 +274,6 @@ const AdvertisementReport = () => {
     const profileParam = profileId ? `&profile_id=${profileId}` : '';
     const urlPayload = `start_date=${data?.start_date}&end_date=${data?.end_date}&marketplace_id=${data?.marketplace_id}${profileParam}`;
 
-    const REPORT_URL_MAP: Record<string, string> = {
-      spCampaigns:                    "sp-campaigns-report-export",
-      spAdvertisedProduct:            "sp-advertised-product-report-export",
-      adGroups:                       "sp-ad-group-report-export",
-      keywords:                       "sp-keywords-report-export",
-      spSearchTerm:                   "sp-search-term-report-export",
-      spTargeting:                    "sp-targeting-report-export",
-      campaignPlacement:              "sp-campaign-placement-report-export",
-      spPurchasedProduct:             "sp-purchased-product-report-export",
-      sbCampaigns:                    "sb-campaigns-report-export",
-      sbAdGroup:                      "sb-ad-group-report-export",
-      sbKeywords:                     "sb-keywords-report-export",
-      sbPurchasedProduct:             "sb-purchased-product-report-export",
-      sdCampaigns:                    "sd-campaigns-report-export",
-      sdAdGroup:                      "sd-ad-group-report-export",
-      sdTargeting:                    "sd-targeting-report-export",
-      sdAdvertisedProduct:            "sd-advertised-product-report-export",
-      stCampaigns:                    "st-campaigns-report-export",
-      stTargeting:                    "st-targeting-report-export",
-      GET_MERCHANT_LISTINGS_ALL_DATA: "product-report-export",
-    };
 
     const selectedUrl = selectedReport ? REPORT_URL_MAP[selectedReport] : undefined;
 
@@ -557,7 +584,13 @@ const AdvertisementReport = () => {
                                 {REPORT_TYPE_HINTS[selectedReport]}
                               </div>
                             ) : null}
-                            <div className="text-center">
+                            <div className="text-center d-flex justify-content-center gap-2">
+                              <button
+                                className="btn btn-light-primary mt-3 btn-sm"
+                                onClick={openPreview}
+                              >
+                                Preview
+                              </button>
                               <button
                                 className="btn btn-primary mt-3 btn-sm"
                                 onClick={() => {
@@ -652,6 +685,7 @@ const AdvertisementReport = () => {
           </div>
         </div>
       </div> */}
+      <ReportPreview request={preview} onClose={() => setPreview(null)} />
     </div>
   );
 };

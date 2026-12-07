@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import type { Request, Response } from 'express';
-import { reportExportService } from '../services/report-export.service.js';
+import { isReportSlug, reportExportService } from '../services/report-export.service.js';
 import { authMiddleware } from '../middleware/auth.middleware.js';
 import { switchedAdminMiddleware } from '../middleware/switched-admin.middleware.js';
 import { AUDIT_MAX_DAYS, ppcAuditPdfForUser } from '../services/ppc-audit.service.js';
@@ -81,6 +81,31 @@ router.get('/ppc-audit-export', switchedAdminMiddleware, async (req: Request, re
   } catch (err) {
     console.error('[report-export] PPC audit failed:', err instanceof Error ? err.message : err);
     if (!res.headersSent) res.status(500).json({ success: false, message: clientErrorMessage(err, 'The audit could not be built. Please try again.') });
+  }
+});
+
+// On-screen preview of a report on the Advertisement Report page: the first rows of exactly
+// what the download holds, and how many rows the download has. Same query parameters.
+router.get('/report-preview/:slug', async (req: Request, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) { res.status(401).json({ success: false, message: 'Unauthorized' }); return; }
+    const slug = String(req.params['slug'] ?? '');
+    if (!isReportSlug(slug)) { res.status(404).json({ success: false, message: 'Unknown report type.' }); return; }
+    const { start_date, end_date, marketplace_id, profile_id } = req.query as Record<string, string | undefined>;
+    if (!marketplace_id) { res.status(400).json({ success: false, message: 'Missing required parameter: marketplace_id' }); return; }
+    const isDay = (v?: string): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v);
+    if (slug !== 'product-report-export' && (!isDay(start_date) || !isDay(end_date))) {
+      res.status(400).json({ success: false, message: 'Dates must be YYYY-MM-DD.' }); return;
+    }
+    const data = await reportExportService.previewReport(
+      userId, slug, start_date ?? '', end_date ?? '', marketplace_id, profile_id || undefined,
+    );
+    if (!data) { res.status(404).json({ success: false, message: 'Report not found.' }); return; }
+    res.json({ data });
+  } catch (err) {
+    console.error('[report-export] preview failed:', err instanceof Error ? err.message : err);
+    if (!res.headersSent) res.status(500).json({ success: false, message: clientErrorMessage(err, 'The preview could not be loaded. Please try again.') });
   }
 });
 
