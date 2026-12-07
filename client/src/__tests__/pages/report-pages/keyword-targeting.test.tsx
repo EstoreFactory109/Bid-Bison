@@ -22,7 +22,7 @@ vi.mock("../../../core/api/httpClient", () => ({
 vi.mock("../../../component/esf-table", async () => ({ default: (await import("./harness")).FakeTable }));
 vi.mock("../../../component/esf-table/lib/pagination", async () => ({ default: (await import("./harness")).FakePagination }));
 
-import HarvestTable from "../../../modules/pages/keyword-management/keyword-targeting/lib/harvest-table";
+import HarvestTable, { presetFilterFor } from "../../../modules/pages/keyword-management/keyword-targeting/lib/harvest-table";
 import ManageNegatives from "../../../modules/pages/keyword-management/keyword-targeting/lib/manage-negatives";
 import KeywordTargeting from "../../../modules/pages/keyword-management/keyword-targeting/keyword-targeting";
 import { MemoryRouter } from "react-router-dom";
@@ -60,7 +60,8 @@ describe("Search term harvest table requests", { timeout: 30_000 }, () => {
     start_date: "2026-10-17",
     end_date: "2026-11-16",
     search: "",
-    metric_filter: [],
+    // The page opens on "Recommended winners".
+    metric_filter: presetFilterFor(false),
     order_column: "spend",
     order_value: "SORT_DESC",
     page: 1,
