@@ -515,8 +515,16 @@ export const Wrapper = styled.div`
     border: none;
     transition: transform 0.15s ease;
   }
+  /* The theme's .btn-primary:hover / :focus / :active turn the button red; keep it white. */
+  .billing-managed-right .billing-plan-cta:hover,
+  .billing-managed-right .billing-plan-cta:focus,
+  .billing-managed-right .billing-plan-cta:active {
+    background: #fff !important;
+    border: none !important;
+    color: var(--color-primary-active) !important;
+    box-shadow: none !important;
+  }
   .billing-managed-right .billing-plan-cta:hover {
-    background: #fff;
     transform: scale(1.08);
   }
 
