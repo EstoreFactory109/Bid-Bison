@@ -240,6 +240,21 @@ export function overlapGroups(active: ActiveStrategy[]): Array<{
 }
 
 /**
+ * Every campaign some switched-on owner sets bids on, with those owners (AI strategies, Autopilot's
+ * included, and Rule Book bid rules). Campaign pickers use it to show "in X" and to leave these
+ * out of "Select all"; the save is still checked by assertNoActiveOverlap. Pure.
+ */
+export function campaignOwners(active: ActiveStrategy[]): Record<string, Array<{ id: number; name: string; autopilot: boolean; kind: BidOwnerKind }>> {
+  const out: Record<string, Array<{ id: number; name: string; autopilot: boolean; kind: BidOwnerKind }>> = {};
+  for (const m of active) {
+    for (const id of Object.keys(campaignMapOf(m.campaign_list))) {
+      (out[id] ??= []).push({ id: m.id, name: m.name, autopilot: m.autopilot, kind: m.kind ?? 'strategy' });
+    }
+  }
+  return out;
+}
+
+/**
  * Throws StrategyConflictError (carrying every conflict) when something else already sets the
  * bids of these campaigns. `kind` is what is being saved: an AI strategy (checked against AI
  * strategies and Rule Book bid rules) or a Rule Book bid rule (checked against AI strategies).
@@ -1038,6 +1053,12 @@ export const rulePresetService = {
     const { dbName } = await requireDb(userId);
     const records = overlapGroups(await bidOwners(dbName, marketplaceId));
     return { records, total: records.length };
+  },
+
+  /** Who sets the bids of each campaign now (campaign pickers: "in X", left out of "Select all"). */
+  async listCampaignOwners(userId: string, marketplaceId: string) {
+    const { dbName } = await requireDb(userId);
+    return { records: campaignOwners(await bidOwners(dbName, marketplaceId)) };
   },
 
   /**

@@ -12,9 +12,9 @@ import { probeMp4File } from '../utils/mp4-probe.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { productLaunchRepository } from '../repositories/product-launch.repository.js';
 import { capBid } from '../utils/max-bid.util.js';
-import { sameScopeRules, stockBidBandsProblem, summarizeStockRule } from '../utils/stock-rule.util.js';
+import { sameScopeRules, stockBidBandsProblem, stockClashMessage, stockProductClash, stockRuleSub, stockScopeLists, summarizeStockRule, type StockProducts } from '../utils/stock-rule.util.js';
 import { stockBidCapRepository } from '../repositories/stock-bid-cap.repository.js';
-import { loadStockByAsin, stockDataWarning } from '../repositories/inventory.repository.js';
+import { loadStockByAsin, resolveGuardAsins, stockDataWarning } from '../repositories/inventory.repository.js';
 import { getTenantPool as getTenantPoolFor } from '../lib/tenant-db.js';
 import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { unadvertisedProductsService } from './unadvertised-products.service.js';
@@ -317,6 +317,26 @@ async function assertNoSameScopeStockRule(dbName: string, body: Partial<MasterRu
       'Two rules on the same products pause them twice, so edit that rule instead.',
     );
   }
+  // One stock rule per product: not even part of another rule's products (Basecamp, Dec 2026).
+  const others = existing.filter((r) => r.id !== selfId);
+  if (!others.length) return;
+  const mine = await stockProductsOf(dbName, body.marketplace_id, body.sub_rules as unknown as Record<string, unknown>[]);
+  const overlap = stockProductClash(mine, await Promise.all(others.map(async (r) => ({
+    id: r.id, name: r.name, rule_status: r.rule_status,
+    products: await stockProductsOf(dbName, body.marketplace_id!, r.subs as Record<string, unknown>[]),
+  }))));
+  if (overlap) throw new RuleConflictError(stockClashMessage(overlap));
+}
+
+/**
+ * The products a stock rule watches, read the way the guard reads them: every product, its
+ * ASIN list, or the products advertised in its campaigns (resolveGuardAsins).
+ */
+async function stockProductsOf(dbName: string, marketplaceId: string, subs: Array<Record<string, unknown>>): Promise<StockProducts> {
+  const sub = stockRuleSub(subs);
+  const { campaigns, asins } = sub ? stockScopeLists(sub) : { campaigns: [], asins: [] };
+  if (!campaigns.length && !asins.length) return 'all';
+  return new Set(await resolveGuardAsins(getTenantPoolFor(dbName), marketplaceId, campaigns.map((c) => c.id), asins));
 }
 
 /** The account's 30-day average cost per click (SP), the bid suggested when Amazon gives none. */
@@ -2095,6 +2115,30 @@ export const advertisingService = {
     const { dbName } = await requireDb(userId);
     const rows = await advertisingRepository.getTargetingList(dbName, marketplaceId);
     return rows;
+  },
+
+  /**
+   * What other stock rules already watch, for the stock rule form: rules on every product,
+   * each product (ASIN) and each campaign another rule is limited to. The form greys these
+   * out; the save is checked again (assertNoSameScopeStockRule). `exceptId` = the rule being edited.
+   */
+  async stockRuleTaken(userId: string, marketplaceId: string, exceptId: number | null) {
+    const { dbName } = await requireDb(userId);
+    const rules = (await advertisingRepository.listStockRulesWithSubs(dbName, marketplaceId)).filter((r) => r.id !== exceptId);
+    const all: Array<{ id: number; name: string; rule_status: string }> = [];
+    const asins: Record<string, Array<{ id: number; name: string }>> = {};
+    const campaigns: Record<string, Array<{ id: number; name: string }>> = {};
+    for (const r of rules) {
+      const owner = { id: r.id, name: r.name };
+      const products = await stockProductsOf(dbName, marketplaceId, r.subs as Record<string, unknown>[]);
+      if (products === 'all') { all.push({ ...owner, rule_status: r.rule_status }); continue; }
+      for (const a of products) (asins[a] ??= []).push(owner);
+      const sub = stockRuleSub(r.subs as Record<string, unknown>[]);
+      // An ASIN list wins over campaigns (the guard ignores them then), so only a campaign-scoped rule claims campaigns.
+      const lists = sub ? stockScopeLists(sub) : { campaigns: [], asins: [] };
+      if (!lists.asins.length) for (const c of lists.campaigns) (campaigns[c.id] ??= []).push(owner);
+    }
+    return { all_rules: all, asins, campaigns };
   },
 
   /** Advertised ASINs for the inventory-guard rule form's product picker. */

@@ -162,3 +162,16 @@ describe('POST /rule-presets/overlaps/resolve-all', () => {
     expect(advertisingRepository.updateMasterRule).not.toHaveBeenCalled();
   });
 });
+
+describe('campaignOwners', () => {
+  it('lists every owner of each campaign, Autopilot marked', async () => {
+    const { campaignOwners } = await import('../../services/rule-preset.service.js');
+    const out = campaignOwners(owners);
+    expect(out['c1']!.map((o) => o.id)).toEqual([1, 2]);
+    expect(out['c3']).toEqual([
+      { id: 1, name: 'Maintain ACoS · 4 campaigns', autopilot: false, kind: 'strategy' },
+      { id: 3, name: 'Autopilot plan', autopilot: true, kind: 'strategy' },
+    ]);
+    expect(out['c9']).toBeUndefined();
+  });
+});

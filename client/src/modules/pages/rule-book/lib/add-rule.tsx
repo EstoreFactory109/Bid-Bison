@@ -16,6 +16,7 @@ import { Modal } from "react-bootstrap";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { useStrategyOwner, withOwnerChoice } from "../../ai-strategies/lib/strategy-conflict-modal";
 import { withoutPickedCampaigns } from "../../ai-strategies/lib/strategy-conflict";
+import { clashingOwners, ownerTag, useCampaignOwners } from "../../ai-strategies/lib/campaign-owners";
 import { DateFormat, DisplayNotification } from "../../../../config";
 import {
   ruleCampaignDD,
@@ -133,6 +134,20 @@ function AddRuleBookModal(props) {
     rule_status: "ACTIVE",
     // campaign_list: [],
   });
+
+  // Campaigns an AI strategy (or Autopilot) already sets the bids of. A bid sub-rule is not
+  // pre-filled with them (it used to take every campaign, and saving then asked about each);
+  // the list shows where they are, Autopilot's cannot be picked, the others can be added by
+  // hand and saving asks which should control their bids. Other rule types are not affected.
+  const owners = useCampaignOwners(show && !isAgencyBroadcast ? selectedMarketplace : undefined);
+  const aiOwners = (id) => clashingOwners(owners, id, "rule");
+  const setsBidsHere = (scope, ruleType = details?.rule_type) =>
+    !isAgencyBroadcast && ruleType === "bid" && !["campaigns", "portfolios", "products"].includes(scope);
+  const prefillCampaigns = (scope, ruleType = details?.rule_type) =>
+    campaign_list
+      .filter((c) => !setsBidsHere(scope, ruleType) || !aiOwners(c?.campaign_id).length)
+      .map((c) => ({ campaign_id: c?.campaign_id, campaign_name: c?.campaign_name, campaign_type: c?.campaign_type }));
+  const aiOwnedCount = campaign_list.filter((c) => aiOwners(c?.campaign_id).length).length;
   // For agency broadcast: any non-SP type selected → bid-only mode
   const hasNonSp = isAgencyBroadcast
     ? details.advertising_types.some((t) => t !== "SPONSORED_PRODUCTS")
@@ -938,6 +953,11 @@ function AddRuleBookModal(props) {
                   value={details?.rule_type}
                   onChange={(e) => {
                     setDetails({ ...details, rule_type: e });
+                    if (!rule_details?.id) {
+                      setBasicInfo((prev) => prev.map((s) => setsBidsHere(s?.rule_type, e)
+                        ? { ...s, filtered_by: { ...(s.filtered_by || {}), campaign_list: (s.filtered_by?.campaign_list || []).filter((c) => !aiOwners(c?.campaign_id).length) } }
+                        : s));
+                    }
                   }}
                   getPopupContainer={(triggerNode) => triggerNode.parentNode as HTMLElement}
                 />
@@ -1145,15 +1165,8 @@ function AddRuleBookModal(props) {
                                   "Please select campaign"
                                 );
                               } else {
-                                const newlist = campaign_list?.map((d) => {
-                                  return {
-                                    campaign_id: d?.campaign_id,
-                                    campaign_name: d?.campaign_name,
-                                    campaign_type: d?.campaign_type,
-                                  };
-                                });
                                 const campaignData = {
-                                  campaign_list: newlist,
+                                  campaign_list: prefillCampaigns(defaultData.rule_type),
                                 };
                                 const updatedData = {
                                   ...defaultData,
@@ -1249,15 +1262,8 @@ function AddRuleBookModal(props) {
                             updateRuleTypeByIndex(i, e);
                             const updatedBasicInfo = [...basicInfo];
 
-                            const newlist = campaign_list?.map((d) => {
-                              return {
-                                campaign_id: d?.campaign_id,
-                                campaign_name: d?.campaign_name,
-                                campaign_type: d?.campaign_type,
-                              };
-                            });
                             const campaignData = {
-                              campaign_list: newlist,
+                              campaign_list: prefillCampaigns(e),
                             };
                             updatedBasicInfo[i].filtered_by = {
                               ...campaignData,
@@ -1388,6 +1394,12 @@ function AddRuleBookModal(props) {
                         <label className="fw-bolder mb-1 text-gray-700">
                           Campaign List
                         </label>
+                        {setsBidsHere(d?.rule_type) && aiOwnedCount > 0 && (
+                          <div className="text-muted fs-8 mb-1">
+                            {aiOwnedCount} campaign{aiOwnedCount === 1 ? " is" : "s are"} run by an AI strategy and {aiOwnedCount === 1 ? "is" : "are"} not picked for you.
+                            You can add one; saving asks whether the AI strategy or this rule should control its bids.
+                          </div>
+                        )}
                         <Select
                           mode="multiple"
                           maxTagCount="responsive"
@@ -1419,26 +1431,32 @@ function AddRuleBookModal(props) {
                             updateFilterByIndex(i, myData);
                           }}
                           placeholder="Select Campaigns"
-                          options={campaign_list?.map((d) => {
+                          options={campaign_list?.map((c) => {
+                            const taken = setsBidsHere(d?.rule_type) ? aiOwners(c?.campaign_id) : [];
                             return {
                               label: (
                                 <span>
-                                  {d?.campaign_name} -{" "}
+                                  {c?.campaign_name} -{" "}
                                   <Tag
                                     color={
-                                      d?.state === "ENABLED"
+                                      c?.state === "ENABLED"
                                         ? "green"
-                                        : d?.state === "PAUSED"
+                                        : c?.state === "PAUSED"
                                         ? "orange"
                                         : "red"
                                     }
                                   >
-                                    {d?.state}
+                                    {c?.state}
                                   </Tag>
+                                  {taken.map((o) => (
+                                    <Tag key={o.id} color={o.autopilot ? "purple" : "orange"}>{ownerTag(o)}</Tag>
+                                  ))}
                                 </span>
                               ),
-                              value: d?.campaign_id,
-                              ...d,
+                              value: c?.campaign_id,
+                              // Autopilot's campaigns cannot get a bid rule: its next plan would take them back.
+                              disabled: taken.some((o) => o.autopilot),
+                              ...c,
                             };
                           })}
                           value={d?.filtered_by?.campaign_list?.map(

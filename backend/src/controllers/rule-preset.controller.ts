@@ -36,6 +36,19 @@ export const rulePresetController = {
     }
   },
 
+  // GET /api/v1/rule-presets/campaign-owners?marketplace_id=
+  async listCampaignOwners(req: Request, res: Response): Promise<void> {
+    try {
+      const marketplaceId = String((req.query as { marketplace_id?: string }).marketplace_id ?? '');
+      if (!marketplaceId) { res.status(400).json({ success: false, message: 'marketplace_id is required' }); return; }
+      const data = await rulePresetService.listCampaignOwners(req.user!.id, marketplaceId);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      logger.error(`listCampaignOwners: failed for user ${req.user!.id}: ${err instanceof Error ? err.message : String(err)}`);
+      res.status(500).json({ success: false, message: clientErrorMessage(err, 'Could not read the strategies.') });
+    }
+  },
+
   // POST /api/v1/rule-presets/overlaps/resolve { marketplace_id, campaign_id, keep_master_id }
   async resolveOverlap(req: Request, res: Response): Promise<void> {
     try {

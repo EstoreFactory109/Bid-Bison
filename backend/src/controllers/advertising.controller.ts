@@ -556,6 +556,22 @@ export const advertisingController = {
     }
   },
 
+  // GET /api/v1/rule-management/stock-rule-taken?marketplace_id=&except_id=
+  async stockRuleTaken(req: Request, res: Response): Promise<void> {
+    try {
+      const { marketplace_id, except_id } = req.query as { marketplace_id?: string; except_id?: string };
+      if (!marketplace_id) {
+        res.status(400).json({ success: false, message: 'marketplace_id is required' });
+        return;
+      }
+      const data = await advertisingService.stockRuleTaken(req.user!.id, marketplace_id, Number(except_id) || null);
+      res.status(200).json({ success: true, message: 'Data Found.', data });
+    } catch (err) {
+      const msg = clientErrorMessage(err, 'Could not read your stock rules.');
+      res.status(500).json({ success: false, message: msg });
+    }
+  },
+
   // GET /api/v1/rule-management/get-advertised-asins
   async getAdvertisedAsinList(req: Request, res: Response): Promise<void> {
     try {

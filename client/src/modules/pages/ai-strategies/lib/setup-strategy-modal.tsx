@@ -1,9 +1,10 @@
-import { Checkbox, Input, InputNumber, Modal, Switch } from "antd";
+import { Checkbox, Input, InputNumber, Modal, Switch, Tag, Tooltip } from "antd";
 import React, { useEffect, useState } from "react";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { DisplayNotification } from "../../../../config";
 import { useStrategyOwner } from "./strategy-conflict-modal";
 import { conflictOf } from "./strategy-conflict";
+import { clashingOwners, ownerTag, useCampaignOwners } from "./campaign-owners";
 
 const SetupStrategyModal = (props) => {
   const {
@@ -48,7 +49,15 @@ const SetupStrategyModal = (props) => {
     return name.includes(search.toLowerCase());
   });
 
-  const allFilteredIds = filteredCampaigns.map((c) => c?.campaign_id);
+  // Campaigns another strategy, Autopilot or a Rule Book bid rule already runs: shown with
+  // where they are, left out of "Select all". Autopilot's cannot be picked (it would put them
+  // back); the others can be ticked by hand, and saving then asks which should run them.
+  const owners = useCampaignOwners(show ? marketplaceId : undefined);
+  const ownersOf = (id) => clashingOwners(owners, id, "strategy");
+  const isAutopilot = (id) => ownersOf(id).some((o) => o.autopilot);
+  const takenCount = (campaignList || []).filter((c) => ownersOf(c?.campaign_id).length).length;
+
+  const allFilteredIds = filteredCampaigns.map((c) => c?.campaign_id).filter((id) => !ownersOf(id).length);
   const allChecked =
     allFilteredIds.length > 0 &&
     allFilteredIds.every((id) => selectedIds.includes(id));
@@ -57,13 +66,16 @@ const SetupStrategyModal = (props) => {
 
   const toggleAll = () => {
     if (allChecked) {
-      setSelectedIds((prev) => prev.filter((id) => !allFilteredIds.includes(id)));
+      // Clearing clears every shown campaign, hand-ticked ones too.
+      const shown = filteredCampaigns.map((c) => c?.campaign_id);
+      setSelectedIds((prev) => prev.filter((id) => !shown.includes(id)));
     } else {
       setSelectedIds((prev) => [...new Set([...prev, ...allFilteredIds])]);
     }
   };
 
   const toggleOne = (campaignId) => {
+    if (isAutopilot(campaignId)) return;
     setSelectedIds((prev) =>
       prev.includes(campaignId)
         ? prev.filter((id) => id !== campaignId)
@@ -177,6 +189,12 @@ const SetupStrategyModal = (props) => {
           allowClear
           className="mb-2"
         />
+        {takenCount > 0 && (
+          <div className="text-muted fs-8 mb-2">
+            {takenCount} campaign{takenCount === 1 ? " is" : "s are"} already run by another strategy or rule and {takenCount === 1 ? "is" : "are"} left out of "Select all".
+            You can still tick one; you will be asked which should run it.
+          </div>
+        )}
         <div className="border rounded" style={{ overflow: "hidden" }}>
           {/* Select-all header */}
           <div
@@ -193,7 +211,7 @@ const SetupStrategyModal = (props) => {
             <span className="fs-7 fw-bold text-muted">
               {selectedIds.length > 0
                 ? `${selectedIds.length} of ${(campaignList || []).length} selected`
-                : "Select all"}
+                : takenCount > 0 ? "Select all without a strategy" : "Select all"}
             </span>
           </div>
           {/* Campaign rows */}
@@ -201,21 +219,36 @@ const SetupStrategyModal = (props) => {
             {filteredCampaigns.length === 0 ? (
               <div className="text-center text-muted py-4 fs-7">No campaigns found</div>
             ) : (
-              filteredCampaigns.map((c) => (
-                <div
-                  key={c?.campaign_id}
-                  className="d-flex align-items-center gap-2 px-3 py-2"
-                  style={{ cursor: "pointer", borderBottom: "1px solid var(--bs-border-color, #f0f0f0)" }}
-                  onClick={() => toggleOne(c?.campaign_id)}
-                >
-                  <Checkbox
-                    checked={selectedIds.includes(c?.campaign_id)}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={() => toggleOne(c?.campaign_id)}
-                  />
-                  <span className="fs-7">{c?.campaign_name || c?.campaign_id}</span>
-                </div>
-              ))
+              filteredCampaigns.map((c) => {
+                const taken = ownersOf(c?.campaign_id);
+                const locked = taken.some((o) => o.autopilot);
+                return (
+                  <div
+                    key={c?.campaign_id}
+                    className="d-flex align-items-center gap-2 px-3 py-2"
+                    style={{ cursor: locked ? "not-allowed" : "pointer", borderBottom: "1px solid var(--bs-border-color, #f0f0f0)", opacity: locked ? 0.6 : 1 }}
+                    onClick={() => toggleOne(c?.campaign_id)}
+                  >
+                    <Checkbox
+                      checked={selectedIds.includes(c?.campaign_id)}
+                      disabled={locked}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={() => toggleOne(c?.campaign_id)}
+                    />
+                    <span className="fs-7">{c?.campaign_name || c?.campaign_id}</span>
+                    {taken.map((o) => (
+                      <Tooltip
+                        key={o.id}
+                        title={o.autopilot
+                          ? "Autopilot runs this campaign. To run it yourself, leave its product out of Autopilot on the Autopilot page."
+                          : `${o.kind === "rule" ? "The Rule Book rule" : "The AI strategy"} "${o.name}" sets its bids now. Tick it to move it here; you will be asked first.`}
+                      >
+                        <Tag color={o.autopilot ? "purple" : o.kind === "rule" ? "blue" : "orange"} style={{ marginRight: 0 }}>{ownerTag(o)}</Tag>
+                      </Tooltip>
+                    ))}
+                  </div>
+                );
+              })
             )}
           </div>
         </div>

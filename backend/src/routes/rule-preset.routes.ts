@@ -22,6 +22,9 @@ router.get('/rule-presets/active', authMiddleware, (req, res) =>
 router.get('/rule-presets/overlaps', authMiddleware, (req, res) =>
   rulePresetController.listOverlaps(req, res),
 );
+router.get('/rule-presets/campaign-owners', authMiddleware, (req, res) =>
+  rulePresetController.listCampaignOwners(req, res),
+);
 router.post('/rule-presets/overlaps/resolve', authMiddleware, (req, res) =>
   rulePresetController.resolveOverlap(req, res),
 );

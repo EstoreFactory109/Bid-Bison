@@ -21,6 +21,12 @@ interface Props {
   getPopupContainer?: () => HTMLElement;
   /** Text when nothing matches (the default suits a loaded list). */
   emptyText?: string;
+  /**
+   * Products that cannot be picked here, with why (e.g. "In stock rule Low stock"): shown
+   * greyed out; typed or pasted ones are dropped and handed to `onRefused`.
+   */
+  taken?: Record<string, string>;
+  onRefused?: (asins: string[]) => void;
 }
 
 /** The product's picture, or a grey square when the listings report has none. */
@@ -36,7 +42,7 @@ const Thumb = ({ src, size }: { src?: string | null; size: number }) =>
  * narrows as the seller types any of those; ASINs can still be typed or pasted (tags mode).
  * Selected products show as a small picture and the ASIN, so a long title cannot crowd the box.
  */
-export default function ProductMultiSelect({ products, value, onChange, loading, size = "large", className, placeholder, getPopupContainer, emptyText }: Props) {
+export default function ProductMultiSelect({ products, value, onChange, loading, size = "large", className, placeholder, getPopupContainer, emptyText, taken, onRefused }: Props) {
   const byAsin = useMemo(() => {
     const m = new Map<string, PickerProduct>();
     for (const p of products ?? []) {
@@ -52,8 +58,9 @@ export default function ProductMultiSelect({ products, value, onChange, loading,
       label: p.asin,
       // Matched by filterOption: any part of the title, ASIN or SKU.
       search: `${p.asin} ${p.sku ?? ""} ${p.title ?? ""}`.toLowerCase(),
+      disabled: !!taken?.[p.asin] && !value.includes(p.asin),
     })),
-    [byAsin],
+    [byAsin, taken, value],
   );
 
   return (
@@ -69,7 +76,13 @@ export default function ProductMultiSelect({ products, value, onChange, loading,
       loading={loading}
       options={options}
       value={value}
-      onChange={(v: string[]) => onChange((v || []).map((a) => String(a ?? "").trim().toUpperCase()).filter(Boolean))}
+      onChange={(v: string[]) => {
+        const picked = (v || []).map((a) => String(a ?? "").trim().toUpperCase()).filter(Boolean);
+        // Already chosen ones stay (an edited rule keeps what it has); new taken ones are refused.
+        const refused = picked.filter((a) => taken?.[a] && !value.includes(a));
+        if (refused.length) onRefused?.(refused);
+        onChange(picked.filter((a) => !refused.includes(a)));
+      }}
       filterOption={(input, option) => String((option as { search?: string } | undefined)?.search ?? option?.value ?? "").includes(input.trim().toLowerCase())}
       getPopupContainer={getPopupContainer}
       listHeight={340}
@@ -86,6 +99,7 @@ export default function ProductMultiSelect({ products, value, onChange, loading,
             <div style={{ minWidth: 0 }}>
               <div className="text-truncate fw-semibold" style={{ maxWidth: "100%" }} title={p?.title ?? undefined}>{p?.title || String(o.value)}</div>
               <div className="text-muted fs-8">{String(o.value)}{p?.sku ? ` · SKU ${p.sku}` : ""}</div>
+              {taken?.[String(o.value)] && <div className="text-warning fs-8">{taken[String(o.value)]}</div>}
             </div>
           </div>
         );

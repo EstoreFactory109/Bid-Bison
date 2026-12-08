@@ -50,7 +50,7 @@ import { placementTunerService, placementWindow } from '../services/placement-tu
 import { lowImpressionService } from '../services/low-impression.service.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger }                       from '../utils/logger.js';
-import { loadDailyUnitsByAsin, loadFirstSeenDates, loadOutOfStockDates, loadStockByAsin } from '../repositories/inventory.repository.js';
+import { loadDailyUnitsByAsin, loadFirstSeenDates, loadOutOfStockDates, loadStockByAsin, resolveGuardAsins } from '../repositories/inventory.repository.js';
 import { bandFor, bandLimitText, parseStockBidBands } from '../utils/stock-rule.util.js';
 import { dataFetchGate }                from '../services/data-fetch-gate.service.js';
 import { subscriptionPauseGate }        from '../services/subscription-pause-gate.service.js';
@@ -2085,84 +2085,6 @@ async function handPauseOver(
 
 /** One advertised ad, from whichever report described it. */
 type AdvertisedAd = PausedAd & { asin: string; adType: GuardAdType; sku?: string };
-
-/**
- * The ASINs this rule watches.
- *
- * Three cases, in order of precedence:
- *
- *   an explicit ASIN list  — exactly those products;
- *   selected campaigns     — the products advertised in them;
- *   neither                — every advertised product in the marketplace.
- *
- * None of it is windowed by report_date. An ad that is paused — by this rule or by
- * the seller — stops appearing in the reports, so a window would drop exactly the
- * products the guard still has to watch; and on an account whose report sync is
- * behind, a window silently reduces the rule to doing nothing at all. What makes a
- * wide catalogue safe is the live-state check before any pause: an ad id that no
- * longer exists, or is already off, is simply absent from Amazon's answer and is
- * never touched.
- *
- * In all three, the scope only chooses WHICH PRODUCTS are watched. Once a product
- * is in scope, `loadProductAds` below finds every ad for it, in any campaign and
- * of either ad type — a product that has run out of stock should not keep being
- * advertised somewhere the rule was not pointed, since paying for clicks that
- * cannot convert is the whole thing being prevented.
- */
-async function resolveGuardAsins(
-  pool: Pool,
-  marketplaceId: string,
-  campaignIds: string[],
-  explicitAsins: string[],
-): Promise<string[]> {
-  if (explicitAsins.length) return explicitAsins;
-
-  const params: unknown[] = [marketplaceId];
-  let campaignFilter = '';
-  if (campaignIds.length) {
-    campaignFilter = ` AND campaign_id IN (${campaignIds.map(() => '?').join(',')})`;
-    params.push(...campaignIds);
-  }
-
-  // Unscoped means the whole marketplace, which for THIS rule is the sensible
-  // default rather than a dangerous one. Every other scope treats an empty
-  // campaign list as a fault (shouldSkipUnscoped) because a bid rule that escapes
-  // its campaigns re-bids an entire account. A stock rule cannot: it only ever
-  // acts on a product that has actually run low, and running out of stock is not
-  // something that happens only inside the campaigns someone remembered to tick.
-  //
-  // Both reports are read, so a product advertised only through Sponsored Display
-  // is watched too — the ads exist and are spending either way.
-  const [spRows] = await pool.query<RowDataPacket[]>(
-    `SELECT DISTINCT advertised_asin AS asin
-     FROM sp_advertised_product_report
-     WHERE marketplace_id = ?
-       AND advertised_asin IS NOT NULL AND advertised_asin <> ''${campaignFilter}`,
-    params,
-  ).catch((err) => {
-    logger.error(`rule-eval: inventory guard SP ASIN-scope query failed: ${err instanceof Error ? err.message : String(err)}`);
-    return [[] as RowDataPacket[], null];
-  });
-
-  const sdAsin = `COALESCE(NULLIF(asin, ''), NULLIF(promoted_asin, '0'))`;
-  const [sdRows] = await pool.query<RowDataPacket[]>(
-    `SELECT DISTINCT ${sdAsin} AS asin
-     FROM sd_product_ads_report
-     WHERE marketplace_id = ?
-       AND ${sdAsin} IS NOT NULL AND ${sdAsin} <> ''${campaignFilter}`,
-    params,
-  ).catch((err) => {
-    // Degrades to the Sponsored Products catalogue rather than abandoning the run.
-    logger.warn(`rule-eval: inventory guard SD ASIN-scope query failed, SD-only products will not be watched: ${err instanceof Error ? err.message : String(err)}`);
-    return [[] as RowDataPacket[], null];
-  });
-
-  return [...new Set(
-    [...(spRows as RowDataPacket[]), ...(sdRows as RowDataPacket[])]
-      .map(r => String(r['asin'] ?? '').trim().toUpperCase())
-      .filter(Boolean),
-  )];
-}
 
 /**
  * Every ad for these ASINs, Sponsored Products and Sponsored Display alike.
