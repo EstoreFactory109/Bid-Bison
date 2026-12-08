@@ -1,5 +1,6 @@
 import { Tooltip } from "antd";
 import { useContext, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { GlobalContext } from "../../commonContext";
 import CheckDetailsModal from "./check-details-modal";
 import { agoText, inText, useAiSummary } from "./use-ai-summary";
@@ -9,8 +10,10 @@ import { agoText, inText, useAiSummary } from "./use-ai-summary";
  * checked, when it checks next; the dot pulses while a check is running. Click it to open the
  * last check keyword by keyword.
  *
- * Sellers only, and only when an AI strategy is switched on for the selected marketplace —
- * a pill that said "active" with nothing running would be the one thing here that is false.
+ * Sellers only. "Active" only when Autopilot is set up and an AI strategy is switched on for the
+ * selected marketplace: a pill that said "active" with nothing running would be the one thing
+ * here that is false. An account that has not set Autopilot up gets a grey dot and "AI /
+ * Autopilot is inactive"; clicking it opens the Autopilot page.
  */
 
 const PULSE_CSS = `
@@ -34,8 +37,26 @@ export default function AiPill() {
   const marketplaceId = isSeller ? marketplaceOf(ctx?.data?.selected_account ?? localStorage.getItem("selected_account")) : null;
   const { summary } = useAiSummary(marketplaceId);
   const [open, setOpen] = useState(false);
+  const navigate = useNavigate();
 
-  if (!marketplaceId || !summary || !summary.active) return null;
+  if (!marketplaceId || !summary) return null;
+  // Autopilot not set up: grey dot, and a click opens the Autopilot page to start it.
+  if (summary.autopilot_on === false) {
+    return (
+      <Tooltip title="Autopilot is not set up. Click to open the Autopilot page." placement="bottom">
+        <button
+          type="button"
+          onClick={() => navigate("/automation/autopilot")}
+          className="d-flex align-items-center gap-2 border-0 rounded-pill px-4 py-2 bg-light text-gray-700 fs-7 fw-semibold"
+          style={{ cursor: "pointer", whiteSpace: "nowrap" }}
+        >
+          <span className="rounded-circle flex-shrink-0" style={{ width: 9, height: 9, background: "#9aa0a6" }} />
+          <span>AI / Autopilot is inactive</span>
+        </button>
+      </Tooltip>
+    );
+  }
+  if (!summary.active) return null;
   const c = summary.last_check;
 
   // A check that did not finish, or one more than a day late, is said plainly: a silent

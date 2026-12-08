@@ -12,6 +12,7 @@ import { aiCheckSchemaService } from './user-db-migration.service.js';
 import { CHECK_EVERY_DAYS, MIN_VERDICTS_FOR_RATE, checkLine, nextAiCheckAt, resultsLine, successRate } from '../utils/ai-check.util.js';
 import { lastScheduledCheckAt, loadKeywordLocks } from './ai-check.service.js';
 import { autopilotInsightsService } from './autopilot-insights.service.js';
+import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { autoSources, dayCountsOf, dayCountsSql, movedTermsLine } from '../utils/change-day-counts.util.js';
 import { aiImpactService } from './ai-impact.service.js';
 import { logger } from '../utils/logger.js';
@@ -62,6 +63,8 @@ export interface AiSummary {
   /** At least one AI strategy (or Autopilot) is switched on for this marketplace. */
   active: boolean;
   active_strategies: number;
+  /** Autopilot is set up and running (Do it for me / Ask me first, not paused) for this marketplace. */
+  autopilot_on: boolean;
   /** A check is running right now. */
   running: boolean;
   last_check: CheckSummary | null;
@@ -241,10 +244,15 @@ export const aiActivityService = {
 
     const by: Record<string, number> = {};
     for (const r of outcomes[0]) by[String(r['verdict_group'])] = Number(r['n']) || 0;
+    // The header pill says "active" only for an account that set Autopilot up; an unreadable
+    // setting reads as not set up (the pill then points to the Autopilot page).
+    const ap = await autopilotRepository.getSettings(dbName, marketplaceId).catch(() => null);
+    const autopilotOn = (ap?.mode === 'auto' || ap?.mode === 'suggest') && ap.paused_at == null;
 
     return {
       active: active > 0,
       active_strategies: active,
+      autopilot_on: autopilotOn,
       running: (Number(running[0][0]?.['n']) || 0) > 0,
       last_check: lastCheck,
       next_check_at: active > 0 ? nextAt : null,

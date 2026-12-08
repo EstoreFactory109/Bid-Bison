@@ -17,6 +17,9 @@ vi.mock('../../services/user-db-migration.service.js', () => ({
 const outcomes = vi.fn();
 vi.mock('../../services/autopilot-insights.service.js', () => ({ autopilotInsightsService: { outcomes } }));
 
+const getSettings = vi.fn();
+vi.mock('../../repositories/autopilot.repository.js', () => ({ autopilotRepository: { getSettings } }));
+
 const { aiActivityService } = await import('../../services/ai-activity.service.js');
 
 type Handler = [needle: string, rows: unknown[]];
@@ -27,6 +30,36 @@ function answer(handlers: Handler[]): void {
     return [[], null];
   });
 }
+
+describe('summary autopilot_on', () => {
+  const read = async () => {
+    answer([['FROM master_rule_data', [{ n: 2 }]]]);
+    return aiActivityService.summary('esf_db_x', 'MP1');
+  };
+
+  it('is false when Autopilot was never set up, even with AI strategies on', async () => {
+    getSettings.mockResolvedValue(null);
+    const s = await read();
+    expect(s.active).toBe(true);
+    expect(s.autopilot_on).toBe(false);
+  });
+
+  it('is false when Autopilot is off or paused, true for Do it for me and Ask me first', async () => {
+    getSettings.mockResolvedValue({ mode: 'off', paused_at: null });
+    expect((await read()).autopilot_on).toBe(false);
+    getSettings.mockResolvedValue({ mode: 'auto', paused_at: 1700000000 });
+    expect((await read()).autopilot_on).toBe(false);
+    getSettings.mockResolvedValue({ mode: 'auto', paused_at: null });
+    expect((await read()).autopilot_on).toBe(true);
+    getSettings.mockResolvedValue({ mode: 'suggest', paused_at: null });
+    expect((await read()).autopilot_on).toBe(true);
+  });
+
+  it('an unreadable setting reads as not set up', async () => {
+    getSettings.mockRejectedValue(new Error('no table'));
+    expect((await read()).autopilot_on).toBe(false);
+  });
+});
 
 describe('timeline', () => {
   it('merges checks, results and discoveries newest first, numbering checks from the total', async () => {

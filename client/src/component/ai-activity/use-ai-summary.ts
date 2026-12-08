@@ -36,6 +36,8 @@ export interface AiCheck {
 export interface AiSummary {
   active: boolean;
   active_strategies: number;
+  /** Autopilot is set up and running (not paused) for this marketplace. */
+  autopilot_on?: boolean;
   running: boolean;
   last_check: AiCheck | null;
   next_check_at: number | null;
