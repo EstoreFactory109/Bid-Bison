@@ -487,22 +487,26 @@ export function wastedSpend(rows: Array<Record<string, unknown>>): number {
   return total;
 }
 
-/** "Raised 12 bids, lowered 30, added 4 keywords" — one day of Bid Bison's work. Pure. */
+/**
+ * One day of Bid Bison's work, each bid count named by where it came from so it can be matched
+ * to the AI Check Report: "AI check raised 18 bids, lowered 31 bids. AI raised another 67 bids on
+ * keywords getting too few impressions. Bid Bison paused 2 product ads." (That Mouse 3 Dec 2026:
+ * one "raised 85 bids" against the check's 18.) Pure.
+ */
 export function dailySummary(c: DayCounts): string {
-  const parts: string[] = [];
-  // The AI check's bids and Rule Book rules' bids are told apart when both made some, so one
-  // line never mixes two counts (the check card said 18 raised, the day said 85).
-  const ruleBids = (c.rule_up ?? 0) + (c.rule_down ?? 0) > 0;
-  const aiBids = c.up + c.down > 0;
-  const aiWho = ruleBids && aiBids ? 'AI strategies ' : '';
-  const bidParts = (who: string, up: number, down: number): string[] => {
+  const sentences: string[] = [];
+  const bids = (who: string, up: number, down: number): void => {
     const out: string[] = [];
-    if (up) out.push(`${out.length ? '' : who}raised ${plural(up, 'bid', 'bids')}`);
-    if (down) out.push(`${out.length ? '' : who}lowered ${plural(down, 'bid', 'bids')}`);
-    return out;
+    if (up) out.push(`raised ${plural(up, 'bid', 'bids')}`);
+    if (down) out.push(`lowered ${plural(down, 'bid', 'bids')}`);
+    if (out.length) sentences.push(`${who} ${out.join(', ')}.`);
   };
-  parts.push(...bidParts(aiWho, c.up, c.down));
-  parts.push(...bidParts('Rule Book rules ', c.rule_up ?? 0, c.rule_down ?? 0));
+  bids('AI check', c.up, c.down);
+  if (c.low_imp_up) {
+    sentences.push(`AI raised ${c.up ? 'another ' : ''}${plural(c.low_imp_up, 'bid', 'bids')} on keywords getting too few impressions.`);
+  }
+  bids('Rule Book rules', c.rule_up, c.rule_down);
+  const parts: string[] = [];
   if (c.budgets) parts.push(`changed ${plural(c.budgets, 'budget', 'budgets')}`);
   if (c.added) parts.push(`added ${plural(c.added, 'keyword', 'keywords')}`);
   if (c.moved) parts.push(`moved ${plural(c.moved, 'selling search term', 'selling search terms')} to manual campaigns`);
@@ -517,8 +521,8 @@ export function dailySummary(c: DayCounts): string {
   ].filter(Boolean);
   if (pausedParts.length) parts.push(`paused ${pausedParts.join(', ')}`);
   if (c.resumed) parts.push(`switched ${c.resumed} back on`);
-  if (!parts.length) return '';
-  return `Bid Bison ${parts.join(', ')}.`;
+  if (parts.length) sentences.push(`Bid Bison ${sentences.length ? 'also ' : ''}${parts.join(', ')}.`);
+  return sentences.join(' ');
 }
 
 // Re-exported for the controller, so it needs one import for everything on the page.

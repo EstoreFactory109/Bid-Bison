@@ -137,26 +137,29 @@ describe('nextWeeklyCheck', () => {
 
 describe('dailySummary', () => {
   const none = { campaigns: 0, ad_groups: 0, keywords: 0, product_ads: 0, other: 0 };
-  const base = { up: 0, down: 0, rule_up: 0, rule_down: 0, budgets: 0, added: 0, blocked: 0, moved: 0, paused: none, resumed: 0 };
+  const base = { up: 0, down: 0, low_imp_up: 0, rule_up: 0, rule_down: 0, budgets: 0, added: 0, blocked: 0, moved: 0, paused: none, resumed: 0 };
   it('reads like a sentence', () => {
     expect(dailySummary({ ...base, up: 12, down: 1, added: 4 }))
-      .toBe('Bid Bison raised 12 bids, lowered 1 bid, added 4 keywords.');
+      .toBe('AI check raised 12 bids, lowered 1 bid. Bid Bison also added 4 keywords.');
     expect(dailySummary(base)).toBe('');
   });
 
   it('says what was paused (That Mouse, Dec 2026: "paused 21." named nothing)', () => {
     expect(dailySummary({ ...base, up: 44, down: 26, added: 2, blocked: 3, paused: { ...none, product_ads: 21 } }))
-      .toBe('Bid Bison raised 44 bids, lowered 26 bids, added 2 keywords, blocked 3 search terms, paused 21 product ads.');
+      .toBe('AI check raised 44 bids, lowered 26 bids. Bid Bison also added 2 keywords, blocked 3 search terms, paused 21 product ads.');
     expect(dailySummary({ ...base, paused: { ...none, campaigns: 1, keywords: 2 } }))
       .toBe('Bid Bison paused 1 campaign, 2 keywords.');
   });
 
-  it('keeps the AI check bids apart from Rule Book rules (That Mouse 3 Dec: 85 vs 18)', () => {
-    expect(dailySummary({ ...base, up: 18, down: 31, rule_up: 67 }))
-      .toBe('Bid Bison AI strategies raised 18 bids, lowered 31 bids, Rule Book rules raised 67 bids.');
-    expect(dailySummary({ ...base, rule_up: 3, rule_down: 1 }))
-      .toBe('Bid Bison Rule Book rules raised 3 bids, lowered 1 bid.');
-    expect(dailySummary({ ...base, up: 2 })).toBe('Bid Bison raised 2 bids.');
+  it('names where each bid count came from (That Mouse 3 Dec: 85 raised vs the check 18)', () => {
+    // 3 Dec: 18 check raises + 67 low-impression raises, all by AI strategies.
+    expect(dailySummary({ ...base, up: 18, down: 31, low_imp_up: 67, paused: { ...none, product_ads: 2 } }))
+      .toBe('AI check raised 18 bids, lowered 31 bids. AI raised another 67 bids on keywords getting too few impressions. '
+        + 'Bid Bison also paused 2 product ads.');
+    expect(dailySummary({ ...base, low_imp_up: 1 })).toBe('AI raised 1 bid on keywords getting too few impressions.');
+    expect(dailySummary({ ...base, up: 2, rule_up: 3, rule_down: 1 }))
+      .toBe('AI check raised 2 bids. Rule Book rules raised 3 bids, lowered 1 bid.');
+    expect(dailySummary({ ...base, paused: { ...none, campaigns: 1 } })).toBe('Bid Bison paused 1 campaign.');
   });
 
   it('says a move is a move, not a block of a term that does not sell', () => {
@@ -179,8 +182,12 @@ describe('dayCountsOf', () => {
 
   it('counts AI bids (Autopilot rows and AI strategy masters) apart from Rule Book rule bids', () => {
     const sql = dayCountsSql('ce', [7, 9]);
-    expect(sql).toContain(`(ce.source = 'autopilot' OR (ce.source = 'rule' AND ce.source_id IN (7,9)))`);
+    expect(sql).toContain(`(ce.source = 'autopilot' OR (ce.source = 'rule' AND COALESCE(ce.source_id, 0) IN (7,9)))`);
     expect(sql).toMatch(/AS rule_up/);
+    // Low-impression raises are their own count, out of both the check's and the Rule Book's.
+    expect(sql).toContain(`COALESCE(ce.source_name, '') = 'AI raise for low impressions') AS low_imp_up`);
+    expect(sql).toMatch(/AND NOT COALESCE\(ce\.source_name, ''\) = 'AI raise for low impressions'\) AS up/);
+    expect(dayCountsOf({ low_imp_up: '67' }).low_imp_up).toBe(67);
     expect(dayCountsSql('ce')).toContain(`ce.source = 'autopilot'`);
     expect(dayCountsOf({ up: '18', down: '31', rule_up: '67' })).toMatchObject({ up: 18, down: 31, rule_up: 67, rule_down: 0 });
   });

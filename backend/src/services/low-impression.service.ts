@@ -27,11 +27,10 @@ import { nowSec, shiftYmdUtc, todayYmd } from '../utils/time.util.js';
 import { logger } from '../utils/logger.js';
 import {
   BUDGET_CHECK_DAYS, LOW_IMPRESSION_MAX, LOW_IMPRESSION_MAX_RAISES, LOW_IMPRESSION_RAISE_LOOKBACK_DAYS,
-  LOW_IMPRESSION_WINDOW_DAYS, isBudgetLimited, lowImpressionDecision, lowImpressionText,
+  LOW_IMPRESSION_SOURCE_NAME, LOW_IMPRESSION_WINDOW_DAYS, isBudgetLimited, lowImpressionDecision, lowImpressionText,
 } from '../utils/low-impression.util.js';
 
-/** The History name of these raises (source 'rule', source_id = the strategy). */
-export const LOW_IMPRESSION_SOURCE_NAME = 'AI raise for low impressions';
+export { LOW_IMPRESSION_SOURCE_NAME };
 /** Human History sources: a keyword one of them changed recently is the seller's. */
 const HUMAN_SOURCES = ['you', 'bmate', 'outside'];
 

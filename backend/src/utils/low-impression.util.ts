@@ -5,6 +5,8 @@
  */
 
 /** Fewer than this many impressions in LOW_IMPRESSION_WINDOW_DAYS is "almost none". */
+/** The History name of these raises (source 'rule', source_id = the strategy). */
+export const LOW_IMPRESSION_SOURCE_NAME = 'AI raise for low impressions';
 export const LOW_IMPRESSION_MAX = 100;
 export const LOW_IMPRESSION_WINDOW_DAYS = 14;
 /** Only keywords live at least this long (a new keyword is still finding its traffic). */
