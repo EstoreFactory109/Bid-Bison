@@ -563,6 +563,17 @@ export const GlobalStyle = createGlobalStyle`
     transform: translateY(0);
     box-shadow: none !important;
   }
+  /* A disabled button must look disabled. Metronic's .btn.btn-success (and -primary, -danger...)
+     paints the colour after .btn:disabled, so a disabled Harvest button stayed bright green. */
+  button.btn:disabled,
+  a.btn.disabled,
+  .btn.disabled {
+    background-color: #e4e6ef !important;
+    border-color: #e4e6ef !important;
+    color: #9a9fb0 !important;
+    opacity: 1 !important;
+    cursor: not-allowed;
+  }
   .auth-submit-btn:disabled {
     opacity: 0.55 !important;
     cursor: not-allowed !important;

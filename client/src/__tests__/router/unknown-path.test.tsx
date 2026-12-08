@@ -3,7 +3,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { UnknownPath } from "../../router";
 
-const PATHS = ["/dashboard", "/automation/autopilot", "/automation/rule-book", "/history", "/rule-book-old/history"];
+const PATHS = ["/dashboard", "/automation/autopilot", "/automation/rule-book", "/history", "/rule-book-old/history", "/setting"];
 
 function Where() {
   const { pathname, search } = useLocation();
@@ -26,6 +26,11 @@ describe("UnknownPath", () => {
   it("sends a short path to the one real route ending with it, keeping the query", () => {
     renderAt("/autopilot?setup=1");
     expect(screen.getByTestId("at").textContent).toBe("/automation/autopilot?setup=1");
+  });
+
+  it("sends the old /settings address to /setting, keeping the query", () => {
+    renderAt("/settings?tab=accounts");
+    expect(screen.getByTestId("at").textContent).toBe("/setting?tab=accounts");
   });
 
   it("says the page is not available when nothing matches", () => {

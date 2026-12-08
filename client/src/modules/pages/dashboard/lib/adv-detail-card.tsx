@@ -853,7 +853,7 @@ export default function (props) {
                         <span className="text-muted fs-6">
                           {NumberWithCommas(
                             performanceMetricsCardData?.acos?.prev || 0
-                          )}{" "}
+                          )}
                           %
                         </span>
                         {performanceMetricsCardData?.acos?.change_percentage >

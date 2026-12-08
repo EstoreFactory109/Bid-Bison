@@ -40,10 +40,15 @@ const PageCrashFallback = (_error: Error, reset: () => void) => (
  * (/autopilot, /rule-book) goes there, keeping the query; anything else says the page is not
  * available, with a way home. "/" is left to the shell, which sends it to the home page.
  */
+/** Old or mistyped addresses with a known real page (a bookmark or an email link to /settings). */
+const PATH_ALIASES: Record<string, string> = { "/settings": "/setting" };
+
 export const UnknownPath = ({ paths, userType }: { paths: string[]; userType: string | null }) => {
   const { pathname, search } = useLocation();
   const navigate = useNavigate();
   if (pathname === "/") return null;
+  const alias = PATH_ALIASES[pathname.replace(/\/+$/, "")];
+  if (alias && paths.includes(alias)) return <Navigate to={`${alias}${search}`} replace />;
   const last = pathname.replace(/\/+$/, "").split("/").pop() ?? "";
   const matches = last ? paths.filter((p) => p !== pathname && p.split("/").pop() === last) : [];
   if (matches.length === 1) return <Navigate to={`${matches[0]}${search}`} replace />;

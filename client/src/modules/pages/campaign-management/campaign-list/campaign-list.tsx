@@ -1262,6 +1262,7 @@ const CampaignList = (props) => {
       localSort: true,
       sorter: (a, b) =>
         a?.new_to_brand_orders_percentage - b?.new_to_brand_orders_percentage,
+      render: (text) => <span>{pct2(text)}</span>,
     },
     {
       title: "New-to-brand (NTB) sales",
@@ -1270,6 +1271,7 @@ const CampaignList = (props) => {
       width: 150,
       localSort: true,
       sorter: (a, b) => a?.new_to_brand_sales - b?.new_to_brand_sales,
+      render: (text) => <span>{formatMoneyCents(Number(text) || 0, selected_currency_sign ?? "")}</span>,
     },
     {
       title: "% of sales new-to-brand (NTB)",
@@ -1279,6 +1281,7 @@ const CampaignList = (props) => {
       localSort: true,
       sorter: (a, b) =>
         a?.new_to_brand_sales_percentage - b?.new_to_brand_sales_percentage,
+      render: (text) => <span>{pct2(text)}</span>,
     },
     {
       title: "Viewable impressions",
