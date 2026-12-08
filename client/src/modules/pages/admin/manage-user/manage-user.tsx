@@ -7,7 +7,7 @@ import React, {
   useState,
 } from "react";
 import ReactApexChart from "react-apexcharts";
-import { storeStaffSwitch } from "../../../../core/auth/enterAccount";
+import { loadAgencyClientList, storeStaffSwitch } from "../../../../core/auth/enterAccount";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { GlobalContext } from "../../../../commonContext";
 import {
@@ -602,39 +602,17 @@ const ManageUser = () => {
       message.destroy();
       setIsSwitching(false);
       SetUserInformation(contextValue, response?.data);
+      // Agencies have no dashboard of their own: their client list. Go there at once (the
+      // client list for the header is read after), see loadAgencyClientList.
       if ((response?.data as any)?.user_data?.user_type == 2) {
-        GetSubUserList();
+        navigate("/user-accounts");
+        void loadAgencyClientList(contextValue);
       } else {
         navigate("/dashboard");
       }
     } else {
       message.destroy();
       setIsSwitching(false);
-      DisplayNotification("error", "Error", response?.message);
-    }
-  };
-
-  const GetSubUserList = async () => {
-    localStorage.setItem("token_type", "main_token");
-    const response = await MakeApiCall(
-      "user/get-all-sub-user",
-      "get",
-      null,
-      true
-    );
-    if (response?.status) {
-      if ((response?.data as any[])?.length > 0) {
-        localStorage.setItem("token_type", "");
-        localStorage.setItem("sub_user_list", JSON.stringify(response?.data));
-        contextValue?.updateCommonUserListVal({
-          user_list: JSON.stringify(response?.data),
-        });
-      } else {
-        localStorage.removeItem("sub_user_list");
-      }
-      // Agencies have no dashboard of their own — land on their client list.
-      navigate("/user-accounts");
-    } else {
       DisplayNotification("error", "Error", response?.message);
     }
   };

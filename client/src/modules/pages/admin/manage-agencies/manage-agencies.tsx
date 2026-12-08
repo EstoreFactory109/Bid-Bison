@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { storeStaffSwitch } from "../../../../core/auth/enterAccount";
+import { loadAgencyClientList, storeStaffSwitch } from "../../../../core/auth/enterAccount";
 import { useNavigate } from "react-router-dom";
 import { Input, Popconfirm, Switch, message } from "antd";
 import moment from "moment";
@@ -89,32 +89,17 @@ const ManageAgencies = () => {
 
   const SetUserInformation = storeStaffSwitch;
 
-  const GetSubUserList = async () => {
-    localStorage.setItem("token_type", "main_token");
-    const response = await MakeApiCall("user/get-all-sub-user", "get", null, true);
-    if (response?.status) {
-      localStorage.setItem("token_type", "");
-      if ((response?.data as any[])?.length > 0) {
-        localStorage.setItem("sub_user_list", JSON.stringify(response?.data));
-        contextValue?.updateCommonUserListVal({
-          user_list: JSON.stringify(response?.data),
-        });
-      } else {
-        localStorage.removeItem("sub_user_list");
-      }
-    }
-    // Agencies have no dashboard of their own — land on their client list.
-    navigate("/user-accounts");
-  };
-
   const SwitchAccount = async (id: number) => {
     const response = await MakeApiCall(`user/switch-user/${id}`, "get", null, true);
     message.destroy();
     setIsSwitching(false);
     if (response?.status) {
       SetUserInformation(contextValue, response?.data);
+      // Agencies have no dashboard of their own: their client list. Go there at once (the
+      // client list for the header is read after), see loadAgencyClientList.
       if ((response?.data as any)?.user_data?.user_type == 2) {
-        GetSubUserList();
+        navigate("/user-accounts");
+        void loadAgencyClientList(contextValue);
       } else {
         navigate("/dashboard");
       }

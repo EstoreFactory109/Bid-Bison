@@ -1,3 +1,4 @@
+import { MakeApiCall } from "../../apis/make-api-call";
 import { getAuthToken, setAuthToken, setSubUserToken } from "./tokenStorage";
 
 /**
@@ -30,4 +31,23 @@ export function storeStaffSwitch(ctx: any, response: any): void {
   setSubUserToken(response?.user_data?.sub_user?.auth_token);
   localStorage.setItem("selected_sub_user", response?.user_data?.sub_user?.name || null);
   sessionStorage.setItem("onboarding_credentials_ok", "1");
+}
+
+/**
+ * Reads an agency's client list into storage and the context (the header's account picker and
+ * the report pages read it). Called AFTER going to the agency's home page, never before: the
+ * session is already the agency's, whose menu has no /manage-agencies or /manage-user, so waiting
+ * for this request on the old page showed "This page is not available" (and for good if it failed).
+ */
+export async function loadAgencyClientList(ctx: any): Promise<void> {
+  localStorage.setItem("token_type", "main_token");
+  const response: any = await MakeApiCall("user/get-all-sub-user", "get", null, true);
+  localStorage.setItem("token_type", "");
+  if (!response?.status) return;
+  if ((response.data as any[])?.length > 0) {
+    localStorage.setItem("sub_user_list", JSON.stringify(response.data));
+    ctx?.updateCommonUserListVal({ user_list: JSON.stringify(response.data) });
+  } else {
+    localStorage.removeItem("sub_user_list");
+  }
 }
