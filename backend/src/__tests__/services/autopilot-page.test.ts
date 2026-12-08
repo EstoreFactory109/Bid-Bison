@@ -138,33 +138,24 @@ describe('nextWeeklyCheck', () => {
 describe('dailySummary', () => {
   const none = { campaigns: 0, ad_groups: 0, keywords: 0, product_ads: 0, other: 0 };
   const base = { up: 0, down: 0, low_imp_up: 0, rule_up: 0, rule_down: 0, budgets: 0, added: 0, blocked: 0, moved: 0, paused: none, resumed: 0 };
-  it('reads like a sentence', () => {
-    expect(dailySummary({ ...base, up: 12, down: 1, added: 4 }))
-      .toBe('AI check raised 12 bids, lowered 1 bid. Bid Bison also added 4 keywords.');
+  it('leaves out what the AI checks list already shows (check bids, found, moved, blocked)', () => {
+    expect(dailySummary({ ...base, up: 12, down: 1, added: 4, moved: 2, blocked: 3 })).toBe('');
     expect(dailySummary(base)).toBe('');
   });
 
   it('says what was paused (That Mouse, Dec 2026: "paused 21." named nothing)', () => {
     expect(dailySummary({ ...base, up: 44, down: 26, added: 2, blocked: 3, paused: { ...none, product_ads: 21 } }))
-      .toBe('AI check raised 44 bids, lowered 26 bids. Bid Bison also added 2 keywords, blocked 3 search terms, paused 21 product ads.');
+      .toBe('Bid Bison paused 21 product ads.');
     expect(dailySummary({ ...base, paused: { ...none, campaigns: 1, keywords: 2 } }))
       .toBe('Bid Bison paused 1 campaign, 2 keywords.');
   });
 
-  it('names where each bid count came from (That Mouse 3 Dec: 85 raised vs the check 18)', () => {
-    // 3 Dec: 18 check raises + 67 low-impression raises, all by AI strategies.
+  it('names the bid changes the check does not report (That Mouse 3 Dec: 85 vs the check 18)', () => {
     expect(dailySummary({ ...base, up: 18, down: 31, low_imp_up: 67, paused: { ...none, product_ads: 2 } }))
-      .toBe('AI check raised 18 bids, lowered 31 bids. AI raised another 67 bids on keywords getting too few impressions. '
-        + 'Bid Bison also paused 2 product ads.');
+      .toBe('AI raised 67 bids on keywords getting too few impressions. Bid Bison also paused 2 product ads.');
     expect(dailySummary({ ...base, low_imp_up: 1 })).toBe('AI raised 1 bid on keywords getting too few impressions.');
-    expect(dailySummary({ ...base, up: 2, rule_up: 3, rule_down: 1 }))
-      .toBe('AI check raised 2 bids. Rule Book rules raised 3 bids, lowered 1 bid.');
-    expect(dailySummary({ ...base, paused: { ...none, campaigns: 1 } })).toBe('Bid Bison paused 1 campaign.');
-  });
-
-  it('says a move is a move, not a block of a term that does not sell', () => {
-    expect(dailySummary({ ...base, moved: 1, blocked: 2 }))
-      .toBe('Bid Bison moved 1 selling search term to manual campaigns, blocked 2 search terms.');
+    expect(dailySummary({ ...base, up: 2, rule_up: 3, rule_down: 1 })).toBe('Rule Book rules raised 3 bids, lowered 1 bid.');
+    expect(dailySummary({ ...base, budgets: 2, resumed: 4 })).toBe('Bid Bison changed 2 budgets, switched 4 back on.');
   });
 });
 

@@ -488,29 +488,24 @@ export function wastedSpend(rows: Array<Record<string, unknown>>): number {
 }
 
 /**
- * One day of Bid Bison's work, each bid count named by where it came from so it can be matched
- * to the AI Check Report: "AI check raised 18 bids, lowered 31 bids. AI raised another 67 bids on
- * keywords getting too few impressions. Bid Bison paused 2 product ads." (That Mouse 3 Dec 2026:
- * one "raised 85 bids" against the check's 18.) Pure.
+ * The "Everything else" line of a day: only what the "AI checks" list above it does NOT show.
+ * That list already has the check (raised / lowered), keywords found, terms moved and blocked,
+ * so repeating them here showed the same thing twice (That Mouse, 8 Dec 2026). What remains:
+ * the AI's low-impression raises (not in the check's count), Rule Book bids, budgets, pauses.
+ * "AI raised 45 bids on keywords getting too few impressions. Bid Bison also paused 2 product
+ * ads." Pure.
  */
 export function dailySummary(c: DayCounts): string {
   const sentences: string[] = [];
-  const bids = (who: string, up: number, down: number): void => {
-    const out: string[] = [];
-    if (up) out.push(`raised ${plural(up, 'bid', 'bids')}`);
-    if (down) out.push(`lowered ${plural(down, 'bid', 'bids')}`);
-    if (out.length) sentences.push(`${who} ${out.join(', ')}.`);
-  };
-  bids('AI check', c.up, c.down);
   if (c.low_imp_up) {
-    sentences.push(`AI raised ${c.up ? 'another ' : ''}${plural(c.low_imp_up, 'bid', 'bids')} on keywords getting too few impressions.`);
+    sentences.push(`AI raised ${plural(c.low_imp_up, 'bid', 'bids')} on keywords getting too few impressions.`);
   }
-  bids('Rule Book rules', c.rule_up, c.rule_down);
+  const rule: string[] = [];
+  if (c.rule_up) rule.push(`raised ${plural(c.rule_up, 'bid', 'bids')}`);
+  if (c.rule_down) rule.push(`lowered ${plural(c.rule_down, 'bid', 'bids')}`);
+  if (rule.length) sentences.push(`Rule Book rules ${rule.join(', ')}.`);
   const parts: string[] = [];
   if (c.budgets) parts.push(`changed ${plural(c.budgets, 'budget', 'budgets')}`);
-  if (c.added) parts.push(`added ${plural(c.added, 'keyword', 'keywords')}`);
-  if (c.moved) parts.push(`moved ${plural(c.moved, 'selling search term', 'selling search terms')} to manual campaigns`);
-  if (c.blocked) parts.push(`blocked ${plural(c.blocked, 'search term', 'search terms')}`);
   const p = c.paused;
   const pausedParts = [
     p.campaigns ? plural(p.campaigns, 'campaign', 'campaigns') : '',
