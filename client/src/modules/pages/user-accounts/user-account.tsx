@@ -18,6 +18,7 @@ import {
   setAuthToken,
   setSubUserToken,
 } from "../../../core/auth/tokenStorage";
+import { formatSales30d } from "../../../utils/format";
 import AddUserAccount from "./lib/add-user-account";
 
 const UserAccounts = () => {
@@ -235,6 +236,8 @@ const UserAccounts = () => {
                           <th className="min-w-75px text-center">#</th>
                           <th className="min-w-200px">Name</th>
                           <th className="min-w-125px">User Type</th>
+                          <th className="min-w-125px text-end">Sales (30d)</th>
+                          <th className="min-w-100px text-end">Products</th>
                           <th className="min-w-175px">Created at</th>
                           <th className="min-w-175px">Updated at</th>
                           <th className="min-w-200px text-center">Action</th>
@@ -243,7 +246,7 @@ const UserAccounts = () => {
 
                       <tbody>
                         {loading ? (
-                          getTableLoading(9)
+                          getTableLoading(8)
                         ) : user_list?.length > 0 ? (
                           user_list?.map((d, i) => {
                             return (
@@ -296,6 +299,17 @@ const UserAccounts = () => {
                                 </td>
                                 <td>
                                   {d?.user_type == 3 ? "Seller" : "User" || "-"}
+                                </td>
+                                {/* The sales-snapshot figures (refreshed every few hours): the client's
+                                    highest-selling marketplace; "-" until it has an Amazon connection. */}
+                                <td
+                                  className="text-end fw-bold"
+                                  title={d?.sales_snapshot_at ? `Last 30 days, updated ${moment(d.sales_snapshot_at * 1000).fromNow()}` : undefined}
+                                >
+                                  {formatSales30d(d)}
+                                </td>
+                                <td className="text-end">
+                                  {d?.products_count == null ? "-" : Number(d.products_count).toLocaleString()}
                                 </td>
                                 <td>
                                   {moment(

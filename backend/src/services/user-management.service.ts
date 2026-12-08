@@ -66,6 +66,13 @@ function mapSubUser(u: User) {
     pending_reports: u.pending_reports,
     created_at:      u.created_at,
     updated_at:      u.updated_at,
+    // The Manage Clients page's Sales (30d) / Products columns: the sales-snapshot sweep's
+    // figures (never read from the client's own database here), null when no snapshot yet.
+    sales_30d:                 u.sales_30d == null ? null : Number(u.sales_30d),
+    sales_30d_currency:        salesCurrency(u),
+    sales_30d_marketplace_id:  u.sales_30d_marketplace_id ?? null,
+    products_count:            u.products_count ?? null,
+    sales_snapshot_at:         u.sales_snapshot_at ?? null,
   };
 }
 

@@ -67,3 +67,22 @@ export const formatDay = (value: unknown): string => {
   if (!month) return text;
   return `${month} ${m[3]}, ${m[1]}`;
 };
+
+/**
+ * A snapshot sales figure ("Sales (30d)" columns): whole units in the row's ISO currency
+ * ("$1,234", "£980"), "-" when there is no snapshot (no Amazon connection yet).
+ */
+export const formatSales30d = (row: { sales_30d?: unknown; sales_30d_currency?: unknown } | null | undefined): string => {
+  if (row?.sales_30d == null) return "-";
+  const amount = Number(row.sales_30d);
+  if (!Number.isFinite(amount)) return "-";
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency: String(row.sales_30d_currency || "USD"),
+      maximumFractionDigits: 0,
+    }).format(amount);
+  } catch {
+    return Math.round(amount).toLocaleString();
+  }
+};

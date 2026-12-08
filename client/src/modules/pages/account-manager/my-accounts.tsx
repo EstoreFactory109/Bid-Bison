@@ -9,6 +9,7 @@ import NoData from "../../../component/no-data";
 import Pagination from "../../../component/esf-table/lib/pagination";
 import { Wrapper } from "../admin/manage-user/style";
 import { storeStaffSwitch } from "../../../core/auth/enterAccount";
+import { formatSales30d } from "../../../utils/format";
 
 interface Filters {
   page: number;
@@ -31,20 +32,6 @@ const AUTOPILOT_LABELS: Record<string, { label: string; color: string }> = {
   suggest: { label: "On (ask first)", color: "blue" },
   paused: { label: "Paused", color: "orange" },
 };
-
-function formatSales(row: any): string {
-  if (row?.sales_30d == null) return "-";
-  const amount = Number(row.sales_30d ?? 0);
-  try {
-    return new Intl.NumberFormat(undefined, {
-      style: "currency",
-      currency: row?.sales_30d_currency || "USD",
-      maximumFractionDigits: 0,
-    }).format(amount);
-  } catch {
-    return Math.round(amount).toLocaleString();
-  }
-}
 
 /** Account manager portal: the seller accounts the admin assigned, each one a click away. */
 const MyAccounts = () => {
@@ -169,7 +156,7 @@ const MyAccounts = () => {
                           <td className="text-center">
                             {plan ? <Tag color={plan.color}>{plan.label}</Tag> : "-"}
                           </td>
-                          <td className="text-end fw-bold">{formatSales(d)}</td>
+                          <td className="text-end fw-bold">{formatSales30d(d)}</td>
                           <td className="text-center">
                             {autopilot ? <Tag color={autopilot.color}>{autopilot.label}</Tag> : <span className="text-muted">Off</span>}
                           </td>
