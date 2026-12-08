@@ -52,15 +52,18 @@ export default function ProductMultiSelect({ products, value, onChange, loading,
     return m;
   }, [products]);
 
+  // Chosen products as a Set: the options are rebuilt on every pick (one lookup per product).
+  // Only products another rule took depend on it, so with nothing taken it is not needed.
+  const chosen = useMemo(() => (taken ? new Set(value) : null), [taken, value]);
   const options = useMemo(
     () => [...byAsin.values()].map((p) => ({
       value: p.asin,
       label: p.asin,
       // Matched by filterOption: any part of the title, ASIN or SKU.
       search: `${p.asin} ${p.sku ?? ""} ${p.title ?? ""}`.toLowerCase(),
-      disabled: !!taken?.[p.asin] && !value.includes(p.asin),
+      disabled: !!taken?.[p.asin] && !chosen?.has(p.asin),
     })),
-    [byAsin, taken, value],
+    [byAsin, taken, chosen],
   );
 
   return (

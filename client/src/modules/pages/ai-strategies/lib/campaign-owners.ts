@@ -12,17 +12,35 @@ import { httpClient } from "../../../../core/api/httpClient";
 export type CampaignOwner = { id: number; name: string; autopilot: boolean; kind: "strategy" | "rule" };
 export type CampaignOwners = Record<string, CampaignOwner[]>;
 
+// Kept a minute per marketplace: reopening a picker shows the tags at once instead of reading
+// again (1 to 2 s on a large account) and redrawing every row when they arrive. A save that
+// changes owners clears it (forgetCampaignOwners), and the server checks every save anyway.
+const CACHE_MS = 60_000;
+const cache = new Map<string, { at: number; owners: CampaignOwners }>();
+const EMPTY: CampaignOwners = {};
+
+/** Drops the cached owners (after a strategy or rule was saved, switched or moved). */
+export function forgetCampaignOwners(): void { cache.clear(); }
+
 export function useCampaignOwners(marketplaceId: string | undefined, enabled = true): CampaignOwners {
-  const [owners, setOwners] = useState<CampaignOwners>({});
+  const usable = enabled && !!marketplaceId && marketplaceId !== "ALL";
+  const hit = usable ? cache.get(marketplaceId!) : undefined;
+  const fresh = hit && Date.now() - hit.at < CACHE_MS ? hit.owners : null;
+  const [owners, setOwners] = useState<CampaignOwners>(fresh ?? EMPTY);
   useEffect(() => {
-    setOwners({});
-    if (!enabled || !marketplaceId || marketplaceId === "ALL") return;
+    if (!usable) { setOwners(EMPTY); return; }
+    const cached = cache.get(marketplaceId!);
+    if (cached && Date.now() - cached.at < CACHE_MS) { setOwners(cached.owners); return; }
+    setOwners(EMPTY);
     let live = true;
     void httpClient.get<any>("rule-presets/campaign-owners", { marketplace_id: marketplaceId }, true).then((res) => {
-      if (live && res.status) setOwners(res.data?.data?.records ?? {});
+      if (!res.status) return;
+      const records: CampaignOwners = res.data?.data?.records ?? {};
+      cache.set(marketplaceId!, { at: Date.now(), owners: records });
+      if (live) setOwners(records);
     });
     return () => { live = false; };
-  }, [marketplaceId, enabled]);
+  }, [marketplaceId, usable]);
   return owners;
 }
 

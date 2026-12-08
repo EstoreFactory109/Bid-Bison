@@ -98,12 +98,41 @@ export function keepAllLines(s: KeepAllSummary): string[] {
   return lines;
 }
 
-export default function StrategyOverlaps({ marketplaceId, refreshKey, onChanged }: {
+/**
+ * The rows a page shows, and its title. AI Strategies: every campaign two owners set the bids of
+ * (an AI strategy is always one of them). Rule Book: only those where a Rule Book rule is one of
+ * them; two AI strategies on one campaign are not the Rule Book's business and showing them there
+ * read as if a rule were involved.
+ */
+export function overlapView(all: Row[], page: "strategies" | "rules"): { rows: Row[]; title: string; text: string } {
+  const withRule = (r: Row) => r.strategies.some((s) => s.kind === "rule");
+  const rows = page === "rules" ? all.filter(withRule) : all;
+  const ruled = rows.filter(withRule).length;
+  const both = rows.length - ruled;
+  const n = (k: number, one: string, many: string) => `${k} campaign${k === 1 ? ` ${one}` : `s ${many}`}`;
+  const parts = [
+    both ? `${n(both, "is", "are")} run by two AI strategies` : "",
+    ruled ? `${n(ruled, "has", "have")} bids set by both an AI strategy and a Rule Book rule` : "",
+  ].filter(Boolean);
+  return {
+    rows,
+    title: parts.join("; "),
+    text: ruled
+      ? "They work against each other: one raises a bid the other lowers. Choose which one controls each campaign's bids; the other stops setting them (search term, budget and stock rules are not affected). Recorded in History."
+      : "They work against each other: one raises a bid the other lowers. Choose which strategy runs each campaign; the others stop running it. Recorded in History.",
+  };
+}
+
+export default function StrategyOverlaps({ marketplaceId, refreshKey, onChanged, page = "strategies" }: {
   marketplaceId: string;
   refreshKey?: unknown;
   onChanged?: () => void;
+  /** Which page it sits on (overlapView). */
+  page?: "strategies" | "rules";
 }) {
-  const [rows, setRows] = useState<Row[]>([]);
+  const [allRows, setRows] = useState<Row[]>([]);
+  const view = overlapView(allRows, page);
+  const rows = view.rows;
   const [busy, setBusy] = useState<string | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
 
@@ -199,8 +228,6 @@ export default function StrategyOverlaps({ marketplaceId, refreshKey, onChanged 
 
   if (!rows.length) return null;
 
-  // A Rule Book bid rule in the list: the question is who sets the bids.
-  const lever = rows.some((r) => r.strategies.some((s) => s.kind === "rule"));
   const groups = overlapGroups(rows);
   const picked = selectionChoices(rows, selected);
 
@@ -208,43 +235,40 @@ export default function StrategyOverlaps({ marketplaceId, refreshKey, onChanged 
     <Alert
       type="warning"
       showIcon
-      style={{ marginBottom: 16 }}
-      message={lever
-        ? `${rows.length} campaign${rows.length === 1 ? " has its" : "s have their"} bids set by more than one strategy or rule`
-        : `${rows.length} campaign${rows.length === 1 ? " is" : "s are"} run by two or more AI strategies`}
+      style={{ marginBottom: 0, padding: "10px 14px" }}
+      message={<span style={{ fontWeight: 600 }}>{view.title}</span>}
       description={
         <div>
-          <p style={{ marginBottom: 8 }}>
-            {lever
-              ? "They work against each other: one raises a bid the other lowers. Choose which should control each campaign's bids. The AI strategy or Rule Book rule you do not keep stops setting them. Rules for search terms, budgets and stock are not affected. This is recorded in History."
-              : "They work against each other: one raises a bid the other lowers. Choose which strategy should run each one. The others stop running it. This is recorded in History."}
-          </p>
+          <div className="fs-7" style={{ marginBottom: 8 }}>{view.text}</div>
           {groups.length > 0 && (
-            <div style={{ marginBottom: 12 }}>
-              <div style={{ fontWeight: 600, marginBottom: 6 }}>Choose for many at once</div>
-              {groups.map((g) => (
-                <div key={g.key} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, marginBottom: 6 }}>
-                  <span style={{ marginRight: 4 }}>
-                    {g.campaignIds.length} campaigns in {g.owners.map((o) => `"${o.name}"`).join(" and ")}:
-                  </span>
-                  {keepChoices(g).map((o) => (
-                    <Button
-                      key={o.id}
-                      size="small"
-                      type="primary"
-                      ghost
-                      loading={busy === `group:${g.key}:${o.id}`}
-                      disabled={!!busy}
-                      onClick={() => void keepAll(g.campaignIds, o, `group:${g.key}:${o.id}`)}
-                    >
-                      Keep all {g.campaignIds.length} in {o.name}
-                      {o.autopilot && <Tag color="purple" style={{ marginLeft: 6, marginRight: 0 }}>Autopilot</Tag>}
-                      {o.kind === "rule" && <Tag color="blue" style={{ marginLeft: 6, marginRight: 0 }}>Rule Book</Tag>}
-                    </Button>
-                  ))}
-                </div>
-              ))}
-              <div style={{ fontWeight: 600, margin: "10px 0 6px" }}>Or one campaign at a time</div>
+            <div style={{ marginBottom: 8 }}>
+              <div className="fs-7" style={{ fontWeight: 600, marginBottom: 4 }}>Choose for many at once</div>
+              {/* Many groups scroll inside a short box instead of pushing the page down. */}
+              <div style={{ maxHeight: 96, overflowY: "auto" }}>
+                {groups.map((g) => (
+                  <div key={g.key} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, marginBottom: 4 }}>
+                    <span className="fs-7" style={{ marginRight: 4 }}>
+                      {g.campaignIds.length} campaigns in {g.owners.map((o) => `"${o.name}"`).join(" and ")}:
+                    </span>
+                    {keepChoices(g).map((o) => (
+                      <Button
+                        key={o.id}
+                        size="small"
+                        type="primary"
+                        ghost
+                        loading={busy === `group:${g.key}:${o.id}`}
+                        disabled={!!busy}
+                        onClick={() => void keepAll(g.campaignIds, o, `group:${g.key}:${o.id}`)}
+                      >
+                        Keep all {g.campaignIds.length} in {o.name}
+                        {o.autopilot && <Tag color="purple" style={{ marginLeft: 6, marginRight: 0 }}>Autopilot</Tag>}
+                        {o.kind === "rule" && <Tag color="blue" style={{ marginLeft: 6, marginRight: 0 }}>Rule Book</Tag>}
+                      </Button>
+                    ))}
+                  </div>
+                ))}
+              </div>
+              <div className="fs-7" style={{ fontWeight: 600, margin: "6px 0 0" }}>Or one campaign at a time</div>
             </div>
           )}
           {selected.length > 0 && (
@@ -277,8 +301,9 @@ export default function StrategyOverlaps({ marketplaceId, refreshKey, onChanged 
               onChange: (keys) => setSelected(keys.map(String)),
             }}
             dataSource={rows}
-            pagination={rows.length > 10 ? { pageSize: 10, size: "small" } : false}
-            scroll={{ x: true }}
+            pagination={rows.length > 10 ? { pageSize: 10, size: "small", showSizeChanger: false } : false}
+            // A short box that scrolls (header stays), so the warning does not fill the page.
+            scroll={{ x: true, y: 200 }}
             columns={[
               { title: "Campaign", dataIndex: "campaign_name", render: (v: string) => <span style={{ wordBreak: "break-word" }}>{v}</span> },
               {
