@@ -6,7 +6,7 @@ import { MakeApiCall } from "../../../../apis/make-api-call";
 import { DisplayNotification } from "../../../../config";
 import {
   bandsFromSaved, bandsPayload, bandsProblem, DEFAULT_BANDS, onNumberChange, StockActionChoice, StockBandsEditor, StockScopeFields,
-  type BandInput,
+  takenWarning, useStockTaken, type BandInput,
 } from "./stock-rule-fields";
 
 // The bands check lives with the shared fields; re-exported for the callers and tests that import it from here.
@@ -76,6 +76,14 @@ const StockRuleModal = ({
   // What happens when stock runs low: pause the ads, or only hold their bids under the bands
   // (That Mouse: "drop the max bid to 8p under 2 weeks of stock instead of turning ads off").
   const [action, setAction] = useState<"pause" | "cap">("pause");
+  // One stock rule per product: what the other rules already watch.
+  const taken = useStockTaken(marketplaceId, rule?.id, show);
+  const warning = takenWarning(taken);
+  const everythingTaken = !!taken?.all_rules.length;
+  // A new rule cannot be on every product while another rule exists: start it limited.
+  useEffect(() => {
+    if (show && !isEdit && warning) setScope("some");
+  }, [show, isEdit, warning]);
 
   // Prefill. An existing rule keeps exactly one 'products' sub-rule; its criteria
   // hold the pause level and its negative_criteria the resume level, which is how
@@ -243,6 +251,12 @@ const StockRuleModal = ({
       </Modal.Header>
 
       <Modal.Body id="stock-rule-modal-body">
+        {warning && (
+          <div className="alert alert-light-warning py-3 px-4 fs-8 mb-5" style={{ borderRadius: 6 }}>
+            <i className="ki-outline ki-information-5 fs-5 me-2 text-warning" />
+            {warning}
+          </div>
+        )}
         {missingLevel && (
           <div className="alert alert-light-danger py-3 px-4 fs-8 mb-5" style={{ borderRadius: 6 }}>
             This rule has no pause level saved that Bid Bison can read, so it has not been
@@ -348,6 +362,9 @@ const StockRuleModal = ({
           scope={scope} setScope={setScope} campaignIds={campaignIds} setCampaignIds={setCampaignIds} asins={asins} setAsins={setAsins}
           campaignOptions={campaignOptions} advertisedAsinList={advertisedAsinList} asinListFailed={!!asinListFailed}
           popupContainerId="stock-rule-modal-body"
+          taken={taken}
+          onRefused={(list) => DisplayNotification("warning", "Already in another stock rule",
+            `${list.join(", ")} ${list.length === 1 ? "is" : "are"} already in another stock rule and ${list.length === 1 ? "was" : "were"} not added.`)}
         />
       </Modal.Body>
 
@@ -356,7 +373,7 @@ const StockRuleModal = ({
           Close
         </button>
         <Tooltip title={marketplaceName ? `Saves for ${marketplaceName}` : ""}>
-          <button className="btn btn-primary fs-7" onClick={save} disabled={saving}>
+          <button className="btn btn-primary fs-7" onClick={save} disabled={saving || (!isEdit && everythingTaken)}>
             {saving ? (
               <span className="indicator-progress" style={{ display: "block" }}>
                 Please wait...

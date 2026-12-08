@@ -1,6 +1,51 @@
 import { Input, Radio, Select } from "antd";
-import React from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import ProductMultiSelect from "../../../../component/product-multi-select";
+import { MakeApiCall } from "../../../../apis/make-api-call";
+
+/** What other stock rules watch (GET rule-management/stock-rule-taken). */
+export interface StockTaken {
+  all_rules: Array<{ id: number; name: string; rule_status: string }>;
+  asins: Record<string, Array<{ id: number; name: string }>>;
+  campaigns: Record<string, Array<{ id: number; name: string }>>;
+}
+
+/** id -> "In stock rule X" for a picker. */
+export function takenLabels(map: StockTaken["campaigns"] | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [id, rules] of Object.entries(map ?? {})) out[id] = `In stock rule ${rules.map((r) => `"${r.name}"`).join(", ")}`;
+  return out;
+}
+
+/** The warning above the stock rule form, or null when no other rule overlaps anything. */
+export function takenWarning(t: StockTaken | null): string | null {
+  if (!t) return null;
+  if (t.all_rules.length) {
+    const r = t.all_rules[0]!;
+    return `The stock rule "${r.name}"${r.rule_status === "ACTIVE" ? "" : " (it is off)"} already watches every product. A product can be in only one stock rule, so edit that rule instead of adding another.`;
+  }
+  const n = Object.keys(t.asins).length;
+  const names = [...new Set(Object.values(t.asins).flat().concat(Object.values(t.campaigns).flat()).map((r) => `"${r.name}"`))];
+  if (!n && !names.length) return null;
+  return `${n ? `${n} product${n === 1 ? " is" : "s are"}` : "Some campaigns are"} already in ${names.length === 1 ? "the stock rule" : "the stock rules"} ${names.join(", ")}. ` +
+    "A product can be in only one stock rule, so those are greyed out below.";
+}
+
+/** Loads what other stock rules watch while the form is open; null until known or on failure. */
+export function useStockTaken(marketplaceId: string | null | undefined, exceptId: number | null | undefined, enabled: boolean): StockTaken | null {
+  const [taken, setTaken] = useState<StockTaken | null>(null);
+  useEffect(() => {
+    setTaken(null);
+    if (!enabled || !marketplaceId) return;
+    let live = true;
+    const q = `marketplace_id=${encodeURIComponent(marketplaceId)}${exceptId ? `&except_id=${exceptId}` : ""}`;
+    void MakeApiCall(`rule-management/stock-rule-taken?${q}`, "get", null, true).then((res: any) => {
+      if (live && res?.status) setTaken((res.data?.data ?? null) as StockTaken | null);
+    });
+    return () => { live = false; };
+  }, [marketplaceId, exceptId, enabled]);
+  return taken;
+}
 
 /**
  * The parts of a stock rule's form that the Stock Rules dialog and Autopilot's setup dialog
@@ -158,6 +203,7 @@ export function StockBandsEditor({
 export function StockScopeFields({
   scope, setScope, campaignIds, setCampaignIds, asins, setAsins,
   campaignOptions, advertisedAsinList, asinListFailed, popupContainerId,
+  taken, onRefused,
 }: {
   scope: "all" | "some";
   setScope: (s: "all" | "some") => void;
@@ -169,19 +215,32 @@ export function StockScopeFields({
   advertisedAsinList: any[];
   asinListFailed: boolean;
   popupContainerId: string;
+  /**
+   * What other stock rules already watch (stock rule form): those campaigns and products are
+   * greyed out, and "Every product" is off while any other rule exists. One rule per product.
+   */
+  taken?: StockTaken | null;
+  onRefused?: (asins: string[]) => void;
 }) {
   const popup = () => (document.getElementById(popupContainerId) ?? document.body) as HTMLElement;
+  const takenAsins = useMemo(() => takenLabels(taken?.asins), [taken]);
+  const takenCampaigns = useMemo(() => takenLabels(taken?.campaigns), [taken]);
+  const allBlocked = !!taken && (taken.all_rules.length > 0 || Object.keys(taken.asins).length > 0 || Object.keys(taken.campaigns).length > 0);
+  const options = campaignOptions.map((o) => takenCampaigns[o.value] && !campaignIds.includes(o.value)
+    ? { ...o, label: `${o.label} (${takenCampaigns[o.value]})`, disabled: true }
+    : o);
   const hasAsinOptions = Array.isArray(advertisedAsinList) && advertisedAsinList.length > 0;
   return (
     <div className="row g-5">
       <div className="col-12">
         <label className="fw-bolder mb-1 text-primary">Which products</label>
         <Radio.Group className="d-block mt-1" value={scope} onChange={(e) => setScope(e.target.value)}>
-          <Radio value="all" className="d-block mb-1">
+          <Radio value="all" className="d-block mb-1" disabled={allBlocked && scope !== "all"}>
             Every product in this marketplace
             <div className="text-muted fs-8 ms-6">
-              Anything you advertise is watched. Nothing to keep up to date as you
-              add campaigns or products.
+              {allBlocked
+                ? "Not available: another stock rule already watches some products, and a product can be in only one stock rule."
+                : "Anything you advertise is watched. Nothing to keep up to date as you add campaigns or products."}
             </div>
           </Radio>
           <Radio value="some" className="d-block">
@@ -201,7 +260,7 @@ export function StockScopeFields({
             <Select
               mode="multiple" allowClear size="large" style={{ width: "100%" }} maxTagCount="responsive"
               placeholder="Select campaigns" optionFilterProp="label"
-              options={campaignOptions} value={campaignIds} onChange={setCampaignIds}
+              options={options} value={campaignIds} onChange={setCampaignIds}
               getPopupContainer={popup}
             />
           </div>
@@ -214,6 +273,8 @@ export function StockScopeFields({
               products={hasAsinOptions ? advertisedAsinList : []}
               value={asins}
               onChange={setAsins}
+              taken={takenAsins}
+              onRefused={onRefused}
               getPopupContainer={popup}
               emptyText={hasAsinOptions
                 ? "No advertised product matches that, type it to add it anyway."

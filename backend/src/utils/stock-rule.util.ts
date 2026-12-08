@@ -69,9 +69,14 @@ export interface StockRuleSummary {
   scope: string;
 }
 
+/** The sub-rule a stock rule is read from: its 'products' one, as the guard picks it. */
+export function stockRuleSub(subs: Row[]): Row | undefined {
+  return subs.find((s) => String(s['rule_type'] ?? '') === 'products') ?? subs[0];
+}
+
 /** A rule's summary from its sub-rules: the 'products' one, as the guard picks it. */
 export function summarizeStockRule(subs: Row[]): StockRuleSummary {
-  const sub = subs.find((s) => String(s['rule_type'] ?? '') === 'products') ?? subs[0];
+  const sub = stockRuleSub(subs);
   if (!sub) return { pause_below_days: null, resume_at_days: null, max_bid_bands: [], scope: 'all' };
   return {
     pause_below_days: stockDaysLevel(sub['criteria']),
@@ -351,4 +356,53 @@ export function autopilotStockRule(rules: StockRuleWithSubs[]): AutopilotStockRu
   const own = ownStockRule(rules);
   if (own && own.rule_status === 'ACTIVE') return own;
   return sellerAllProductsStockRule(rules) ?? own;
+}
+
+// ─── one stock rule per product ──────────────────────────────────────────────
+//
+// Two stock rules on one product both pause and resume its ads (Basecamp, Dec 2026: the seller
+// asked that a product never be in two stock rules). A rule's products are "all" (no campaigns,
+// no ASINs) or a set of ASINs: its ASIN list, else the products advertised in its campaigns
+// (resolveGuardAsins, the guard's own reading).
+
+/** The products one stock rule watches. */
+export type StockProducts = 'all' | Set<string>;
+
+export interface StockClash {
+  id: number; name: string; rule_status: string;
+  /** The other rule watches every product. */
+  other_all: boolean;
+  /** This rule would watch every product. */
+  mine_all: boolean;
+  /** Products both would watch (empty when either side is "all"). */
+  asins: string[];
+}
+
+/**
+ * The first other stock rule that watches a product this one would, switched-on rules first,
+ * or null. "All" clashes with any other rule. Pure.
+ */
+export function stockProductClash(
+  mine: StockProducts,
+  others: Array<{ id: number; name: string; rule_status: string; products: StockProducts }>,
+): StockClash | null {
+  const ordered = [...others].sort((a, b) => Number(b.rule_status === 'ACTIVE') - Number(a.rule_status === 'ACTIVE'));
+  for (const o of ordered) {
+    const base = { id: o.id, name: o.name, rule_status: o.rule_status };
+    if (o.products === 'all') return { ...base, other_all: true, mine_all: mine === 'all', asins: [] };
+    if (mine === 'all') return { ...base, other_all: false, mine_all: true, asins: [] };
+    const both = [...mine].filter((a) => (o.products as Set<string>).has(a)).sort();
+    if (both.length) return { ...base, other_all: false, mine_all: false, asins: both };
+  }
+  return null;
+}
+
+/** What the seller is told when a save is refused for a clash. No em dashes. */
+export function stockClashMessage(c: StockClash): string {
+  const name = `"${c.name}"${c.rule_status === 'ACTIVE' ? '' : ' (it is off)'}`;
+  if (c.other_all) return `The stock rule ${name} already watches every product. A product can be in only one stock rule, so edit that rule instead.`;
+  if (c.mine_all) return `The stock rule ${name} already watches some of your products. A product can be in only one stock rule, so limit this rule to other products, or edit that rule instead.`;
+  const shown = c.asins.slice(0, 5).join(', ');
+  const more = c.asins.length > 5 ? ` and ${c.asins.length - 5} more` : '';
+  return `${c.asins.length === 1 ? 'This product is' : 'These products are'} already in the stock rule ${name}: ${shown}${more}. A product can be in only one stock rule, so leave ${c.asins.length === 1 ? 'it' : 'them'} out of this rule.`;
 }
