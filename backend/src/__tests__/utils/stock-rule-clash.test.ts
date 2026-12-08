@@ -3,7 +3,7 @@
  * product another stock rule watches. "Every product" clashes with any other rule.
  */
 import { describe, expect, it } from 'vitest';
-import { stockClashMessage, stockProductClash, stockRuleSub } from '../../utils/stock-rule.util.js';
+import { blocksStockRule, stockClashMessage, stockOverlap, stockProductClash, stockRuleSub } from '../../utils/stock-rule.util.js';
 
 const rule = (id: number, products: 'all' | string[], rule_status = 'ACTIVE') =>
   ({ id, name: `Rule ${id}`, rule_status, products: products === 'all' ? 'all' as const : new Set(products) });
@@ -24,8 +24,29 @@ describe('stockProductClash', () => {
     expect(stockProductClash('all', [rule(1, [])])).toMatchObject({ mine_all: true });
   });
 
-  it('a switched-on rule is named before one that is off', () => {
-    expect(stockProductClash(new Set(['B1']), [rule(1, ['B1'], 'INACTIVE'), rule(2, ['B1'])])!.id).toBe(2);
+  it('an edit is refused only for products it adds to an overlap (an older pair can be narrowed)', () => {
+    const other = [rule(1, ['B1', 'B2'])];
+    // Was B1 B2 B3, now B1 B3: still shares B1, but it was shared before.
+    expect(stockProductClash(new Set(['B1', 'B3']), other, new Set(['B1', 'B2', 'B3']))).toBeNull();
+    // Was every product, now B1: narrower.
+    expect(stockProductClash(new Set(['B1']), other, 'all')).toBeNull();
+    // Adds B2.
+    expect(stockProductClash(new Set(['B1', 'B2']), other, new Set(['B1']))).toMatchObject({ asins: ['B2'] });
+    // Widens to every product while another rule exists.
+    expect(stockProductClash('all', other, new Set(['B1']))).toMatchObject({ mine_all: true });
+  });
+});
+
+describe('which rules count', () => {
+  it("only switched-on rules that are not Autopilot's own", () => {
+    expect(blocksStockRule({ name: 'Low stock', rule_status: 'ACTIVE' })).toBe(true);
+    expect(blocksStockRule({ name: 'Low stock', rule_status: 'INACTIVE' })).toBe(false);
+    expect(blocksStockRule({ name: 'Stock guard (by Bid Bison AI)', rule_status: 'ACTIVE' })).toBe(false);
+  });
+
+  it('overlap of every product and a list is the list', () => {
+    expect(stockOverlap('all', new Set(['B1']))).toEqual(new Set(['B1']));
+    expect(stockOverlap('all', 'all')).toBe('all');
   });
 });
 

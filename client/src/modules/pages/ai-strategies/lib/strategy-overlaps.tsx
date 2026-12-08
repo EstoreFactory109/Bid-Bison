@@ -35,6 +35,8 @@ interface KeepAllSummary {
   dry_run: boolean;
   keep: { id: number; name: string; kind: "strategy" | "rule" };
   campaigns: number;
+  /** The campaigns the preview would move (the confirm sends exactly these). */
+  campaign_ids?: string[];
   from: Array<{ id: number; name: string; kind: "strategy" | "rule"; campaigns: number; switched_off: boolean }>;
   skipped: { autopilot: number; not_in_keep: number; no_overlap: number };
   message: string;
@@ -171,18 +173,26 @@ export default function StrategyOverlaps({ marketplaceId, refreshKey, onChanged 
       await load();
       return;
     }
+    // Only the campaigns the preview counted are sent; the buttons stay locked while it is open.
+    const confirmIds = s.campaign_ids?.length ? s.campaign_ids : ids;
+    setBusy(busyKey);
     Modal.confirm({
       title: `Keep ${plural(s.campaigns, "campaign", "campaigns")} only in "${s.keep.name}"?`,
       width: 560,
       content: <ul style={{ paddingLeft: 18, margin: 0 }}>{keepAllLines(s).map((l) => <li key={l} style={{ marginBottom: 4 }}>{l}</li>)}</ul>,
       okText: "Yes, keep them there",
       cancelText: "Cancel",
+      onCancel: () => setBusy(null),
       onOk: async () => {
-        const res = await resolveAll(ids, o.id, false);
-        if (res.status) { DisplayNotification("success", "Done", res.data?.message ?? "Saved."); setSelected([]); }
-        else DisplayNotification("error", "Not changed", (res as { message?: string }).message);
-        await load();
-        if (res.status) onChanged?.();
+        try {
+          const res = await resolveAll(confirmIds, o.id, false);
+          if (res.status) { DisplayNotification("success", "Done", res.data?.message ?? "Saved."); setSelected([]); }
+          else DisplayNotification("error", "Not changed", (res as { message?: string }).message);
+          await load();
+          if (res.status) onChanged?.();
+        } finally {
+          setBusy(null);
+        }
       },
     });
   };

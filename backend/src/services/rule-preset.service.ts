@@ -1104,6 +1104,9 @@ export const rulePresetService = {
     const summary = {
       keep: { id: keep.id, name: keep.name, kind },
       campaigns: plan.move.length,
+      // The campaigns the preview would move: the confirm sends exactly these, so the real run
+      // never moves a campaign the dialog did not count (it is re-planned on them, never more).
+      campaign_ids: plan.move,
       from: plan.from,
       skipped: { autopilot: plan.autopilot.length, not_in_keep: plan.not_in_keep.length, no_overlap: plan.no_overlap.length },
     };

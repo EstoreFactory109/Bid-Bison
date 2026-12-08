@@ -12,7 +12,7 @@ import { probeMp4File } from '../utils/mp4-probe.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
 import { productLaunchRepository } from '../repositories/product-launch.repository.js';
 import { capBid } from '../utils/max-bid.util.js';
-import { sameScopeRules, stockBidBandsProblem, stockClashMessage, stockProductClash, stockRuleSub, stockScopeLists, summarizeStockRule, type StockProducts } from '../utils/stock-rule.util.js';
+import { blocksStockRule, isOwnStockRule, sameScopeRules, stockBidBandsProblem, stockClashMessage, stockProductClash, stockRuleSub, stockScopeLists, summarizeStockRule, type StockProducts } from '../utils/stock-rule.util.js';
 import { stockBidCapRepository } from '../repositories/stock-bid-cap.repository.js';
 import { loadStockByAsin, resolveGuardAsins, stockDataWarning } from '../repositories/inventory.repository.js';
 import { getTenantPool as getTenantPoolFor } from '../lib/tenant-db.js';
@@ -318,14 +318,42 @@ async function assertNoSameScopeStockRule(dbName: string, body: Partial<MasterRu
     );
   }
   // One stock rule per product: not even part of another rule's products (Basecamp, Dec 2026).
-  const others = existing.filter((r) => r.id !== selfId);
+  // Checked only for a rule that will be on.
+  if (String(body.rule_status ?? self?.rule_status ?? 'ACTIVE') !== 'ACTIVE') return;
+  await assertStockProductsFree(dbName, body.marketplace_id, body.sub_rules as unknown as Record<string, unknown>[], {
+    selfId, name: body.name ?? self?.name, existing,
+    // An edit of a rule that was already on: only products it ADDS to an overlap count.
+    before: self && self.rule_status === 'ACTIVE' ? self.subs as Record<string, unknown>[] : undefined,
+  });
+}
+
+/**
+ * Refuses (409) a stock rule that would watch a product another switched-on stock rule
+ * watches. Off rules pause nothing and do not count; Autopilot's own stock rule is set from
+ * Autopilot's settings and neither blocks nor is blocked (blocksStockRule: a product in both is
+ * safe, the stricter rule wins). `before` = the rule's sub-rules as saved, for an edit.
+ */
+async function assertStockProductsFree(
+  dbName: string, marketplaceId: string, subs: Array<Record<string, unknown>>,
+  opts: { selfId: number | null; name?: string; before?: Array<Record<string, unknown>>; existing?: Awaited<ReturnType<typeof advertisingRepository.listStockRulesWithSubs>> },
+): Promise<void> {
+  if (isOwnStockRule({ name: opts.name })) return;
+  const existing = opts.existing ?? await advertisingRepository.listStockRulesWithSubs(dbName, marketplaceId).catch(() => []);
+  const others = existing.filter((r) => r.id !== opts.selfId && blocksStockRule(r));
   if (!others.length) return;
-  const mine = await stockProductsOf(dbName, body.marketplace_id, body.sub_rules as unknown as Record<string, unknown>[]);
-  const overlap = stockProductClash(mine, await Promise.all(others.map(async (r) => ({
-    id: r.id, name: r.name, rule_status: r.rule_status,
-    products: await stockProductsOf(dbName, body.marketplace_id!, r.subs as Record<string, unknown>[]),
-  }))));
-  if (overlap) throw new RuleConflictError(stockClashMessage(overlap));
+  const [mine, before, theirs] = await Promise.all([
+    stockProductsOf(dbName, marketplaceId, subs),
+    opts.before ? stockProductsOf(dbName, marketplaceId, opts.before) : Promise.resolve(undefined),
+    Promise.all(others.map(async (r) => ({
+      id: r.id, name: r.name, rule_status: r.rule_status,
+      products: await stockProductsOf(dbName, marketplaceId, r.subs as Record<string, unknown>[]),
+    }))),
+  ]);
+  const overlap = stockProductClash(mine, theirs, before);
+  if (!overlap) return;
+  const sub = stockRuleSub(subs);
+  const lists = sub ? stockScopeLists(sub) : { campaigns: [], asins: [] };
+  throw new RuleConflictError(stockClashMessage(overlap, lists.campaigns.length > 0 && !lists.asins.length));
 }
 
 /**
@@ -2044,6 +2072,10 @@ export const advertisingService = {
     if (!master) throw new Error('Rule not found');
     if (status === 'ACTIVE') {
       const m = master as Record<string, unknown>;
+      // Switching a stock rule on: its products may not be in another switched-on stock rule.
+      if (m['rule_type'] === 'inventory' && m['rule_status'] !== 'ACTIVE') {
+        await assertStockProductsFree(dbName, String(m['marketplace_id'] ?? ''), subRules as Array<Record<string, unknown>>, { selfId: ruleId, name: String(m['name'] ?? '') });
+      }
       await settleRuleBookBidLever(dbName, {
         id: ruleId, name: String(m['name'] ?? ''), marketplace_id: String(m['marketplace_id'] ?? ''),
         rule_type: m['rule_type'], rule_status: 'ACTIVE', rule_mode: m['rule_mode'],
@@ -2124,13 +2156,15 @@ export const advertisingService = {
    */
   async stockRuleTaken(userId: string, marketplaceId: string, exceptId: number | null) {
     const { dbName } = await requireDb(userId);
-    const rules = (await advertisingRepository.listStockRulesWithSubs(dbName, marketplaceId)).filter((r) => r.id !== exceptId);
+    // Only rules that would refuse the save (switched on, not Autopilot's own: blocksStockRule).
+    const rules = (await advertisingRepository.listStockRulesWithSubs(dbName, marketplaceId)).filter((r) => r.id !== exceptId && blocksStockRule(r));
     const all: Array<{ id: number; name: string; rule_status: string }> = [];
     const asins: Record<string, Array<{ id: number; name: string }>> = {};
     const campaigns: Record<string, Array<{ id: number; name: string }>> = {};
-    for (const r of rules) {
+    const productsOf = await Promise.all(rules.map((r) => stockProductsOf(dbName, marketplaceId, r.subs as Record<string, unknown>[])));
+    for (const [i, r] of rules.entries()) {
       const owner = { id: r.id, name: r.name };
-      const products = await stockProductsOf(dbName, marketplaceId, r.subs as Record<string, unknown>[]);
+      const products = productsOf[i]!;
       if (products === 'all') { all.push({ ...owner, rule_status: r.rule_status }); continue; }
       for (const a of products) (asins[a] ??= []).push(owner);
       const sub = stockRuleSub(r.subs as Record<string, unknown>[]);

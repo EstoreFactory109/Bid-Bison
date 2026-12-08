@@ -73,3 +73,22 @@ describe("new stock rule", () => {
     expect(screen.getByRole("radio", { name: /Every product in this marketplace/ })).toBeChecked();
   });
 });
+
+describe("editing a rule on every product", () => {
+  it("can go back to every product after trying 'some' (reviewer finding)", async () => {
+    api.mockImplementation(async (url: string) =>
+      url.startsWith("rule-management/stock-rule-taken") ? { status: true, data: { data: some } } : { status: false });
+    const rule = { id: 3, name: "All", rule_mode: "auto-run", sub_rule_list: [{ rule_type: "products", campaign_list: "{}", asin_included: "[]",
+      criteria: JSON.stringify([{ attribute: "days_of_stock", operator: "<", value: 7 }]), negative_criteria: "[]", filtered_by: "{}" }] };
+    render(
+      <StockRuleModal show rule={rule} onHide={() => {}} campaignList={[{ campaign_id: "C1", campaign_name: "Camp 1" }]}
+        advertisedAsinList={[{ asin: "B1" }]} asinListFailed={false} marketplaceId="M1" marketplaceName="UK" />,
+    );
+    await waitFor(() => expect(api).toHaveBeenCalledWith("rule-management/stock-rule-taken?marketplace_id=M1&except_id=3", "get", null, true));
+    const all = screen.getByRole("radio", { name: /Every product in this marketplace/ });
+    expect(all).toBeChecked();
+    screen.getByRole("radio", { name: /Only these campaigns or ASINs/ }).click();
+    await waitFor(() => expect(all).not.toBeChecked());
+    expect(all).toBeEnabled();
+  });
+});

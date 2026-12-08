@@ -1397,7 +1397,7 @@ function AddRuleBookModal(props) {
                         {setsBidsHere(d?.rule_type) && aiOwnedCount > 0 && (
                           <div className="text-muted fs-8 mb-1">
                             {aiOwnedCount} campaign{aiOwnedCount === 1 ? " is" : "s are"} run by an AI strategy and {aiOwnedCount === 1 ? "is" : "are"} not picked for you.
-                            You can add one; saving asks whether the AI strategy or this rule should control its bids.
+                            You can add one (not Autopilot's); saving asks whether the AI strategy or this rule should control its bids.
                           </div>
                         )}
                         <Select
@@ -1455,7 +1455,8 @@ function AddRuleBookModal(props) {
                               ),
                               value: c?.campaign_id,
                               // Autopilot's campaigns cannot get a bid rule: its next plan would take them back.
-                              disabled: taken.some((o) => o.autopilot),
+                              // One already in the rule (an older save) stays removable.
+                              disabled: taken.some((o) => o.autopilot) && !(d?.filtered_by?.campaign_list || []).some((x) => x?.campaign_id === c?.campaign_id),
                               ...c,
                             };
                           })}

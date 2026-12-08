@@ -322,7 +322,8 @@ export interface AutopilotStockRule {
 /** One stock master with its sub-rules, as advertisingRepository.listStockRulesWithSubs reads them. */
 export interface StockRuleWithSubs { id: number; name: string; rule_status: string; subs: Row[] }
 
-const isOwnStockRule = (r: StockRuleWithSubs): boolean => STOCK_RULE_NAMES.includes(String(r.name ?? ''));
+/** Autopilot's own stock rule ("Stock guard (by Bid Bison AI)"), set from Autopilot's settings. */
+export const isOwnStockRule = (r: { name?: unknown }): boolean => STOCK_RULE_NAMES.includes(String(r.name ?? ''));
 
 function toAutopilotStockRule(r: StockRuleWithSubs, owned: boolean): AutopilotStockRule {
   const sum = summarizeStockRule(r.subs);
@@ -382,27 +383,66 @@ export interface StockClash {
  * The first other stock rule that watches a product this one would, switched-on rules first,
  * or null. "All" clashes with any other rule. Pure.
  */
+/** The products both watch: "all" only when both watch every product. */
+export function stockOverlap(a: StockProducts, b: StockProducts): StockProducts {
+  if (a === 'all') return b;
+  if (b === 'all') return a;
+  return new Set([...a].filter((x) => b.has(x)));
+}
+const noProducts = (p: StockProducts): boolean => p !== 'all' && p.size === 0;
+/** What of `p` is not in `q`. */
+function productsBeyond(p: StockProducts, q: StockProducts): StockProducts {
+  if (q === 'all') return new Set();
+  if (p === 'all') return 'all';
+  return new Set([...p].filter((x) => !q.has(x)));
+}
+
+/**
+ * The first rule in `others` that would share products with `mine`. `others` are the rules that
+ * count: switched on and not Autopilot's own (the caller picks them; see blocksStockRule). With
+ * `before` (an edit of a rule that was already on), only products the edit ADDS to an overlap
+ * count, so a rule that already shared products with another (older pair) can still be narrowed.
+ */
 export function stockProductClash(
   mine: StockProducts,
   others: Array<{ id: number; name: string; rule_status: string; products: StockProducts }>,
+  before?: StockProducts,
 ): StockClash | null {
-  const ordered = [...others].sort((a, b) => Number(b.rule_status === 'ACTIVE') - Number(a.rule_status === 'ACTIVE'));
-  for (const o of ordered) {
-    const base = { id: o.id, name: o.name, rule_status: o.rule_status };
-    if (o.products === 'all') return { ...base, other_all: true, mine_all: mine === 'all', asins: [] };
-    if (mine === 'all') return { ...base, other_all: false, mine_all: true, asins: [] };
-    const both = [...mine].filter((a) => (o.products as Set<string>).has(a)).sort();
-    if (both.length) return { ...base, other_all: false, mine_all: false, asins: both };
+  for (const o of others) {
+    const now = stockOverlap(mine, o.products);
+    const added = before === undefined ? now : productsBeyond(now, stockOverlap(before, o.products));
+    const either = o.products === 'all' || mine === 'all';
+    // A NEW rule on every product (or beside one) clashes even when the other side has no
+    // products today: its campaigns can start advertising one tomorrow.
+    if (noProducts(added) && !(before === undefined && either)) continue;
+    return {
+      id: o.id, name: o.name, rule_status: o.rule_status,
+      other_all: o.products === 'all', mine_all: mine === 'all',
+      asins: either || added === 'all' ? [] : [...added].sort(),
+    };
   }
   return null;
 }
 
-/** What the seller is told when a save is refused for a clash. No em dashes. */
-export function stockClashMessage(c: StockClash): string {
+/**
+ * Whether another stock rule stops a product from being added: only one that is switched on
+ * (an off rule pauses nothing) and is not Autopilot's own (that one is set from Autopilot's
+ * settings; a product in both is safe, the stricter rule wins, see pauseHeir).
+ */
+export function blocksStockRule(r: { name?: unknown; rule_status?: unknown }): boolean {
+  return String(r.rule_status ?? '') === 'ACTIVE' && !isOwnStockRule(r);
+}
+export function stockClashMessage(c: StockClash, mineByCampaign = false): string {
   const name = `"${c.name}"${c.rule_status === 'ACTIVE' ? '' : ' (it is off)'}`;
   if (c.other_all) return `The stock rule ${name} already watches every product. A product can be in only one stock rule, so edit that rule instead.`;
   if (c.mine_all) return `The stock rule ${name} already watches some of your products. A product can be in only one stock rule, so limit this rule to other products, or edit that rule instead.`;
   const shown = c.asins.slice(0, 5).join(', ');
   const more = c.asins.length > 5 ? ` and ${c.asins.length - 5} more` : '';
-  return `${c.asins.length === 1 ? 'This product is' : 'These products are'} already in the stock rule ${name}: ${shown}${more}. A product can be in only one stock rule, so leave ${c.asins.length === 1 ? 'it' : 'them'} out of this rule.`;
+  const one = c.asins.length === 1;
+  const head = `${one ? 'This product is' : 'These products are'} already in the stock rule ${name}: ${shown}${more}. A product can be in only one stock rule`;
+  // A rule limited to campaigns watches every product advertised in them, so a product cannot
+  // be "left out" of it: pick the products by ASIN instead, or change the other rule.
+  return mineByCampaign
+    ? `${head}, and the campaigns picked here advertise ${one ? 'it' : 'them'}. Pick this rule's products by ASIN instead, leaving ${one ? 'it' : 'them'} out, or edit that rule.`
+    : `${head}, so leave ${one ? 'it' : 'them'} out of this rule.`;
 }

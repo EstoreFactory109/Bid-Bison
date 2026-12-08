@@ -71,6 +71,8 @@ const StockRuleModal = ({
   // happens inside the campaigns someone remembered to tick. Narrowing is offered
   // for the seller who genuinely wants one brand or one set of products covered.
   const [scope, setScope] = useState<"all" | "some">("all");
+  // The scope the edited rule was saved with: a rule already on every product may go back to it.
+  const [savedScope, setSavedScope] = useState<"all" | "some" | null>(null);
   // Max bid by days of stock (Sponsored Products): e.g. 5 to 10 days at most 0.13, 10+ days 0.18.
   const [bands, setBands] = useState<BandInput[]>([]);
   // What happens when stock runs low: pause the ads, or only hold their bids under the bands
@@ -100,6 +102,7 @@ const StockRuleModal = ({
       setCampaignIds([]);
       setAsins([]);
       setScope("all");
+      setSavedScope(null);
       setBands(DEFAULT_BANDS);
       setAction("pause");
       return;
@@ -141,6 +144,7 @@ const StockRuleModal = ({
 
     const storedAsins = parse(sub?.asin_included);
     setScope(storedCampaigns.length || storedAsins.length ? "some" : "all");
+    setSavedScope(storedCampaigns.length || storedAsins.length ? "some" : "all");
     const capOnly = (pause === undefined || pause === null || pause === "") && storedBands.length > 0;
     setAction(capOnly ? "cap" : "pause");
     if (capOnly) { setMissingLevel(false); setPauseDays(DEFAULT_PAUSE_DAYS); setResumeDays(DEFAULT_RESUME_DAYS); }
@@ -363,6 +367,7 @@ const StockRuleModal = ({
           campaignOptions={campaignOptions} advertisedAsinList={advertisedAsinList} asinListFailed={!!asinListFailed}
           popupContainerId="stock-rule-modal-body"
           taken={taken}
+          allowAll={isEdit && savedScope === "all"}
           onRefused={(list) => DisplayNotification("warning", "Already in another stock rule",
             `${list.join(", ")} ${list.length === 1 ? "is" : "are"} already in another stock rule and ${list.length === 1 ? "was" : "were"} not added.`)}
         />
