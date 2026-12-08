@@ -4,7 +4,7 @@
  */
 
 import type { Request, Response } from 'express';
-import { rulePresetService, StrategyConflictError, type ApplyPresetInput, type BulkApplyPresetInput } from '../services/rule-preset.service.js';
+import { KEEP_ALL_MAX_CAMPAIGNS, rulePresetService, StrategyConflictError, type ApplyPresetInput, type BulkApplyPresetInput } from '../services/rule-preset.service.js';
 import { logger } from '../utils/logger.js';
 import { clientErrorMessage } from '../utils/client-error.util.js';
 
@@ -53,6 +53,39 @@ export const rulePresetController = {
       const msg = clientErrorMessage(err, 'Could not change the strategies.');
       const status = /not switched on/.test(msg) ? 409 : 500;
       if (status === 500) logger.error(`resolveOverlap: failed for user ${req.user!.id}: ${msg}`);
+      res.status(status).json({ success: false, message: msg });
+    }
+  },
+
+  // POST /api/v1/rule-presets/overlaps/resolve-all
+  async resolveOverlapAll(req: Request, res: Response): Promise<void> {
+    try {
+      const b = req.body as { marketplace_id?: string; keep_master_id?: number; campaign_ids?: unknown; dry_run?: unknown };
+      const ids = Array.isArray(b.campaign_ids)
+        ? [...new Set(b.campaign_ids.filter((x) => (typeof x === 'string' || typeof x === 'number') && String(x).trim() !== '').map(String))]
+        : [];
+      if (!b.marketplace_id || !Number(b.keep_master_id) || !ids.length) {
+        res.status(400).json({ success: false, message: 'marketplace_id, keep_master_id and campaign_ids are required' });
+        return;
+      }
+      if (ids.length > KEEP_ALL_MAX_CAMPAIGNS) {
+        res.status(400).json({ success: false, message: `At most ${KEEP_ALL_MAX_CAMPAIGNS} campaigns at a time.` });
+        return;
+      }
+      if (b.dry_run !== undefined && typeof b.dry_run !== 'boolean') {
+        res.status(400).json({ success: false, message: 'dry_run must be true or false' });
+        return;
+      }
+      const data = await rulePresetService.resolveOverlapAll(req.user!.id, {
+        // Writes only when asked in so many words: a request without dry_run is a preview.
+        marketplace_id: String(b.marketplace_id), keep_master_id: Number(b.keep_master_id), campaign_ids: ids, dry_run: b.dry_run !== false,
+      });
+      res.status(200).json({ success: true, message: data.message, data });
+    } catch (err) {
+      if (sendStrategyConflict(err, res)) return;
+      const msg = clientErrorMessage(err, 'Could not change the strategies.');
+      const status = /not switched on/.test(msg) ? 409 : 500;
+      if (status === 500) logger.error(`resolveOverlapAll: failed for user ${req.user!.id}: ${msg}`);
       res.status(status).json({ success: false, message: msg });
     }
   },

@@ -25,6 +25,9 @@ router.get('/rule-presets/overlaps', authMiddleware, (req, res) =>
 router.post('/rule-presets/overlaps/resolve', authMiddleware, (req, res) =>
   rulePresetController.resolveOverlap(req, res),
 );
+router.post('/rule-presets/overlaps/resolve-all', authMiddleware, (req, res) =>
+  rulePresetController.resolveOverlapAll(req, res),
+);
 router.post('/rule-presets/apply', authMiddleware, (req, res) =>
   rulePresetController.applyPreset(req, res),
 );

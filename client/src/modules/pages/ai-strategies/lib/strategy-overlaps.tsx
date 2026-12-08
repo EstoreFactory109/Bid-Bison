@@ -12,10 +12,64 @@ import React, { useCallback, useEffect, useState } from "react";
 import { httpClient } from "../../../../core/api/httpClient";
 import { DisplayNotification } from "../../../../config";
 
+type Owner = { id: number; name: string; autopilot: boolean; kind?: "strategy" | "rule" };
+
 interface Row {
   campaign_id: string;
   campaign_name: string;
-  strategies: Array<{ id: number; name: string; autopilot: boolean; kind?: "strategy" | "rule" }>;
+  strategies: Owner[];
+}
+
+/** Campaigns that share exactly the same owners: one "Keep all N in X" choice for them. */
+export interface OverlapGroup {
+  key: string;
+  owners: Owner[];
+  campaignIds: string[];
+}
+
+/** POST rule-presets/overlaps/resolve-all answer (a preview when dry_run). */
+interface KeepAllSummary {
+  dry_run: boolean;
+  keep: { id: number; name: string; kind: "strategy" | "rule" };
+  campaigns: number;
+  from: Array<{ id: number; name: string; kind: "strategy" | "rule"; campaigns: number; switched_off: boolean }>;
+  skipped: { autopilot: number; not_in_keep: number; no_overlap: number };
+  message: string;
+}
+
+/** Groups of 2+ campaigns with the same owners, largest first. */
+export function overlapGroups(rows: Row[]): OverlapGroup[] {
+  const groups = new Map<string, OverlapGroup>();
+  for (const r of rows) {
+    const owners = [...r.strategies].sort((a, b) => a.id - b.id);
+    const key = owners.map((o) => o.id).join(",");
+    const g = groups.get(key) ?? { key, owners, campaignIds: [] };
+    g.campaignIds.push(r.campaign_id);
+    groups.set(key, g);
+  }
+  return [...groups.values()].filter((g) => g.campaignIds.length > 1).sort((a, b) => b.campaignIds.length - a.campaignIds.length);
+}
+
+/** Which owners a whole group may be kept in: only Autopilot's when Autopilot is one of them. */
+export function keepChoices(g: OverlapGroup): Owner[] {
+  const autopilot = g.owners.filter((o) => o.autopilot);
+  return autopilot.length ? autopilot : g.owners;
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const ownerLabel = (o: { name: string; kind?: string }) => `${o.kind === "rule" ? "Rule Book rule" : "AI strategy"} "${o.name}"`;
+
+/** What the confirm dialog says, from the server's preview. */
+export function keepAllLines(s: KeepAllSummary): string[] {
+  const lines = s.from.map((f) =>
+    `${plural(f.campaigns, "campaign", "campaigns")} will be taken out of ${ownerLabel(f)}.` +
+    (f.switched_off ? " It will have no campaigns left and will be switched off." : ""));
+  const skipped = s.skipped.autopilot + s.skipped.not_in_keep + s.skipped.no_overlap;
+  if (s.skipped.autopilot) lines.push(`${plural(s.skipped.autopilot, "campaign stays", "campaigns stay")} as it is: Autopilot runs it and Bid Bison does not take campaigns out of Autopilot.`);
+  if (skipped - s.skipped.autopilot) lines.push(`${plural(skipped - s.skipped.autopilot, "campaign has", "campaigns have")} changed since the page loaded and will be left alone.`);
+  lines.push("No bid is changed on Amazon now. From the next AI check, only " + ownerLabel(s.keep) + " sets the bids of these campaigns.");
+  lines.push("Each campaign moved is recorded in History. This cannot be undone from History.");
+  return lines;
 }
 
 export default function StrategyOverlaps({ marketplaceId, refreshKey, onChanged }: {
@@ -67,10 +121,48 @@ export default function StrategyOverlaps({ marketplaceId, refreshKey, onChanged 
     });
   };
 
+  const resolveAll = (ids: string[], keepId: number, dryRun: boolean) =>
+    httpClient.post<any>("rule-presets/overlaps/resolve-all", {
+      marketplace_id: marketplaceId, keep_master_id: keepId, campaign_ids: ids, dry_run: dryRun,
+    }, true);
+
+  // Preview first (nothing written), then ask, then the real run on the same campaigns.
+  const keepAll = async (g: OverlapGroup, o: Owner) => {
+    setBusy(`group:${g.key}:${o.id}`);
+    const preview = await resolveAll(g.campaignIds, o.id, true);
+    setBusy(null);
+    if (!preview.status) {
+      DisplayNotification("error", "Not changed", (preview as { message?: string }).message);
+      await load();
+      return;
+    }
+    const s = preview.data?.data as KeepAllSummary;
+    if (!s?.campaigns) {
+      DisplayNotification("info", "Nothing to change", s?.message || "These campaigns are already run by one strategy.");
+      await load();
+      return;
+    }
+    Modal.confirm({
+      title: `Keep ${plural(s.campaigns, "campaign", "campaigns")} only in "${s.keep.name}"?`,
+      width: 560,
+      content: <ul style={{ paddingLeft: 18, margin: 0 }}>{keepAllLines(s).map((l) => <li key={l} style={{ marginBottom: 4 }}>{l}</li>)}</ul>,
+      okText: "Yes, keep them there",
+      cancelText: "Cancel",
+      onOk: async () => {
+        const res = await resolveAll(g.campaignIds, o.id, false);
+        if (res.status) DisplayNotification("success", "Done", res.data?.message ?? "Saved.");
+        else DisplayNotification("error", "Not changed", (res as { message?: string }).message);
+        await load();
+        if (res.status) onChanged?.();
+      },
+    });
+  };
+
   if (!rows.length) return null;
 
   // A Rule Book bid rule in the list: the question is who sets the bids.
   const lever = rows.some((r) => r.strategies.some((s) => s.kind === "rule"));
+  const groups = overlapGroups(rows);
 
   return (
     <Alert
@@ -87,6 +179,34 @@ export default function StrategyOverlaps({ marketplaceId, refreshKey, onChanged 
               ? "They work against each other: one raises a bid the other lowers. Choose which should control each campaign's bids. The AI strategy or Rule Book rule you do not keep stops setting them. Rules for search terms, budgets and stock are not affected. This is recorded in History."
               : "They work against each other: one raises a bid the other lowers. Choose which strategy should run each one. The others stop running it. This is recorded in History."}
           </p>
+          {groups.length > 0 && (
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ fontWeight: 600, marginBottom: 6 }}>Choose for many at once</div>
+              {groups.map((g) => (
+                <div key={g.key} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, marginBottom: 6 }}>
+                  <span style={{ marginRight: 4 }}>
+                    {g.campaignIds.length} campaigns in {g.owners.map((o) => `"${o.name}"`).join(" and ")}:
+                  </span>
+                  {keepChoices(g).map((o) => (
+                    <Button
+                      key={o.id}
+                      size="small"
+                      type="primary"
+                      ghost
+                      loading={busy === `group:${g.key}:${o.id}`}
+                      disabled={!!busy}
+                      onClick={() => void keepAll(g, o)}
+                    >
+                      Keep all {g.campaignIds.length} in {o.name}
+                      {o.autopilot && <Tag color="purple" style={{ marginLeft: 6, marginRight: 0 }}>Autopilot</Tag>}
+                      {o.kind === "rule" && <Tag color="blue" style={{ marginLeft: 6, marginRight: 0 }}>Rule Book</Tag>}
+                    </Button>
+                  ))}
+                </div>
+              ))}
+              <div style={{ fontWeight: 600, margin: "10px 0 6px" }}>Or one campaign at a time</div>
+            </div>
+          )}
           <Table<Row>
             size="small"
             rowKey="campaign_id"

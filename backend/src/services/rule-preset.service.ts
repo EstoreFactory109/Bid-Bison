@@ -302,19 +302,95 @@ export async function removeFromStrategy(
  * rule is left with no campaign in any sub-rule: the caller switches it off.
  */
 async function removeFromRule(dbName: string, m: ActiveStrategy, ids: string[]): Promise<boolean> {
-  const after: Array<Record<string, unknown>> = [];
-  for (const s of m.subs ?? []) {
-    const w = setsBids(s, m.rule_type) ? withoutCampaigns(s, ids) : null;
-    if (!w) { after.push(s); continue; }
-    await advertisingRepository.updateSubRuleCampaigns(dbName, Number(s['id']), w.filtered_by, w.campaign_list);
-    after.push({ ...s, filtered_by: w.filtered_by, campaign_list: w.campaign_list });
+  const { updates, emptied } = ruleAfterRemoval(m, ids);
+  for (const u of updates) {
+    await advertisingRepository.updateSubRuleCampaigns(dbName, u.id, u.filtered_by, u.campaign_list);
   }
   const stored = campaignMapOf(m.stored_campaign_list);
   if (ids.some((id) => id in stored)) {
     for (const id of ids) delete stored[id];
     await advertisingRepository.updateMasterRule(dbName, m.id, { campaign_list: JSON.stringify(stored) });
   }
-  return after.every((s) => !Object.keys(subRuleCampaigns(s)).length);
+  return emptied;
+}
+
+/**
+ * A Rule Book rule with these campaigns taken out of its BID sub-rules: the sub-rule writes
+ * to make, and whether no sub-rule is left with a campaign (the rule is then switched off).
+ * Pure, so a dry run says exactly what removeFromRule will do.
+ */
+export function ruleAfterRemoval(m: Pick<ActiveStrategy, 'subs' | 'rule_type'>, ids: string[]): {
+  updates: Array<{ id: number; filtered_by: string; campaign_list: string }>;
+  emptied: boolean;
+} {
+  const updates: Array<{ id: number; filtered_by: string; campaign_list: string }> = [];
+  const after: Array<Record<string, unknown>> = [];
+  for (const s of m.subs ?? []) {
+    const w = setsBids(s, m.rule_type) ? withoutCampaigns(s, ids) : null;
+    if (!w) { after.push(s); continue; }
+    updates.push({ id: Number(s['id']), filtered_by: w.filtered_by, campaign_list: w.campaign_list });
+    after.push({ ...s, filtered_by: w.filtered_by, campaign_list: w.campaign_list });
+  }
+  return { updates, emptied: after.every((s) => !Object.keys(subRuleCampaigns(s)).length) };
+}
+
+/** At most this many campaigns in one "Keep all in X" request. */
+export const KEEP_ALL_MAX_CAMPAIGNS = 2000;
+
+/** What "Keep all in X" does with the campaigns the page showed. */
+export interface KeepAllPlan {
+  keep: ActiveStrategy | null;
+  /** Campaigns that leave every rival, so only `keep` sets their bids. */
+  move: string[];
+  /** Left alone: a rival is Autopilot's, and Bid Bison never takes a campaign out of Autopilot. */
+  autopilot: string[];
+  /** Left alone: `keep` no longer runs them (the page was out of date). */
+  not_in_keep: string[];
+  /** Left alone: `keep` already runs them alone. */
+  no_overlap: string[];
+  /** Each rival they leave, how many of them, and whether it is left empty (then switched off). */
+  from: Array<{ id: number; name: string; kind: BidOwnerKind; campaigns: number; switched_off: boolean }>;
+}
+
+/**
+ * "Keep all in X", worked out on the current state of every switched-on bid owner, before
+ * anything is written. Only campaigns `keep` still runs AND something else still sets bids
+ * on are moved; a campaign one of whose rivals is Autopilot's is left alone (as one-by-one
+ * "Keep in X" refuses it). The same rules as takeCampaignsOver, which does the writing. Pure.
+ */
+export function planKeepAll(active: ActiveStrategy[], keepId: number, campaignIds: string[]): KeepAllPlan {
+  const keep = active.find((m) => m.id === keepId) ?? null;
+  const ids = [...new Set(campaignIds.map(String))];
+  const empty: KeepAllPlan = { keep, move: [], autopilot: [], not_in_keep: [], no_overlap: [], from: [] };
+  if (!keep) return { ...empty, not_in_keep: ids };
+  const held = campaignMapOf(keep.campaign_list);
+  const inKeep = ids.filter((id) => id in held);
+  const rivals = rivalsOf(active, keep.kind ?? 'strategy');
+  const hits = strategyOverlaps(inKeep, rivals, keep.id);
+  const byId = new Map(rivals.map((m) => [m.id, m]));
+  const autopilot = new Set(hits.filter((h) => byId.get(h.strategy_id)?.autopilot).map((h) => h.campaign_id));
+  const overlapping = new Set(hits.map((h) => h.campaign_id));
+  const move = inKeep.filter((id) => overlapping.has(id) && !autopilot.has(id));
+  const moving = new Set(move);
+
+  const byOwner = new Map<number, string[]>();
+  for (const h of hits) {
+    if (moving.has(h.campaign_id)) byOwner.set(h.strategy_id, [...(byOwner.get(h.strategy_id) ?? []), h.campaign_id]);
+  }
+  const from = [...byOwner].map(([ownerId, out]) => {
+    const m = byId.get(ownerId)!;
+    const kind = m.kind ?? 'strategy';
+    const switchedOff = kind === 'rule'
+      ? ruleAfterRemoval(m, out).emptied
+      : Object.keys(campaignMapOf(m.campaign_list)).every((id) => out.includes(id));
+    return { id: m.id, name: m.name, kind, campaigns: out.length, switched_off: switchedOff };
+  });
+  return {
+    keep, move, from,
+    autopilot: inKeep.filter((id) => autopilot.has(id)),
+    not_in_keep: ids.filter((id) => !(id in held)),
+    no_overlap: inKeep.filter((id) => !overlapping.has(id)),
+  };
 }
 
 /**
@@ -985,6 +1061,39 @@ export const rulePresetService = {
       message: out.removed
         ? `Done. ${sole}${out.switched_off.length ? ' A strategy or rule left with no campaigns was switched off.' : ''}`
         : kind === 'rule' ? `No AI strategy sets this campaign's bids any more.` : `Only "${keep.name}" runs this campaign already.`,
+    };
+  },
+
+  /**
+   * "Keep all in X": the campaigns the page listed for one group of owners leave every other
+   * strategy or rule, so only X sets their bids. Changes only which strategy runs them: nothing
+   * is sent to Amazon and no bid moves now; from the next AI check only X decides their bids.
+   * `dry_run` returns the same plan and writes nothing (the page shows it before confirming).
+   */
+  async resolveOverlapAll(userId: string, input: {
+    marketplace_id: string; keep_master_id: number; campaign_ids: string[]; dry_run: boolean;
+  }) {
+    const { dbName } = await requireDb(userId);
+    const plan = planKeepAll(await bidOwners(dbName, input.marketplace_id), Number(input.keep_master_id), input.campaign_ids);
+    if (!plan.keep) {
+      throw new Error('That strategy is not switched on any more. Refresh the page and try again.');
+    }
+    const keep = plan.keep;
+    const kind = keep.kind ?? 'strategy';
+    const summary = {
+      keep: { id: keep.id, name: keep.name, kind },
+      campaigns: plan.move.length,
+      from: plan.from,
+      skipped: { autopilot: plan.autopilot.length, not_in_keep: plan.not_in_keep.length, no_overlap: plan.no_overlap.length },
+    };
+    if (input.dry_run || !plan.move.length) {
+      return { ...summary, dry_run: input.dry_run, removed: 0, switched_off: [] as number[], message: plan.move.length ? '' : `Only "${keep.name}" runs these campaigns already.` };
+    }
+    const out = await takeCampaignsOver(dbName, input.marketplace_id, plan.move, { id: keep.id, label: keep.name, kind });
+    const off = out.switched_off.length ? ` ${out.switched_off.length === 1 ? 'One strategy or rule was' : `${out.switched_off.length} strategies or rules were`} left with no campaigns and switched off.` : '';
+    return {
+      ...summary, dry_run: false, ...out,
+      message: `Done. Only "${keep.name}" ${kind === 'rule' ? 'sets the bids of' : 'runs'} ${plan.move.length} campaign${plan.move.length === 1 ? '' : 's'} now.${off}`,
     };
   },
 
