@@ -39,9 +39,9 @@ import AccountActivity, { type ActivityItem } from "./lib/account-activity";
  * icon that says up / down / paused / added at a glance, three "who" choices and four "when"
  * choices, and nothing else. No tables, no columns, no jargon.
  *
- * Undo opens lib/undo-modal.tsx: for a bid or budget, three big choices (last value, first
- * value, my own number); for anything else, one Yes / No question. When a change cannot be
- * undone, the row says why in a tooltip instead of showing a button that would only fail.
+ * Undo opens lib/undo-modal.tsx: one Yes / No question, always one step back to the value
+ * from just before that change (undo again to go further). When a change cannot be undone,
+ * the row says why in a tooltip instead of showing a button that would only fail.
  */
 
 type Who = "all" | "you" | "auto" | "autopilot" | "outside";
