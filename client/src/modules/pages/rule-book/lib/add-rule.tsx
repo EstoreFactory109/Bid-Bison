@@ -11,7 +11,7 @@ import {
   Tag,
 } from "antd";
 import dayjs from "dayjs";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Modal } from "react-bootstrap";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { useStrategyOwner, withOwnerChoice } from "../../ai-strategies/lib/strategy-conflict-modal";
@@ -140,14 +140,26 @@ function AddRuleBookModal(props) {
   // the list shows where they are, Autopilot's cannot be picked, the others can be added by
   // hand and saving asks which should control their bids. Other rule types are not affected.
   const owners = useCampaignOwners(show && !isAgencyBroadcast ? selectedMarketplace : undefined);
-  const aiOwners = (id) => clashingOwners(owners, id, "rule");
+  // Worked out once per owners read, not per campaign on every render (laggy with 1,000+ campaigns).
+  const aiOwnerMap = useMemo(() => {
+    const m = new Map<string, ReturnType<typeof clashingOwners>>();
+    for (const id of Object.keys(owners)) {
+      const list = clashingOwners(owners, id, "rule");
+      if (list.length) m.set(id, list);
+    }
+    return m;
+  }, [owners]);
+  const aiOwners = (id) => aiOwnerMap.get(String(id)) ?? [];
   const setsBidsHere = (scope, ruleType = details?.rule_type) =>
     !isAgencyBroadcast && ruleType === "bid" && !["campaigns", "portfolios", "products"].includes(scope);
   const prefillCampaigns = (scope, ruleType = details?.rule_type) =>
     campaign_list
       .filter((c) => !setsBidsHere(scope, ruleType) || !aiOwners(c?.campaign_id).length)
       .map((c) => ({ campaign_id: c?.campaign_id, campaign_name: c?.campaign_name, campaign_type: c?.campaign_type }));
-  const aiOwnedCount = campaign_list.filter((c) => aiOwners(c?.campaign_id).length).length;
+  const aiOwnedCount = useMemo(
+    () => (aiOwnerMap.size ? campaign_list.filter((c) => aiOwnerMap.has(String(c?.campaign_id))).length : 0),
+    [aiOwnerMap, campaign_list],
+  );
   // For agency broadcast: any non-SP type selected → bid-only mode
   const hasNonSp = isAgencyBroadcast
     ? details.advertising_types.some((t) => t !== "SPONSORED_PRODUCTS")
@@ -175,6 +187,11 @@ function AddRuleBookModal(props) {
   };
 
   const [basicInfo, setBasicInfo] = useState([defaultData]);
+  // Each sub-rule's picked campaigns as a Set, for the campaign options (one lookup per option).
+  const pickedIds = useMemo(
+    () => basicInfo.map((b) => new Set<string>((b?.filtered_by?.campaign_list || []).map((x) => String(x?.campaign_id)))),
+    [basicInfo],
+  );
   /**
    * What the chosen schedule actually does, in words, under the fields.
    *
@@ -1456,7 +1473,7 @@ function AddRuleBookModal(props) {
                               value: c?.campaign_id,
                               // Autopilot's campaigns cannot get a bid rule: its next plan would take them back.
                               // One already in the rule (an older save) stays removable.
-                              disabled: taken.some((o) => o.autopilot) && !(d?.filtered_by?.campaign_list || []).some((x) => x?.campaign_id === c?.campaign_id),
+                              disabled: taken.length > 0 && taken.some((o) => o.autopilot) && !pickedIds[i]?.has(String(c?.campaign_id)),
                               ...c,
                             };
                           })}

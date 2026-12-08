@@ -24,6 +24,7 @@ import { formatMoneyCents } from "../../../utils/format";
 import { useStrategyOwner } from "./lib/strategy-conflict-modal";
 import { conflictOf } from "./lib/strategy-conflict";
 import { DownOutlined, MoreOutlined, PlusOutlined } from "@ant-design/icons";
+import { forgetCampaignOwners } from "./lib/campaign-owners";
 
 /**
  * AI Strategies page.
@@ -220,6 +221,8 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
   };
 
   const GetStrategies = async (marketplace_id) => {
+    // The list is re-read after every change: owners may have moved, so pickers read them again.
+    forgetCampaignOwners();
     setStrategiesLoading(true);
     setStrategiesPage(1);
     const response = await MakeApiCall(

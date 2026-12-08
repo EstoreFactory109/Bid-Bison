@@ -1,10 +1,49 @@
 import { Checkbox, Input, InputNumber, Modal, Switch, Tag, Tooltip } from "antd";
-import React, { useEffect, useState } from "react";
+import React, { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import { DisplayNotification } from "../../../../config";
 import { useStrategyOwner } from "./strategy-conflict-modal";
 import { conflictOf } from "./strategy-conflict";
-import { clashingOwners, ownerTag, useCampaignOwners } from "./campaign-owners";
+import { clashingOwners, ownerTag, useCampaignOwners, type CampaignOwner } from "./campaign-owners";
+
+/**
+ * One campaign in the picker. Memoised: ticking a campaign or typing in the ACoS / bid boxes
+ * re-renders only the rows whose own props changed (it re-rendered every row, a Checkbox and
+ * Tooltip each, on every keystroke: laggy with 1,000+ campaigns).
+ */
+const CampaignRow = memo(function CampaignRow({ id, name, checked, owners, onToggle }: {
+  id: string; name: string; checked: boolean; owners: CampaignOwner[]; onToggle: (id: string) => void;
+}) {
+  const locked = owners.some((o) => o.autopilot) && !checked;
+  return (
+    <div
+      className="d-flex align-items-center gap-2 px-3 py-2"
+      // Rows out of view are not laid out or painted by the browser.
+      style={{ cursor: locked ? "not-allowed" : "pointer", borderBottom: "1px solid var(--bs-border-color, #f0f0f0)", opacity: locked ? 0.6 : 1, contentVisibility: "auto", containIntrinsicSize: "auto 37px" }}
+      onClick={() => onToggle(id)}
+    >
+      <Checkbox
+        checked={checked}
+        disabled={locked}
+        onClick={(e) => e.stopPropagation()}
+        onChange={() => onToggle(id)}
+      />
+      <span className="fs-7">{name}</span>
+      {owners.map((o) => (
+        <Tooltip
+          key={o.id}
+          title={o.autopilot
+            ? "Autopilot runs this campaign. To run it yourself, leave its product out of Autopilot on the Autopilot page."
+            : `${o.kind === "rule" ? "The Rule Book rule" : "The AI strategy"} "${o.name}" sets its bids now. Tick it to move it here; you will be asked first.`}
+        >
+          <Tag color={o.autopilot ? "purple" : o.kind === "rule" ? "blue" : "orange"} style={{ marginRight: 0 }}>{ownerTag(o)}</Tag>
+        </Tooltip>
+      ))}
+    </div>
+  );
+});
+
+const NO_OWNERS: CampaignOwner[] = [];
 
 const SetupStrategyModal = (props) => {
   const {
@@ -44,45 +83,57 @@ const SetupStrategyModal = (props) => {
     }
   }, [show, preset]);
 
-  const filteredCampaigns = (campaignList || []).filter((c) => {
-    const name = (c?.campaign_name || c?.campaign_id || "").toLowerCase();
-    return name.includes(search.toLowerCase());
-  });
+  // Filtering waits for typing to settle (useDeferredValue) so the box never lags behind the keys.
+  const deferredSearch = useDeferredValue(search);
+  const filteredCampaigns = useMemo(() => {
+    const q = deferredSearch.toLowerCase();
+    return (campaignList || []).filter((c) => (c?.campaign_name || c?.campaign_id || "").toLowerCase().includes(q));
+  }, [campaignList, deferredSearch]);
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   // Campaigns another strategy, Autopilot or a Rule Book bid rule already runs: shown with
   // where they are, left out of "Select all". Autopilot's cannot be picked (it would put them
   // back); the others can be ticked by hand, and saving then asks which should run them.
   const owners = useCampaignOwners(show ? marketplaceId : undefined);
-  const ownersOf = (id) => clashingOwners(owners, id, "strategy");
-  const isAutopilot = (id) => ownersOf(id).some((o) => o.autopilot);
-  const takenCount = (campaignList || []).filter((c) => ownersOf(c?.campaign_id).length).length;
+  const ownersById = useMemo(() => {
+    const m = new Map<string, CampaignOwner[]>();
+    for (const c of campaignList || []) {
+      const list = clashingOwners(owners, c?.campaign_id, "strategy");
+      if (list.length) m.set(String(c?.campaign_id), list);
+    }
+    return m;
+  }, [owners, campaignList]);
+  const ownersOf = (id) => ownersById.get(String(id)) ?? NO_OWNERS;
+  const takenCount = ownersById.size;
 
-  const allFilteredIds = filteredCampaigns.map((c) => c?.campaign_id).filter((id) => !ownersOf(id).length);
-  const allChecked =
-    allFilteredIds.length > 0 &&
-    allFilteredIds.every((id) => selectedIds.includes(id));
-  const indeterminate =
-    !allChecked && allFilteredIds.some((id) => selectedIds.includes(id));
+  const allFilteredIds = useMemo(
+    () => filteredCampaigns.map((c) => c?.campaign_id).filter((id) => !ownersById.has(String(id))),
+    [filteredCampaigns, ownersById],
+  );
+  const allChecked = allFilteredIds.length > 0 && allFilteredIds.every((id) => selectedSet.has(id));
+  const indeterminate = !allChecked && allFilteredIds.some((id) => selectedSet.has(id));
 
   const toggleAll = () => {
     if (allChecked) {
       // Clearing clears every shown campaign, hand-ticked ones too.
-      const shown = filteredCampaigns.map((c) => c?.campaign_id);
-      setSelectedIds((prev) => prev.filter((id) => !shown.includes(id)));
+      const shown = new Set(filteredCampaigns.map((c) => c?.campaign_id));
+      setSelectedIds((prev) => prev.filter((id) => !shown.has(id)));
     } else {
       setSelectedIds((prev) => [...new Set([...prev, ...allFilteredIds])]);
     }
   };
 
-  const toggleOne = (campaignId) => {
-    // Autopilot's campaigns cannot be ticked, but one ticked before the owners loaded can be unticked.
-    if (isAutopilot(campaignId) && !selectedIds.includes(campaignId)) return;
-    setSelectedIds((prev) =>
-      prev.includes(campaignId)
-        ? prev.filter((id) => id !== campaignId)
-        : [...prev, campaignId]
-    );
-  };
+  // Stable across renders (rows are memoised); reads the latest owners through a ref.
+  const ownersRef = useRef(ownersById);
+  ownersRef.current = ownersById;
+  const toggleOne = useCallback((campaignId) => {
+    setSelectedIds((prev) => {
+      if (prev.includes(campaignId)) return prev.filter((id) => id !== campaignId);
+      // Autopilot's campaigns cannot be ticked (one ticked before the owners loaded can be unticked).
+      if ((ownersRef.current.get(String(campaignId)) ?? NO_OWNERS).some((o) => o.autopilot)) return prev;
+      return [...prev, campaignId];
+    });
+  }, []);
 
   const submit = async () => {
     if (selectedIds.length === 0) {
@@ -107,8 +158,9 @@ const SetupStrategyModal = (props) => {
     // Create ONE consolidated strategy covering all selected campaigns (backend fans out
     // over campaign_list). Previously this looped one /rule-presets/apply per campaign,
     // creating a separate strategy per campaign.
+    const byId = new Map<string, any>((campaignList || []).map((c) => [c?.campaign_id, c]));
     let campaigns = selectedIds.map((cid) => {
-      const campaign = (campaignList || []).find((c) => c?.campaign_id === cid);
+      const campaign = byId.get(cid);
       return { campaign_id: cid, campaign_name: campaign?.campaign_name || cid };
     });
 
@@ -220,36 +272,16 @@ const SetupStrategyModal = (props) => {
             {filteredCampaigns.length === 0 ? (
               <div className="text-center text-muted py-4 fs-7">No campaigns found</div>
             ) : (
-              filteredCampaigns.map((c) => {
-                const taken = ownersOf(c?.campaign_id);
-                const locked = taken.some((o) => o.autopilot) && !selectedIds.includes(c?.campaign_id);
-                return (
-                  <div
-                    key={c?.campaign_id}
-                    className="d-flex align-items-center gap-2 px-3 py-2"
-                    style={{ cursor: locked ? "not-allowed" : "pointer", borderBottom: "1px solid var(--bs-border-color, #f0f0f0)", opacity: locked ? 0.6 : 1 }}
-                    onClick={() => toggleOne(c?.campaign_id)}
-                  >
-                    <Checkbox
-                      checked={selectedIds.includes(c?.campaign_id)}
-                      disabled={locked}
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={() => toggleOne(c?.campaign_id)}
-                    />
-                    <span className="fs-7">{c?.campaign_name || c?.campaign_id}</span>
-                    {taken.map((o) => (
-                      <Tooltip
-                        key={o.id}
-                        title={o.autopilot
-                          ? "Autopilot runs this campaign. To run it yourself, leave its product out of Autopilot on the Autopilot page."
-                          : `${o.kind === "rule" ? "The Rule Book rule" : "The AI strategy"} "${o.name}" sets its bids now. Tick it to move it here; you will be asked first.`}
-                      >
-                        <Tag color={o.autopilot ? "purple" : o.kind === "rule" ? "blue" : "orange"} style={{ marginRight: 0 }}>{ownerTag(o)}</Tag>
-                      </Tooltip>
-                    ))}
-                  </div>
-                );
-              })
+              filteredCampaigns.map((c) => (
+                <CampaignRow
+                  key={c?.campaign_id}
+                  id={c?.campaign_id}
+                  name={c?.campaign_name || c?.campaign_id}
+                  checked={selectedSet.has(c?.campaign_id)}
+                  owners={ownersOf(c?.campaign_id)}
+                  onToggle={toggleOne}
+                />
+              ))
             )}
           </div>
         </div>

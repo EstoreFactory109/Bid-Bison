@@ -29,6 +29,7 @@ import AiStrategies from "../ai-strategies/ai-strategies";
 import InventoryGuard from "../inventory-guard/inventory-guard";
 import BetaBadge from "../../../component/beta-badge";
 import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
+import { forgetCampaignOwners } from "../ai-strategies/lib/campaign-owners";
 
 const TABS = [
   { key: "ai-strategies", label: "AI Strategies" },
@@ -184,6 +185,8 @@ const RuleBook = () => {
   };
 
   const GetRuleManagementList = async (filters) => {
+    // The list is re-read after every change: owners may have moved, so pickers read them again.
+    forgetCampaignOwners();
     const response = await MakeApiCall(
       // rule_type_not=inventory keeps the stock rules in their own tab. Without it
       // they would appear here too, as rules whose ad type, schedule and action the
