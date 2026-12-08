@@ -144,18 +144,21 @@ const Header = (props) => {
       auth_token: data?.token,
       user_data: safeJsonParse(data?.user_data),
     };
-    contextValue?.updateCommonGlobalVal({
-      isAdmin: 0,
-      user_data: JSON.stringify(newRes?.user_data),
-      user_type: newRes?.user_data?.user_type,
-      selected_sub_user: null,
-    });
     localStorage.setItem("isAdmin", "0");
     localStorage.setItem("user_data", JSON.stringify(newRes?.user_data));
     setAuthToken(newRes?.auth_token);                            // → cookie
     localStorage.setItem("user_type", newRes?.user_data?.user_type);
     localStorage.removeItem("sub_user_list");
     localStorage.removeItem("selected_sub_user");
+    // Storage and cookie are restored first, THEN the context is updated: the update re-renders
+    // the page guard, which must not see the admin's context beside the seller's token and
+    // user type (a half-switched state, shown as a flash of the Sign in page).
+    contextValue?.updateCommonGlobalVal({
+      isAdmin: 0,
+      user_data: JSON.stringify(newRes?.user_data),
+      user_type: newRes?.user_data?.user_type,
+      selected_sub_user: null,
+    });
     // An admin goes back to Manage Users, an account manager to their account list.
     navigate(homePathForUserType(newRes?.user_data?.user_type));
   };
