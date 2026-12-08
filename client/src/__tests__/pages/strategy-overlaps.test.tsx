@@ -23,7 +23,7 @@ Object.defineProperty(window, "matchMedia", {
   }),
 });
 
-import StrategyOverlaps, { keepAllLines, keepChoices, overlapGroups } from "../../modules/pages/ai-strategies/lib/strategy-overlaps";
+import StrategyOverlaps, { keepAllLines, keepChoices, overlapGroups, selectionChoices } from "../../modules/pages/ai-strategies/lib/strategy-overlaps";
 
 const maintain = { id: 1, name: "Maintain ACoS", autopilot: false, kind: "strategy" as const };
 const reduce = { id: 2, name: "Reduce ACoS", autopilot: false, kind: "strategy" as const };
@@ -106,5 +106,32 @@ describe("Keep all", () => {
     expect(await screen.findByRole("button", { name: /Keep all 2 in Autopilot plan/ })).toBeInTheDocument();
     // Two buttons for the Maintain/Reduce group, one for the Autopilot group.
     expect(screen.getAllByRole("button", { name: /^Keep all/ })).toHaveLength(3);
+  });
+});
+
+describe("Keep selected", () => {
+  it("offers the owners every selected campaign is in, only Autopilot when it runs one", () => {
+    expect(selectionChoices(rows, ["c1", "c2"]).choices.map((o) => o.id)).toEqual([1, 2]);
+    expect(selectionChoices(rows, ["c1", "c3"]).choices.map((o) => o.id)).toEqual([]); // c3 is Autopilot's
+    expect(selectionChoices(rows, ["c3", "c4"]).choices.map((o) => o.id)).toEqual([3]);
+    expect(selectionChoices(rows, ["c3", "c5"]).choices.map((o) => o.id)).toEqual([3]);
+    expect(selectionChoices(rows, ["c1", "c5"]).note).toMatch(/Autopilot/);
+    expect(selectionChoices(rows, []).choices).toEqual([]);
+  });
+
+  it("ticked campaigns: preview for exactly those, then write after Yes", async () => {
+    render(<StrategyOverlaps marketplaceId="M1" />);
+    await screen.findByText("One");
+    const boxes = screen.getAllByRole("checkbox");
+    // [0] is select-all; rows follow in order c1..c5.
+    fireEvent.click(boxes[1]!);
+    expect(await screen.findByText("1 selected:")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Keep selected in Reduce ACoS" }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(post.mock.calls[0]![1]).toEqual({ marketplace_id: "M1", keep_master_id: 2, campaign_ids: ["c1"], dry_run: true });
+    fireEvent.click(await screen.findByRole("button", { name: "Yes, keep them there" }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    expect(post.mock.calls[1]![1]).toMatchObject({ campaign_ids: ["c1"], keep_master_id: 2, dry_run: false });
+    await waitFor(() => expect(screen.queryByText("1 selected:")).not.toBeInTheDocument());
   });
 });

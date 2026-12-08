@@ -6,6 +6,9 @@
  * only). A campaign Autopilot runs can only be kept in Autopilot: Bid Bison never takes it out
  * of Autopilot's strategy, since its next plan would put it back. Each change is in History
  * (not undoable there). Hidden when there is none. Shown on the AI Strategies and Rule Book pages.
+ * Many at once: "Keep all N in X" per group of campaigns with the same owners, or tick campaigns
+ * in the table and "Keep selected in X" (an owner every ticked campaign is in). Both preview on
+ * the server first and write only after the confirm.
  */
 import { Alert, Button, Modal, Table, Tag } from "antd";
 import React, { useCallback, useEffect, useState } from "react";
@@ -56,6 +59,27 @@ export function keepChoices(g: OverlapGroup): Owner[] {
   return autopilot.length ? autopilot : g.owners;
 }
 
+/**
+ * Which owners the selected campaigns can all be kept in: an owner every selected campaign is
+ * in. When Autopilot runs any of them, only Autopilot's (Bid Bison never takes a campaign out
+ * of Autopilot). No choice comes with a note saying why.
+ */
+export function selectionChoices(rows: Row[], selectedIds: string[]): { choices: Owner[]; note: string } {
+  const picked = rows.filter((r) => selectedIds.includes(r.campaign_id));
+  if (!picked.length) return { choices: [], note: "" };
+  let common = picked[0]!.strategies;
+  for (const r of picked.slice(1)) common = common.filter((o) => r.strategies.some((x) => x.id === o.id));
+  const autopilotRuns = picked.some((r) => r.strategies.some((o) => o.autopilot));
+  const choices = (autopilotRuns ? common.filter((o) => o.autopilot) : common).sort((a, b) => a.id - b.id);
+  if (choices.length) return { choices, note: "" };
+  return {
+    choices,
+    note: autopilotRuns
+      ? "Autopilot runs some of these. They can only stay in Autopilot, so select the Autopilot ones on their own."
+      : "These are not all in the same strategy or rule. Select campaigns that share one.",
+  };
+}
+
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const ownerLabel = (o: { name: string; kind?: string }) => `${o.kind === "rule" ? "Rule Book rule" : "AI strategy"} "${o.name}"`;
 
@@ -79,11 +103,16 @@ export default function StrategyOverlaps({ marketplaceId, refreshKey, onChanged 
 }) {
   const [rows, setRows] = useState<Row[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
 
   const load = useCallback(async () => {
     if (!marketplaceId || marketplaceId === "ALL") { setRows([]); return; }
     const res = await httpClient.get<any>("rule-presets/overlaps", { marketplace_id: marketplaceId }, true);
-    setRows(res.status ? (res.data?.data?.records ?? []) : []);
+    const next: Row[] = res.status ? (res.data?.data?.records ?? []) : [];
+    setRows(next);
+    // A campaign no longer in two owners drops out of the selection.
+    const still = new Set(next.map((r) => r.campaign_id));
+    setSelected((ids) => ids.filter((id) => still.has(id)));
   }, [marketplaceId]);
 
   useEffect(() => { void load(); }, [load, refreshKey]);
@@ -127,9 +156,9 @@ export default function StrategyOverlaps({ marketplaceId, refreshKey, onChanged 
     }, true);
 
   // Preview first (nothing written), then ask, then the real run on the same campaigns.
-  const keepAll = async (g: OverlapGroup, o: Owner) => {
-    setBusy(`group:${g.key}:${o.id}`);
-    const preview = await resolveAll(g.campaignIds, o.id, true);
+  const keepAll = async (ids: string[], o: Owner, busyKey: string) => {
+    setBusy(busyKey);
+    const preview = await resolveAll(ids, o.id, true);
     setBusy(null);
     if (!preview.status) {
       DisplayNotification("error", "Not changed", (preview as { message?: string }).message);
@@ -149,8 +178,8 @@ export default function StrategyOverlaps({ marketplaceId, refreshKey, onChanged 
       okText: "Yes, keep them there",
       cancelText: "Cancel",
       onOk: async () => {
-        const res = await resolveAll(g.campaignIds, o.id, false);
-        if (res.status) DisplayNotification("success", "Done", res.data?.message ?? "Saved.");
+        const res = await resolveAll(ids, o.id, false);
+        if (res.status) { DisplayNotification("success", "Done", res.data?.message ?? "Saved."); setSelected([]); }
         else DisplayNotification("error", "Not changed", (res as { message?: string }).message);
         await load();
         if (res.status) onChanged?.();
@@ -163,6 +192,7 @@ export default function StrategyOverlaps({ marketplaceId, refreshKey, onChanged 
   // A Rule Book bid rule in the list: the question is who sets the bids.
   const lever = rows.some((r) => r.strategies.some((s) => s.kind === "rule"));
   const groups = overlapGroups(rows);
+  const picked = selectionChoices(rows, selected);
 
   return (
     <Alert
@@ -195,7 +225,7 @@ export default function StrategyOverlaps({ marketplaceId, refreshKey, onChanged 
                       ghost
                       loading={busy === `group:${g.key}:${o.id}`}
                       disabled={!!busy}
-                      onClick={() => void keepAll(g, o)}
+                      onClick={() => void keepAll(g.campaignIds, o, `group:${g.key}:${o.id}`)}
                     >
                       Keep all {g.campaignIds.length} in {o.name}
                       {o.autopilot && <Tag color="purple" style={{ marginLeft: 6, marginRight: 0 }}>Autopilot</Tag>}
@@ -207,9 +237,35 @@ export default function StrategyOverlaps({ marketplaceId, refreshKey, onChanged 
               <div style={{ fontWeight: 600, margin: "10px 0 6px" }}>Or one campaign at a time</div>
             </div>
           )}
+          {selected.length > 0 && (
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, marginBottom: 8 }}>
+              <span style={{ fontWeight: 600, marginRight: 4 }}>{selected.length} selected:</span>
+              {picked.choices.map((o) => (
+                <Button
+                  key={o.id}
+                  size="small"
+                  type="primary"
+                  loading={busy === `selected:${o.id}`}
+                  disabled={!!busy}
+                  onClick={() => void keepAll(selected, o, `selected:${o.id}`)}
+                >
+                  Keep selected in {o.name}
+                  {o.autopilot && <Tag color="purple" style={{ marginLeft: 6, marginRight: 0 }}>Autopilot</Tag>}
+                  {o.kind === "rule" && <Tag color="blue" style={{ marginLeft: 6, marginRight: 0 }}>Rule Book</Tag>}
+                </Button>
+              ))}
+              {!picked.choices.length && <span>{picked.note}</span>}
+              <Button size="small" type="link" disabled={!!busy} onClick={() => setSelected([])}>Clear</Button>
+            </div>
+          )}
           <Table<Row>
             size="small"
             rowKey="campaign_id"
+            rowSelection={{
+              selectedRowKeys: selected,
+              preserveSelectedRowKeys: true,
+              onChange: (keys) => setSelected(keys.map(String)),
+            }}
             dataSource={rows}
             pagination={rows.length > 10 ? { pageSize: 10, size: "small" } : false}
             scroll={{ x: true }}
