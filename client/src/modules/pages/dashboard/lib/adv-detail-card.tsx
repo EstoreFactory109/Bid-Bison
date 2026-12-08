@@ -21,6 +21,10 @@ export default function (props) {
   const storeSalesReason =
     performanceMetricsCardData?.store_sales_status?.reason ||
     "Total Sales is not available for this account yet.";
+  // The last sentence of the reason ("Reconnect Amazon Selling Partner in Settings."), short
+  // enough for one line; the whole reason is in its tooltip.
+  const storeSalesAction =
+    storeSalesReason.split(/(?<=\.)\s+/).filter(Boolean).pop() || storeSalesReason;
 
   return (
     <>
@@ -727,17 +731,9 @@ export default function (props) {
                           </div>
                           <div>
                             {storeSalesUnavailable ? (
-                              <>
-                                <label className="fw-bold fs-3 text-gray-600">
-                                  Not available
-                                </label>
-                                <div
-                                  className="text-muted fs-8 mt-1"
-                                  style={{ maxWidth: "220px", lineHeight: 1.3 }}
-                                >
-                                  {storeSalesReason}
-                                </div>
-                              </>
+                              <label className="fw-bold fs-2 text-gray-600">
+                                Not available
+                              </label>
                             ) : (
                               <label className="fw-bold fs-2">
                                 {formatMoneyCents(Number(performanceMetricsCardData?.total_sales?.current || 0), currency_sign)}
@@ -771,11 +767,22 @@ export default function (props) {
                       </div>
                       <div className="separator separator-dashed my-2"></div>
                       <div className="d-flex justify-content-between">
-                        <span className="text-muted fs-6">
-                          {storeSalesUnavailable ? "-" : (<>
-                          {formatMoneyCents(Number(performanceMetricsCardData?.total_sales?.prev || 0), currency_sign)}
-                          </>)}
-                        </span>
+                        {storeSalesUnavailable ? (
+                          // The reason sits in the row that holds the previous period (empty when
+                          // there is no figure), on one line, so the card keeps its height.
+                          <Tooltip title={storeSalesReason}>
+                            <span
+                              className="text-warning fs-7 text-truncate"
+                              style={{ minWidth: 0 }}
+                            >
+                              {storeSalesAction}
+                            </span>
+                          </Tooltip>
+                        ) : (
+                          <span className="text-muted fs-6">
+                            {formatMoneyCents(Number(performanceMetricsCardData?.total_sales?.prev || 0), currency_sign)}
+                          </span>
+                        )}
                         {storeSalesUnavailable ? null : performanceMetricsCardData?.total_sales
                           ?.change_percentage > 0 ? (
                           <span className="badge badge-light-success fs-8">
