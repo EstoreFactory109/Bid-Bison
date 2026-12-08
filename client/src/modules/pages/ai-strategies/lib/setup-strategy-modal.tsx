@@ -75,7 +75,8 @@ const SetupStrategyModal = (props) => {
   };
 
   const toggleOne = (campaignId) => {
-    if (isAutopilot(campaignId)) return;
+    // Autopilot's campaigns cannot be ticked, but one ticked before the owners loaded can be unticked.
+    if (isAutopilot(campaignId) && !selectedIds.includes(campaignId)) return;
     setSelectedIds((prev) =>
       prev.includes(campaignId)
         ? prev.filter((id) => id !== campaignId)
@@ -221,7 +222,7 @@ const SetupStrategyModal = (props) => {
             ) : (
               filteredCampaigns.map((c) => {
                 const taken = ownersOf(c?.campaign_id);
-                const locked = taken.some((o) => o.autopilot);
+                const locked = taken.some((o) => o.autopilot) && !selectedIds.includes(c?.campaign_id);
                 return (
                   <div
                     key={c?.campaign_id}

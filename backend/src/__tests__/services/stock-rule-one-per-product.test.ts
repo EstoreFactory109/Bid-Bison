@@ -49,9 +49,35 @@ describe('one stock rule per product', () => {
     expect(created).not.toHaveBeenCalled();
   });
 
-  it('refuses a rule on every product while another rule exists', async () => {
-    existing([sub({}, ['B7'])], 'INACTIVE');
-    await expect(advertisingService.createRule('192', body({}, []) as never)).rejects.toThrow(/\(it is off\) already watches some of your products/);
+  it('refuses a rule on every product while another switched-on rule exists', async () => {
+    existing([sub({}, ['B7'])]);
+    await expect(advertisingService.createRule('192', body({}, []) as never)).rejects.toThrow(/already watches some of your products/);
+  });
+
+  it("a switched-off rule, or Autopilot's own, does not block (reviewer: sellers locked out)", async () => {
+    existing([sub({}, [])], 'INACTIVE');
+    await expect(advertisingService.createRule('192', body({}, ['B1']) as never)).resolves.toMatchObject({ id: 77 });
+    vi.spyOn(advertisingRepository, 'listStockRulesWithSubs').mockResolvedValue([
+      { id: 9, name: 'Stock guard (by Bid Bison AI)', rule_status: 'ACTIVE', subs: [sub({}, [])] },
+    ] as never);
+    await expect(advertisingService.createRule('192', body({}, ['B1']) as never)).resolves.toMatchObject({ id: 77 });
+    expect((await advertisingService.stockRuleTaken('192', MKT, null)).all_rules).toEqual([]);
+  });
+
+  it('a rule saved off is not checked; switching it on is', async () => {
+    existing([sub({ C1: 'Camp 1' }, [])]);
+    await expect(advertisingService.createRule('192', { ...body({}, ['B1']), rule_status: 'INACTIVE' } as never)).resolves.toMatchObject({ id: 77 });
+    vi.spyOn(advertisingRepository, 'getMasterRuleById').mockResolvedValue({
+      master: { id: 8, name: 'Mine', rule_type: 'inventory', rule_status: 'INACTIVE', marketplace_id: MKT }, subRules: [sub({}, ['B1'])],
+    } as never);
+    const status = vi.spyOn(advertisingRepository, 'updateRuleStatus').mockResolvedValue(undefined as never);
+    await expect(advertisingService.updateRuleStatus('192', 8, 'ACTIVE')).rejects.toThrow('This product is already in the stock rule "Low stock": B1.');
+    expect(status).not.toHaveBeenCalled();
+  });
+
+  it('a campaign-limited rule is told to pick products by ASIN', async () => {
+    existing([sub({}, ['B2'])]);
+    await expect(advertisingService.createRule('192', body({ C1: 'Camp 1' }, []) as never)).rejects.toThrow(/Pick this rule.s products by ASIN instead/);
   });
 
   it('saves when the products are different', async () => {
@@ -69,10 +95,11 @@ describe('one stock rule per product', () => {
     vi.spyOn(advertisingRepository, 'listStockRulesWithSubs').mockResolvedValue([
       { id: 5, name: 'By campaign', rule_status: 'ACTIVE', subs: [sub({ C1: 'Camp 1' }, [])] },
       { id: 6, name: 'By ASIN', rule_status: 'ACTIVE', subs: [sub({ C2: 'Camp 2' }, ['B3'])] },
-      { id: 7, name: 'Everything', rule_status: 'INACTIVE', subs: [sub({}, [])] },
+      { id: 7, name: 'Everything', rule_status: 'ACTIVE', subs: [sub({}, [])] },
+      { id: 8, name: 'Off', rule_status: 'INACTIVE', subs: [sub({}, ['B8'])] },
     ] as never);
     const taken = await advertisingService.stockRuleTaken('192', MKT, null);
-    expect(taken.all_rules).toEqual([{ id: 7, name: 'Everything', rule_status: 'INACTIVE' }]);
+    expect(taken.all_rules).toEqual([{ id: 7, name: 'Everything', rule_status: 'ACTIVE' }]);
     expect(Object.keys(taken.asins).sort()).toEqual(['B1', 'B2', 'B3']);
     // A rule with an ASIN list does not claim its campaigns (the guard ignores them).
     expect(taken.campaigns).toEqual({ C1: [{ id: 5, name: 'By campaign' }] });

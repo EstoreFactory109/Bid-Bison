@@ -101,6 +101,19 @@ describe("Keep all", () => {
     expect(post.mock.calls[0]![1]).toMatchObject({ dry_run: true });
   });
 
+  it("the confirm sends only the campaigns the preview counted", async () => {
+    post.mockImplementation(async (_url: string, body: { dry_run: boolean }) =>
+      ({ status: true, data: { data: { ...summary(body.dry_run), campaigns: 1, campaign_ids: ["c2"] }, message: "Done." } }));
+    render(<StrategyOverlaps marketplaceId="M1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Keep all 2 in Maintain ACoS" }));
+    // While the dialog is open the other Keep buttons are locked.
+    await screen.findByRole("button", { name: "Yes, keep them there" });
+    expect(screen.getByRole("button", { name: /Keep all 2 in Autopilot plan/ })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Yes, keep them there" }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    expect(post.mock.calls[1]![1]).toMatchObject({ campaign_ids: ["c2"], dry_run: false });
+  });
+
   it("offers no way to take a group out of Autopilot", async () => {
     render(<StrategyOverlaps marketplaceId="M1" />);
     expect(await screen.findByRole("button", { name: /Keep all 2 in Autopilot plan/ })).toBeInTheDocument();

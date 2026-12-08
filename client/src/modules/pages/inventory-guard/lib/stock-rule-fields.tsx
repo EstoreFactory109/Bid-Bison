@@ -203,7 +203,7 @@ export function StockBandsEditor({
 export function StockScopeFields({
   scope, setScope, campaignIds, setCampaignIds, asins, setAsins,
   campaignOptions, advertisedAsinList, asinListFailed, popupContainerId,
-  taken, onRefused,
+  taken, onRefused, allowAll = false,
 }: {
   scope: "all" | "some";
   setScope: (s: "all" | "some") => void;
@@ -221,11 +221,13 @@ export function StockScopeFields({
    */
   taken?: StockTaken | null;
   onRefused?: (asins: string[]) => void;
+  /** The rule being edited was saved on every product: it may always go back to it. */
+  allowAll?: boolean;
 }) {
   const popup = () => (document.getElementById(popupContainerId) ?? document.body) as HTMLElement;
   const takenAsins = useMemo(() => takenLabels(taken?.asins), [taken]);
   const takenCampaigns = useMemo(() => takenLabels(taken?.campaigns), [taken]);
-  const allBlocked = !!taken && (taken.all_rules.length > 0 || Object.keys(taken.asins).length > 0 || Object.keys(taken.campaigns).length > 0);
+  const allBlocked = !allowAll && !!taken && (taken.all_rules.length > 0 || Object.keys(taken.asins).length > 0 || Object.keys(taken.campaigns).length > 0);
   const options = campaignOptions.map((o) => takenCampaigns[o.value] && !campaignIds.includes(o.value)
     ? { ...o, label: `${o.label} (${takenCampaigns[o.value]})`, disabled: true }
     : o);
@@ -235,7 +237,7 @@ export function StockScopeFields({
       <div className="col-12">
         <label className="fw-bolder mb-1 text-primary">Which products</label>
         <Radio.Group className="d-block mt-1" value={scope} onChange={(e) => setScope(e.target.value)}>
-          <Radio value="all" className="d-block mb-1" disabled={allBlocked && scope !== "all"}>
+          <Radio value="all" className="d-block mb-1" disabled={allBlocked}>
             Every product in this marketplace
             <div className="text-muted fs-8 ms-6">
               {allBlocked
