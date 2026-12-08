@@ -648,6 +648,13 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
           </div>
         </div>
 
+        {/* Campaigns two owners set the bids of: at the top, as on the Rule Book page. */}
+        {!isAgency && (
+          <div className="col-xxl-12">
+            <StrategyOverlaps marketplaceId={selectedMarketplace} refreshKey={strategies} onChanged={refreshStrategies} page="strategies" />
+          </div>
+        )}
+
         {/* Active strategies */}
         <div className="col-xxl-12">
           <div className="card">
@@ -721,11 +728,6 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
         {!isAgency && (
           <div className="col-xxl-12">
             <AiOverviewCard marketplaceId={selectedMarketplace} />
-          </div>
-        )}
-        {!isAgency && (
-          <div className="col-xxl-12">
-            <StrategyOverlaps marketplaceId={selectedMarketplace} refreshKey={strategies} onChanged={refreshStrategies} />
           </div>
         )}
         {owner.modal}

@@ -23,7 +23,7 @@ Object.defineProperty(window, "matchMedia", {
   }),
 });
 
-import StrategyOverlaps, { keepAllLines, keepChoices, overlapGroups, selectionChoices } from "../../modules/pages/ai-strategies/lib/strategy-overlaps";
+import StrategyOverlaps, { keepAllLines, keepChoices, overlapGroups, overlapView, selectionChoices } from "../../modules/pages/ai-strategies/lib/strategy-overlaps";
 
 const maintain = { id: 1, name: "Maintain ACoS", autopilot: false, kind: "strategy" as const };
 const reduce = { id: 2, name: "Reduce ACoS", autopilot: false, kind: "strategy" as const };
@@ -146,5 +146,31 @@ describe("Keep selected", () => {
     await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
     expect(post.mock.calls[1]![1]).toMatchObject({ campaign_ids: ["c1"], keep_master_id: 2, dry_run: false });
     await waitFor(() => expect(screen.queryByText("1 selected:")).not.toBeInTheDocument());
+  });
+});
+
+describe("each page shows its own overlaps", () => {
+  const rule = { id: 9, name: "Night bids", autopilot: false, kind: "rule" as const };
+  const mixed = [...rows, { campaign_id: "c6", campaign_name: "Six", strategies: [maintain, rule] }];
+
+  it("AI Strategies: every overlap, titled by kind", () => {
+    const v = overlapView(mixed, "strategies");
+    expect(v.rows).toHaveLength(6);
+    expect(v.title).toBe("5 campaigns are run by two AI strategies; 1 campaign has bids set by both an AI strategy and a Rule Book rule");
+  });
+
+  it("Rule Book: only campaigns a Rule Book rule is in, nothing when there are none", () => {
+    const v = overlapView(mixed, "rules");
+    expect(v.rows.map((r) => r.campaign_id)).toEqual(["c6"]);
+    expect(v.title).toBe("1 campaign has bids set by both an AI strategy and a Rule Book rule");
+    expect(overlapView(rows, "rules").rows).toEqual([]);
+    expect(v.text).not.toContain("—");
+  });
+
+  it("the Rule Book page shows nothing for two AI strategies on one campaign", async () => {
+    const { container } = render(<StrategyOverlaps marketplaceId="M1" page="rules" />);
+    await waitFor(() => expect(get).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(container).toBeEmptyDOMElement();
   });
 });

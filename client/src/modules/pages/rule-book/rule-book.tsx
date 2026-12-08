@@ -1040,6 +1040,7 @@ const RuleBook = () => {
                 marketplaceId={selected_marketplace}
                 refreshKey={ruleList}
                 onChanged={() => { setLoading(true); GetRuleManagementList(all_filters); }}
+                page="rules"
               />
             </div>
           )}
