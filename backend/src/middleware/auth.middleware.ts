@@ -16,6 +16,8 @@ declare global {
       impersonatorRole?: ImpersonatorRole;
       /** Set once the account manager access check passed for this request (authMiddleware runs many times). */
       accountManagerAccessChecked?: boolean;
+      /** The token came from the eStore Factory common login (POST /esf/session): renewed only by exchanging again. */
+      esfSession?: boolean;
     }
   }
 }
@@ -30,7 +32,7 @@ export async function authMiddleware(req: Request, res: Response, next: NextFunc
 
   const token = header.slice(7);
 
-  let decoded: { id: unknown; email: string; imp?: unknown; imp_role?: unknown };
+  let decoded: { id: unknown; email: string; imp?: unknown; imp_role?: unknown; esf?: unknown };
   try {
     decoded = jwt.verify(token, jwtConfig.secret, {
       issuer:   jwtConfig.issuer,
@@ -47,6 +49,7 @@ export async function authMiddleware(req: Request, res: Response, next: NextFunc
     email: decoded.email,
   };
   req.impersonated = decoded.imp !== undefined && decoded.imp !== null;
+  req.esfSession = decoded.esf === true;
   if (req.impersonated) {
     req.impersonatorId = String(decoded.imp);
     req.impersonatorRole = decoded.imp_role === 'account_manager' ? 'account_manager' : 'admin';

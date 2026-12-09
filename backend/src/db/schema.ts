@@ -173,6 +173,12 @@ export const users = mysqlTable('users', {
   tracked_trial_at: bigint('tracked_trial_at', { mode: 'number' }),
   tracked_card_at: bigint('tracked_card_at', { mode: 'number' }),
   tracked_paid_at: bigint('tracked_paid_at', { mode: 'number' }),
+  // eStore Factory platform (internal.routes.ts). sf_user_id = the person's eStore Factory user id (set by the account
+  // push). billing_owner 'esf' = eStore Factory runs this account's Stripe subscription: Bid Bison's own checkout,
+  // plan changes and webhook writes leave it alone. esf_billing_seq = highest billing message applied (older ones ignored).
+  sf_user_id: varchar('sf_user_id', { length: 36 }),
+  billing_owner: varchar('billing_owner', { length: 16 }),
+  esf_billing_seq: bigint('esf_billing_seq', { mode: 'number' }),
 }, (t) => ({
   // Covers the most common admin-list query: WHERE deleted_at IS NULL ORDER BY updated_at
   idxDeletedUpdated: index('idx_users_deleted_updated').on(t.deleted_at, t.updated_at),

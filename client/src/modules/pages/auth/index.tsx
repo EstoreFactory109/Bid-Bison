@@ -15,6 +15,10 @@ import {
   withPendingPlan,
 } from "../../../core/auth/planSelection";
 import { homePathForUserType, isAccountManagerUserType } from "../../../core/auth/userTypes";
+import { esfPageUrl, exchangeEsfSession, goToEsfSignIn, isEsfLoginEnabled, storeEsfSession } from "../../../core/auth/esfSession";
+
+// Common login: sellers sign in on eStore Factory. Bid Bison staff (admins, account managers) keep this form at /sign-in?staff=1.
+const staffForm = () => new URLSearchParams(window.location.search).get("staff") === "1";
 
 type AuthUserData = {
   migration_status?: number;
@@ -49,6 +53,36 @@ function Login() {
   useEffect(() => {
     capturePlanFromUrl();
   }, []);
+
+  // "checking": trading the eStore Factory cookie; "setting-up": eStore Factory has not created the Bid Bison account yet.
+  const [esfState, setEsfState] = useState<"off" | "checking" | "setting-up">(() =>
+    isEsfLoginEnabled() && !staffForm() && !hasAuthToken() ? "checking" : "off"
+  );
+  useEffect(() => {
+    if (esfState !== "checking") return;
+    let active = true;
+    exchangeEsfSession().then((result) => {
+      if (!active) return;
+      if (result.ok) {
+        localStorage.clear();
+        storeEsfSession(result);
+        SetUserInformation(contextValue, result as unknown as LoginResponseData);
+        checkOnboardingAndRedirect();
+        return;
+      }
+      if (result.code === "ESF_NOT_PROVISIONED") setEsfState("setting-up");
+      else if (result.status === 401) goToEsfSignIn();
+      else {
+        // eStore Factory could not be reached (or is not set up here): say so, keep the form for staff.
+        setEsfState("off");
+        DisplayNotification("error", "Error", result.message || "Could not reach eStore Factory to sign you in. Please try again.");
+      }
+    });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [esfState]);
 
   const checkOnboardingAndRedirect = async () => {
     // Admin users skip the onboarding check
@@ -233,6 +267,26 @@ function Login() {
       response?.user_data?.sub_user?.name || null
     );
   };
+
+  if (esfState !== "off") {
+    return (
+      <AuthShell>
+        <div className="d-flex flex-center flex-column flex-column-fluid px-lg-10 pb-15 pb-lg-10 text-center">
+          {esfState === "checking" ? (
+            <div className="text-gray-600 fw-semibold fs-5">Signing you in...</div>
+          ) : (
+            <>
+              <h1 className="text-gray-900 fw-bold fs-2x mb-3 auth-heading">Your account is being set up</h1>
+              <div className="text-gray-600 fw-semibold fs-6 mb-6">
+                This takes a minute after you choose your plan. Open Bid Bison again from eStore Factory.
+              </div>
+              <a className="btn btn-primary" href={esfPageUrl("sign-in")}>Back to eStore Factory</a>
+            </>
+          )}
+        </div>
+      </AuthShell>
+    );
+  }
 
   return (
     <>
