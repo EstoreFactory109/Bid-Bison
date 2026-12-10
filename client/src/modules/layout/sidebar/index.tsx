@@ -114,9 +114,35 @@ const Sidebar = (props) => {
               alt="Logo"
               src="/assets/media/bidbison_logo.png"
               className="logo jello-horizontal"
-              style={{ width: "146px" }}
+              style={{ width: "112px" }}
             />
           </span>
+          <div
+            className="d-flex flex-column align-items-center"
+            style={{ gap: 4, marginTop: -2 }}
+          >
+            <span
+              style={{
+                fontSize: 10,
+                lineHeight: 1,
+                letterSpacing: "0.06em",
+                textTransform: "uppercase",
+                color: "var(--color-text-muted)",
+              }}
+            >
+              Powered by
+            </span>
+            <img
+              alt="eStore Factory"
+              src="/assets/media/estore_factory_logo.svg"
+              style={{
+                width: 96,
+                height: "auto",
+                // The file is white; turn it dark on the light theme so it stays visible.
+                filter: isDarkMode ? "none" : "brightness(0) opacity(0.75)",
+              }}
+            />
+          </div>
         </div>
 
         <div
