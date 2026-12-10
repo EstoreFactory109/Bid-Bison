@@ -11,6 +11,7 @@ import { setAuthToken, setSubUserToken } from "../../../core/auth/tokenStorage";
 import { isAccountManagerSession } from "../../../core/auth/adminSession";
 import { homePathForUserType, isAccountManagerUserType } from "../../../core/auth/userTypes";
 import AiPill from "../../../component/ai-activity/ai-pill";
+import OtherAppsMenu from "../../../component/other-apps-menu/other-apps-menu";
 
 interface AccountOption {
   value: string;
@@ -478,6 +479,11 @@ const Header = (props) => {
                   }}
                 />
               </Tooltip>
+            </div>
+
+            {/* Our other apps (SellerQI, Refunzo), the far right of the bar */}
+            <div className="d-flex align-items-center ms-3 ms-lg-4">
+              <OtherAppsMenu />
             </div>
           </div>
         </div>
