@@ -42,7 +42,8 @@ import { flattenBuckets } from './autopilot.service.js';
 import { getBidLimits, minDailyBudget } from '../utils/bid-limits.util.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
-import { ymd } from '../utils/time.util.js';
+import { ymd, addDays } from '../utils/time.util.js';
+import { DATA_STALE_DAYS } from '../utils/ai-check.util.js';
 import { round2 } from '../utils/number.util.js';
 import { NEWEST_REPORT_DAY_SQL } from '../utils/report-day-sql.util.js';
 import { queueAutopilotNotice } from '../queues/email-sequence.queue.js';
@@ -193,6 +194,23 @@ export function withFloors(shares: number[], floors: number[], allowed: number):
   });
 }
 
+/**
+ * Holds each pacer budget at the campaign's own budget (unknown = not held), never under
+ * `minBudget`. Pure.
+ */
+export function holdAtOwnBudgets(
+  budgets: Map<string, number>,
+  ownBudget: (id: string) => number | null | undefined,
+  minBudget: number,
+): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const [id, b] of budgets) {
+    const own = Number(ownBudget(id));
+    out.set(id, Number.isFinite(own) && own > 0 ? Math.max(minBudget, Math.min(b, own)) : b);
+  }
+  return out;
+}
+
 /** The smallest daily budget Amazon takes: 1 in most currencies, 100 in yen. */
 // minDailyBudget lives in utils/bid-limits.util.ts (pure, shared with Autopilot's levers).
 export { minDailyBudget };
@@ -205,6 +223,17 @@ export { minDailyBudget };
 export function capAction(pace: Pick<MonthPace, 'status' | 'tight'>, pauseAtCap: boolean): 'pace' | 'tight' | 'pause' | 'floor' {
   if (pace.status === 'reached') return pauseAtCap ? 'pause' : 'floor';
   return pace.tight ? 'tight' : 'pace';
+}
+
+/**
+ * Reports too old to pace on: none at all, or the newest is more than DATA_STALE_DAYS behind
+ * yesterday. The month's spend would then read as (near) zero while the campaigns keep spending
+ * on Amazon, and the pacer would hand out money that is already gone (account 668, Dec 2026:
+ * data fetch stopped on 30 Nov, "Spent $0.00 of $40000", 567 budgets about to change). Pure.
+ */
+export function reportsTooOld(newestDay: string | null, today: Date): boolean {
+  if (!newestDay) return true;
+  return newestDay < addDays(ymd(today), -1 - DATA_STALE_DAYS);
 }
 
 /** Newest report day across SP/SB/SD campaign reports (YYYY-MM-DD, formatted in SQL), or null. */
@@ -240,6 +269,8 @@ export const budgetPacerService = {
   /** Month-to-date spend and 30-day metrics for the campaigns Autopilot manages. */
   async measure(dbName: string, marketplaceId: string, managed: string[], today: Date): Promise<{
     spentThisMonth: number; perCampaign: PaceCampaign[]; dataThrough: string | null;
+    /** The newest report day as stored (null = none), before it is held at yesterday. */
+    newestDay: string | null;
   }> {
     const set = new Set(managed);
     const monthStart = `${ymd(today).slice(0, 8)}01`;
@@ -262,7 +293,10 @@ export const budgetPacerService = {
       if (!set.has(id)) continue;
       per.set(id, { id, spend30: e.kpi.spend, sales30: e.kpi.sales });
     }
-    return { spentThisMonth, perCampaign: [...per.values()], dataThrough: dataThrough && dataThrough < yesterday ? dataThrough : yesterday };
+    return {
+      spentThisMonth, perCampaign: [...per.values()], newestDay: dataThrough,
+      dataThrough: dataThrough && dataThrough < yesterday ? dataThrough : yesterday,
+    };
   },
 
   /** What the pacer would say right now — for the page. Changes nothing. */
@@ -289,7 +323,9 @@ export const budgetPacerService = {
         ? { action: lastDetail.action, message: lastDetail.message ?? '' } : null,
     };
     if (cap == null || !managed.length) return base;
-    const { spentThisMonth, dataThrough } = await this.measure(dbName, marketplaceId, managed, today);
+    const { spentThisMonth, dataThrough, newestDay } = await this.measure(dbName, marketplaceId, managed, today);
+    // Stale reports: no pace to show (it would read as nothing spent); last_message says why.
+    if (reportsTooOld(newestDay, today)) return base;
     return { ...base, pace: paceMonth(cap, spentThisMonth, today, SAFETY_BUFFER_PCT, dataThrough) };
   },
 
@@ -356,7 +392,19 @@ export const budgetPacerService = {
       return 'no managed campaigns';
     }
 
-    const { spentThisMonth, perCampaign, dataThrough } = await this.measure(dbName, marketplaceId, managed, today);
+    const { spentThisMonth, perCampaign, dataThrough, newestDay } = await this.measure(dbName, marketplaceId, managed, today);
+    // No fresh reports = the month's spend is unknown: change nothing, say why.
+    if (reportsTooOld(newestDay, today)) {
+      const msg = newestDay
+        ? `The monthly budget is on hold: the newest ad report is from ${newestDay}, so this month's spend cannot be measured. Nothing was changed.`
+        : 'The monthly budget is on hold: no ad reports have arrived yet, so this month\'s spend cannot be measured. Nothing was changed.';
+      await autopilotRepository.addEvent(dbName, {
+        marketplace_id: marketplaceId, kind: 'budget_waiting',
+        detail: { message: msg, newest_report_day: newestDay }, message: msg,
+      });
+      logger.info(`budget-pacer: on hold, reports too old userId=${userId} mkt=${marketplaceId} newest=${newestDay ?? 'none'}`);
+      return 'reports too old';
+    }
     const pace = paceMonth(cap, spentThisMonth, today, SAFETY_BUFFER_PCT, dataThrough);
     const snaps = await changeEventRepository.campaigns(dbName, marketplaceId, managed);
     // Only campaigns that can spend share the day's money: a paused or archived one given a
@@ -464,7 +512,14 @@ export const budgetPacerService = {
         if (base != null && base > 0) floors.set(c.id, Math.max(minBudget, base * CAMPAIGN_FLOOR_SHARE));
       }
     }
-    const budgets = splitBudget(pace.allowedToday, running, minBudget, decimals, floors);
+    // A cap is a ceiling, never a reason to spend more: no campaign goes above its own budget
+    // (the one it had before the pacer). Without this a cap above the usual spend raised every
+    // budget to hand the whole cap out (review, Dec 2026).
+    const budgets = holdAtOwnBudgets(
+      splitBudget(pace.allowedToday, running, minBudget, decimals, floors),
+      (id) => own.get(id) ?? snaps.get(id)?.budget ?? null,
+      minBudget,
+    );
     const changes = [...budgets.entries()].filter(([id, b]) => {
       const now = snaps.get(id)?.budget ?? null;
       if (now == null || now <= 0) return true;

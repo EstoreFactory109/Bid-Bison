@@ -769,7 +769,10 @@ export class AmazonAdvertisingClient {
       const v4: Record<string, unknown> = { campaignId: p.campaignId };
       if (p.state)            v4.state   = p.state;
       if ((p as any).name)    v4.name    = (p as any).name;
-      if (p.budget)           v4.budget  = p.budget;
+      // SB v4 takes the budget as a plain number. The SP-style { budgetType, budget } object is
+      // refused with 400 "Start of structure or map found where not expected" (verified live on
+      // 192, Dec 2026), so SB budget edits, undo and the monthly budget pacer never landed.
+      if (p.budget)           v4.budget  = typeof p.budget === 'number' ? p.budget : Number(p.budget.budget);
       if (p.portfolioId !== undefined) v4.portfolioId = p.portfolioId;
       // SB v4 takes the end date as YYYY-MM-DD; it used to be dropped, so a bulk end-date
       // change sent { campaignId } alone and was reported as done.

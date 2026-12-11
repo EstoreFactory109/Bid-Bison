@@ -31,6 +31,8 @@ interface Budget {
   pace: { spent: number; remaining: number; daysLeft: number; allowedToday: number; status: "on_track" | "ahead" | "reached" } | null;
   managed_campaigns: number;
   paused_by_pacer: number;
+  /** The pacer's last diary line (e.g. why it is on hold). */
+  last_message?: string | null;
   /** "Ask me first": the pacer changes nothing until the seller approves. */
   asks?: boolean;
   /** At the cap: pause the campaigns (true) or drop them to the minimum budget (false). */
@@ -148,7 +150,11 @@ function BudgetBar({ budget, marketplaceId, onChange }: { budget: Budget; market
   if (!budget.pace || budget.cap == null) {
     return (
       <div className="border border-dashed border-gray-300 rounded px-4 py-3 mt-3 text-muted fs-7">
-        Monthly budget {budget.cap != null ? fmtMoney(budget.cap, c) : ""}: it starts working once Autopilot manages its first campaigns.
+        Monthly budget {budget.cap != null ? fmtMoney(budget.cap, c) : ""}:{" "}
+        {budget.cap != null && budget.managed_campaigns > 0
+          // Campaigns are managed but no pace: the reports are too old to measure the month.
+          ? budget.last_message ?? "on hold until fresh ad reports arrive. Nothing was changed."
+          : "it starts working once Autopilot manages its first campaigns."}
       </div>
     );
   }
