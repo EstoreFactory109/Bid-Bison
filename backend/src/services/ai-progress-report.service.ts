@@ -781,12 +781,15 @@ function buildDoc(r: ProgressReport): any {
         table: { widths: ['*', '*', '*', '*'], body: [[
           card('ACCOUNTS', String(t.accounts), t.failed ? `${t.failed} could not be read` : 'all read'),
           card('BID CHANGES', String(t.changes), `${t.raised} raised, ${t.lowered} lowered`),
-          card('WORKED', String(t.worked), 'changes judged'),
-          card('NO CHANGE / WORSE', `${t.flat} / ${t.worse}`, 'changes judged'),
+          // Verdicts that landed this week (on changes made 7+ days earlier), the same numbers as the
+          // email; t.worked / flat / worse cover only changes made inside the window, which are
+          // nearly all still being measured, so those tiles read 0 and contradicted the email.
+          card('WORKED', String(t.judged.lowered.worked + t.judged.raised.worked), 'verdicts this week'),
+          card('NO CHANGE / WORSE', `${t.judged.lowered.flat + t.judged.raised.flat} / ${t.judged.lowered.worse + t.judged.raised.worse}`, 'verdicts this week'),
         ]] },
         layout: metricLayout, margin: [0, 0, 0, 6],
       },
-      note('Verdicts are the AI check\'s own, recorded once 7+ days and 20+ clicks had come in after a change, judged against how untouched keywords moved over the same days. Changes from before the AI check existed (14 Oct 2026) have no recorded verdict; for the listed ones the before/after numbers are read now.'),
+      note('Verdicts this week are on changes made 7 or more days earlier (the same numbers as the email). Verdicts are the AI check\'s own, recorded once 7+ days and 20+ clicks had come in after a change, judged against how untouched keywords moved over the same days. Changes from before the AI check existed (14 Oct 2026) have no recorded verdict; for the listed ones the before/after numbers are read now.'),
       ...(t.hurt.length ? [...sectionTitle('Where the AI hurt'), { ul: t.hurt.map((h) => small(h)), margin: [0, 0, 0, 6] }] : []),
       ...sectionTitle('Engine changes in this period'),
       ...(r.engine_changes.length
