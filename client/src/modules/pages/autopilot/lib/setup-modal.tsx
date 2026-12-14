@@ -59,31 +59,18 @@ export function PauseAtCapChoice({ checked, onChange }: { checked: boolean; onCh
       </Checkbox>
       <div className="text-muted fs-8 mt-1">
         {checked
-          ? "At the cap, Autopilot's campaigns are switched off until the 1st. They get no clicks or sales in that time: each day is about 3% of a normal month's ad sales."
-          : "At the cap, Autopilot's campaigns keep running on the smallest daily budget Amazon allows until the 1st, and we email you. Sales drop to a small share of normal, but they do not stop completely."}
+          ? "At the cap, Autopilot's campaigns are switched off until the 1st. Each paused day is about 3% of a month's ad sales."
+          : "At the cap, Autopilot's campaigns keep running on the smallest daily budget Amazon allows until the 1st, and we email you."}
       </div>
     </div>
   );
 }
 
-/** How the monthly budget works and what it can cost in sales, shown under the budget field. */
+/** What the monthly budget does and what it can cost in sales, shown under the budget field. */
 function MonthlyBudgetHelp() {
   return (
-    <div className="mt-2" style={{ maxWidth: 520 }}>
-      <div className="fw-semibold">How it works</div>
-      <ul className="ps-4 mb-2">
-        <li>Each morning Autopilot divides what is left of the month by the days left, and sets every campaign's daily budget on Amazon.</li>
-        <li>Campaigns that sell well get more. Campaigns whose products are low on stock get less, and out of stock ones only the smallest budget.</li>
-        <li>5% is held back, because ad reports arrive about a day late.</li>
-        <li>With "Do it for me", part of each day is kept back. If a campaign that sells well is about to run out of budget, it gets more from that day's share, never above your monthly budget.</li>
-        <li>From 90% spent, the AI stops raising bids until the 1st.</li>
-      </ul>
-      <div className="fw-semibold">What it can cost in sales</div>
-      <ul className="ps-4 mb-0">
-        <li>A monthly budget below your usual spend lowers ad sales by about the same percent. A budget 10% lower means roughly 10% fewer ad sales, 25% lower roughly 25%, 50% lower roughly half.</li>
-        <li>A budget close to your usual spend costs little: a few percent at most, near the end of the month.</li>
-        <li>If the budget is used up and campaigns are paused, they sell nothing until the 1st. Each paused day is about 3% of a normal month's ad sales.</li>
-      </ul>
+    <div className="mt-1">
+      Each morning Autopilot shares what is left of the month across your campaigns, more to the ones that sell well. A budget below your usual spend lowers ad sales by about the same percent, and if it runs out and campaigns are paused, each paused day is about 3% of a month's ad sales.
     </div>
   );
 }
