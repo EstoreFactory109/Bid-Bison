@@ -23,6 +23,8 @@ import {
   planFor,
   type CheckCounts,
   type WindowStats,
+  INCONCLUSIVE_PREFIX,
+  ordersShortfall,
 } from '../../utils/ai-check.util.js';
 import { isRuleDueToday } from '../../utils/rule-schedule.util.js';
 
@@ -64,7 +66,7 @@ describe('judgeChange, a lowered bid', () => {
   it('worse: sales per day fell by more than 10% with no ACoS gain', () => {
     const j = judgeChange({
       direction: 'lower', daysSince: 8,
-      before: w({ spend: 20, sales: 140 }), after: w({ spend: 20, sales: 60, days: 8 }), targetAcos: 30,
+      before: w({ spend: 20, sales: 140, clicks: 140, orders: 14 }), after: w({ spend: 20, sales: 60, clicks: 40, orders: 3, days: 8 }), targetAcos: 30,
     });
     expect(j.verdict).toBe('worse');
   });
@@ -72,7 +74,7 @@ describe('judgeChange, a lowered bid', () => {
   it('worse: every order dried up', () => {
     const j = judgeChange({
       direction: 'lower', daysSince: 10,
-      before: w({ orders: 4 }), after: w({ orders: 0, sales: 0, spend: 12, days: 10 }), targetAcos: 30,
+      before: w({ orders: 8, clicks: 140 }), after: w({ orders: 0, sales: 0, spend: 12, clicks: 40, days: 10 }), targetAcos: 30,
     });
     expect(j.verdict).toBe('worse');
   });
@@ -228,7 +230,7 @@ describe('judgeChange against the campaign trend (peer)', () => {
   it('does not blame a cut for a fall the whole campaign had (Jack, Nov 2026: untouched keywords -37%)', () => {
     const input = {
       direction: 'lower' as const, daysSince: 8,
-      before: w({ spend: 20, sales: 140 }), after: w({ spend: 20, sales: 60, days: 8 }), targetAcos: 30,
+      before: w({ spend: 20, sales: 140, clicks: 140, orders: 14 }), after: w({ spend: 20, sales: 60, clicks: 40, orders: 3, days: 8 }), targetAcos: 30,
     };
     expect(judgeChange(input).verdict).toBe('worse');
     expect(judgeChange({ ...input, peer: { salesRatio: 0.6, acosRatio: 1 } }).verdict).not.toBe('worse');
@@ -237,14 +239,14 @@ describe('judgeChange against the campaign trend (peer)', () => {
   it('calls a cut worse when the campaign grew and this keyword did not', () => {
     const j = judgeChange({
       direction: 'lower', daysSince: 8,
-      before: w({ spend: 40, sales: 100 }), after: w({ spend: 15, sales: 57, days: 8 }), targetAcos: 30,
+      before: w({ spend: 40, sales: 100, clicks: 140, orders: 14 }), after: w({ spend: 15, sales: 57, clicks: 40, orders: 3, days: 8 }), targetAcos: 30,
       peer: { salesRatio: 1.5, acosRatio: 1 },
     });
     expect(j.verdict).toBe('worse');
     expect(j.reason).toContain('other keywords in the campaign: sales +50%');
     const acct = judgeChange({
       direction: 'lower', daysSince: 8,
-      before: w({ spend: 40, sales: 100 }), after: w({ spend: 15, sales: 57, days: 8 }), targetAcos: 30,
+      before: w({ spend: 40, sales: 100, clicks: 140, orders: 14 }), after: w({ spend: 15, sales: 57, clicks: 40, orders: 3, days: 8 }), targetAcos: 30,
       peer: { salesRatio: 1.5, acosRatio: 1, scope: 'account' },
     });
     expect(acct.reason).toContain('other keywords in the account: sales +50%');
@@ -308,5 +310,82 @@ describe('peerTrend', () => {
     const t = peerTrend(w({ clicks: 100, sales: 1000, spend: 10 }), w({ clicks: 100, sales: 10, spend: 100 }));
     expect(t.salesRatio).toBe(0.33);
     expect(t.acosRatio).toBe(2);
+  });
+});
+
+describe('judgeChange: only what the bid caused (Dec 2026, "Made it worse" review)', () => {
+  it('a raise after which clicks fell is inconclusive, not worse (Jack: £0.17 -> £0.18, clicks 147 -> 29)', () => {
+    const j = judgeChange({
+      direction: 'raise', daysSince: 11,
+      before: w({ clicks: 147, orders: 13, spend: 20, sales: 190 }), after: w({ clicks: 29, orders: 1, spend: 5, sales: 12, days: 11 }), targetAcos: 20,
+    });
+    expect(j.verdict).toBe('flat');
+    expect(j.reason.startsWith(INCONCLUSIVE_PREFIX)).toBe(true);
+    expect(j.reason).toContain('clicks fell after the raise');
+  });
+
+  it('a raise after which clicks fell is not called worked either', () => {
+    const j = judgeChange({
+      direction: 'raise', daysSince: 7,
+      before: w({ clicks: 108, orders: 7, sales: 100 }), after: w({ clicks: 35, orders: 4, sales: 120, spend: 8, days: 7 }), targetAcos: 30,
+    });
+    expect(j.reason.startsWith(INCONCLUSIVE_PREFIX)).toBe(true);
+  });
+
+  it('a raise with more clicks but one or two orders is inconclusive', () => {
+    const j = judgeChange({
+      direction: 'raise', daysSince: 7,
+      before: w({ clicks: 40, orders: 2, spend: 6, sales: 60 }), after: w({ clicks: 40, orders: 0, spend: 8, sales: 0, days: 7 }), targetAcos: 20,
+    });
+    expect(j.reason).toContain('too few to say it wasted money');
+  });
+
+  it('a raise whose new clicks clearly did not convert is worse', () => {
+    const j = judgeChange({
+      direction: 'raise', daysSince: 7,
+      before: w({ clicks: 140, orders: 14, spend: 20, sales: 200 }), after: w({ clicks: 100, orders: 2, spend: 30, sales: 30, days: 7 }), targetAcos: 20,
+    });
+    expect(j.verdict).toBe('worse');
+  });
+
+  it('a cut whose clicks did not fall is inconclusive: the sales went for another reason', () => {
+    const j = judgeChange({
+      direction: 'lower', daysSince: 11,
+      before: w({ clicks: 136, orders: 11, spend: 20, sales: 140 }), after: w({ clicks: 150, orders: 1, spend: 18, sales: 15, days: 11 }), targetAcos: 30,
+    });
+    expect(j.verdict).toBe('flat');
+    expect(j.reason).toContain('clicks did not');
+  });
+
+  it('a cut on a keyword with a few orders is inconclusive (2 orders before, 1 after)', () => {
+    const j = judgeChange({
+      direction: 'lower', daysSince: 9,
+      before: w({ clicks: 45, orders: 2, spend: 6, sales: 33 }), after: w({ clicks: 21, orders: 1, spend: 3, sales: 17, days: 9 }), targetAcos: 30,
+    });
+    expect(j.reason).toContain('too few to say it cost sales');
+  });
+
+  it('a big cut that took the clicks and the orders is still worse (470 -> 24 clicks, 19 -> 0 orders)', () => {
+    const j = judgeChange({
+      direction: 'lower', daysSince: 11,
+      before: w({ clicks: 470, orders: 19, spend: 80, sales: 365 }), after: w({ clicks: 24, orders: 0, spend: 4, sales: 0, days: 11 }), targetAcos: 30,
+    });
+    expect(j.verdict).toBe('worse');
+  });
+
+  it('the untouched keywords\' click trend is allowed for', () => {
+    const input = {
+      direction: 'raise' as const, daysSince: 14,
+      before: w({ clicks: 100, orders: 10 }), after: w({ clicks: 70, orders: 7 }), targetAcos: 30,
+    };
+    expect(judgeChange(input).reason.startsWith(INCONCLUSIVE_PREFIX)).toBe(true);
+    expect(judgeChange({ ...input, peer: { salesRatio: null, acosRatio: null, clicksRatio: 0.6 } }).reason.startsWith(INCONCLUSIVE_PREFIX)).toBe(false);
+  });
+
+  it('ordersShortfall needs 3 expected orders and a clear gap', () => {
+    expect(ordersShortfall(2.9, 0)).toBe(false);
+    expect(ordersShortfall(3, 0)).toBe(true);
+    expect(ordersShortfall(8, 4)).toBe(false);
+    expect(ordersShortfall(8, 3)).toBe(true);
   });
 });

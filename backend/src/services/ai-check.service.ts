@@ -755,7 +755,7 @@ async function loadWindows(
         const w = out.get(id);
         const own = peers.get(campaignOf.get(id) ?? '');
         const peer: PeerTrend = own && own.salesRatio != null ? { ...own, scope: 'campaign' } : account;
-        if (w && (peer.salesRatio != null || peer.acosRatio != null)) w.peer = peer;
+        if (w && (peer.salesRatio != null || peer.acosRatio != null || peer.clicksRatio != null)) w.peer = peer;
       }
     } catch (err) {
       logger.warn(`ai-check: could not read campaign trends for ${date}, judging without them: ${err instanceof Error ? err.message : String(err)}`);

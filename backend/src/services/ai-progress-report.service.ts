@@ -35,6 +35,7 @@ import {
   BIDBISON_LOGO, dataLayout, makeCurrencyFmt, metricCard, metricLayout, renderPdfDoc, sectionTitle, td, th,
 } from './weekly-report-pdf.service.js';
 import { sendAiProgressReport, teamRecipients } from './mail.service.js';
+import { INCONCLUSIVE_SQL } from '../utils/ai-check.util.js';
 
 // ─── types ────────────────────────────────────────────────────────────────────
 
@@ -338,7 +339,7 @@ async function buildAccount(
       [mkt, fromSec, toSec]).catch(() => none),
     tp.query<RowDataPacket[]>(
       `SELECT entity_id, changed_on, verdict, reason, acos_before, acos_after,
-              (verdict = 'flat' AND reason LIKE 'Only % clicks in %') AS too_few
+              ${INCONCLUSIVE_SQL} AS too_few
          FROM bid_outcomes WHERE marketplace_id = ? AND changed_on BETWEEN ? AND ?`,
       [mkt, from, to]).catch(() => none),
     tp.query<RowDataPacket[]>(
@@ -357,7 +358,7 @@ async function buildAccount(
     tp.query<RowDataPacket[]>(
       `SELECT direction, verdict, COUNT(*) AS n FROM bid_outcomes
         WHERE marketplace_id = ? AND created_at >= ? AND created_at < ?
-          AND NOT (verdict = 'flat' AND reason LIKE 'Only % clicks in %')
+          AND NOT ${INCONCLUSIVE_SQL}
         GROUP BY direction, verdict`,
       [mkt, fromSec, toSec]).catch(() => none),
   ]);
@@ -702,7 +703,7 @@ function accountSection(a: AccountProgress, first: boolean): any[] {
           [card('AI CHECKS', String(s.checks), `${s.keywords_watched} keywords watched`), card('BID CHANGES', String(s.changes), `${s.raised} raised, ${s.lowered} lowered`),
             card('HELD BACK', String(s.held), `${s.rollbacks} rollbacks`), card('COMPARISON GROUP', String(s.holdout), 'would-be changes held back (largest check)')],
           [card('TERMS BLOCKED', String(s.terms_blocked), `${$(s.wasted_spend_stopped)} wasted spend stopped`), card('KEYWORDS ADDED', String(s.keywords_added), `${$(s.keyword_sales_since)} sales since`),
-            card('VERDICTS', `${a.verdicts.worked} / ${a.verdicts.flat} / ${a.verdicts.worse}`, 'worked / no change / worse'), card('NOT JUDGED YET', String(a.verdicts.measuring + a.verdicts.not_judged + a.verdicts.too_few), `${a.verdicts.too_few} too few clicks`)],
+            card('VERDICTS', `${a.verdicts.worked} / ${a.verdicts.flat} / ${a.verdicts.worse}`, 'worked / no change / worse'), card('NOT JUDGED YET', String(a.verdicts.measuring + a.verdicts.not_judged + a.verdicts.too_few), `${a.verdicts.too_few} inconclusive`)],
         ],
       },
       layout: metricLayout, margin: [0, 0, 0, 6],

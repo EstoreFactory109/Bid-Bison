@@ -108,7 +108,7 @@ export default function AiScoreboard({
         <Stat
           accent="success" label="Changes that worked" count={s.rate != null ? `${s.rate}%` : "-"}
           sub={(s.rate != null ? `${s.worked} of ${s.total} judged` : `${s.total} of ${s.min_needed} results in`)
-            + ((s.too_few ?? 0) > 0 ? `, ${s.too_few} inconclusive (too little data)` : "")}
+            + ((s.too_few ?? 0) > 0 ? `, ${s.too_few} inconclusive (too little data or not caused by the bid)` : "")}
         />
       </div>
 

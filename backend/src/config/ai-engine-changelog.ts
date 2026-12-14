@@ -164,6 +164,11 @@ export const AI_ENGINE_CHANGELOG: readonly EngineChange[] = [
     title: 'Ad expert round 2: learning period, low impressions, comparison group, locks',
     description: 'No cut on a keyword that sells under 1.1 x target, a 5% step between 1.1 and 1.25 x. Raise tiers read the latest days, cut tiers keep the lag; Sponsored Display lag 7 days. A cut that brings a keyword at 2 x target or more to target counts as worked. Comparison group 5% (3% at 10,000+ keywords), the top 10% spenders never in it, a new group every 90 days, and the seller can switch it off. Keywords the seller locks are never changed. Learning period when the AI starts: 14 days for a new signup, 7 for an existing account; only keywords losing money badly are cut (at most 25%), the rest is reported as what the AI would have done. Keywords live 14+ days with under 100 impressions in 14 days, in campaigns not running out of budget, are raised 20% a check up to the strategy ceiling and the account max; after 3 raises with still no traffic they are left. Optional: keywords above the account max that sell at or under target keep their bid, unprofitable ones come down 10% a day.',
   },
+  {
+    date: '2026-12-14',
+    title: 'A change is judged only on what the bid caused',
+    description: 'A bid works through clicks, so a change is now judged worked or worse only when clicks moved the way the bid did (a raise that was followed by fewer clicks, or a cut that was followed by as many clicks, says nothing about the bid), and a sales drop or wasted spend counts only when the orders are clearly short of what was expected (3 or more expected orders, and well under them). Everything else is inconclusive and left out of the success rate. On the week of 7 to 13 Dec 2026 this turned 18 of 22 "made it worse" verdicts into inconclusive (most rested on 0 to 2 orders after, or on clicks that fell after a 1p raise); those had been rolled back as failures, so the AI churned on chance. Earlier verdicts are not rewritten.',
+  },
 ];
 
 /** The entries dated inside [from, to] (YYYY-MM-DD, inclusive), oldest first. */

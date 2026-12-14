@@ -103,7 +103,11 @@ const query = async (sql: string, p: unknown[] = []): Promise<unknown> => {
   }
   if (s.startsWith('SELECT campaign_id, MAX(cost_type) AS cost_type FROM all_campaign_list')) return [scn.costTypes ?? [], []];
   if (s.includes('LEFT(display_change_text, 20)')) return [scn.prior ?? [], []];
-  if (s.includes('AS b_clicks') && s.includes('AS id,')) return [scn.windows ?? [], []];
+  // One query per change date, filtered to that date's ids (params: 8 dates, marketplace, ids..., from, to).
+  if (s.includes('AS b_clicks') && s.includes('AS id,')) {
+    const ids = new Set(p.slice(9, -2).map(String));
+    return [(scn.windows ?? []).filter((w) => ids.has(String(w['id']))), []];
+  }
   if (s.includes('FROM change_events') && s.includes("field = 'bid'")) return [scn.manual ?? [], []];
   if (s.includes(' AS s, SUM(') && s.includes('GROUP BY campaign_id')) return [[{ campaign_id: 'c1', s: 500, o: 10 }, { campaign_id: 'c2', s: 500, o: 10 }], []];
   if (s.includes(' AS s, SUM(')) return [[{ s: 1000, o: 20 }], []];

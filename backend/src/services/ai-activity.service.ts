@@ -9,7 +9,7 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { aiCheckSchemaService } from './user-db-migration.service.js';
-import { CHECK_EVERY_DAYS, MIN_VERDICTS_FOR_RATE, checkLine, nextAiCheckAt, resultsLine, successRate } from '../utils/ai-check.util.js';
+import { CHECK_EVERY_DAYS, INCONCLUSIVE_SQL, MIN_VERDICTS_FOR_RATE, checkLine, nextAiCheckAt, resultsLine, successRate } from '../utils/ai-check.util.js';
 import { lastScheduledCheckAt, loadKeywordLocks } from './ai-check.service.js';
 import { autopilotInsightsService } from './autopilot-insights.service.js';
 import { autopilotRepository } from '../repositories/autopilot.repository.js';
@@ -161,7 +161,7 @@ function toCheck(r: RowDataPacket): CheckSummary {
  * right, and counting it as a failure pulled low-traffic accounts' rates down for no reason.
  */
 const VERDICT_COUNTS_SQL =
-  `SELECT CASE WHEN verdict = 'flat' AND reason LIKE 'Only % clicks in %' THEN 'too_few' ELSE verdict END AS verdict_group,
+  `SELECT CASE WHEN ${INCONCLUSIVE_SQL} THEN 'too_few' ELSE verdict END AS verdict_group,
           COUNT(*) AS n
      FROM bid_outcomes WHERE marketplace_id = ? GROUP BY verdict_group`;
 

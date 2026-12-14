@@ -38,7 +38,7 @@ describe('judging a cut on a badly unprofitable keyword', () => {
     expect(j.verdict).toBe('worked');
   });
   it('a keyword under 2x target that lost sales is still worse', () => {
-    const j = judgeChange({ direction: 'lower', daysSince: 14, before: w(100, 200), after: w(40, 140), targetAcos: 30 } as never);
+    const j = judgeChange({ direction: 'lower', daysSince: 14, before: w(100, 200, 140, 14), after: w(40, 140, 40, 3), targetAcos: 30 } as never);
     expect(j.verdict).toBe('worse');
   });
 });

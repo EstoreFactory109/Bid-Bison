@@ -89,6 +89,8 @@ export interface PeerTrend {
   salesRatio: number | null;
   /** Their ACoS after / before; null when either side had no sales. */
   acosRatio: number | null;
+  /** Their clicks per day after / before (absent on older callers = no adjustment). */
+  clicksRatio?: number | null;
   /** Whose trend: the campaign's untouched keywords, or the account's when the campaign had too few. */
   scope?: 'campaign' | 'account';
 }
@@ -108,7 +110,39 @@ export function peerTrend(before: WindowStats, after: WindowStats): PeerTrend {
   const ab = acosOf(before);
   const aa = acosOf(after);
   const acosRatio = ab !== null && aa !== null && ab > 0 ? clamp(aa / ab, 0.5, 2) : null;
-  return { salesRatio, acosRatio };
+  const clicksRatio = clamp((after.clicks / after.days) / (before.clicks / before.days), 0.33, 3);
+  return { salesRatio, acosRatio, clicksRatio };
+}
+
+/**
+ * Judged changes that say nothing either way (Dec 2026, "Made it worse" review): the reason
+ * starts with this. Counted with the too-few-clicks verdicts as inconclusive, never in the
+ * success rate. INCONCLUSIVE_SQL is the one test for both, in every query that counts verdicts.
+ */
+export const INCONCLUSIVE_PREFIX = 'Inconclusive:';
+export const INCONCLUSIVE_SQL =
+  `(verdict = 'flat' AND (reason LIKE 'Only % clicks in %' OR reason LIKE '${INCONCLUSIVE_PREFIX}%'))`;
+
+/**
+ * A bid works through traffic. After a raise, clicks per day (against the untouched keywords'
+ * trend) under this share of before means traffic went the other way: whatever happened to
+ * sales did not come from the raise.
+ */
+export const RAISE_TRAFFIC_AGAINST = 0.8;
+/** Orders are counted, not measured: a shortfall counts only from this many expected orders... */
+export const MIN_EXPECTED_ORDERS = 3;
+/** ...and only when the orders seen are this many standard deviations under (one-sided 95%). */
+export const ORDERS_SHORTFALL_Z = 1.645;
+
+/**
+ * Whether `observed` orders are clearly fewer than `expected` (orders arrive like a Poisson
+ * count, so its spread is the square root). Jack, 7-13 Dec 2026: 18 of 22 "made it worse"
+ * verdicts rested on 1 to 13 orders before against 0 to 2 after, or on clicks that moved
+ * against the bid (a 1p raise, clicks 147 -> 29 a fortnight). Those were rolled back as
+ * failures, and the rollbacks judged again, so the engine churned on noise.
+ */
+export function ordersShortfall(expected: number, observed: number): boolean {
+  return expected >= MIN_EXPECTED_ORDERS && observed <= expected - ORDERS_SHORTFALL_Z * Math.sqrt(expected);
 }
 
 export interface Judgement {
@@ -167,6 +201,11 @@ export function judgeChange(i: JudgeInput): Judgement {
   const salesDropped = hadBeforeData && spdBefore > 0 && spdAfter < spdBefore * sr * (1 - SALES_DROP_LIMIT);
   const lostAllOrders = i.before.orders > 0 && i.after.orders === 0;
   const target = i.targetAcos && i.targetAcos > 0 ? i.targetAcos : null;
+  // Traffic per day on each side, the after side against the untouched keywords' click trend.
+  const cr = i.peer?.clicksRatio ?? 1;
+  const cpdBefore = i.before.days > 0 ? i.before.clicks / i.before.days : 0;
+  const cpdAfter = i.after.days > 0 ? i.after.clicks / i.after.days : 0;
+  const clicksLine = `clicks ${cpdBefore.toFixed(1)} → ${cpdAfter.toFixed(1)} a day`;
 
   if (i.direction === 'lower') {
     const acosBetter = acosAfter !== null && (acosBefore === null || acosAfter < acosBefore * ar);
@@ -190,6 +229,23 @@ export function judgeChange(i: JudgeInput): Judgement {
       };
     }
     if (salesDropped || lostAllOrders) {
+      // A cut costs sales by costing clicks. Clicks that did not fall mean the sales went for
+      // another reason (conversion, stock, price, season), not the bid.
+      if (cpdAfter >= cpdBefore * cr) {
+        return {
+          verdict: 'flat',
+          reason: `${INCONCLUSIVE_PREFIX} sales fell but clicks did not (${clicksLine}), so the cut did not cause it.`,
+          ...base,
+        };
+      }
+      const expected = i.before.days > 0 ? (i.before.orders / i.before.days) * i.after.days * sr : 0;
+      if (!ordersShortfall(expected, i.after.orders)) {
+        return {
+          verdict: 'flat',
+          reason: `${INCONCLUSIVE_PREFIX} ${i.after.orders} orders since the cut against about ${expected.toFixed(1)} expected, too few to say it cost sales.`,
+          ...base,
+        };
+      }
       return {
         verdict: 'worse',
         reason: `Lowering the bid cost sales (${spdBefore.toFixed(2)} → ${spdAfter.toFixed(2)} a day, ACoS ${pct(acosBefore)} → ${pct(acosAfter)})${peerNote}.`,
@@ -200,6 +256,15 @@ export function judgeChange(i: JudgeInput): Judgement {
   }
 
   // raise
+  // A raise works by buying more clicks. When clicks fell instead, sales went up or down for
+  // another reason: neither "worked" nor "made it worse" can be put on the raise.
+  if (cpdBefore > 0 && cpdAfter < cpdBefore * cr * RAISE_TRAFFIC_AGAINST) {
+    return {
+      verdict: 'flat',
+      reason: `${INCONCLUSIVE_PREFIX} clicks fell after the raise (${clicksLine}), so the result came from something else, not the bid.`,
+      ...base,
+    };
+  }
   const gained = spdBefore <= 0 ? spdAfter > 0 : spdAfter >= spdBefore * sr * (1 + RAISE_MIN_SALES_GAIN);
   const acosOk = acosAfter !== null && (target === null || acosAfter <= target * RAISE_ACOS_TOLERANCE);
   if (gained && acosOk) {
@@ -209,6 +274,17 @@ export function judgeChange(i: JudgeInput): Judgement {
     ? i.after.spend > 0
     : target !== null && acosAfter > target * RAISE_ACOS_FAIL;
   if (overspent && !gained) {
+    // ACoS past the limit on one or two orders is chance. Worse only when orders are clearly
+    // short of what the new clicks should have brought at the old conversion rate, or when
+    // there were enough orders to read the ACoS.
+    const expected = i.before.clicks > 0 ? (i.before.orders / i.before.clicks) * i.after.clicks : 0;
+    if (!ordersShortfall(expected, i.after.orders) && i.after.orders < MIN_EXPECTED_ORDERS) {
+      return {
+        verdict: 'flat',
+        reason: `${INCONCLUSIVE_PREFIX} ${i.after.orders} orders since the raise against about ${expected.toFixed(1)} expected, too few to say it wasted money.`,
+        ...base,
+      };
+    }
     return { verdict: 'worse', reason: `Raising the bid brought spend without enough sales: ACoS ${pct(acosAfter)}${peerNote}.`, ...base };
   }
   return { verdict: 'flat', reason: `Raising the bid made little difference: sales ${spdBefore.toFixed(2)} → ${spdAfter.toFixed(2)} a day.`, ...base };

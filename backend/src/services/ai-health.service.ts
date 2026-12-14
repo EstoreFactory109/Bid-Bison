@@ -20,6 +20,7 @@ import { problemsOf, sortRows, type AiHealthFacts, type AiHealthProblem } from '
 import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { nowSec, todayYmd as todayUtc } from '../utils/time.util.js';
 import { NEWEST_REPORT_DAY_SQL } from '../utils/report-day-sql.util.js';
+import { INCONCLUSIVE_SQL } from '../utils/ai-check.util.js';
 
 export interface AiHealthRow extends AiHealthFacts {
   user_id: number;
@@ -139,7 +140,7 @@ async function tenantRows(u: RowDataPacket): Promise<AiHealthRow[]> {
           WHERE credential_type = 'Advertising-API' AND marketplace_id = ? AND deleted_at IS NULL AND reconnect_required_at IS NOT NULL LIMIT 1`,
         [mkt]).catch(() => none),
       tp.query<RowDataPacket[]>(
-        `SELECT CASE WHEN verdict = 'flat' AND reason LIKE 'Only % clicks in %' THEN 'too_few' ELSE verdict END AS v, COUNT(*) AS n
+        `SELECT CASE WHEN ${INCONCLUSIVE_SQL} THEN 'too_few' ELSE verdict END AS v, COUNT(*) AS n
            FROM bid_outcomes WHERE marketplace_id = ? GROUP BY v`, [mkt]).catch(() => none),
     ]);
 

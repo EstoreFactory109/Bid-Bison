@@ -1,5 +1,5 @@
 import { describe as suite, it, expect } from "vitest";
-import { describe, undoQuestion, dayHeading, whoDidIt, effectLine, type HistoryItem } from "../../modules/pages/history/lib/describe";
+import { describe, undoQuestion, dayHeading, whoDidIt, effectLine, verdictKey, type HistoryItem } from "../../modules/pages/history/lib/describe";
 
 const item = (over: Partial<HistoryItem>): HistoryItem => ({
   id: 1, ad_type: "SP", entity_type: "keyword", entity_id: "k1", entity_label: "running shoes",
@@ -152,5 +152,14 @@ suite("History links from the Autopilot timelines", () => {
     expect(dayParam("?day=2026-02-30")).toBeNull();
     expect(dayParam("?day=yesterday")).toBeNull();
     expect(dayParam("")).toBeNull();
+  });
+});
+
+suite("verdictKey", () => {
+  it("shows a result the bid did not cause as inconclusive, not as made it worse or no change", () => {
+    expect(verdictKey({ verdict: "flat", reason: "Only 8 clicks in 21 days since the last change, too few to tell if it helped." })).toBe("inconclusive");
+    expect(verdictKey({ verdict: "flat", reason: "Inconclusive: clicks fell after the raise (clicks 10.5 → 2.6 a day), so the result came from something else, not the bid." })).toBe("inconclusive");
+    expect(verdictKey({ verdict: "flat", reason: "Lowering the bid made little difference: ACoS 20% → 21%." })).toBe("flat");
+    expect(verdictKey({ verdict: "worse", reason: "Lowering the bid cost sales (10 → 2 a day)." })).toBe("worse");
   });
 });
