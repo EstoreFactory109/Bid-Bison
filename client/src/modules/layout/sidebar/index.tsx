@@ -121,7 +121,7 @@ const Sidebar = (props) => {
           </div>
           <div
             className="d-flex flex-column align-items-center"
-            style={{ gap: 4, marginTop: 6, position: "relative" }}
+            style={{ gap: 4, marginTop: 16, position: "relative" }}
           >
             <span
               style={{
