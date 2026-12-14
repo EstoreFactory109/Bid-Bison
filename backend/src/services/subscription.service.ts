@@ -1254,6 +1254,15 @@ async function handleWebhook(payload: Buffer, signature: string): Promise<void> 
     logger.info(`webhook: ignored ${event.type} for customer=${eventCustomerId} (ESF-managed plan)`);
     return;
   }
+  // eStore Factory runs this account's subscription and pushes its state (internal.routes.ts). A linked account may
+  // still carry its old Bid Bison customer id: nothing Stripe says about that customer may overwrite the pushed state.
+  if (eventCustomerId) {
+    const { esfAccountRepository } = await import('../repositories/esf-account.repository.js');
+    if (await esfAccountRepository.isEsfBilledCustomer(eventCustomerId)) {
+      logger.info(`webhook: ignored ${event.type} for customer=${eventCustomerId} (billed by eStore Factory)`);
+      return;
+    }
+  }
 
   try {
     switch (event.type) {

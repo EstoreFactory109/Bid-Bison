@@ -1,9 +1,11 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { authController } from '../controllers/auth.controller.js';
+import { esfSessionController } from '../controllers/esf-session.controller.js';
 import { authMiddleware } from '../middleware/auth.middleware.js';
 import { authLimiter } from '../middleware/rate-limit.middleware.js';
 import { validate } from '../middleware/validate.middleware.js';
+import { selfServeClosed } from '../middleware/esf-billing.middleware.js';
 
 // ── Validation schemas ────────────────────────────────────────────────────────
 
@@ -64,7 +66,7 @@ const router = Router();
 
 // --- Public routes (no JWT required) ---
 // Auth-sensitive endpoints: strict rate limiter + Zod body validation
-router.post('/sign-up',              authLimiter, validate({ body: SignUpSchema }),        (req, res) => authController.signup(req, res));
+router.post('/sign-up',              selfServeClosed('signup'), authLimiter, validate({ body: SignUpSchema }),        (req, res) => authController.signup(req, res));
 router.post('/send-otp',             authLimiter, validate({ body: EmailSchema }),         (req, res) => authController.sendOtp(req, res));
 router.post('/forgot-password',      authLimiter, validate({ body: EmailSchema }),         (req, res) => authController.forgotPassword(req, res));
 router.post('/login',                authLimiter, validate({ body: LoginSchema }),         (req, res) => authController.login(req, res));
@@ -75,6 +77,9 @@ router.get('/countries',                                                        
 
 // --- Protected routes (JWT required) ---
 router.post('/user-token', authMiddleware, (req, res) => authController.userToken(req, res));
+// Common login: trade the eStore Factory session cookie (esf_at) for a short Bid Bison session (services/esf-session.service.ts).
+// No authLimiter: it runs on every page load and every 15 minutes, and a signed token cannot be guessed (apiLimiter applies).
+router.post('/esf/session', (req, res) => esfSessionController.exchange(req, res));
 
 // --- Static / shared ---
 router.get('/filter-data', (req, res) => authController.filterData(req, res));

@@ -52,6 +52,7 @@ function SignUp() {
   const [allCountry, setAllCountry] = useState<any[]>([]);
   const [countriesLoading, setCountriesLoading] = useState(true);
   const [countryCode, setCountryCode] = useState<string | null>(null);
+  const [countryOpen, setCountryOpen] = useState(false);
   const [userInfo, setUserInfo] = useState({
     first_name: "",
     last_name: "",
@@ -367,19 +368,25 @@ function SignUp() {
                       </label>
                     )}
                     <div className="d-flex gap-2" style={{ height: '50px' }}>
+                      <div style={{ position: "relative", width: "145px", flexShrink: 0, height: "50px" }}>
+                      {countryOpen && (
+                        <span aria-hidden="true" className="country-code-plus">+</span>
+                      )}
                       <Select
                         showSearch
                         size="large"
+                        open={countryOpen}
+                        onOpenChange={setCountryOpen}
                         loading={countriesLoading}
                         placeholder="+Code"
                         disabled={Object.entries(verifyUserData)?.length > 0}
-                        className="ant_common_input auth-input"
-                        style={{ width: "145px", flexShrink: 0, height: '50px' }}
+                        className={`ant_common_input auth-input${countryOpen ? " country-code-searching" : ""}`}
+                        style={{ width: "145px", height: '50px' }}
                         value={countryCode}
                         filterOption={(input, option: any) =>
                           `${option?.phone_code ?? ""} ${option?.name ?? ""} ${option?.value ?? ""}`
                             .toLowerCase()
-                            .includes(input.toLowerCase())
+                            .includes(input.replace(/^\s*\+/, "").trim().toLowerCase())
                         }
                         options={allCountry.map((d: any) => ({
                           value: d?.code,
@@ -413,6 +420,7 @@ function SignUp() {
                         )}
                         onChange={(val) => setCountryCode(val)}
                       />
+                      </div>
                       <Input
                         disabled={Object.entries(verifyUserData)?.length > 0}
                         className="ant_common_input auth-input"

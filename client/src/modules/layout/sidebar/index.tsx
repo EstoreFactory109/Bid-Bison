@@ -6,7 +6,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { GlobalContext } from "../../../commonContext";
 import { PhotoUrl, safeJsonParse } from "../../../config";
 import { useTheme } from "../../../app/theme/ThemeContext";
-import { clearSession } from "../../../core/auth/tokenStorage";
+import { signOutEverywhere } from "../../../core/auth/esfSession";
 import { isAccountManagerSession } from "../../../core/auth/adminSession";
 import { isAccountManagerUserType } from "../../../core/auth/userTypes";
 
@@ -287,8 +287,9 @@ const Sidebar = (props) => {
                       <div className="separator my-2" />
                       <div className="menu-item px-5">
                         <span
-                          onClick={() => {
-                            clearSession();
+                          onClick={async () => {
+                            // Common login: signs out of eStore Factory (every app) and goes to its sign-in page.
+                            if (await signOutEverywhere()) return;
                             navigate("/sign-in", { replace: true });
                           }}
                           className={signOutClassName}

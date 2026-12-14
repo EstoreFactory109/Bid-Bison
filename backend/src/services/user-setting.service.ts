@@ -225,6 +225,143 @@ async function saveSpCredential(
   }
 }
 
+/**
+ * Stores one Advertising-API profile in the tenant `user_credentials` (new row, or the profile's existing row updated)
+ * and seeds its scheduler configs and timezone. Shared by the OAuth profile picker (saveAdProfile) and the eStore Factory
+ * account push (internal-provisioning.service.ts), so both connect a profile the same way.
+ *
+ * Subscription tiers are priced on marketplace count, so this is the gate. It keys off whether the marketplace already
+ * occupies a slot, NOT off which branch below runs. The update branch resurrects soft-deleted rows (updateCredentialById
+ * clears deleted_at and sets status = 1), so reconnecting a previously-disconnected marketplace also increases the active
+ * count and has to be checked. A genuine reconnect of a still-active marketplace is already counted, so it is never blocked.
+ */
+export async function writeAdsCredential(
+  userId: string,
+  dbName: string,
+  input: { marketplaceId: string; profileId: string; credentialDetails: string },
+): Promise<void> {
+  const { marketplaceId, profileId, credentialDetails } = input;
+  const mkt = getMarketplaceById(marketplaceId);
+
+  const alreadyCounted = await userSettingRepository.hasActiveAdvertisingMarketplace(dbName, marketplaceId);
+  if (!alreadyCounted) {
+    const { subscriptionService } = await import('./subscription.service.js');
+    await subscriptionService.assertCanConnectMarketplace(userId, dbName);
+  }
+
+  const existingByProfile = await userSettingRepository.findCredentialByProfileIdAny(dbName, profileId);
+  if (existingByProfile) {
+    // Re-activating/updating a profile row must not step on another active profile that already owns this marketplace.
+    // Without this check the update path (which clears deleted_at) could create a second active credential for the same
+    // marketplace before the DB index rejects it.
+    const marketplaceOwner = await userSettingRepository.findCredentialByTypeAndMarketplace(dbName, 'Advertising-API', marketplaceId);
+    if (marketplaceOwner && (marketplaceOwner['id'] as number) !== (existingByProfile['id'] as number)) {
+      throw marketplaceTaken(marketplaceOwner, mkt?.name ?? marketplaceId);
+    }
+    await userSettingRepository.updateCredentialById(dbName, existingByProfile['id'] as number, {
+      app_type:           'Marketplace',
+      credential_type:    'Advertising-API',
+      credential_details: credentialDetails,
+      marketplace_id:     marketplaceId,
+      marketplace:        mkt?.name ?? null,
+      region:             mkt?.region_name ?? null,
+      status:             1,
+      profile_id:         profileId,
+    });
+  } else {
+    const existingByMarketplace = await userSettingRepository.findCredentialByTypeAndMarketplace(dbName, 'Advertising-API', marketplaceId);
+    if (existingByMarketplace) {
+      throw marketplaceTaken(existingByMarketplace, mkt?.name ?? marketplaceId);
+    }
+    await userSettingRepository.insertCredential(dbName, {
+      app_id:             null,
+      app_type:           'Marketplace',
+      credential_type:    'Advertising-API',
+      credential_details: credentialDetails,
+      marketplace_id:     marketplaceId,
+      marketplace:        mkt?.name ?? null,
+      region:             mkt?.region_name ?? null,
+      status:             1,
+      is_cogs_consider:   0,
+      profile_id:         profileId,
+    });
+  }
+
+  // Seed default ADV scheduler configs + events for this profile immediately. Idempotent: safe on re-connect.
+  await eventSeederService.seedDefaultConfigs(
+    userId, dbName, 'Advertising-API',
+    marketplaceId, mkt?.name ?? null, mkt?.region_name ?? null, profileId,
+  ).catch((err: unknown) => logger.warn(`user-setting: seedDefaultConfigs failed userId=${userId}: ${err instanceof Error ? err.message : String(err)}`));
+
+  await ensureTimezone(dbName, userId, marketplaceId);
+}
+
+async function ensureTimezone(dbName: string, userId: string, marketplaceId: string): Promise<void> {
+  const mkt = getMarketplaceById(marketplaceId);
+  const timezone = TIMEZONE_BY_MARKETPLACE[marketplaceId] ?? null;
+  const existing = await userSettingRepository.findTimezone(dbName, userId, marketplaceId);
+  if (!existing && timezone) {
+    await userSettingRepository.insertTimezone(dbName, {
+      userId,
+      timezone,
+      marketplaceId,
+      marketplace: mkt?.name ?? null,
+      region:      mkt?.region_name ?? null,
+    });
+  }
+}
+
+/**
+ * Stores (or, for the eStore Factory push, refreshes) the SP-API credential of one marketplace and seeds its scheduler.
+ * A second OAuth connect of a marketplace is still refused by saveSpCredential; `replaceTokens` (eStore Factory, which
+ * owns the connection) updates the stored tokens instead, so a repeated push is harmless.
+ */
+export async function writeSpCredential(
+  userId: string,
+  dbName: string,
+  input: { accessToken: string; refreshToken: string; marketplaceId: string; sellerName: string | null; sellingPartnerId: string | null; isPrimary: boolean },
+): Promise<void> {
+  const rawCfg = await userSettingRepository.getAppConfig(dbName);
+  const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>);
+  const existing = await userSettingRepository.findCredentialByTypeAndMarketplace(dbName, 'SP-API', input.marketplaceId);
+  if (existing) {
+    const details = JSON.parse(String(existing['credential_details'] ?? '{}')) as Record<string, unknown>;
+    await userSettingRepository.updateCredentialById(dbName, existing['id'] as number, {
+      credential_details: JSON.stringify({
+        ...details,
+        access_token:       input.accessToken || details['access_token'] || '',
+        refresh_token:      input.refreshToken,
+        selling_partner_id: input.sellingPartnerId ?? details['selling_partner_id'] ?? null,
+      }),
+      app_type:        'Marketplace',
+      credential_type: 'SP-API',
+      marketplace_id:  input.marketplaceId,
+      marketplace:     (existing['marketplace'] as string | null) ?? getMarketplaceById(input.marketplaceId)?.name ?? null,
+      region:          (existing['region'] as string | null) ?? getMarketplaceById(input.marketplaceId)?.region_name ?? null,
+      status:          1,
+      profile_id:      input.sellingPartnerId ?? (existing['profile_id'] as string | null) ?? null,
+    });
+  } else {
+    await saveSpCredential(
+      dbName, userId, { access_token: input.accessToken, refresh_token: input.refreshToken },
+      input.marketplaceId, input.sellerName, input.sellingPartnerId, appCfg, input.isPrimary ? 1 : 0,
+    );
+  }
+  const mkt = getMarketplaceById(input.marketplaceId);
+  await eventSeederService.seedDefaultConfigs(
+    userId, dbName, 'SP-API',
+    input.marketplaceId, mkt?.name ?? null, mkt?.region_name ?? null,
+  ).catch((err: unknown) => logger.warn(`user-setting: seedDefaultConfigs failed userId=${userId}: ${err instanceof Error ? err.message : String(err)}`));
+}
+
+/** The Amazon app ids and secrets (master app_configuration, else env). Same Amazon developer apps as eStore Factory. */
+export async function amazonAppConfig(dbName?: string): Promise<ReturnType<typeof resolveAppConfig>> {
+  const rawCfg = await userSettingRepository.getAppConfig(dbName);
+  return resolveAppConfig(rawCfg as Record<string, string | undefined>);
+}
+
+export { notifyAccountConnected, refreshBrandNames };
+
 export const userSettingService = {
   async getUserCredentials(userId: string, credentialType?: string, opts: { withSync?: boolean } = {}) {
     const user = await userRepository.findById(userId);
@@ -442,7 +579,6 @@ export const userSettingService = {
       const marketplaceId  = (accountInfo['marketplaceStringId'] as string) ?? null;
       const adSellerName   = (accountInfo['name'] as string) ?? user.name;
       const adSellerType   = (accountInfo['type'] as string) ?? '';
-      const mkt            = marketplaceId ? getMarketplaceById(marketplaceId) : null;
       const region         = marketplaceId ? getAdvertisingRegion(marketplaceId) : 'na';
 
       const credentialDetails = JSON.stringify({
@@ -465,95 +601,9 @@ export const userSettingService = {
         region,
       });
 
-      // Subscription tiers are priced on marketplace count, so this is the gate.
-      // It keys off whether the marketplace already occupies a slot — NOT off
-      // which branch below runs. The update branch resurrects soft-deleted rows
-      // (updateCredentialById clears deleted_at and sets status = 1), so
-      // reconnecting a previously-disconnected marketplace also increases the
-      // active count and has to be checked. A genuine reconnect of a
-      // still-active marketplace is already counted, so it is never blocked.
       if (marketplaceId) {
-        const alreadyCounted = await userSettingRepository.hasActiveAdvertisingMarketplace(
-          user.db_name, marketplaceId,
-        );
-        if (!alreadyCounted) {
-          const { subscriptionService } = await import('./subscription.service.js');
-          await subscriptionService.assertCanConnectMarketplace(userId, user.db_name);
-        }
-      }
-
-      const existingByProfile = await userSettingRepository.findCredentialByProfileIdAny(user.db_name, profileId);
-      if (existingByProfile) {
-        // Re-activating/updating a profile row must not step on another active
-        // profile that already owns this marketplace. Without this check the
-        // update path (which clears deleted_at) could create a second active
-        // credential for the same marketplace before the DB index rejects it.
-        if (marketplaceId) {
-          const marketplaceOwner = await userSettingRepository.findCredentialByTypeAndMarketplace(
-            user.db_name, 'Advertising-API', marketplaceId,
-          );
-          if (marketplaceOwner && (marketplaceOwner['id'] as number) !== (existingByProfile['id'] as number)) {
-            throw marketplaceTaken(marketplaceOwner, mkt?.name ?? marketplaceId);
-          }
-        }
-        await userSettingRepository.updateCredentialById(user.db_name, existingByProfile['id'] as number, {
-          app_type:           'Marketplace',
-          credential_type:    'Advertising-API',
-          credential_details: credentialDetails,
-          marketplace_id:     marketplaceId,
-          marketplace:        mkt?.name ?? null,
-          region:             mkt?.region_name ?? null,
-          status:             1,
-          profile_id:         profileId,
-        });
-      } else {
-        if (marketplaceId) {
-          const existingByMarketplace = await userSettingRepository.findCredentialByTypeAndMarketplace(
-            user.db_name, 'Advertising-API', marketplaceId,
-          );
-          if (existingByMarketplace) {
-            throw marketplaceTaken(existingByMarketplace, mkt?.name ?? marketplaceId);
-          }
-        }
-
-        await userSettingRepository.insertCredential(user.db_name, {
-          app_id:             null,
-          app_type:           'Marketplace',
-          credential_type:    'Advertising-API',
-          credential_details: credentialDetails,
-          marketplace_id:     marketplaceId,
-          marketplace:        mkt?.name ?? null,
-          region:             mkt?.region_name ?? null,
-          status:             1,
-          is_cogs_consider:   0,
-          profile_id:         profileId,
-        });
-
-      }
-
-      // Seed default ADV scheduler configs + events for this profile immediately.
-      // Idempotent — safe to call on re-connect or profile update.
-      if (marketplaceId) {
-        await eventSeederService.seedDefaultConfigs(
-          userId, user.db_name, 'Advertising-API',
-          marketplaceId, mkt?.name ?? null, mkt?.region_name ?? null, profileId,
-        ).catch((err: unknown) => logger.warn(`user-setting: seedDefaultConfigs failed userId=${userId}: ${err instanceof Error ? err.message : String(err)}`));
-      }
-
-      if (marketplaceId) connectedProfiles.push({ marketplaceId, profileId });
-
-      if (marketplaceId) {
-        const timezone = TIMEZONE_BY_MARKETPLACE[marketplaceId] ?? null;
-        const tzExists = await userSettingRepository.findTimezone(user.db_name, userId, marketplaceId);
-        if (!tzExists && timezone) {
-          await userSettingRepository.insertTimezone(user.db_name, {
-            userId,
-            timezone,
-            marketplaceId,
-            marketplace: mkt?.name ?? null,
-            region:      mkt?.region_name ?? null,
-          });
-        }
+        await writeAdsCredential(userId, user.db_name, { marketplaceId, profileId, credentialDetails });
+        connectedProfiles.push({ marketplaceId, profileId });
       }
     }
 

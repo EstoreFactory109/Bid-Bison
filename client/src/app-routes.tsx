@@ -5,6 +5,7 @@ import { BrandSplash } from "./modules/pages/style";
 import AnnouncementBanner from "./modules/layout/announcement-banner";
 import MobileGate from "./modules/layout/mobile-gate";
 import { trackPageView } from "./core/tracking/track";
+import { esfPageUrl, isEsfLoginEnabled } from "./core/auth/esfSession";
 // import SignUp from "./modules/pages/auth/lib/sign-up";
 
 // The public pages load on first visit (the Suspense below shows the splash meanwhile), so a
@@ -34,6 +35,19 @@ function RouteTracker() {
   return null;
 }
 
+/**
+ * Common login: accounts are created and passwords reset on eStore Factory, so these pages send people there. Bid Bison staff
+ * (`?staff=1`) keep the forgot-password page. Without VITE_ESF_URL the page renders as before.
+ */
+function OnEsf({ page, children }: { page: "sign-up" | "forgot-password"; children: React.ReactNode }) {
+  const staff = new URLSearchParams(window.location.search).get("staff") === "1";
+  const redirect = isEsfLoginEnabled() && !(staff && page === "forgot-password");
+  useEffect(() => {
+    if (redirect) window.location.replace(esfPageUrl(page));
+  }, [redirect, page]);
+  return redirect ? <BrandSplash /> : <>{children}</>;
+}
+
 function AppRouter() {
   return (
     // basename="/egas"
@@ -46,9 +60,9 @@ function AppRouter() {
         <Suspense fallback={<BrandSplash />}>
         <Routes>
           <Route path="/sign-in" element={<Login />} />
-          <Route path="/sign-up" element={<SignUp />} />
+          <Route path="/sign-up" element={<OnEsf page="sign-up"><SignUp /></OnEsf>} />
           <Route path="/account-setup" element={<AccountSetup />} />
-          <Route path="/forgot-password" element={<Forgotpassword />} />
+          <Route path="/forgot-password" element={<OnEsf page="forgot-password"><Forgotpassword /></OnEsf>} />
           <Route path="/reset-password" element={<Resetpassword />} />
           {/* Account manager invitation: set a password, then sign in. */}
           <Route path="/accept-invite" element={<AcceptInvite />} />

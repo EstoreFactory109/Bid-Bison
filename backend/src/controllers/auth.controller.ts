@@ -141,12 +141,18 @@ export const authController = {
       unauthorized(res, 'Unauthorized');
       return;
     }
-
     try {
       const impersonation = req.impersonated && req.impersonatorId
         ? { by: req.impersonatorId, role: req.impersonatorRole }
         : undefined;
       const result = await authService.refreshToken(userId, impersonation);
+      // A common-login session is never stretched into a 7-day token (it would outlive a sign-out on eStore Factory): fresh
+      // user data, the same token. The client exchanges the eStore Factory cookie again when it expires (POST /esf/session).
+      if (req.esfSession && !impersonation) {
+        const bearer = String(req.headers['authorization'] ?? '').slice(7);
+        res.status(200).json({ success: true, auth_token: bearer, user_data: { ...result.user_data, login_source: 'esf' } });
+        return;
+      }
       res.status(200).json({ success: true, ...result });
     } catch (err) {
       const message = clientErrorMessage(err, 'Token refresh failed');

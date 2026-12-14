@@ -1,0 +1,49 @@
+import type { Request, Response } from 'express';
+import { InternalRequestError, internalProvisioningService } from '../services/internal-provisioning.service.js';
+import { logger } from '../utils/logger.js';
+
+/**
+ * Calls from eStore Factory (routes/internal.routes.ts). Answers in the shape eStore Factory's worker reads:
+ * 2xx = done; 400/403/409 = refused for good (not retried); 425 and 5xx = try again later.
+ * Bodies carry Amazon refresh tokens: never log req.body.
+ */
+function fail(res: Response, err: unknown, what: string): void {
+  if (err instanceof InternalRequestError) {
+    res.status(err.status).json({ message: err.message });
+    return;
+  }
+  logger.error(`internal: ${what} failed: ${err instanceof Error ? err.message : String(err)}`);
+  res.status(500).json({ message: 'Internal error' });
+}
+
+export const internalController = {
+  async provisionAccount(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await internalProvisioningService.provisionAccount(req.body) });
+    } catch (err) {
+      fail(res, err, 'account push');
+    }
+  },
+
+  async billingState(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await internalProvisioningService.applyBillingState(req.body) });
+    } catch (err) {
+      fail(res, err, 'billing state');
+    }
+  },
+
+  /** "Is this person still on a Bid Bison subscription of their own?" Asked before eStore Factory starts a plan. */
+  async checkAccount(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await internalProvisioningService.checkSelfServe(req.body) });
+    } catch (err) {
+      fail(res, err, 'account check');
+    }
+  },
+
+  /** eStore Factory's end-to-end check (outbox -> worker -> signed call). */
+  async ping(_req: Request, res: Response): Promise<void> {
+    res.json({ data: { ok: true } });
+  },
+};

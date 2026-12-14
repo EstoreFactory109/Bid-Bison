@@ -3,6 +3,7 @@ import { API_BASE_URL } from "./endpointConfig";
 import { getAuthToken } from "../auth/tokenStorage";
 import { clearSession, setAuthToken, setSubUserToken } from "../auth/tokenStorage";
 import { SUBSCRIPTION_REQUIRED_EVENT } from "../auth/subscriptionAccess";
+import { exchangeEsfSession, goToEsfSignIn, isEsfLoginEnabled, isEsfSession, storeEsfSession } from "../auth/esfSession";
 import { normalizeError } from "../errors/normalizeError";
 import { demoIntercept } from "../demo/demo-mode";
 import {
@@ -40,7 +41,7 @@ export type ApiResponse<T = unknown> = ApiSuccess<T> | ApiFailure;
  * Carrying the intent on the config instead is what lets the interceptor honour
  * it, since the interceptor is the last thing to touch the headers.
  */
-type AuthAwareConfig = AxiosRequestConfig & { skipAuth?: boolean };
+type AuthAwareConfig = AxiosRequestConfig & { skipAuth?: boolean; esfRetried?: boolean };
 
 const axiosInstance = axios.create({ baseURL: API_BASE_URL });
 
@@ -96,6 +97,23 @@ axiosInstance.interceptors.response.use(
       // their own account list rather than being signed out of Bid Bison altogether.
       if (error?.response?.data?.code === "ACCOUNT_ACCESS_REMOVED" && returnToStaffSession()) {
         window.location.assign("/my-accounts");
+      } else if (isEsfLoginEnabled() && isEsfSession()) {
+        // Common login: the short Bid Bison session ran out. Exchange the eStore Factory cookie again (renewing it there if
+        // needed) and repeat the request once; when eStore Factory has signed the person out, go to its sign-in page.
+        const config = error.config as AuthAwareConfig | undefined;
+        if (config && !config.esfRetried && !config.skipAuth) {
+          return exchangeEsfSession().then((result) => {
+            if (!result.ok) {
+              clearSession();
+              goToEsfSignIn();
+              return Promise.reject(error);
+            }
+            storeEsfSession(result);
+            return axiosInstance({ ...config, esfRetried: true } as AuthAwareConfig);
+          });
+        }
+        clearSession();
+        goToEsfSignIn();
       } else {
         clearSession();
         window.location.assign("/sign-in");

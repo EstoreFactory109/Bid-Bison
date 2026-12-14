@@ -545,6 +545,29 @@ export const GlobalStyle = createGlobalStyle`
     box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.18) !important;
   }
 
+  /* Sign-up country code: faded "+" before the search text, so the code is typed without it */
+  .country-code-plus {
+    position: absolute;
+    left: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 2;
+    pointer-events: none;
+    font-size: 16px;
+    color: var(--color-text-muted);
+    opacity: 0.6;
+  }
+  [data-theme="light"] .country-code-plus {
+    color: #64748b;
+  }
+  .country-code-searching .ant-select-selection-search {
+    inset-inline-start: 24px !important;
+  }
+  .country-code-searching .ant-select-selection-item,
+  .country-code-searching .ant-select-selection-placeholder {
+    visibility: hidden;
+  }
+
   .auth-submit-btn {
     background: var(--color-primary) !important;
     color: #fff !important;

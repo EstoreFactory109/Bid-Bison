@@ -1,6 +1,6 @@
 import React from "react";
 import { useNavigate } from "react-router-dom";
-import { clearSession } from "../../../core/auth/tokenStorage";
+import { signOutEverywhere } from "../../../core/auth/esfSession";
 import { safeJsonParse } from "../../../config";
 import { AiRetentionPanel, useAiRetention } from "../../../component/ai-activity/ai-retention";
 
@@ -121,8 +121,9 @@ const SubscriptionLocked = () => {
             type="button"
             className="btn btn-light fw-bold px-5 py-3"
             style={{ borderRadius: 50 }}
-            onClick={() => {
-              clearSession();
+            onClick={async () => {
+              // Common login: signs out of eStore Factory (every app) and goes to its sign-in page.
+              if (await signOutEverywhere()) return;
               navigate("/sign-in", { replace: true });
             }}
           >
