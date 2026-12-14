@@ -109,17 +109,19 @@ const Sidebar = (props) => {
             boxShadow: "0 0 40px rgba(0,0,0,0.4)",
           }}
         >
-          <span>
+          {/* The logo is a block with its own height (958 x 663 file), so "Powered by" always sits
+              below it and never overlaps, before or after the image loads. */}
+          <div className="d-flex justify-content-center">
             <img
               alt="Logo"
               src="/assets/media/bidbison_logo.png"
               className="logo jello-horizontal"
-              style={{ width: "112px" }}
+              style={{ display: "block", width: 112, height: 78, objectFit: "contain" }}
             />
-          </span>
+          </div>
           <div
             className="d-flex flex-column align-items-center"
-            style={{ gap: 4, marginTop: -2 }}
+            style={{ gap: 4, marginTop: 6, position: "relative" }}
           >
             <span
               style={{
