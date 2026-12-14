@@ -109,7 +109,20 @@ async function notifyAccountConnected(
   // completes, instead of on a fixed 15-hour delay.
 }
 
-function resolveAppConfig(cfg: Record<string, string | undefined>) {
+/**
+ * Two sets of SP-API (Seller Central) app credentials. `old` = the original LWA client, which every SP-API
+ * connection made before the switch was authorised with; `new` = the new LWA client (env LWA_NEW_*), used for
+ * every new connection and reconnect once it is configured. A refresh token works only with the client that
+ * created it, so each credential row keeps the client_id/client_secret it was made with. Advertising is unchanged.
+ */
+export type SpCredentialSet = 'old' | 'new';
+
+/** The set new SP-API connections (and reconnects) use: `new` once LWA_NEW_CLIENT_ID and _SECRET are set. */
+export function spSetForNewConnections(): SpCredentialSet {
+  return process.env['LWA_NEW_CLIENT_ID'] && process.env['LWA_NEW_CLIENT_SECRET'] ? 'new' : 'old';
+}
+
+export function resolveAppConfig(cfg: Record<string, string | undefined>, set: SpCredentialSet = 'old') {
   // aws_iam_access_key / aws_iam_secret_key are the column names used in the
   // master DB's app_configuration table (PHP-era naming).  Fall back to the
   // plain aws_access_key / aws_secret_key columns and then to env vars.
@@ -129,6 +142,12 @@ function resolveAppConfig(cfg: Record<string, string | undefined>) {
     aws_access_key:            awsAccessKey,
     aws_secret_key:            awsSecretKey,
     lwa_arn:                   cfg['lwa_arn']                   || process.env['LWA_ARN']                   || '',
+    ...(set === 'new' && spSetForNewConnections() === 'new' ? {
+      lwa_client_id:      process.env['LWA_NEW_CLIENT_ID'] ?? '',
+      lwa_client_secret:  process.env['LWA_NEW_CLIENT_SECRET'] ?? '',
+      // Same Amazon app with a second client: the application id stays unless a new one is given.
+      lwa_application_id: process.env['LWA_NEW_APPLICATION_ID'] || cfg['lwa_application_id'] || process.env['LWA_APPLICATION_ID'] || '',
+    } : {}),
   };
 }
 
@@ -319,10 +338,11 @@ async function ensureTimezone(dbName: string, userId: string, marketplaceId: str
 export async function writeSpCredential(
   userId: string,
   dbName: string,
-  input: { accessToken: string; refreshToken: string; marketplaceId: string; sellerName: string | null; sellingPartnerId: string | null; isPrimary: boolean },
+  input: { accessToken: string; refreshToken: string; marketplaceId: string; sellerName: string | null; sellingPartnerId: string | null; isPrimary: boolean; credentials?: SpCredentialSet },
 ): Promise<void> {
   const rawCfg = await userSettingRepository.getAppConfig(dbName);
-  const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>);
+  // The set the refresh token was made with; the row must carry that set's client, or its refresh fails.
+  const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>, input.credentials ?? 'old');
   const existing = await userSettingRepository.findCredentialByTypeAndMarketplace(dbName, 'SP-API', input.marketplaceId);
   if (existing) {
     const details = JSON.parse(String(existing['credential_details'] ?? '{}')) as Record<string, unknown>;
@@ -331,6 +351,8 @@ export async function writeSpCredential(
         ...details,
         access_token:       input.accessToken || details['access_token'] || '',
         refresh_token:      input.refreshToken,
+        client_id:          appCfg.lwa_client_id,
+        client_secret:      appCfg.lwa_client_secret,
         selling_partner_id: input.sellingPartnerId ?? details['selling_partner_id'] ?? null,
       }),
       app_type:        'Marketplace',
@@ -355,9 +377,9 @@ export async function writeSpCredential(
 }
 
 /** The Amazon app ids and secrets (master app_configuration, else env). Same Amazon developer apps as eStore Factory. */
-export async function amazonAppConfig(dbName?: string): Promise<ReturnType<typeof resolveAppConfig>> {
+export async function amazonAppConfig(dbName?: string, set: SpCredentialSet = 'old'): Promise<ReturnType<typeof resolveAppConfig>> {
   const rawCfg = await userSettingRepository.getAppConfig(dbName);
-  return resolveAppConfig(rawCfg as Record<string, string | undefined>);
+  return resolveAppConfig(rawCfg as Record<string, string | undefined>, set);
 }
 
 export { notifyAccountConnected, refreshBrandNames };
@@ -367,9 +389,10 @@ export const userSettingService = {
     const user = await userRepository.findById(userId);
     const dbName = user?.db_name;
 
-    // Always fetch from master DB — getAppConfig() no longer reads tenant DB
+    // Always fetch from master DB — getAppConfig() no longer reads tenant DB.
+    // The consent link is for a new connection or a reconnect, so it uses the set new connections use.
     const rawCfg = await userSettingRepository.getAppConfig();
-    const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>);
+    const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>, spSetForNewConnections());
 
     const appConfig = {
       lwa_application_id:    appCfg.lwa_application_id,
@@ -421,8 +444,9 @@ export const userSettingService = {
   ): Promise<void> {
     const { dbName } = await requireUserDb(userId);
 
+    // A new connection or a reconnect: the code is exchanged with, and the rows store, the new set's client.
     const rawCfg = await userSettingRepository.getAppConfig(dbName);
-    const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>);
+    const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>, spSetForNewConnections());
 
     const tokenResp = await exchangeCodeForTokens(
       input.spapi_oauth_code,
@@ -475,8 +499,14 @@ export const userSettingService = {
     if (!existing) throw new Error('No SP-API credential found for the given region');
 
     const rawCfg = await userSettingRepository.getAppConfig(dbName);
-    const appCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>);
     const details = JSON.parse(existing['credential_details'] as string) as Record<string, unknown>;
+    // The other marketplaces share this row's refresh token, so they must keep the client it was made with.
+    const baseCfg = resolveAppConfig(rawCfg as Record<string, string | undefined>);
+    const appCfg = {
+      ...baseCfg,
+      lwa_client_id:     (details['client_id'] as string)     || baseCfg.lwa_client_id,
+      lwa_client_secret: (details['client_secret'] as string) || baseCfg.lwa_client_secret,
+    };
 
     const tokenResp = {
       access_token:  (details['access_token'] as string) ?? '',

@@ -336,6 +336,7 @@ No manual SQL files. `user-db-migration.service.ts` reads `user_migrations/*.ts`
 | `APP_URL` | Frontend URL (default `https://members.bidbison.com/dashboard`) |
 | `API_URL` | Backend URL (default `https://api.bidbison.com`) |
 | `LWA_APPLICATION_ID/CLIENT_ID/CLIENT_SECRET/RETURN_URL/ARN` | Amazon SP-API LWA credentials |
+| `LWA_NEW_CLIENT_ID/CLIENT_SECRET` (+ optional `LWA_NEW_APPLICATION_ID`) | Second SP-API client (same Amazon app unless a new application id is given). Once both are set, every new Seller Central connection and reconnect uses it (`spSetForNewConnections`, `resolveAppConfig(cfg, 'new')` in `user-setting.service.ts`: code exchange, the consent link's application id, the row's stored `client_id`/`client_secret`). Rows made earlier keep the original client they store, so nothing is migrated. A token pushed by eStore Factory carries `credentials: 'old' | 'new'` (missing = old); the push refreshes it and stores the row with that set's client, and answers 503 for a `new` token when these are not set. Adding marketplaces to an existing SP row (`updateSpCredential`) reuses that row's client. Unset = everything on the original client |
 | `ADVERTISING_CLIENT_ID/CLIENT_SECRET/RETURN_URL` | Amazon Advertising API credentials |
 | `AWS_ACCESS_KEY/SECRET_KEY` | AWS credentials for SP-API role assumption |
 | `STRIPE_SECRET_KEY/PUBLISHABLE_KEY/WEBHOOK_SECRET/ENDPOINT_URL` | Stripe |

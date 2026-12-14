@@ -12,7 +12,7 @@ import { eventSeederService } from './event-seeder.service.js';
 import { schedulerService } from './scheduler.service.js';
 import { amsSubscriptionService } from './ams-subscription.service.js';
 import {
-  amazonAppConfig, notifyAccountConnected, refreshBrandNames, writeAdsCredential, writeSpCredential,
+  amazonAppConfig, notifyAccountConnected, refreshBrandNames, spSetForNewConnections, writeAdsCredential, writeSpCredential,
 } from './user-setting.service.js';
 import type { BillingInterval, PlanName, SubscriptionStatus } from '../types/advertising.types.js';
 
@@ -70,6 +70,8 @@ const accountSchema = z.object({
         isPrimary: z.boolean().default(false),
         sellingPartnerId: z.string().max(128).nullable(),
         refreshToken: token,
+        // Which of SellerQI's two SP-API client sets made the token (missing = the original one).
+        credentials: z.enum(['old', 'new']).default('old'),
       })).max(30),
       ads: z.array(z.object({
         country: z.string().max(8),
@@ -230,10 +232,15 @@ async function provisionAccount(body: unknown): Promise<ProvisionResult> {
   const spApi = [...data.amazon.spApi].sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary));
   for (const sp of spApi) {
     if (!known(sp.marketplaceId)) { skipped.push({ marketplaceId: sp.marketplaceId, reason: 'unknown marketplace' }); continue; }
-    const accessToken = await accessTokenFor(sp.refreshToken, cfg.lwa_client_id, cfg.lwa_client_secret, 'SP-API token');
+    if (sp.credentials === 'new' && spSetForNewConnections() !== 'new') {
+      throw new InternalRequestError(503, 'A Seller Central token made with the new SP-API credentials was sent, but LWA_NEW_CLIENT_ID / LWA_NEW_CLIENT_SECRET are not set here');
+    }
+    const spCfg = sp.credentials === 'new' ? await amazonAppConfig(dbName, 'new') : cfg;
+    const accessToken = await accessTokenFor(sp.refreshToken, spCfg.lwa_client_id, spCfg.lwa_client_secret, 'SP-API token');
     await writeSpCredential(userId, dbName, {
       accessToken, refreshToken: sp.refreshToken, marketplaceId: sp.marketplaceId,
       sellerName: null, sellingPartnerId: sp.sellingPartnerId, isPrimary: sp.isPrimary,
+      credentials: sp.credentials,
     });
     connected.push(sp.marketplaceId);
   }

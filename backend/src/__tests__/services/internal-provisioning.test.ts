@@ -17,9 +17,11 @@ vi.mock('../../services/event-seeder.service.js', () => ({ eventSeederService: {
 vi.mock('../../services/scheduler.service.js', () => ({ schedulerService: { registerForUser: vi.fn(async () => undefined) } }));
 vi.mock('../../services/ams-subscription.service.js', () => ({ amsSubscriptionService: { ensureForProfile: vi.fn(async () => undefined) } }));
 vi.mock('../../services/user-setting.service.js', () => ({
-  amazonAppConfig: vi.fn(async () => ({
-    lwa_client_id: 'lwa-id', lwa_client_secret: 'lwa-secret', advertising_client_id: 'ads-id', advertising_client_secret: 'ads-secret', advertising_return_url: 'https://x/callbackads',
+  amazonAppConfig: vi.fn(async (_db?: string, set = 'old') => ({
+    lwa_client_id: set === 'new' ? 'lwa-new-id' : 'lwa-id', lwa_client_secret: set === 'new' ? 'lwa-new-secret' : 'lwa-secret',
+    advertising_client_id: 'ads-id', advertising_client_secret: 'ads-secret', advertising_return_url: 'https://x/callbackads',
   })),
+  spSetForNewConnections: vi.fn(() => 'new'),
   notifyAccountConnected: vi.fn(async () => undefined),
   refreshBrandNames: vi.fn(async () => undefined),
   writeAdsCredential: vi.fn(async () => undefined),
@@ -32,6 +34,7 @@ const { dbProvisionerService } = await import('../../services/db-provisioner.ser
 const { schedulerService } = await import('../../services/scheduler.service.js');
 const { eventSeederService } = await import('../../services/event-seeder.service.js');
 const settings = await import('../../services/user-setting.service.js');
+const { lwaRefresh } = await import('../../utils/lwa-refresh.util.js');
 const { internalProvisioningService: svc, InternalRequestError } = await import('../../services/internal-provisioning.service.js');
 
 const T = 1_780_000_000;
@@ -182,5 +185,36 @@ describe('billing state', () => {
   it('answers 425 (try again) while the account push has not arrived', async () => {
     vi.mocked(repo.findBySfUserId).mockResolvedValue(undefined);
     await expect(svc.applyBillingState({ data: { sfUserId: 'esf-u1', billing: billing() } })).rejects.toMatchObject({ status: 425 });
+  });
+});
+
+
+describe('SP-API credential sets', () => {
+  const withSets = () => push({
+    amazon: {
+      spApi: [
+        { country: 'US', marketplaceId: 'ATVPDKIKX0DER', isPrimary: true, sellingPartnerId: 'A1SELLER', refreshToken: 'Atzr|old-token-1', credentials: 'old' },
+        { country: 'UK', marketplaceId: 'A1F83G8C2ARO7P', isPrimary: false, sellingPartnerId: 'A1SELLER', refreshToken: 'Atzr|new-token-1', credentials: 'new' },
+        { country: 'CA', marketplaceId: 'A2EUQ1WTGCTBG2', isPrimary: false, sellingPartnerId: 'A1SELLER', refreshToken: 'Atzr|unmarked-1' },
+      ],
+      ads: [],
+    },
+  });
+
+  it('refreshes each token with the client it was made with and stores that set (missing = old)', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row });
+    await svc.provisionAccount(withSets());
+    const calls = vi.mocked(lwaRefresh).mock.calls.map((c) => JSON.stringify(c));
+    expect(calls.find((c) => c.includes('old-token'))).toContain('lwa-id');
+    expect(calls.find((c) => c.includes('new-token'))).toContain('lwa-new-id');
+    expect(calls.find((c) => c.includes('unmarked'))).toContain('lwa-id');
+    const sets = vi.mocked(settings.writeSpCredential).mock.calls.map((c) => [c[2].marketplaceId, c[2].credentials]);
+    expect(sets).toEqual(expect.arrayContaining([['ATVPDKIKX0DER', 'old'], ['A1F83G8C2ARO7P', 'new'], ['A2EUQ1WTGCTBG2', 'old']]));
+  });
+
+  it('refuses a new-set token when the new credentials are not configured here', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row });
+    vi.mocked(settings.spSetForNewConnections).mockReturnValueOnce('old');
+    await expect(svc.provisionAccount(withSets())).rejects.toBeInstanceOf(InternalRequestError);
   });
 });
