@@ -86,6 +86,12 @@ describe('planDay', () => {
     expect(out.get('new')!).toBeGreaterThanOrEqual(1);
     expect(planDay(500, [{ id: 'y', spend30: 3000, sales30: 9000, ownBudget: 333 }], 100, 0).get('y')).toBe(333);
     expect(planDay(50, [], 1).size).toBe(0);
+    // No spend and no known budget: at most an even share, never all that is left.
+    const unknown = planDay(100, [
+      { id: 'a', spend30: 30, sales30: 90, ownBudget: 2 },
+      { id: 'u', spend30: 0, sales30: 0, ownBudget: null },
+    ], 1);
+    expect(unknown.get('u')!).toBeLessThanOrEqual(50);
   });
 });
 
@@ -107,6 +113,8 @@ describe('planTopUps', () => {
     expect(planTopUps(100, [cand({ budget: 20, ownBudget: 20 })], 1, null)[0]!.budget).toBe(30);
     expect(planTopUps(100, [cand({ budget: 24, ownBudget: 20 })], 1, null)[0]!.budget).toBe(30);
     expect(planTopUps(100, [cand({ budget: 30, ownBudget: 20 })], 1, null)).toEqual([]);
+    expect(planTopUps(100, [cand({ budget: 20, ownBudget: 20, maxBudget: 25 })], 1, null)[0]!.budget).toBe(25);
+    expect(planTopUps(100, [cand({ budget: 25, ownBudget: 20, maxBudget: 25 })], 1, null)).toEqual([]);
   });
 
   it('leaves out campaigns not running short, selling worse than the group, out of stock or with no sales', () => {

@@ -6,9 +6,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: vi.fn() }));
 const getBudgetUsage = vi.fn();
+const bulkUpdateSPCampaigns = vi.fn();
 vi.mock('../../lib/amazon-advertising.client.js', () => ({
   // A class, not vi.fn(): restoreAllMocks would drop a mocked implementation.
-  AmazonAdvertisingClient: class { getBudgetUsage = (...a: unknown[]) => getBudgetUsage(...a); },
+  AmazonAdvertisingClient: class {
+    getBudgetUsage = (...a: unknown[]) => getBudgetUsage(...a);
+    bulkUpdateSPCampaigns = (...a: unknown[]) => bulkUpdateSPCampaigns(...a);
+  },
 }));
 vi.mock('../../queues/email-sequence.queue.js', () => ({ queueAutopilotNotice: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../../repositories/autopilot.repository.js', () => ({
@@ -18,7 +22,15 @@ vi.mock('../../repositories/autopilot.repository.js', () => ({
     listManagedCampaignIds: vi.fn().mockResolvedValue(['c1', 'c2']),
     addEvent: vi.fn().mockResolvedValue(undefined),
     lastEventOfKind: vi.fn().mockResolvedValue(null),
+    storeCampaignBudgets: vi.fn().mockResolvedValue(undefined),
+    saveBudgetState: vi.fn().mockResolvedValue(undefined),
   },
+}));
+const getLimits = vi.fn(async (..._a: unknown[]) => ({ max_daily_budget: { SP: null as number | null, SB: null, SD: null } }));
+vi.mock('../../repositories/max-bid.repository.js', () => ({ maxBidRepository: { getLimits: (...a: unknown[]) => getLimits(...a) } }));
+vi.mock('../../services/change-event.service.js', async (orig) => ({
+  ...(await orig<object>()),
+  changeEventService: { record: vi.fn().mockResolvedValue(undefined) },
 }));
 vi.mock('../../repositories/change-event.repository.js', () => ({
   changeEventRepository: {
@@ -223,5 +235,58 @@ describe('afternoon top-up (budget-split.util planTopUps)', () => {
     ], errors: [] });
     expect(await budgetPacerService.topUp('9', 'db', 'ATVPDKIKX0DER', NOW)).toBe('no room');
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe('budget pacer edge cases (review, 14 Dec 2026)', () => {
+  const NOW = new Date('2026-11-25T21:00:00Z');
+  beforeEach(() => { process.env['AUTOPILOT_BUDGET_PACER_LIVE'] = 'true'; vi.clearAllMocks(); });
+  afterEach(() => { delete process.env['AUTOPILOT_BUDGET_PACER_LIVE']; vi.restoreAllMocks(); });
+
+  it('send() writes the accepted budget to the local campaign copy, so the next run sees it', async () => {
+    bulkUpdateSPCampaigns.mockResolvedValue([{ code: 'SUCCESS', campaignId: 'c1' }, { code: 'INVALID', campaignId: 'c2' }]);
+    const n = await budgetPacerService.send('db', 'ATVPDKIKX0DER', [
+      { id: 'c1', adType: 'SP', budget: 30, before: { budget: 20, state: 'ENABLED' }, name: 'One' },
+      { id: 'c2', adType: 'SP', budget: 30, before: { budget: 20, state: 'ENABLED' }, name: 'Two' },
+    ], null);
+    expect(n).toBe(1);
+    expect(repo['storeCampaignBudgets']).toHaveBeenCalledWith('db', 'ATVPDKIKX0DER', [{ campaign_id: 'c1', budget: 30 }]);
+  });
+
+  function topUpSetup(usage: Array<{ campaignId: string; budget: number; usedPct: number }>, allowedToday = 200) {
+    const send = setup('auto', 100);
+    repo['lastEventOfKind']!.mockResolvedValue({ kind: 'budget_paced', created_at: NOW.getTime() / 1000 - 8 * 3600, detail: { top_ups: true, allowedToday } });
+    getBudgetUsage.mockResolvedValue({ usage: usage.map((u) => ({ ...u, updatedAt: null })), errors: [] });
+    return send;
+  }
+
+  it('a top-up never goes past the seller\'s max daily budget limit', async () => {
+    const send = topUpSetup([{ campaignId: 'c1', budget: 50, usedPct: 95 }, { campaignId: 'c2', budget: 50, usedPct: 10 }]);
+    getLimits.mockResolvedValueOnce({ max_daily_budget: { SP: 60, SB: null, SD: null } });
+    await budgetPacerService.topUp('9', 'db', 'ATVPDKIKX0DER', NOW);
+    expect((send.mock.calls[0]![2] as Array<{ budget: number }>)[0]!.budget).toBe(60);
+  });
+
+  it('Amazon\'s answer without a budget does not inflate the day\'s room', async () => {
+    // Stored budgets 50 + 50 = 100 of 120: room 20, not 70.
+    const send = topUpSetup([{ campaignId: 'c1', budget: 0, usedPct: 95 }, { campaignId: 'c2', budget: 50, usedPct: 10 }], 120);
+    await budgetPacerService.topUp('9', 'db', 'ATVPDKIKX0DER', NOW);
+    expect((send.mock.calls[0]![2] as Array<{ budget: number }>)[0]!.budget).toBe(70);
+  });
+
+  it('a NULL original budget is unknown, not 0: the top-up is held at 1.5x the stored budget', async () => {
+    repo['listBudgetState']!.mockResolvedValue([{ campaign_id: 'c1', ad_type: 'SP', original_budget: null, last_budget: 50, paused_by_pacer: false, paused_month: null }]);
+    const send = topUpSetup([{ campaignId: 'c1', budget: 50, usedPct: 95 }, { campaignId: 'c2', budget: 50, usedPct: 10 }], 500);
+    repo['listBudgetState']!.mockResolvedValue([{ campaign_id: 'c1', ad_type: 'SP', original_budget: null, last_budget: 50, paused_by_pacer: false, paused_month: null }]);
+    await budgetPacerService.topUp('9', 'db', 'ATVPDKIKX0DER', NOW);
+    expect((send.mock.calls[0]![2] as Array<{ budget: number }>)[0]!.budget).toBe(75);
+  });
+
+  it('the morning split holds every budget at the max daily budget limit', async () => {
+    const send = setup('auto', 0);
+    getLimits.mockResolvedValueOnce({ max_daily_budget: { SP: 20, SB: null, SD: null } });
+    await budgetPacerService.run('9', 'db', 'A1F83G8C2ARO7P', new Date('2026-11-02T08:00:00Z'));
+    const items = send.mock.calls[0]![2] as Array<{ budget: number }>;
+    expect(items.every((i) => i.budget <= 20)).toBe(true);
   });
 });

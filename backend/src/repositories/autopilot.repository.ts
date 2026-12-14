@@ -900,6 +900,20 @@ export const autopilotRepository = {
    * Records what the pacer did to one campaign. `original_budget` is write-once: the first
    * value seen is the one handed back, never a value the pacer itself set.
    */
+  /**
+   * Keeps the local copy of campaign budgets (all_campaign_list.budget_amount) in step with what
+   * Amazon accepted from the budget pacer, as undo does. Without it the copy waits for the next
+   * campaign sync, and a pacer run that compares against it could leave a budget (an afternoon
+   * top-up) standing for a whole day. Best-effort.
+   */
+  async storeCampaignBudgets(dbName: string, marketplaceId: string, rows: Array<{ campaign_id: string; budget: number }>): Promise<void> {
+    const pool = getTenantPool(dbName);
+    for (const r of rows) {
+      await pool.query('UPDATE all_campaign_list SET budget_amount = ? WHERE campaign_id = ? AND marketplace_id = ?',
+        [r.budget, r.campaign_id, marketplaceId]).catch(() => undefined);
+    }
+  },
+
   async saveBudgetState(
     dbName: string,
     marketplaceId: string,

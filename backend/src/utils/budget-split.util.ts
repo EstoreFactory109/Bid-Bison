@@ -139,7 +139,8 @@ export function planDay(
   const caps = campaigns.map((c, i) => {
     if (out0[i]) return minBudget;
     const usual = Math.max(0, c.spend30) / 30;
-    let cap = usual > 0 ? usual * DEMAND_HEADROOM : (own[i] ?? Infinity);
+    // No spend and no known budget: an even share of the day at most, never all of what is left.
+    let cap = usual > 0 ? usual * DEMAND_HEADROOM : (own[i] ?? money / n);
     if (own[i] != null) cap = Math.min(cap, own[i]!);
     return Math.max(cap, minBudget);
   });
@@ -187,14 +188,16 @@ export interface TopUpCandidate {
   sales30: number;
   ownBudget: number | null;
   stockFactor?: number;
+  /** The seller's account limit for this ad type's daily budget (Account limits), if any. */
+  maxBudget?: number | null;
 }
 
 /**
  * Who gets more budget now and how much. A campaign qualifies when it has used TOPUP_AT_USED_PCT
  * of today's budget or is on pace to run out before the day ends, sold in the last 30 days at a
  * ROAS at least the group's (`avgRoas`) or an ACoS at or under `targetAcos`, and is mostly in
- * stock. Best ROAS first, each at most TOPUP_STEP_PCT more and at most TOPUP_MAX_OF_OWN x its own
- * budget, all within `room` (the day's money not handed out yet).
+ * stock. Best ROAS first, each at most TOPUP_STEP_PCT more, at most TOPUP_MAX_OF_OWN x its own
+ * budget and never past the seller's max daily budget limit, all within `room` (the day's money not handed out yet).
  */
 export function planTopUps(
   room: number,
@@ -221,7 +224,8 @@ export function planTopUps(
     .sort((a, b) => roasOf(b) - roasOf(a));
   for (const c of eligible) {
     if (left <= 0) break;
-    const max = (c.ownBudget != null && c.ownBudget > 0 ? c.ownBudget : c.budget) * TOPUP_MAX_OF_OWN;
+    const fromOwn = (c.ownBudget != null && c.ownBudget > 0 ? c.ownBudget : c.budget) * TOPUP_MAX_OF_OWN;
+    const max = c.maxBudget != null && c.maxBudget > 0 ? Math.min(fromOwn, c.maxBudget) : fromOwn;
     const extra = Math.floor(Math.min(c.budget * (TOPUP_STEP_PCT / 100), max - c.budget, left) * f) / f;
     if (extra < c.budget * (TOPUP_MIN_PCT / 100)) continue;
     out.push({ id: c.id, budget: Math.round((c.budget + extra) * f) / f, extra });

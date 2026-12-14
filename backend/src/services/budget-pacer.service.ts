@@ -57,6 +57,7 @@ import { ymdInZone, zoneMidnightMs } from '../utils/zone-time.util.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { autopilotQueue } from '../lib/queue.js';
 import { loadStockDaysByAsin } from '../repositories/inventory.repository.js';
+import { maxBidRepository } from '../repositories/max-bid.repository.js';
 
 /** Held back from the cap: reports arrive about a day late, so today's spend is unseen. */
 export const SAFETY_BUFFER_PCT = 5;
@@ -190,6 +191,33 @@ export interface PacerStatus {
   pause_at_cap: boolean;
   /** What the pacer is waiting to do this month, for the seller's OK (asks only). */
   waiting: { action: 'pace' | 'floor' | 'pause'; message: string } | null;
+}
+
+/**
+ * Each campaign's own budget (the one it had before the pacer first changed it), from the
+ * pacer's memory. A NULL or 0 there is unknown and left out, so the caller falls back to the
+ * synced budget instead of reading it as 0.
+ */
+function ownBudgets(state: ReadonlyArray<{ campaign_id: string; original_budget: number | null }>): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const st of state) {
+    const v = Number(st.original_budget);
+    if (st.original_budget != null && Number.isFinite(v) && v > 0) out.set(String(st.campaign_id), v);
+  }
+  return out;
+}
+
+/**
+ * The seller's max daily budget per ad type (Account limits on the Keyword Report), read for the
+ * pacer: no budget it sends goes past it. Unreadable = no limit (the after-sync enforcement still
+ * lowers anything above it).
+ */
+async function budgetLimits(dbName: string, marketplaceId: string): Promise<(adType: string | null) => number | null> {
+  const l = await Promise.resolve().then(() => maxBidRepository.getLimits(dbName, marketplaceId)).catch(() => null);
+  return (adType) => {
+    const v = l?.max_daily_budget[adTypeOf(adType) as 'SP' | 'SB' | 'SD'] ?? null;
+    return v != null && v > 0 ? v : null;
+  };
 }
 
 export const budgetPacerService = {
@@ -433,7 +461,7 @@ export const budgetPacerService = {
     // daily spend, never above its own budget), money follows sales per spend and the products'
     // stock, floors while they fit. Before 90%, TOPUP_RESERVE_PCT is kept back for the afternoon
     // top-ups of campaigns that sell well and run short (live and acting only).
-    const own = new Map(state.map((st) => [String(st.campaign_id), Number(st.original_budget)]));
+    const own = ownBudgets(state);
     const stock = await this.stockFactors(dbName, marketplaceId, running.map((c) => c.id), today);
     // Top-ups run only in "Do it for me" (topUp() checks the same), so nothing is held back for
     // them in an approved "Ask me first" run; and the reserve never eats into the minimum budgets
@@ -447,6 +475,11 @@ export const budgetPacerService = {
       ownBudget: own.get(c.id) ?? snaps.get(c.id)?.budget ?? null,
       stockFactor: stock.get(c.id),
     })), minBudget, decimals, { floors: action !== 'tight' });
+    const limitOf = await budgetLimits(dbName, marketplaceId);
+    for (const [id, b] of budgets) {
+      const lim = limitOf(snaps.get(id)?.ad_type ?? null);
+      if (lim != null && b > lim) budgets.set(id, Math.max(minBudget, lim));
+    }
     const lowStock = [...stock.values()].filter((f) => f < 1).length;
     const changes = [...budgets.entries()].filter(([id, b]) => {
       const now = snaps.get(id)?.budget ?? null;
@@ -558,7 +591,11 @@ export const budgetPacerService = {
       if (!ids.length) continue;
       try {
         const r = await client.getBudgetUsage(t, ids);
-        for (const u of r.usage) usage.set(u.campaignId, { budget: u.budget, usedPct: u.usedPct });
+        for (const u of r.usage) {
+          // No budget in Amazon's answer: the stored one, so the day's room is never overstated.
+          const budget = u.budget > 0 ? u.budget : Number(snaps.get(u.campaignId)?.budget ?? 0);
+          usage.set(u.campaignId, { budget, usedPct: u.usedPct });
+        }
       } catch (err) {
         logger.warn(`budget-pacer: top-up ${t} usage read failed in ${dbName} mkt=${marketplaceId}: ${(err as Error).message}`);
       }
@@ -575,9 +612,10 @@ export const budgetPacerService = {
     const spend = perCampaign.reduce((a, c) => a + c.spend30, 0);
     const avgRoas = spend > 0 ? perCampaign.reduce((a, c) => a + c.sales30, 0) / spend : 0;
     const state = await autopilotRepository.listBudgetState(dbName, marketplaceId);
-    const own = new Map(state.map((st) => [String(st.campaign_id), Number(st.original_budget)]));
+    const own = ownBudgets(state);
     const stock = await this.stockFactors(dbName, marketplaceId, running, now);
 
+    const limitOf = await budgetLimits(dbName, marketplaceId);
     const tz = TIMEZONE_BY_MARKETPLACE[marketplaceId] ?? 'UTC';
     const day = ymdInZone(now.getTime(), tz);
     const dayStart = zoneMidnightMs(day, tz);
@@ -590,6 +628,7 @@ export const budgetPacerService = {
         id, budget: u.budget, usedPct: u.usedPct, level: p.level,
         spend30: per.get(id)?.spend30 ?? 0, sales30: per.get(id)?.sales30 ?? 0,
         ownBudget: own.get(id) ?? snaps.get(id)?.budget ?? null, stockFactor: stock.get(id),
+        maxBudget: limitOf(snaps.get(id)?.ad_type ?? null),
       }];
     });
     const plan = planTopUps(room, candidates, avgRoas, settings.target_acos ?? null, getBidLimits(marketplaceId).decimals);
@@ -728,6 +767,8 @@ export const budgetPacerService = {
       source: 'autopilot', source_name: 'Monthly budget',
     }));
     await changeEventService.record(dbName, history);
+    await autopilotRepository.storeCampaignBudgets(dbName, marketplaceId, landed
+      .filter((it) => it.budget !== undefined).map((it) => ({ campaign_id: it.id, budget: it.budget! })));
     await autopilotRepository.saveBudgetState(dbName, marketplaceId, landed.map((it) => ({
       campaign_id: it.id, ad_type: it.adType, original_budget: it.before.budget,
       last_budget: it.budget ?? it.before.budget,
@@ -793,6 +834,8 @@ export const budgetPacerService = {
       ];
     }));
 
+    await autopilotRepository.storeCampaignBudgets(dbName, marketplaceId, landed
+      .filter((it) => it.budget !== undefined && it.budget !== null).map((it) => ({ campaign_id: it.id, budget: Number(it.budget) })));
     if (what === 'all') {
       await autopilotRepository.clearBudgetState(dbName, marketplaceId, landed.map((it) => it.id));
     } else {
