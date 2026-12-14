@@ -102,11 +102,13 @@ export default function KpiStrip({ marketplaceId, refreshKey }: { marketplaceId:
   return (
     <div>
       <div className="d-flex flex-wrap gap-3">
-        <Tile label="Spent this month" value={fmtMoney(kpis.this_month.spend, c)}
-          help="Your ad spend from the 1st of this month up to yesterday."
-          sub={kpis.monthly_budget_cap != null
-            ? <span className="text-muted fs-7">of {fmtMoney(kpis.monthly_budget_cap, c)} budget</span>
-            : <span className="text-muted fs-7">no monthly limit</span>} />
+        <Tile label="All ad spend this month" value={fmtMoney(kpis.this_month.spend, c)}
+          help="All your ad campaigns together, from the 1st of this month up to yesterday. The monthly budget counts only the campaigns Autopilot manages, shown in the bar below."
+          sub={kpis.monthly_budget_cap != null && budget?.pace
+            ? <span className="text-muted fs-7">Autopilot's campaigns: {fmtMoney(budget.pace.spent, c)} of {fmtMoney(kpis.monthly_budget_cap, c)}</span>
+            : kpis.monthly_budget_cap != null
+              ? <span className="text-muted fs-7">monthly budget {fmtMoney(kpis.monthly_budget_cap, c)}</span>
+              : <span className="text-muted fs-7">no monthly limit</span>} />
         <Tooltip title="Ad spend ÷ ad sales. Lower is better.">
           <div className="border border-gray-300 rounded px-4 py-3 flex-grow-1" style={{ minWidth: 150 }}>
             <div className="text-muted fs-7">ACoS (last 30 days)</div>
@@ -137,7 +139,8 @@ export default function KpiStrip({ marketplaceId, refreshKey }: { marketplaceId:
 }
 
 /**
- * "£1,240 of £3,000 spent · on track · £58 today".
+ * "Autopilot's campaigns this month: £1,240 of £3,000 spent · on track · £58 today". Only the campaigns
+ * Autopilot manages count against the budget; the tile above shows the whole account.
  *
  * The text says what really happened: in practice mode nothing changes on Amazon, in
  * "Ask me first" nothing changes until the seller presses Approve, and at the cap the
@@ -210,7 +213,7 @@ function BudgetBar({ budget, marketplaceId, onChange }: { budget: Budget; market
     <div className="border border-gray-300 rounded px-4 py-3 mt-3">
       <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
         <div className="fs-6 fw-semibold text-gray-900">
-          This month: {fmtMoney(p.spent, c)} of {fmtMoney(budget.cap, c)} spent
+          Autopilot's campaigns this month: {fmtMoney(p.spent, c)} of {fmtMoney(budget.cap, c)} spent
         </div>
         <div className="d-flex gap-2 align-items-center">
           <Tag color={look.tag} bordered={false}>{tagText}</Tag>
