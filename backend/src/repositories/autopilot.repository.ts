@@ -1053,6 +1053,27 @@ export const autopilotRepository = {
     return new Map((rows as RowDataPacket[]).map((r) => [String(r['asin']), Number(r['spend'] ?? 0)]));
   },
 
+  /** Sponsored Products ad sales per campaign and advertised ASIN over [start, end] (7-day sales). */
+  async spSalesByCampaignAsin(
+    dbName: string, marketplaceId: string, campaignIds: string[], start: string, end: string,
+  ): Promise<Map<string, Array<{ asin: string; sales: number }>>> {
+    const out = new Map<string, Array<{ asin: string; sales: number }>>();
+    // The dates go into the SQL text (readIn binds only the marketplace and the ids): days only.
+    const day = /^\d{4}-\d{2}-\d{2}$/;
+    if (!campaignIds.length || !day.test(start) || !day.test(end)) return out;
+    const rows = await readIn(getTenantPool(dbName),
+      `SELECT campaign_id, UPPER(advertised_asin) AS asin, COALESCE(SUM(sales7d), 0) AS sales
+         FROM sp_advertised_product_report
+        WHERE marketplace_id = ? AND campaign_id IN (%IN%) AND NULLIF(advertised_asin, '') IS NOT NULL
+          AND report_date BETWEEN '${start}' AND '${end}'
+        GROUP BY campaign_id, UPPER(advertised_asin)`, marketplaceId, campaignIds);
+    for (const r of rows) {
+      const id = String(r['campaign_id']);
+      out.set(id, [...(out.get(id) ?? []), { asin: String(r['asin']), sales: Number(r['sales']) || 0 }]);
+    }
+    return out;
+  },
+
   async campaignsAdvertising(dbName: string, marketplaceId: string, asins: string[]): Promise<string[]> {
     const rows = await productAdRows(getTenantPool(dbName), marketplaceId, 'asin', asins);
     return [...new Set(rows.map((r) => r.campaign_id))];

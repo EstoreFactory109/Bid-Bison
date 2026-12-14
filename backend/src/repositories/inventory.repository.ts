@@ -7,7 +7,7 @@
  */
 import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { logger } from '../utils/logger.js';
-import type { DailyUnitsRow } from '../utils/inventory-guard.util.js';
+import { computeDaysOfStock, type DailyUnitsRow } from '../utils/inventory-guard.util.js';
 // ymdOf: a DATE column (mysql2 Date) or string as YYYY-MM-DD; undefined when empty or invalid.
 import { dateValueToYmd as ymdOf, shiftYmdUtc, todayYmd } from '../utils/time.util.js';
 import { chunk as chunked } from '../utils/number.util.js';
@@ -666,4 +666,36 @@ export async function resolveGuardAsins(
       .map(r => String(r['asin'] ?? '').trim().toUpperCase())
       .filter(Boolean),
   )];
+}
+
+/**
+ * Days of stock left per ASIN, read the way the stock rule reads them: fulfillable units over the
+ * 30-day sales rate of the days that have data. Infinity = stock with no measurable sales; 0 = no
+ * fulfillable stock; null = no reading (never to be read as out of stock). Used by the monthly
+ * budget pacer to move money away from products that cannot sell.
+ */
+export async function loadStockDaysByAsin(
+  pool: Pool,
+  marketplaceId: string,
+  asins: string[],
+  start: string,
+  end: string,
+): Promise<Map<string, number | null>> {
+  const out = new Map<string, number | null>();
+  if (!asins.length) return out;
+  const [stock, units, oos] = await Promise.all([
+    loadStockByAsin(pool, marketplaceId, asins),
+    loadDailyUnitsByAsin(pool, marketplaceId, asins, start, end),
+    loadOutOfStockDates(pool, marketplaceId, asins, start, end),
+  ]);
+  for (const asin of asins) {
+    const s = stock.stock.get(asin);
+    if (!s) { out.set(asin, null); continue; }
+    const d = computeDaysOfStock({
+      stockQty: s.qty, stockSource: s.source, dailyUnits: units.units.get(asin) ?? [],
+      salesSource: units.sources.get(asin), outOfStockDates: oos.get(asin), windowDays: 30,
+    });
+    out.set(asin, d.ok ? (d.infinite ? Infinity : d.daysRemaining) : s.qty <= 0 ? 0 : null);
+  }
+  return out;
 }

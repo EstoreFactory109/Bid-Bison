@@ -40,7 +40,6 @@ import { changeEventRepository } from '../repositories/change-event.repository.j
 import { changeEventService, acceptedIds, adTypeOf, type ChangeEventInput } from './change-event.service.js';
 import { flattenBuckets } from './autopilot.service.js';
 import { getBidLimits, minDailyBudget } from '../utils/bid-limits.util.js';
-import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
 import { ymd, addDays } from '../utils/time.util.js';
 import { DATA_STALE_DAYS } from '../utils/ai-check.util.js';
@@ -48,6 +47,16 @@ import { round2 } from '../utils/number.util.js';
 import { NEWEST_REPORT_DAY_SQL } from '../utils/report-day-sql.util.js';
 import { queueAutopilotNotice } from '../queues/email-sequence.queue.js';
 import { isBreakerPause } from '../utils/autopilot-guard.util.js';
+import {
+  planDay, planTopUps, stockFactorOf, TOPUP_RESERVE_PCT, TOPUP_LOCAL_HOURS,
+  type DayCampaign, type TopUpCandidate,
+} from '../utils/budget-split.util.js';
+import { budgetPace } from '../utils/budget-pace.util.js';
+import { TIMEZONE_BY_MARKETPLACE, currencySymbolFor } from '../utils/marketplace.data.js';
+import { ymdInZone, zoneMidnightMs } from '../utils/zone-time.util.js';
+import { getTenantPool } from '../lib/tenant-db.js';
+import { autopilotQueue } from '../lib/queue.js';
+import { loadStockDaysByAsin } from '../repositories/inventory.repository.js';
 
 /** Held back from the cap: reports arrive about a day late, so today's spend is unseen. */
 export const SAFETY_BUFFER_PCT = 5;
@@ -127,88 +136,6 @@ export interface PaceCampaign {
   id: string;
   spend30: number;
   sales30: number;
-}
-
-/**
- * Shares one day's money across campaigns. Pure, for the tests.
- *
- * Each campaign starts from its share of the last 30 days' spend (where the money already
- * goes), nudged by how well it turns spend into sales against the group (ROAS relative to
- * the average, held between ×0.5 and ×2). A campaign with no recent spend gets a small,
- * equal starter share so it is not starved to zero. Nobody goes below `minBudget`.
- */
-export function splitBudget(
-  allowed: number,
-  campaigns: PaceCampaign[],
-  minBudget: number,
-  decimals = 2,
-  floors?: ReadonlyMap<string, number>,
-): Map<string, number> {
-  const out = new Map<string, number>();
-  if (!campaigns.length) return out;
-
-  const totalSpend = campaigns.reduce((a, c) => a + Math.max(0, c.spend30), 0);
-  const totalSales = campaigns.reduce((a, c) => a + Math.max(0, c.sales30), 0);
-  const avgRoas = totalSpend > 0 ? totalSales / totalSpend : 0;
-  const starter = totalSpend > 0 ? totalSpend * 0.02 : 1;
-
-  const weights = campaigns.map((c) => {
-    const base = c.spend30 > 0 ? c.spend30 : starter;
-    const roas = c.spend30 > 0 ? c.sales30 / c.spend30 : avgRoas;
-    const factor = avgRoas > 0 ? Math.min(2, Math.max(0.5, roas / avgRoas)) : 1;
-    return base * factor;
-  });
-  const sum = weights.reduce((a, w) => a + w, 0) || 1;
-
-  const f = 10 ** decimals;
-  const shares = campaigns.map((_, i) => (allowed * weights[i]!) / sum);
-  const lifted = floors && floors.size ? withFloors(shares, campaigns.map((c) => floors.get(c.id) ?? 0), allowed) : shares;
-  campaigns.forEach((c, i) => {
-    out.set(c.id, Math.max(minBudget, Math.floor(lifted[i]! * f) / f));
-  });
-  return out;
-}
-
-/**
- * Each campaign's minimum while pacing (ad expert, Nov 2026): CAMPAIGN_FLOOR_SHARE of its own
- * budget, so launch and brand defence campaigns are not starved by the split.
- */
-export const CAMPAIGN_FLOOR_SHARE = 0.5;
-
-/**
- * Lifts shares under their floor up to it, taking the difference from the campaigns above their
- * floor (in proportion to how far above they are), so the total stays `allowed`. When the floors
- * alone are more than `allowed`, every campaign gets its floor scaled down to fit. Pure.
- */
-export function withFloors(shares: number[], floors: number[], allowed: number): number[] {
-  const sumFloors = floors.reduce((a, v) => a + Math.max(0, v), 0);
-  if (sumFloors <= 0) return shares;
-  if (sumFloors >= allowed) return floors.map((v) => (Math.max(0, v) * allowed) / sumFloors);
-  const deficit = shares.reduce((a, s, i) => a + Math.max(0, floors[i]! - s), 0);
-  if (deficit <= 0) return shares;
-  const slack = shares.reduce((a, s, i) => a + Math.max(0, s - floors[i]!), 0);
-  return shares.map((s, i) => {
-    const fl = floors[i]!;
-    if (s <= fl) return fl;
-    return s - (deficit * (s - fl)) / (slack || 1);
-  });
-}
-
-/**
- * Holds each pacer budget at the campaign's own budget (unknown = not held), never under
- * `minBudget`. Pure.
- */
-export function holdAtOwnBudgets(
-  budgets: Map<string, number>,
-  ownBudget: (id: string) => number | null | undefined,
-  minBudget: number,
-): Map<string, number> {
-  const out = new Map<string, number>();
-  for (const [id, b] of budgets) {
-    const own = Number(ownBudget(id));
-    out.set(id, Number.isFinite(own) && own > 0 ? Math.max(minBudget, Math.min(b, own)) : b);
-  }
-  return out;
 }
 
 /** The smallest daily budget Amazon takes: 1 in most currencies, 100 in yen. */
@@ -502,24 +429,25 @@ export const budgetPacerService = {
     }
 
     // ── on the way (90%+ included): share today's money ────────────────────────
-    // Each campaign keeps at least half its own budget (the one it had before the pacer) while
-    // pacing; from 90% the money left is shared evenly by the weights alone.
+    // utils/budget-split.util.ts planDay: no campaign gets more than it can use (about its usual
+    // daily spend, never above its own budget), money follows sales per spend and the products'
+    // stock, floors while they fit. Before 90%, TOPUP_RESERVE_PCT is kept back for the afternoon
+    // top-ups of campaigns that sell well and run short (live and acting only).
     const own = new Map(state.map((st) => [String(st.campaign_id), Number(st.original_budget)]));
-    const floors = new Map<string, number>();
-    if (action !== 'tight') {
-      for (const c of running) {
-        const base = own.get(c.id) ?? snaps.get(c.id)?.budget ?? null;
-        if (base != null && base > 0) floors.set(c.id, Math.max(minBudget, base * CAMPAIGN_FLOOR_SHARE));
-      }
-    }
-    // A cap is a ceiling, never a reason to spend more: no campaign goes above its own budget
-    // (the one it had before the pacer). Without this a cap above the usual spend raised every
-    // budget to hand the whole cap out (review, Dec 2026).
-    const budgets = holdAtOwnBudgets(
-      splitBudget(pace.allowedToday, running, minBudget, decimals, floors),
-      (id) => own.get(id) ?? snaps.get(id)?.budget ?? null,
-      minBudget,
-    );
+    const stock = await this.stockFactors(dbName, marketplaceId, running.map((c) => c.id), today);
+    // Top-ups run only in "Do it for me" (topUp() checks the same), so nothing is held back for
+    // them in an approved "Ask me first" run; and the reserve never eats into the minimum budgets
+    // (a tight day that barely covers them keeps all of it in the morning).
+    const topUps = act && action === 'pace' && settings!.mode === 'auto';
+    const dayMoney = topUps
+      ? Math.max(pace.allowedToday * (1 - TOPUP_RESERVE_PCT / 100), Math.min(pace.allowedToday, running.length * minBudget))
+      : pace.allowedToday;
+    const budgets = planDay(dayMoney, running.map((c): DayCampaign => ({
+      ...c,
+      ownBudget: own.get(c.id) ?? snaps.get(c.id)?.budget ?? null,
+      stockFactor: stock.get(c.id),
+    })), minBudget, decimals, { floors: action !== 'tight' });
+    const lowStock = [...stock.values()].filter((f) => f < 1).length;
     const changes = [...budgets.entries()].filter(([id, b]) => {
       const now = snaps.get(id)?.budget ?? null;
       if (now == null || now <= 0) return true;
@@ -536,13 +464,153 @@ export const budgetPacerService = {
     const pacing = action === 'tight'
       ? `${Math.round(pace.spentPct)}% of the budget is spent, so the rest is shared evenly over the days left and the AI is not raising bids until the 1st.`
       : pace.status === 'ahead' ? 'Spending is ahead of plan, so today is tighter.' : 'On track.';
-    const msg = `${asks && changes.length ? prefix : practice}Spent ${money(pace.spent)} of ${money(cap)} this month. ${pacing} Today's budget is ${money(pace.allowedToday)}, shared across ${budgets.size} campaign(s)${changes.length ? ` (${act ? sent : changes.length} budget(s) ${asks ? 'to change' : 'changed'})` : ''}.`;
+    const stockNote = lowStock ? ` ${lowStock} campaign(s) get less because products they sell are low on or out of stock.` : '';
+    const reserveNote = topUps && pace.allowedToday - dayMoney >= 0.01 ? ` ${money(pace.allowedToday - dayMoney)} is kept back to top up campaigns that sell well if they run short later today.` : '';
+    const msg = `${asks && changes.length ? prefix : practice}Spent ${money(pace.spent)} of ${money(cap)} this month. ${pacing} Today's budget is ${money(pace.allowedToday)}, shared across ${budgets.size} campaign(s)${changes.length ? ` (${act ? sent : changes.length} budget(s) ${asks ? 'to change' : 'changed'})` : ''}.${stockNote}${reserveNote}`;
     await autopilotRepository.addEvent(dbName, {
       marketplace_id: marketplaceId, kind: 'budget_paced',
-      detail: { ...pace, changed: act ? sent : changes.length, asks: asks && changes.length > 0, action: 'pace', message: msg }, message: msg,
+      detail: {
+        ...pace, changed: act ? sent : changes.length, asks: asks && changes.length > 0, action: 'pace', message: msg,
+        // Read by topUp(): the day's money and whether top-ups were planned for it.
+        top_ups: topUps && pace.allowedToday - dayMoney >= 0.01, low_stock: lowStock,
+      }, message: msg,
     });
+    if (topUps && pace.allowedToday - dayMoney >= 0.01) await this.scheduleTopUps(userId, dbName, marketplaceId, today);
     logger.info(`budget-pacer: ${act ? 'live' : asks ? 'asking' : 'practice'} userId=${userId} mkt=${marketplaceId} spent=${pace.spent}/${cap} today=${pace.allowedToday} changes=${changes.length}`);
     return 'paced';
+  },
+
+  /**
+   * How much of each campaign's selling is in stock (utils/budget-split.util.ts stockFactorOf),
+   * from its Sponsored Products ad sales per ASIN in the last 30 days and the stock rule's days of
+   * stock. Campaigns with no product data (SB / SD, or nothing sold) are left out = 1. Best-effort:
+   * a failed read means no stock adjustment, never a cut.
+   */
+  async stockFactors(dbName: string, marketplaceId: string, campaignIds: string[], today: Date): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    if (!campaignIds.length) return out;
+    try {
+      const end = addDays(ymd(today), -1);
+      const start = addDays(end, -29);
+      const byCampaign = await autopilotRepository.spSalesByCampaignAsin(dbName, marketplaceId, campaignIds, start, end);
+      const asins = [...new Set([...byCampaign.values()].flat().filter((r) => r.sales > 0).map((r) => r.asin))];
+      if (!asins.length) return out;
+      const days = await loadStockDaysByAsin(getTenantPool(dbName), marketplaceId, asins, start, end);
+      for (const [id, rows] of byCampaign) out.set(id, stockFactorOf(rows, days));
+    } catch (err) {
+      logger.warn(`budget-pacer: stock read failed in ${dbName} mkt=${marketplaceId}, no stock adjustment: ${(err as Error).message}`);
+    }
+    return out;
+  },
+
+  /**
+   * Queues today's top-up checks (TOPUP_LOCAL_HOURS in the marketplace's own day) that are still
+   * ahead. One job id per account, marketplace, local day and hour, so a second pacer run the same
+   * day adds nothing. Best-effort.
+   */
+  async scheduleTopUps(userId: string, dbName: string, marketplaceId: string, now: Date): Promise<void> {
+    const tz = TIMEZONE_BY_MARKETPLACE[marketplaceId] ?? 'UTC';
+    const day = ymdInZone(now.getTime(), tz);
+    const midnight = zoneMidnightMs(day, tz);
+    for (const h of TOPUP_LOCAL_HOURS) {
+      const delay = midnight + h * 3_600_000 - now.getTime();
+      if (delay < 5 * 60_000) continue;
+      await autopilotQueue.add(
+        'budget-topup',
+        { userId, dbName, marketplaceId, trigger: 'manual', task: 'topup' },
+        { jobId: `autopilot_topup_${userId}_${marketplaceId}_${day}_${h}`, delay, removeOnComplete: { age: 2 * 86_400 }, removeOnFail: { age: 7 * 86_400 } },
+      ).catch((err: Error) => logger.warn(`budget-pacer: top-up not queued userId=${userId} mkt=${marketplaceId}: ${err.message}`));
+    }
+  },
+
+  /**
+   * The afternoon top-up (senior's brief, Dec 2026): campaigns that sell well and have used most
+   * of today's budget get more now, from today's money not handed out yet (the morning keeps
+   * TOPUP_RESERVE_PCT back, and campaigns that cannot use their share leave some too). Runs only
+   * when the morning run of today acted live and planned top-ups, so it never acts in practice
+   * mode, in "Ask me first", from 90% of the cap, or while Autopilot is paused. Never past the
+   * day's money; the next morning run sets every budget again.
+   */
+  async topUp(userId: string, dbName: string, marketplaceId: string, now = new Date()): Promise<string> {
+    if (!isPacerLive()) return 'practice';
+    const settings = await autopilotRepository.getSettings(dbName, marketplaceId);
+    if (!settings?.monthly_budget_cap || settings.mode !== 'auto' || settings.paused_at != null) return 'not acting';
+    const last = await autopilotRepository.lastEventOfKind(dbName, marketplaceId, ['budget_paced', 'budget_cap_reached', 'budget_restored', 'budget_waiting']);
+    const detail = (last?.detail ?? null) as { top_ups?: boolean; allowedToday?: number; month?: string } | null;
+    // Today's morning run, and it planned top-ups (pace, not tight, acted live).
+    if (last?.kind !== 'budget_paced' || !detail?.top_ups || !(Number(detail.allowedToday) > 0)
+      || now.getTime() / 1000 - last.created_at > 20 * 3600) return 'no top-ups today';
+
+    const managed = await autopilotRepository.listManagedCampaignIds(dbName, marketplaceId);
+    if (!managed.length) return 'no managed campaigns';
+    const snaps = await changeEventRepository.campaigns(dbName, marketplaceId, managed);
+    const running = managed.filter((id) => {
+      const st = String(snaps.get(id)?.state ?? 'ENABLED').toUpperCase();
+      return st !== 'PAUSED' && st !== 'ARCHIVED';
+    });
+    if (!running.length) return 'nothing running';
+
+    // Amazon's live budget usage, per ad type.
+    const client = new AmazonAdvertisingClient(dbName, marketplaceId);
+    const usage = new Map<string, { budget: number; usedPct: number }>();
+    for (const t of ['SP', 'SB', 'SD'] as const) {
+      const ids = running.filter((id) => adTypeOf(snaps.get(id)?.ad_type ?? null) === t);
+      if (!ids.length) continue;
+      try {
+        const r = await client.getBudgetUsage(t, ids);
+        for (const u of r.usage) usage.set(u.campaignId, { budget: u.budget, usedPct: u.usedPct });
+      } catch (err) {
+        logger.warn(`budget-pacer: top-up ${t} usage read failed in ${dbName} mkt=${marketplaceId}: ${(err as Error).message}`);
+      }
+    }
+    if (!usage.size) return 'no usage';
+
+    // Room = today's money minus every running campaign's budget now (unread = its stored budget).
+    const handedOut = running.reduce((a, id) => a + (usage.get(id)?.budget ?? Number(snaps.get(id)?.budget ?? 0)), 0);
+    const room = Number(detail.allowedToday) - handedOut;
+    if (room <= 0) return 'no room';
+
+    const { perCampaign } = await this.measure(dbName, marketplaceId, managed, now);
+    const per = new Map(perCampaign.map((c) => [c.id, c]));
+    const spend = perCampaign.reduce((a, c) => a + c.spend30, 0);
+    const avgRoas = spend > 0 ? perCampaign.reduce((a, c) => a + c.sales30, 0) / spend : 0;
+    const state = await autopilotRepository.listBudgetState(dbName, marketplaceId);
+    const own = new Map(state.map((st) => [String(st.campaign_id), Number(st.original_budget)]));
+    const stock = await this.stockFactors(dbName, marketplaceId, running, now);
+
+    const tz = TIMEZONE_BY_MARKETPLACE[marketplaceId] ?? 'UTC';
+    const day = ymdInZone(now.getTime(), tz);
+    const dayStart = zoneMidnightMs(day, tz);
+    const dayEnd = zoneMidnightMs(addDays(day, 1), tz);
+    const candidates: TopUpCandidate[] = running.flatMap((id) => {
+      const u = usage.get(id);
+      if (!u) return [];
+      const p = budgetPace(u.budget, u.usedPct, now.getTime(), dayStart, dayEnd);
+      return [{
+        id, budget: u.budget, usedPct: u.usedPct, level: p.level,
+        spend30: per.get(id)?.spend30 ?? 0, sales30: per.get(id)?.sales30 ?? 0,
+        ownBudget: own.get(id) ?? snaps.get(id)?.budget ?? null, stockFactor: stock.get(id),
+      }];
+    });
+    const plan = planTopUps(room, candidates, avgRoas, settings.target_acos ?? null, getBidLimits(marketplaceId).decimals);
+    if (!plan.length) return 'nobody to top up';
+
+    const sent = await this.send(dbName, marketplaceId, plan.map((p) => ({
+      id: p.id, adType: snaps.get(p.id)?.ad_type ?? null, budget: p.budget,
+      before: { budget: usage.get(p.id)?.budget ?? snaps.get(p.id)?.budget ?? null, state: snaps.get(p.id)?.state ?? null },
+      name: snaps.get(p.id)?.name ?? null,
+    })), null);
+    if (!sent) return 'refused';
+    const cur = currencySymbolFor(marketplaceId);
+    const extra = plan.reduce((a, p) => a + p.extra, 0);
+    const msg = `${sent} campaign(s) selling well were close to running out of budget, so Autopilot gave them ${cur}${extra.toFixed(2)} more for today, within today's share of the monthly budget.`;
+    await autopilotRepository.addEvent(dbName, {
+      marketplace_id: marketplaceId, kind: 'budget_topup',
+      detail: { message: msg, month: detail.month, room: round2(room), topped: plan.map((p) => ({ id: p.id, budget: p.budget, extra: p.extra })) },
+      message: msg,
+    });
+    logger.info(`budget-pacer: top-up userId=${userId} mkt=${marketplaceId} room=${round2(room)} campaigns=${sent} extra=${round2(extra)}`);
+    return 'topped up';
   },
 
   /** The seller's OK in "Ask me first": runs today's pacing once, changes included. */

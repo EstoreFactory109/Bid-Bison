@@ -5,6 +5,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: vi.fn() }));
+const getBudgetUsage = vi.fn();
+vi.mock('../../lib/amazon-advertising.client.js', () => ({
+  // A class, not vi.fn(): restoreAllMocks would drop a mocked implementation.
+  AmazonAdvertisingClient: class { getBudgetUsage = (...a: unknown[]) => getBudgetUsage(...a); },
+}));
 vi.mock('../../queues/email-sequence.queue.js', () => ({ queueAutopilotNotice: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../../repositories/autopilot.repository.js', () => ({
   autopilotRepository: {
@@ -24,7 +29,7 @@ vi.mock('../../repositories/change-event.repository.js', () => ({
   },
 }));
 
-import { budgetPacerService, reportsTooOld, holdAtOwnBudgets } from '../../services/budget-pacer.service.js';
+import { budgetPacerService, reportsTooOld } from '../../services/budget-pacer.service.js';
 import { autopilotRepository } from '../../repositories/autopilot.repository.js';
 import { queueAutopilotNotice } from '../../queues/email-sequence.queue.js';
 import { changeEventRepository } from '../../repositories/change-event.repository.js';
@@ -47,16 +52,11 @@ function setup(mode: 'auto' | 'suggest', spent: number, pauseAtCap = false) {
     spentThisMonth: spent, dataThrough: '2026-11-24', newestDay: '2026-11-24',
     perCampaign: [{ id: 'c1', spend30: 100, sales30: 300 }, { id: 'c2', spend30: 100, sales30: 200 }],
   } as never);
+  vi.spyOn(budgetPacerService, 'stockFactors').mockResolvedValue(new Map());
+  vi.spyOn(budgetPacerService, 'scheduleTopUps').mockResolvedValue(undefined);
   vi.spyOn(budgetPacerService, 'syncRaisesStop').mockResolvedValue(undefined as never);
   return vi.spyOn(budgetPacerService, 'send').mockResolvedValue(2 as never);
 }
-
-describe('holdAtOwnBudgets', () => {
-  it('holds at the own budget, never under the minimum, unknown left alone', () => {
-    const out = holdAtOwnBudgets(new Map([['a', 80], ['b', 5], ['c', 40]]), (id) => ({ a: 50, b: 0.5, c: null } as Record<string, number | null>)[id], 1);
-    expect([...out]).toEqual([['a', 50], ['b', 1], ['c', 40]]);
-  });
-});
 
 describe('reportsTooOld', () => {
   it('none at all is too old', () => expect(reportsTooOld(null, TODAY)).toBe(true));
@@ -159,11 +159,69 @@ describe('monthly budget in "Ask me first"', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('"Do it for me" keeps money back for the afternoon top-ups; an approved "Ask me first" does not', async () => {
+    setup('auto', 100);
+    await budgetPacerService.run('9', 'db', 'A1F83G8C2ARO7P', TODAY);
+    expect(budgetPacerService.scheduleTopUps).toHaveBeenCalledTimes(1);
+    expect(lastEvent().detail['top_ups']).toBe(true);
+    vi.clearAllMocks();
+    setup('suggest', 100);
+    await budgetPacerService.run('9', 'db', 'A1F83G8C2ARO7P', TODAY, { approved: true });
+    expect(budgetPacerService.scheduleTopUps).not.toHaveBeenCalled();
+    expect(lastEvent().detail['top_ups']).toBe(false);
+  });
+
   it('practice mode never changes anything, whatever the mode', async () => {
     delete process.env['AUTOPILOT_BUDGET_PACER_LIVE'];
     const send = setup('auto', 300, true);
     await budgetPacerService.run('9', 'db', 'A1F83G8C2ARO7P', TODAY);
     expect(send).not.toHaveBeenCalled();
     expect(lastEvent().message).toMatch(/^Practice run/);
+  });
+});
+
+describe('afternoon top-up (budget-split.util planTopUps)', () => {
+  const NOW = new Date('2026-11-25T21:00:00Z'); // 16:00 in New York
+  beforeEach(() => { process.env['AUTOPILOT_BUDGET_PACER_LIVE'] = 'true'; vi.clearAllMocks(); });
+  afterEach(() => { delete process.env['AUTOPILOT_BUDGET_PACER_LIVE']; vi.restoreAllMocks(); });
+
+  function morning(detail: Record<string, unknown> | null, kind = 'budget_paced') {
+    const send = setup('auto', 100);
+    repo['lastEventOfKind']!.mockResolvedValue(detail ? { kind, created_at: NOW.getTime() / 1000 - 8 * 3600, detail } : null);
+    return send;
+  }
+
+  it('practice mode never tops up', async () => {
+    delete process.env['AUTOPILOT_BUDGET_PACER_LIVE'];
+    expect(await budgetPacerService.topUp('9', 'db', 'ATVPDKIKX0DER', NOW)).toBe('practice');
+  });
+
+  it('nothing without a morning run that planned top-ups (tight month, Ask me first, practice)', async () => {
+    morning({ top_ups: false, allowedToday: 200 });
+    expect(await budgetPacerService.topUp('9', 'db', 'ATVPDKIKX0DER', NOW)).toBe('no top-ups today');
+    expect(getBudgetUsage).not.toHaveBeenCalled();
+  });
+
+  it('gives the selling campaign that is running out more, within the day\'s money', async () => {
+    const send = morning({ top_ups: true, allowedToday: 120 });
+    // c1: ROAS 3 (above the group's 2.5), 95% used; c2: ROAS 2, 95% used. Room = 120 - 100 = 20.
+    getBudgetUsage.mockResolvedValue({ usage: [
+      { campaignId: 'c1', budget: 50, usedPct: 95, updatedAt: null },
+      { campaignId: 'c2', budget: 50, usedPct: 95, updatedAt: null },
+    ], errors: [] });
+    expect(await budgetPacerService.topUp('9', 'db', 'ATVPDKIKX0DER', NOW)).toBe('topped up');
+    const items = send.mock.calls[0]![2] as Array<{ id: string; budget: number }>;
+    expect(items).toEqual([expect.objectContaining({ id: 'c1', budget: 70 })]);
+    expect(lastEvent().kind).toBe('budget_topup');
+  });
+
+  it('no room left in the day = nothing sent', async () => {
+    const send = morning({ top_ups: true, allowedToday: 100 });
+    getBudgetUsage.mockResolvedValue({ usage: [
+      { campaignId: 'c1', budget: 50, usedPct: 95, updatedAt: null },
+      { campaignId: 'c2', budget: 50, usedPct: 95, updatedAt: null },
+    ], errors: [] });
+    expect(await budgetPacerService.topUp('9', 'db', 'ATVPDKIKX0DER', NOW)).toBe('no room');
+    expect(send).not.toHaveBeenCalled();
   });
 });

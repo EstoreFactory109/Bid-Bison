@@ -407,8 +407,11 @@ export interface AutopilotJobData {
   dbName:        string;
   marketplaceId: string;
   trigger:       PlanTrigger;
-  /** 'plan' (default) builds a plan; 'pace' runs the monthly budget pacer. */
-  task?:         'plan' | 'pace';
+  /**
+   * 'plan' (default) builds a plan; 'pace' runs the monthly budget pacer; 'topup' is one of the
+   * pacer's afternoon checks (budgetPacerService.topUp), queued by the morning run.
+   */
+  task?:         'plan' | 'pace' | 'topup';
   /** How many times a plan has been retried while waiting for the account's first data. */
   attempt?:      number;
 }

@@ -1,6 +1,6 @@
 /**
  * The pure pieces behind the redesigned Autopilot page:
- *   - the monthly budget pacer's arithmetic (paceMonth, splitBudget, minDailyBudget);
+ *   - the monthly budget pacer's arithmetic (paceMonth, minDailyBudget; the split is in budget-split.test.ts);
  *   - the one-sentence status (statusOf) — every state a seller can be in has one line,
  *     and "waiting for data" is never shown as a silent "pending";
  *   - the timeline's daily wording, the ASIN cleaner and the default bid limits.
@@ -9,7 +9,7 @@ import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: vi.fn() }));
 
-import { paceMonth, splitBudget, minDailyBudget } from '../../services/budget-pacer.service.js';
+import { paceMonth, minDailyBudget } from '../../services/budget-pacer.service.js';
 import { statusOf, dailySummary, nextWeeklyCheck, type StatusInput } from '../../services/autopilot-insights.service.js';
 import { dayCountsOf, dayCountsSql } from '../../utils/change-day-counts.util.js';
 import { movedIntoSql, movedTermBlockSql } from '../../utils/harvest-log.util.js';
@@ -40,28 +40,7 @@ describe('paceMonth', () => {
   });
 });
 
-describe('splitBudget', () => {
-  it('gives more to the campaign that turns spend into sales best, and sums to the day', () => {
-    const out = splitBudget(100, [
-      { id: 'good', spend30: 300, sales30: 1500 },
-      { id: 'poor', spend30: 300, sales30: 300 },
-    ], 1);
-    expect(out.get('good')!).toBeGreaterThan(out.get('poor')!);
-    expect(out.get('good')! + out.get('poor')!).toBeLessThanOrEqual(100);
-  });
-
-  it('never goes below the minimum, and gives a new campaign a starter share', () => {
-    const out = splitBudget(10, [
-      { id: 'a', spend30: 1000, sales30: 3000 },
-      { id: 'new', spend30: 0, sales30: 0 },
-    ], 1);
-    expect(out.get('new')).toBeGreaterThanOrEqual(1);
-  });
-
-  it('is empty with no campaigns', () => {
-    expect(splitBudget(50, [], 1).size).toBe(0);
-  });
-
+describe('minDailyBudget', () => {
   it('uses whole yen in Japan', () => {
     expect(minDailyBudget('A1VC38T7YXB528')).toBe(100);
     expect(minDailyBudget('ATVPDKIKX0DER')).toBe(1);

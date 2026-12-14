@@ -59,6 +59,12 @@ async function runAutopilot(data: AutopilotJobData): Promise<void> {
 
   // The monthly budget pacer rides the same queue. It runs even when Autopilot is off or
   // paused: that is exactly when it must hand budgets back.
+  if (data.task === 'topup') {
+    if (!(await appSettingsRepository.getAutopilotEnabled())) return;
+    const outcome = await budgetPacerService.topUp(userId, dbName, marketplaceId);
+    logger.info(`autopilot: budget top-up ${outcome} userId=${userId} mkt=${marketplaceId}`);
+    return;
+  }
   if (data.task === 'pace') {
     if (!(await appSettingsRepository.getAutopilotEnabled())) return;
     const outcome = await budgetPacerService.run(userId, dbName, marketplaceId);
