@@ -204,6 +204,12 @@ describe('self-serve check (asked before eStore Factory starts a plan)', () => {
     vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row });
     expect(await svc.checkSelfServe(ask)).toEqual({ selfServe: false });
   });
+  it('a customer moved to the eStore Factory sign-in who still pays Bid Bison directly is self-serve (their own row)', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row, email: 'old@example.com' });
+    vi.mocked(repo.findByEmail).mockResolvedValue({ ...row, billing_owner: null, sf_user_id: 'esf-u1', stripe_status: 'active', stripe_renewal_date: T });
+    expect(await svc.checkSelfServe(ask)).toEqual({ selfServe: true, status: 'active', renewalDate: T });
+    expect(repo.findByEmail).toHaveBeenLastCalledWith('old@example.com');
+  });
   it('rejects a malformed request', async () => {
     await expect(svc.checkSelfServe({ sfUserId: 'x' })).rejects.toMatchObject({ status: 400 });
   });

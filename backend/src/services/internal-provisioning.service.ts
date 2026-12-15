@@ -192,9 +192,10 @@ export type SelfServeCheck = { selfServe: false } | { selfServe: true; status: s
 async function checkSelfServe(body: unknown): Promise<SelfServeCheck> {
   const parsed = checkSchema.safeParse(body);
   if (!parsed.success) throw new InternalRequestError(400, 'Invalid check request');
-  // Already linked to this eStore Factory person: Bid Bison's own billing was handed over when it was linked.
-  if (await esfAccountRepository.findBySfUserId(parsed.data.sfUserId)) return { selfServe: false };
-  const byEmail = await esfAccountRepository.findByEmail(parsed.data.email);
+  // Linked to this eStore Factory person: their own row decides. A push link hands billing over (billing_owner 'esf');
+  // the sign-in move (accounts/link) does not, so a moved customer who pays Bid Bison directly is still self-serve.
+  const bySf = await esfAccountRepository.findBySfUserId(parsed.data.sfUserId);
+  const byEmail = await esfAccountRepository.findByEmail(bySf ? bySf.email : parsed.data.email);
   if (!byEmail || !hasLiveSelfServe(byEmail)) return { selfServe: false };
   return { selfServe: true, status: byEmail.stripe_status!, renewalDate: byEmail.stripe_renewal_date ?? null };
 }
