@@ -23,7 +23,14 @@ const ASIN_QUERY_CHUNK = 500;
  * reading (the AFN report has no such column). NOT part of `qty`: the stock rule may count it
  * to delay a pause, never to resume.
  */
-export type StockReading = { qty: number; source: string; asOf?: string | null; receiving?: number };
+/** `asOfAt`: when that inventory report was saved (Unix seconds, the oldest SKU row of the ASIN), for "stock as of". */
+export type StockReading = { qty: number; source: string; asOf?: string | null; asOfAt?: number | null; receiving?: number };
+
+/** `{ asOfAt }` from a row's `as_of_at` (Unix seconds), or nothing when it is not known. */
+const asOfAtOf = (raw: unknown): { asOfAt?: number } => {
+  const n = Number(raw);
+  return raw != null && Number.isFinite(n) && n > 0 ? { asOfAt: n } : {};
+};
 
 /** A Manage Inventory (MYI) row older than this many days gives way to the AFN report. */
 export const MYI_FRESH_DAYS = 3;
@@ -158,12 +165,12 @@ const FBA_REPORTS = {
     table: 'get_fba_myi_all_inventory_data',
     source: 'FBA Manage Inventory report',
     extra: `, SUM(COALESCE(i.afn_inbound_receiving_quantity, 0)) AS receiving,
-              DATE_FORMAT(FROM_UNIXTIME(MIN(i.created_at)), '%Y-%m-%d') AS as_of`,
+              DATE_FORMAT(FROM_UNIXTIME(MIN(i.created_at)), '%Y-%m-%d') AS as_of, MIN(i.created_at) AS as_of_at`,
   },
   afn: {
     table: 'fba_fulfilled_inventory',
     source: 'FBA inventory report',
-    extra: `, MIN(LEFT(i.snapshot_date, 10)) AS as_of`,
+    extra: `, MIN(LEFT(i.snapshot_date, 10)) AS as_of, MIN(i.created_at) AS as_of_at`,
   },
 } as const;
 
@@ -208,6 +215,7 @@ async function readFbaReport(
       reading: {
         qty: Number(r['stock']), source,
         asOf: report === 'myi' ? (r['as_of'] ? String(r['as_of']) : null) : (ymdOf(r['as_of']) ?? null),
+        ...asOfAtOf(r['as_of_at']),
         ...(report === 'myi' && Number.isFinite(receiving) && receiving > 0 ? { receiving } : {}),
       },
     });
@@ -775,11 +783,13 @@ export async function loadStockDaysByAsin(
   asins: string[],
   start: string,
   end: string,
+  /** Stock already read with loadStockByAsin for these ASINs (saves reading it twice). */
+  preloaded?: Map<string, StockReading>,
 ): Promise<Map<string, number | null>> {
   const out = new Map<string, number | null>();
   if (!asins.length) return out;
   const [stock, units, oos] = await Promise.all([
-    loadStockByAsin(pool, marketplaceId, asins),
+    preloaded ? { stock: preloaded } : loadStockByAsin(pool, marketplaceId, asins),
     loadDailyUnitsByAsin(pool, marketplaceId, asins, start, end),
     loadOutOfStockDates(pool, marketplaceId, asins, start, end),
   ]);

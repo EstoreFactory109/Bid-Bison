@@ -23,7 +23,12 @@
 import { productLaunchRepository, type LaunchInfo } from '../repositories/product-launch.repository.js';
 import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { userRepository } from '../repositories/user.repository.js';
-import { loadStockByAsin } from '../repositories/inventory.repository.js';
+import { loadStockByAsin, loadStockDaysByAsin, type StockReading } from '../repositories/inventory.repository.js';
+import { stockRuleProducts } from '../repositories/stock-rule-products.repository.js';
+import { advertisingRepository } from '../repositories/advertising.repository.js';
+import { DEFAULT_STOCK_PAUSE_DAYS, summarizeStockRule, type StockProducts } from '../utils/stock-rule.util.js';
+import { addDays, todayYmd } from '../utils/time.util.js';
+import { round1 } from '../utils/number.util.js';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { AmazonAdvertisingClient } from '../lib/amazon-advertising.client.js';
 import { logger } from '../utils/logger.js';
@@ -45,6 +50,17 @@ export interface UnadvertisedProduct {
   launched_at?: string | null;
   /** No running SP or SD ad, but an enabled Sponsored Brands ad in a running campaign shows it. */
   sb_running?: boolean;
+  /**
+   * Days the stock lasts at the last 30 days' sales rate, read the way the stock rule reads it
+   * (loadStockDaysByAsin). null = not known, or no sales to measure (`no_recent_sales`).
+   */
+  days_of_cover?: number | null;
+  no_recent_sales?: boolean;
+  /** Under DEFAULT_STOCK_PAUSE_DAYS of cover: a new campaign would soon be paused by a stock rule. */
+  low_stock?: boolean;
+  /** Which report the stock figure comes from, and when it was saved (ISO; null = not known). */
+  stock_source?: string;
+  stock_as_of?: string | null;
 }
 
 export interface UnadvertisedResult {
@@ -59,6 +75,84 @@ export interface UnadvertisedResult {
   unavailable?: string;
   /** Ad types whose list could not be read (the answer may then include products they advertise). */
   skipped?: string[];
+  /** The oldest stock reading among the products listed (ISO), for "Stock as of". */
+  stock_as_of?: string | null;
+  /**
+   * Products left out because a switched-on stock rule would pause their ads straight away
+   * (days of cover under its pause level): a campaign for them would only be switched off.
+   */
+  left_out_low_stock?: number;
+}
+
+/** A switched-on stock rule's pause level and the products it watches. */
+export interface StockRuleLevel { products: StockProducts; pauseBelow: number }
+
+/** The strictest (highest) pause level of the switched-on stock rules watching this ASIN. Pure. */
+export function pauseLevelOf(asin: string, rules: StockRuleLevel[]): number | null {
+  let level: number | null = null;
+  for (const r of rules) {
+    if (r.products !== 'all' && !r.products.has(asin)) continue;
+    if (level === null || r.pauseBelow > level) level = r.pauseBelow;
+  }
+  return level;
+}
+
+/**
+ * Adds days of cover, the stock reading's source and time, and the low-stock mark; leaves out
+ * the products a switched-on stock rule would pause at once (cover under its pause level).
+ * `cover`: loadStockDaysByAsin's answer (Infinity = no sales to measure, null = unknown). Pure.
+ */
+export function withCover(
+  products: UnadvertisedProduct[],
+  cover: Map<string, number | null>,
+  readings: Map<string, StockReading>,
+  rules: StockRuleLevel[],
+): { products: UnadvertisedProduct[]; leftOut: number } {
+  const out: UnadvertisedProduct[] = [];
+  let leftOut = 0;
+  for (const p of products) {
+    const days = cover.get(p.asin) ?? null;
+    const finite = days !== null && Number.isFinite(days) ? days : null;
+    const level = pauseLevelOf(p.asin, rules);
+    if (finite !== null && level !== null && finite < level) { leftOut++; continue; }
+    const reading = readings.get(p.asin);
+    out.push({
+      ...p,
+      days_of_cover: finite === null ? null : round1(finite),
+      ...(days === Infinity ? { no_recent_sales: true } : {}),
+      ...(finite !== null && finite < DEFAULT_STOCK_PAUSE_DAYS ? { low_stock: true } : {}),
+      ...(reading ? { stock_source: reading.source, stock_as_of: isoOf(reading.asOfAt) } : {}),
+    });
+  }
+  return { products: out, leftOut };
+}
+
+const isoOf = (seconds: number | null | undefined): string | null => (seconds ? new Date(seconds * 1000).toISOString() : null);
+
+/** The oldest stock reading time among the products (ISO), or null. Pure. */
+export function oldestStockAsOf(products: UnadvertisedProduct[]): string | null {
+  const times = products.map((p) => p.stock_as_of).filter((t): t is string => !!t).sort();
+  return times[0] ?? null;
+}
+
+/**
+ * The switched-on stock rules with a pause level, and their products. Empty when they cannot be
+ * read: the list then leaves nothing out (it only marks low stock).
+ */
+async function stockRuleLevels(dbName: string, pool: Pool, marketplaceId: string): Promise<StockRuleLevel[]> {
+  try {
+    const rules = (await advertisingRepository.listStockRulesWithSubs(dbName, marketplaceId)).filter((r) => r.rule_status === 'ACTIVE');
+    const out: StockRuleLevel[] = [];
+    for (const r of rules) {
+      const pauseBelow = summarizeStockRule(r.subs).pause_below_days;
+      if (pauseBelow === null) continue; // "bids only": pauses nothing
+      out.push({ pauseBelow, products: await stockRuleProducts(pool, marketplaceId, r.subs) });
+    }
+    return out;
+  } catch (err) {
+    logger.warn(`unadvertised-products: stock rules could not be read mkt=${marketplaceId}: ${(err as Error).message}`);
+    return [];
+  }
 }
 
 /**
@@ -338,10 +432,28 @@ export const unadvertisedProductsService = {
       for (const asin of stockPaused) advertised.add(asin);
     }
     const qty = new Map([...stock.stock].map(([asin, r]) => [asin, r.qty]));
-    const launch = await productLaunchRepository.launchInfo(dbName, marketplaceId).catch(() => new Map<string, LaunchInfo>());
-    const all = newFirst(unadvertised(listings, qty, advertised, sbRunning), launch);
+    const candidates = unadvertised(listings, qty, advertised, sbRunning);
+    // Days of cover as the stock rule reads them (30 days ending yesterday); a failed read leaves
+    // the cover unknown, never the list empty.
+    const end = addDays(todayYmd(), -1);
+    const [launch, cover, rules] = await Promise.all([
+      productLaunchRepository.launchInfo(dbName, marketplaceId).catch(() => new Map<string, LaunchInfo>()),
+      candidates.length
+        ? loadStockDaysByAsin(pool, marketplaceId, candidates.map((p) => p.asin), addDays(end, -29), end, stock.stock).catch((err: Error) => {
+          logger.warn(`unadvertised-products: days of cover could not be read mkt=${marketplaceId}: ${err.message}`);
+          return new Map<string, number | null>();
+        })
+        : Promise.resolve(new Map<string, number | null>()),
+      candidates.length ? stockRuleLevels(dbName, pool, marketplaceId) : Promise.resolve([] as StockRuleLevel[]),
+    ]);
+    const covered = withCover(candidates, cover, stock.stock, rules);
+    const all = newFirst(covered.products, launch);
     // The whole list is kept; `list` hands the popup its first MAX_LISTED.
-    return this.remember(dbName, marketplaceId, { count: all.length, products: all, ...(live.skipped.length ? { skipped: live.skipped } : {}) }, scope);
+    return this.remember(dbName, marketplaceId, {
+      count: all.length, products: all, stock_as_of: oldestStockAsOf(all),
+      ...(covered.leftOut ? { left_out_low_stock: covered.leftOut } : {}),
+      ...(live.skipped.length ? { skipped: live.skipped } : {}),
+    }, scope);
   },
 
   remember(dbName: string, marketplaceId: string, value: UnadvertisedResult, scope: AdScope = 'running'): UnadvertisedResult {
