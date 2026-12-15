@@ -283,7 +283,7 @@ export default function History() {
           <div className="card-title flex-column align-items-start">
             <h2 className="fw-bold text-gray-900 mb-1">What changed in your ads</h2>
             <span className="text-muted fs-6">
-              Every change, by you or by Bid Bison. Kept forever. Press <b>Undo</b> to take one back.
+              Every change, by you or by Bid Bison. Kept forever. Press <b>Undo</b> to take one back; a change that cannot be undone says why.
             </span>
           </div>
           {marketplaceList.length > 1 && (

@@ -169,6 +169,11 @@ export const AI_ENGINE_CHANGELOG: readonly EngineChange[] = [
     title: 'A change is judged only on what the bid caused',
     description: 'A bid works through clicks, so a change is now judged worked or worse only when clicks moved the way the bid did (a raise that was followed by fewer clicks, or a cut that was followed by as many clicks, says nothing about the bid), and a sales drop or wasted spend counts only when the orders are clearly short of what was expected (3 or more expected orders, and well under them). Everything else is inconclusive and left out of the success rate. On the week of 7 to 13 Dec 2026 this turned 18 of 22 "made it worse" verdicts into inconclusive (most rested on 0 to 2 orders after, or on clicks that fell after a 1p raise); those had been rolled back as failures, so the AI churned on chance. Earlier verdicts are not rewritten.',
   },
+  {
+    date: '2026-12-15',
+    title: 'Top of Search tuning only with the seller\'s permission',
+    description: 'The AI check moved the Top of Search boost on every account with an AI strategy, with no switch to stop it (That Mouse keeps placements at 0%). It now runs only when Autopilot\'s "Change placement modifiers" is on, and only on the campaigns Autopilot runs. Placement changes in History can now be undone.',
+  },
 ];
 
 /** The entries dated inside [from, to] (YYYY-MM-DD, inclusive), oldest first. */

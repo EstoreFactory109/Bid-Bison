@@ -867,7 +867,7 @@ function matchTypeLabel(v: unknown): string {
 async function recordPlacementChanges(
   dbName: string, marketplaceId: string, campaignId: string,
   sent: Array<{ predicate: string; percentage: number }>, source: ChangeSource,
-  by: { sourceId?: number | null; sourceName?: string | null } = {},
+  by: { sourceId?: number | null; sourceName?: string | null; record?: boolean } = {},
 ): Promise<void> {
   const { placementField } = await import('../utils/outside-change.util.js');
   const pool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
@@ -891,7 +891,8 @@ async function recordPlacementChanges(
     });
     await pool.query(`UPDATE all_campaign_list SET ${column[field]} = ? WHERE campaign_id = ? AND marketplace_id = ?`, [Number(p.percentage), campaignId, marketplaceId]).catch(() => undefined);
   }
-  if (events.length) changeEventService.recordInBackground(dbName, events);
+  // An undo records its own History row (with undo_of_id), so it asks for none here.
+  if (events.length && by.record !== false) changeEventService.recordInBackground(dbName, events);
 }
 
 function campaignChanges(
@@ -3433,7 +3434,7 @@ export const advertisingService = {
     userId: string,
     body: { marketplace_id: string; updates: Array<{ campaign_id: string; placement: string; percentage: number }> },
     /** `sourceId` / `sourceName`: the rule behind an automated change (History), e.g. the AI's placement tuning. */
-    opts: { source?: ChangeSource; sourceId?: number | null; sourceName?: string | null } = {},
+    opts: { source?: ChangeSource; sourceId?: number | null; sourceName?: string | null; recordHistory?: boolean } = {},
   ): Promise<MutationResult & { held_count?: number }> {
     const { dbName } = await requireDb(userId);
     const { placementToSend, PLACEMENT_PREDICATE } = await import('../utils/placement-cpc.util.js');
@@ -3473,7 +3474,7 @@ export const advertisingService = {
         const event = createAuditEvent('placement', campaignId, 'UPDATE_PLACEMENT', null, { placements: sent }, 'live');
         if (accepted.has(campaignId)) {
           event.status = 'applied';
-          await recordPlacementChanges(dbName, body.marketplace_id, campaignId, sent, opts.source ?? 'you', { sourceId: opts.sourceId, sourceName: opts.sourceName });
+          await recordPlacementChanges(dbName, body.marketplace_id, campaignId, sent, opts.source ?? 'you', { sourceId: opts.sourceId, sourceName: opts.sourceName, record: opts.recordHistory });
         } else {
           event.status = 'failed';
           event.error = reason ?? 'Amazon did not confirm the change.';

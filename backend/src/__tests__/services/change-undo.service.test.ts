@@ -200,3 +200,17 @@ describe('campaign renames', () => {
     expect(doneMessage(renamed, '$')).toBe('Done! It is called "Old name" again.');
   });
 });
+
+describe('placement changes', () => {
+  // That Mouse, Dec 2026: "AI placement tuning" rows all said "Can't undo".
+  const tuned = row({ entity_type: 'campaign', entity_id: 'c-1', field: 'placement_top', old_value: '0', new_value: '10', source: 'rule', source_name: 'AI placement tuning' });
+
+  it('can be undone, one step back', () => {
+    expect(cantUndoReason(tuned, 10)).toBeNull();
+    expect(doneMessage(tuned, '£')).toBe('Done! The Top of Search adjustment is 0% again.');
+  });
+
+  it('still refuses when the old value was never read', () => {
+    expect(cantUndoReason(row({ ...tuned, old_value: null }), 10)).toMatch(/don't know what it was before/);
+  });
+});
