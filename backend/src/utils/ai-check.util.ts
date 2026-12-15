@@ -629,6 +629,7 @@ export const LEGACY_ROW_BUCKETS_SQL = `
                 WHEN SUM(action = 'measuring') > 0 THEN 'measuring'
                 WHEN SUM(action = 'holdout') > 0 THEN 'holdout'
                 WHEN SUM(action = 'held') > 0 THEN 'held'
+                WHEN SUM(action = 'not_applied') > 0 THEN 'not_applied'
                 ELSE 'watching' END AS bucket
       FROM bid_decisions WHERE check_id = ? GROUP BY entity_id
   ) x GROUP BY bucket`;

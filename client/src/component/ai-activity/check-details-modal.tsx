@@ -8,8 +8,9 @@ import { bucketsOf, dateTimeText, type AiCheck, type AiDecision } from "./use-ai
  * One AI check, keyword by keyword, in the same groups as the report card's boxes (check-groups.ts):
  * every keyword is in exactly one tab, so the tabs add up to the number checked. Tabs with rows
  * list each keyword with the plain-words reason the server wrote (raised and lowered with old and
- * new bid, held back and why, spend with no sale yet and why, kept, measuring); the groups that
- * are only counted (on track, your own changes, comparison group) say what they mean.
+ * new bid, held back and why, spend with no sale yet and why, kept, measuring, did not go through
+ * and why); the groups that are only counted (on track, your own changes, comparison group) say
+ * what they mean.
  */
 
 export type Tab = GroupKey;
@@ -26,6 +27,7 @@ function Row({ d }: { d: AiDecision }) {
         {(d.action === "raise" || d.action === "lower") && (
           <Tag color={up ? "green" : "orange"} className="m-0">{up ? "▲ raised" : "▼ lowered"} {bids}</Tag>
         )}
+        {d.action === "not_applied" && bids && <Tag className="m-0">not sent: {bids}</Tag>}
       </div>
       {d.campaign_name && <div className="text-muted fs-8">{d.campaign_name}</div>}
       {d.reason && <div className="text-gray-700 fs-7 mt-1">{d.reason}</div>}

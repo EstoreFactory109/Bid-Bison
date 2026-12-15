@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CUT_MIN_STEP_PCT, RAISE_MAX_STEP_PCT, ROLLBACK_PREFIX, cautiousCut, cautiousRaise, changeText, directionGuard, rollbackBid, rollbackText,
-  cutStepPct, idealCutBid, raiseStepPct, raiseStillPays, rollbackLimit, wasteMinClicks,
+  cutStepPct, idealCutBid, notAppliedText, raiseStepPct, raiseStillPays, rollbackLimit, wasteMinClicks,
   type PriorBidChange,
 } from '../../utils/ai-raise.util.js';
 import { headlineFor } from '../../utils/ai-check.util.js';
@@ -224,5 +224,27 @@ describe('a raise that now pays is not rolled back', () => {
 
   it('never applies to a cut', () => {
     expect(raiseStillPays(prior({ direction: 'lower' }), { orders: 5, acos: 8 }, 12)).toBe(false);
+  });
+});
+
+describe('notAppliedText: why a wanted change did not go through (Dec 2026)', () => {
+  it('names Amazon\'s refusal first', () => {
+    expect(notAppliedText({ refused: 'Bid below minimum', raiseNote: 'step_capped' })).toBe('Amazon refused the change: Bid below minimum');
+    expect(notAppliedText({ refused: '' })).toBe('Amazon refused the change');
+  });
+  it('then the seller\'s own bid and the learning period', () => {
+    expect(notAppliedText({ manualHeld: true, watchHeld: true })).toMatch(/your own lower bid/);
+    expect(notAppliedText({ watchHeld: true })).toMatch(/Learning period/);
+  });
+  it('words each guard note, raise or cut', () => {
+    expect(notAppliedText({ raiseNote: 'step_capped' })).toBe('The raise came out too small to move the bid');
+    expect(notAppliedText({ cutNote: 'step_capped' })).toBe('The cut came out too small to move the bid');
+    expect(notAppliedText({ cutNote: 'near_target' })).toMatch(/close to the target/);
+    expect(notAppliedText({})).toBe('A limit kept the bid where it was');
+  });
+  it('never uses an em dash', () => {
+    for (const n of ['safety_check', 'rolled_back_recently', 'last_cut_failed'] as const) {
+      expect(notAppliedText({ raiseNote: n })).not.toContain('\u2014');
+    }
   });
 });

@@ -601,13 +601,41 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
   }
 }
 
+/** What the team email can say about the Amazon account itself (read from the saved credentials). */
+export interface ConnectedAccountInfo {
+  /** The Amazon brand / account name (credential_details.seller_name). */
+  brand?: string | null;
+  /** Amazon's account type: "seller" or "vendor" (Advertising profile accountInfo.type). */
+  sellerType?: string | null;
+}
+
+/** "seller" -> "Seller", "vendor" -> "Vendor", anything else as Amazon wrote it, blank -> null. */
+const accountTypeLabel = (t: string | null | undefined): string | null => {
+  const v = (t ?? '').trim();
+  if (!v) return null;
+  return v.charAt(0).toUpperCase() + v.slice(1).toLowerCase();
+};
+
 function accountConnectedEmailHtml(
   name: string,
   userEmail: string,
   credentialType: string,
   marketplace: string,
   connectedAt: string,
+  account: ConnectedAccountInfo = {},
 ): string {
+  // credentialType is HOW it was connected (Seller Central OAuth, eStore Factory), not the kind
+  // of Amazon account: it used to sit under "Account Type", so eStore Factory sign-ups read
+  // "Account Type: eStore Factory" and no email named the brand (Dec 2026).
+  const row = (label: string, value: string, shaded: boolean): string => `
+              <tr>
+                <td style="padding:16px 24px;border-bottom:1px solid #E2E8F0;background-color:${shaded ? '#F8FAFB' : '#FFFFFF'};">
+                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">${label}</div>
+                  <div style="font-size:16px;font-weight:600;color:#0F1923;">${escHtml(value)}</div>
+                </td>
+              </tr>`;
+  const brand = (account.brand ?? '').trim();
+  const kind = accountTypeLabel(account.sellerType);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -651,12 +679,7 @@ function accountConnectedEmailHtml(
                   <a href="mailto:${userEmail}" style="font-size:16px;color:#E8A020;text-decoration:none;">${userEmail}</a>
                 </td>
               </tr>
-              <tr>
-                <td style="padding:16px 24px;border-bottom:1px solid #E2E8F0;background-color:#F8FAFB;">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Account Type</div>
-                  <div style="font-size:16px;font-weight:600;color:#0F1923;">${credentialType}</div>
-                </td>
-              </tr>
+${row('Brand', brand || 'Not known yet', true)}${row('Account Type', kind ?? 'Not known yet', false)}${row('Connected Through', credentialType, true)}
               <tr>
                 <td style="padding:16px 24px;border-bottom:1px solid #E2E8F0;background-color:#FFFFFF;">
                   <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Marketplace</div>
@@ -691,6 +714,7 @@ export async function sendAccountConnectedNotification(
   email: string,
   credentialType: string,
   marketplace: string,
+  account: ConnectedAccountInfo = {},
 ): Promise<void> {
   if (!NOTIFY_EMAILS.length) return;
   if (!SIGNUP_CONNECT_NOTIFY_ENABLED) {
@@ -712,7 +736,7 @@ export async function sendAccountConnectedNotification(
       from:    `"Bid Bison" <${fromEmail}>`,
       to:      NOTIFY_EMAILS,
       subject: `[${credentialType}] ${name} connected ${marketplace}, Bid Bison`,
-      html:    accountConnectedEmailHtml(name, email, credentialType, marketplace, connectedAt),
+      html:    accountConnectedEmailHtml(name, email, credentialType, marketplace, connectedAt, account),
     });
     console.log(`[mail] Account-connected notification sent to ${NOTIFY_EMAILS.join(', ')}, messageId: ${info.messageId}`);
   } catch (err) {

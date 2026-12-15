@@ -35,7 +35,7 @@ vi.mock('../../services/ams-subscription.service.js', () => ({ amsSubscriptionSe
 vi.mock('../../services/sales-snapshot.service.js', () => ({ salesSnapshotService: { syncBrandNames: vi.fn() } }));
 vi.mock('../../utils/cache.util.js', () => ({ invalidateAdminUsersList: vi.fn() }));
 
-const { userSettingService } = await import('../../services/user-setting.service.js');
+const { userSettingService, connectedAccountInfo } = await import('../../services/user-setting.service.js');
 
 const US = 'ATVPDKIKX0DER';
 const liveSp = (sellerId: string | null) => ({
@@ -119,5 +119,27 @@ describe('Advertising profile reconnect', () => {
     repo.findCredentialByTypeAndMarketplace.mockResolvedValue({ id: 7 });
     await userSettingService.saveAdProfile('192', [222]);
     expect(repo.updateCredentialById).toHaveBeenCalledWith('esf_db_test', 7, expect.objectContaining({ profile_id: '222' }));
+  });
+});
+
+describe('brand and account type for the account-connected team email', () => {
+  const cred = (type: string, mkt: string, d: Record<string, unknown> | string, status = 1) =>
+    ({ credential_type: type, marketplace_id: mkt, status, credential_details: typeof d === 'string' ? d : JSON.stringify(d) }) as never;
+
+  it("reads the marketplace's Advertising profile first", () => {
+    expect(connectedAccountInfo([
+      cred('SP-API', US, { seller_name: 'SP Name' }),
+      cred('Advertising-API', 'A1F83G8C2ARO7P', { seller_name: 'UK Brand', seller_type: 'vendor' }),
+      cred('Advertising-API', US, { seller_name: 'RS Industries LLC', seller_type: 'seller' }),
+    ], US)).toEqual({ brand: 'RS Industries LLC', sellerType: 'seller' });
+  });
+
+  it('falls back to any brand and ignores switched-off or unreadable rows', () => {
+    expect(connectedAccountInfo([
+      cred('Advertising-API', US, { seller_name: 'Old', seller_type: 'seller' }, 0),
+      cred('Advertising-API', US, '{not json'),
+      cred('SP-API', US, { seller_name: 'That Mouse' }),
+    ], US)).toEqual({ brand: 'That Mouse', sellerType: null });
+    expect(connectedAccountInfo([], US)).toEqual({ brand: null, sellerType: null });
   });
 });

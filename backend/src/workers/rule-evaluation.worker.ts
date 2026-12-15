@@ -778,7 +778,13 @@ async function applyAndLog(
     const r = result.get(p.entityId) ?? { ok: false, reason: 'Not attempted' };
     if (r.ok) applied++;
     // The AI check's report counts a refused bid change in its own group, not as "on track".
-    else if (ai && !isStateMode) ai.check.refused.add(p.entityId);
+    else if (ai && !isStateMode) {
+      ai.check.noteRefused(p.entityId, r.reason, {
+        label: String(p.log.keyword_text ?? p.log.target_text ?? ''), matchType: p.log.match_type ?? null,
+        campaignId: p.log.campaign_id ?? null, campaignName: p.log.campaign_name ?? null,
+        oldBid: p.log.old_bid ?? null, newBid: p.log.new_bid ?? null,
+      });
+    }
     await writeLog(pool, { ...p.log, status: r.ok ? 'success' : 'failed', ...(r.ok ? {} : { remark: r.reason }) });
   }
   return applied;

@@ -92,7 +92,7 @@ export interface AiSummary {
 
 export interface DecisionRow {
   id: number;
-  action: 'raise' | 'lower' | 'measuring' | 'kept' | 'held' | 'watching';
+  action: 'raise' | 'lower' | 'measuring' | 'kept' | 'held' | 'watching' | 'not_applied';
   entity_id: string;
   label: string;
   match_type: string | null;
@@ -167,7 +167,7 @@ async function legacyRowBuckets(pool: Pool, r: RowDataPacket | undefined): Promi
 }
 
 /** Group of a bid_decisions action, in CHECK_BUCKET_ORDER (holdout rows are never shown). */
-const ACTION_RANK: Record<string, number> = { raise: 0, lower: 1, kept: 2, measuring: 3, held: 6, watching: 7 };
+const ACTION_RANK: Record<string, number> = { raise: 0, lower: 1, kept: 2, measuring: 3, held: 6, watching: 7, not_applied: 8 };
 
 /**
  * One row per keyword, the one of its group (CHECK_BUCKET_ORDER): a keyword measuring for one
@@ -327,7 +327,7 @@ export const aiActivityService = {
     if (!runs[0]) return null;
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT id, action, entity_id, entity_label, match_type, campaign_id, campaign_name, old_bid, new_bid, reason
-         FROM bid_decisions WHERE check_id = ? AND action <> 'holdout' ORDER BY FIELD(action,'raise','lower','held','watching','kept','measuring'), id LIMIT 2000`,
+         FROM bid_decisions WHERE check_id = ? AND action <> 'holdout' ORDER BY FIELD(action,'raise','lower','held','watching','kept','measuring','not_applied'), id LIMIT 2000`,
       [id],
     ).catch(() => [[] as RowDataPacket[]]);
     return { check: toCheck(runs[0], await legacyRowBuckets(pool, runs[0])), decisions: onePerKeyword(rows.map(toDecision)) };
