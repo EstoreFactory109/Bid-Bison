@@ -37,6 +37,10 @@ export const masterRuleData = mysqlTable(
     // forever: one such rule had run 863 times and still displayed "Not run yet". Using
     // the anchor for display was reading a scheduling detail as a fact about the rule.
     last_run_at: bigint('last_run_at', { mode: 'number' }),
+    // What the last run did, as JSON (utils/rule-run-summary.util.ts): how many things it checked,
+    // changed and could not change, and why it had nothing to check. A run that changed nothing
+    // writes no log row, so this is the only trace it leaves. Written by the rule-evaluation worker.
+    last_run_summary: text('last_run_summary'),
     marketplace_name: varchar('marketplace_name', { length: 50 }),
     marketplace_id: varchar('marketplace_id', { length: 30 }),
     created_at: bigint('created_at', { mode: 'number' }),

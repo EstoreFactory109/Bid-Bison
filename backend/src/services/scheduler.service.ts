@@ -17,7 +17,7 @@ import {
   salesSnapshotQueue,
   QUEUE_NAMES,
 } from '../lib/queue.js';
-import { jitterDay } from '../utils/jitter.util.js';
+import { campaignReportRuleMinute, jitterDay, jitterMinute } from '../utils/jitter.util.js';
 import { catchUpDue, dailyPatternOf } from '../utils/schedule-catchup.util.js';
 import { ruleEvalHeartbeat } from './rule-eval-heartbeat.service.js';
 import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
@@ -43,15 +43,9 @@ async function getActiveMarketplaces(
   return (rows as RowDataPacket[]).map((r) => ({ marketplace_id: String(r['marketplace_id'] ?? '') }));
 }
 
-// Deterministic jitter: spreads jobs across [0,59] minutes based on userId+marketplaceId hash
-export function jitterMinute(seed: string, offset = 0): number {
-  let h = 0;
-  for (let i = 0; i < seed.length; i++) h = (Math.imul(31, h) + seed.charCodeAt(i)) | 0;
-  return ((Math.abs(h) + offset) % 60);
-}
-
-// jitterDay lives in utils/jitter.util.ts (the event seeder uses it too); re-exported here.
-export { jitterDay };
+// jitterMinute / jitterDay / campaignReportRuleMinute live in utils/jitter.util.ts (the event
+// seeder and the Rule Book's next-run time use them too); re-exported here.
+export { jitterDay, jitterMinute, campaignReportRuleMinute };
 
 // Phase 6 (scheduler staggering): "Group A" — targeting-sync (per-user, every 4h) and
 // bid-sync (per-user × marketplace, daily 5 AM) share this per-user minute so their gap
@@ -63,14 +57,6 @@ export { jitterDay };
 // matching targeting-sync's own per-user (not per-marketplace) execution granularity.
 export function targetingBidSyncMinute(userId: string): number {
   return jitterMinute(userId);
-}
-
-// Phase 6: "Group B" — campaign-sync (09:00), report-sync (11:00), rule-evaluation (12:00)
-// share this per-user+marketplace minute so their documented freshness margins stay exactly
-// as wide as today, just shifted together by the same per-tenant offset for every queue in
-// the chain.
-export function campaignReportRuleMinute(userId: string, marketplaceId: string): number {
-  return jitterMinute(`${userId}:${marketplaceId}`);
 }
 
 // Phase 6: removes every existing repeatable ("Job Scheduler") entry for a queue before

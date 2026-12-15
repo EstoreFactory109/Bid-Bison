@@ -547,7 +547,6 @@ export const advertisingRepository = {
     const params: unknown[] = [];
 
     if (q.marketplace_id)  { conds.push('marketplace_id = ?');     params.push(q.marketplace_id); }
-    if (q.state)           { conds.push('UPPER(state) = ?');       params.push(q.state.toUpperCase()); }
     if (q.targeting_type)  { conds.push('targeting_settings = ?'); params.push(q.targeting_type); }
     if (q.campaign_type) {
       const types = q.campaign_type.split(',').map(s => s.trim()).filter(Boolean);
@@ -557,10 +556,22 @@ export const advertisingRepository = {
       }
     }
 
+    // One row per campaign, the newest (MAX(id)), as listAllCampaignsMeta: the sync can append
+    // a campaign more than once, and an old row's ENABLED used to list a campaign that is now
+    // paused, or list it twice (Alfresco, Dec 2026: the Day Parting picker held 92 campaigns
+    // against 70 enabled). The state filter reads the newest row only.
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+    const stateWhere = q.state ? 'WHERE UPPER(t.state) = ?' : '';
+    if (q.state) params.push(q.state.toUpperCase());
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, ad_type as campaign_type, state, campaign_id, campaign_name
-       FROM all_campaign_list ${where}`,
+      `SELECT t.id, t.ad_type AS campaign_type, t.state, t.campaign_id, t.campaign_name
+       FROM all_campaign_list t
+       INNER JOIN (
+         SELECT campaign_id, ad_type, MAX(id) AS max_id
+         FROM all_campaign_list ${where}
+         GROUP BY campaign_id, ad_type
+       ) dedup ON t.id = dedup.max_id
+       ${stateWhere}`,
       params,
     );
     return rows;
@@ -1734,6 +1745,22 @@ export const advertisingRepository = {
       [...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
     return { rows: rows as RowDataPacket[], total };
+  },
+
+  /**
+   * Each rule's last run summary (master_rule_data.last_run_summary, raw JSON) by id. Its own
+   * query so the rule list still loads on a tenant whose column the boot backfill has not added
+   * yet: there it answers an empty map.
+   */
+  async ruleRunSummaries(dbName: string, ids: number[]): Promise<Map<number, unknown>> {
+    const out = new Map<number, unknown>();
+    if (!ids.length) return out;
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT id, last_run_summary FROM master_rule_data WHERE id IN (${ids.map(() => '?').join(',')})`,
+      ids,
+    );
+    for (const r of rows as RowDataPacket[]) out.set(Number(r['id']), r['last_run_summary']);
+    return out;
   },
 
   async getMasterRuleById(dbName: string, id: number): Promise<{

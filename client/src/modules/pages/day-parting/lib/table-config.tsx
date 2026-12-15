@@ -4,6 +4,7 @@ import { MakeApiCall } from "../../../../apis/make-api-call";
 import EsfTable from "../../../../component/esf-table";
 import { DisplayNotification, NumberWithCommas } from "../../../../config";
 import { DOW_OF, HeatCellWrap, SalesHeatLegend, heatCellStyle, useSalesHeatmap } from "./sales-heatmap";
+import { DAY_LABELS, slotRangeText } from "./schedule-text";
 
 function HourStepper({
   value,
@@ -236,10 +237,11 @@ const DaypartingConfiguration = (props) => {
     if (response?.status) {
       const respBody = response?.data as any;
       const campaignArr = Array.isArray(respBody) ? respBody : (respBody?.data ?? respBody?.records ?? []);
+      // Nothing is picked for the seller: a new schedule starts with no campaign, so one
+      // multiplier saved in a hurry cannot change every campaign of the account (Alfresco,
+      // Dec 2026: the form opened with all 92 picked). Edit, view and clone keep their saved
+      // campaigns (GetDayPartingConfig).
       setAllCampaign(campaignArr);
-      if (flag === "create") {
-        setSelectedCampaign(campaignArr);
-      }
       // if (flag === "update" || flag === "view" || flag === "clone") {
       //   setLoading(true);
       //   GetDayPartingConfig(updateData?.id);
@@ -469,10 +471,6 @@ const DaypartingConfiguration = (props) => {
       })
     );
     setCellFills(new Map());
-  };
-
-  const DAY_LABELS: Record<string, string> = {
-    Mon: "Mon", Tue: "Tue", Wed: "Wed", Thu: "Thu", Fri: "Fri", Sat: "Sat", Sun: "Su",
   };
 
   const columns = [
@@ -1314,7 +1312,6 @@ const DaypartingConfiguration = (props) => {
         const todaySel   = selectedDays.includes(todayKey);
         const minStart   = todaySel ? curHour : 0;
 
-        const fmtHr = (h: number, m = 0) => `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
         const fmtCurHr = (h: number) => `${String(h).padStart(2, "0")}:00`;
 
         return (
@@ -1340,15 +1337,7 @@ const DaypartingConfiguration = (props) => {
                   Select Days
                 </div>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  {([
-                    { key: "Mon", label: "Mon" },
-                    { key: "Tue", label: "Tue" },
-                    { key: "Wed", label: "Wed" },
-                    { key: "Thu", label: "Thu" },
-                    { key: "Fri", label: "Fri" },
-                    { key: "Sat", label: "Sat" },
-                    { key: "Sun", label: "Su"  },
-                  ] as { key: string; label: string }[]).map(({ key, label }) => {
+                  {Object.entries(DAY_LABELS).map(([key, label]) => {
                     const active = selectedDays.includes(key);
                     return (
                       <button
@@ -1473,26 +1462,12 @@ const DaypartingConfiguration = (props) => {
             </div>
 
             {/* ── Warning ───────────────────────────────────────────── */}
-            <div
-              style={{
-                marginTop: 14,
-                padding: "8px 14px",
-                background: "rgba(234,179,8,0.08)",
-                border: "1px solid rgba(234,179,8,0.3)",
-                borderRadius: 6,
-                fontSize: 12,
-                color: "#92400E",
-                lineHeight: 1.6,
-              }}
-            >
-              <span style={{ fontWeight: 700 }}>⚠ Schedule note: </span>
-              All times are in <strong>24-hour format</strong> (00:00 – 23:00) and this schedule <strong>repeats every week</strong>.
-              {singleHour
-                ? ` Only the ${fmtHr(startHour, startMinute)} slot will be updated.`
-                : ` Slots from ${fmtHr(startHour, startMinute)} to ${fmtHr(endHour, endMinute)} (inclusive) will be updated.`}
+            <div className="alert alert-primary d-flex flex-column gap-1 mt-4 mb-0 py-3 px-4 fs-6" style={{ lineHeight: 1.5 }}>
+              <span className="fw-bold">{slotRangeText(startHour, endHour, singleHour)}</span>
+              <span>Times use the 24-hour clock, and the schedule repeats every week.</span>
               {todaySel && (
                 <span>
-                  {" "}Today is <strong>{todayKey}</strong>, hours before <strong>{fmtCurHr(curHour)}</strong> are not selectable for today.
+                  Today is {todayKey}: hours before {fmtCurHr(curHour)} cannot be picked for today.
                 </span>
               )}
             </div>

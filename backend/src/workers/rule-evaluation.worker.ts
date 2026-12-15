@@ -33,6 +33,8 @@ import { QUEUE_NAMES }                  from '../lib/queue.js';
 import { evaluateRule, computeNewBid, computeNewBudget, computeNewPortfolioBudget } from '../utils/rule-engine.util.js';
 import { PAUSE_STREAK_DAYS, STOCK_STALE_DAYS, computeDaysOfStock, coverWithReceiving, decideGuardAction, demandSample, guardDataNotes, guardRunSummary, guardSignals, pauseHeir, type DailyUnitsRow, type OtherRuleState } from '../utils/inventory-guard.util.js';
 import { isRuleDueToday, nextDueDate } from '../utils/rule-schedule.util.js';
+import { newRunTally } from '../utils/rule-run-summary.util.js';
+import { noteChecked, noteLogged, noteNothingToCheck, ruleRunStore, storeRunSummary } from '../lib/rule-run-store.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
@@ -608,6 +610,7 @@ async function writeLog(
     ai_metrics?: Record<string, number>;
   },
 ): Promise<void> {
+  noteLogged(p.status);
   // Widen status int → VARCHAR on legacy tenants before writing, so 'success' /
   // 'dry_run' / 'failed' are stored verbatim instead of coercing to 0. Memoized.
   await ensureAppliedRuleLogSchema(pool);
@@ -1044,6 +1047,7 @@ function decideBid(
 ): { newBid: number; displayText: string; heldForPlacements: boolean } | null {
   // The AI changed this campaign's Top of Search boost in this check: its bids wait for the next one.
   if (aiPlacementHold(c.info.campaignId)) return null;
+  noteChecked();
   // A raise by the AI that made things worse is taken back before any rule is looked at.
   const rollback = aiRollback(c.id, c.baseBid, s.decimals);
   let passed = rollback ? true : evaluateRule({ criteria: s.criteria as never }, c.metrics).passed;
@@ -1242,7 +1246,8 @@ async function executeBudgetRule(
   const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
   const campaignIds  = Object.keys(campaignList).filter(Boolean);
 
-  if (!criteria.length || !campaignIds.length) return;
+  if (!campaignIds.length) { noteNothingToCheck('No campaigns are picked in this rule, so it has nothing to check.'); return; }
+  if (!criteria.length) { noteNothingToCheck('This rule has no conditions, so it has nothing to check.'); return; }
 
   // ── fetch campaign metrics + current budget ──
   const [campRows] = await pool.query<RowDataPacket[]>(
@@ -1269,7 +1274,7 @@ async function executeBudgetRule(
   ).catch(() => [[] as RowDataPacket[], null]);
 
   const campaigns = campRows as RowDataPacket[];
-  if (!campaigns.length) return;
+  if (!campaigns.length) { noteNothingToCheck('None of the campaigns in this rule were found in your account.'); return; }
 
   const applied = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds);
   const td      = today();
@@ -1292,6 +1297,7 @@ async function executeBudgetRule(
       cvr:         Number(camp['cvr'] ?? 0),
     };
 
+    noteChecked();
     const result = evaluateRule({ criteria: criteria as never }, metrics);
     if (!result.passed) continue;
 
@@ -1450,6 +1456,7 @@ async function executePortfolioBudgetRule(
       ctr:  agg.impressions > 0 ? Math.round((agg.clicks / agg.impressions) * 10000) / 100 : 0,
       cvr: 0,
     };
+    noteChecked();
     if (!evaluateRule({ criteria: criteria as never }, metrics).passed) continue;
     matched++;
 
@@ -1575,6 +1582,7 @@ async function executeStateRule(
       acos: Number(kw['acos'] ?? 0), roas: Number(kw['roas'] ?? 0), cpc: Number(kw['cpc'] ?? 0),
       ctr: Number(kw['ctr'] ?? 0), cvr: Number(kw['cvr'] ?? 0),
     };
+    noteChecked();
     if (!evaluateRule({ criteria: criteria as never }, metrics).passed) continue;
     matched++;
     pending.push({
@@ -1653,6 +1661,7 @@ async function executeCampaignStateRule(
       acos: Number(camp['acos'] ?? 0), roas: Number(camp['roas'] ?? 0), cpc: Number(camp['cpc'] ?? 0),
       ctr: Number(camp['ctr'] ?? 0), cvr: Number(camp['cvr'] ?? 0),
     };
+    noteChecked();
     if (!evaluateRule({ criteria: criteria as never }, metrics).passed) continue;
     matched++;
     const disp = `${targetState === 'PAUSED' ? 'Pause' : 'Enable'} campaign: ${String(camp['current_state'] ?? '')} → ${targetState}`;
@@ -2837,6 +2846,7 @@ async function executeInventoryGuardRule(
   if (planned.length) {
     const pending = planned.filter(p => !p.inconclusive && !p.state.isPaused && p.decision.action !== 'pause' && p.decision.consecutiveBelowDays > 0).length;
     const skipped = planned.filter(p => p.inconclusive);
+    noteChecked(planned.length);
     await writeLog(pool, {
       date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId, asin: '',
       display_change_text: guardRunSummary({ checked: planned.length, paused, resumed, pending, skipped: skipped.length }),
@@ -3319,6 +3329,8 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
 
   for (const master of masters) {
     const masterId = Number(master['id']);
+    const runTally = newRunTally();
+    ruleRunStore.enterWith(runTally);
 
     // Honour the schedule the rule's author set. The sweep fires daily, so this is
     // what turns "every 3 days" or "Mondays only" from a stored preference into
@@ -3422,6 +3434,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
 
     // An active AI strategy with no rules inside changes nothing, for ever, while looking
     // "on" (account audit, Nov 2026: two strategies since July). Say so in the check.
+    if (!(subRows as RowDataPacket[]).length) noteNothingToCheck('This rule has no conditions switched on, so it has nothing to check.');
     if (isAiStrategy && !(subRows as RowDataPacket[]).length) {
       logger.warn(`rule-eval: AI strategy master=${masterId} has no active sub-rules, it changes nothing userId=${data.userId} marketplace=${data.marketplaceId}`);
       holder.check?.noteEmptyStrategy(Object.keys(safeJson<Record<string, unknown>>((master as Record<string, unknown>)['campaign_list'], {}) ?? {}));
@@ -3585,6 +3598,11 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
       }
       // 'search_term' handled by keyword harvesting (separate feature)
     }
+
+    // What this run did (checked / changed / refused), shown on the Rule Book list: a run that
+    // changed nothing writes no log row, so without this it left no trace at all (Alfresco,
+    // Dec 2026). Search-term rules are run by the keyword-harvesting worker, which stores theirs.
+    if (masterRuleType !== 'search_term') await storeRunSummary(pool, masterId, runTally, data.mode, 'rule-eval');
 
     // When the rule last actually ran, stamped on EVERY route into here — scheduled or
     // "Run now", live or preview. Separate from the scheduling anchor below on purpose:

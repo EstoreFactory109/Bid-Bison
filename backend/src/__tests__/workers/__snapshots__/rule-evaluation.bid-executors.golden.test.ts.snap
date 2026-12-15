@@ -1203,6 +1203,13 @@ exports[`SB bid executor, golden > AI strategy with a comparison group 1`] = `
     },
     {
       "params": [
+        "{"at":1794830400,"checked":15,"changed":12,"failed":0,"mode":"live"}",
+        1,
+      ],
+      "sql": "UPDATE master_rule_data SET last_run_summary = ? WHERE id = ?",
+    },
+    {
+      "params": [
         1,
       ],
       "sql": "UPDATE master_rule_data SET last_run_at = UNIX_TIMESTAMP() WHERE id = ?",
@@ -1519,6 +1526,13 @@ exports[`SB bid executor, golden > AI strategy, dry run 1`] = `
         1794830400,
       ],
       "sql": "INSERT IGNORE INTO bid_outcomes (marketplace_id, ad_type, entity_id, changed_on, master_ru",
+    },
+    {
+      "params": [
+        "{"at":1794830400,"checked":17,"changed":9,"failed":0,"mode":"dry_run"}",
+        1,
+      ],
+      "sql": "UPDATE master_rule_data SET last_run_summary = ? WHERE id = ?",
     },
     {
       "params": [
@@ -2451,6 +2465,13 @@ exports[`SB bid executor, golden > AI strategy, live 1`] = `
     },
     {
       "params": [
+        "{"at":1794830400,"checked":17,"changed":9,"failed":0,"mode":"live"}",
+        1,
+      ],
+      "sql": "UPDATE master_rule_data SET last_run_summary = ? WHERE id = ?",
+    },
+    {
+      "params": [
         1,
       ],
       "sql": "UPDATE master_rule_data SET last_run_at = UNIX_TIMESTAMP() WHERE id = ?",
@@ -2667,6 +2688,13 @@ exports[`SB bid executor, golden > Rule Book rule, dry run 1`] = `
   ],
   "marked": [],
   "writes": [
+    {
+      "params": [
+        "{"at":1794830400,"checked":12,"changed":5,"failed":0,"mode":"dry_run"}",
+        1,
+      ],
+      "sql": "UPDATE master_rule_data SET last_run_summary = ? WHERE id = ?",
+    },
     {
       "params": [
         1,
@@ -3027,6 +3055,13 @@ exports[`SB bid executor, golden > Rule Book rule, live 1`] = `
         1794830400,
       ],
       "sql": "INSERT INTO change_events (marketplace_id,ad_type,entity_type,entity_id,entity_label,match",
+    },
+    {
+      "params": [
+        "{"at":1794830400,"checked":12,"changed":4,"failed":1,"mode":"live"}",
+        1,
+      ],
+      "sql": "UPDATE master_rule_data SET last_run_summary = ? WHERE id = ?",
     },
     {
       "params": [
@@ -4229,6 +4264,13 @@ exports[`SD bid executor, golden > AI strategy with a comparison group 1`] = `
     },
     {
       "params": [
+        "{"at":1794830400,"checked":15,"changed":12,"failed":0,"mode":"live"}",
+        1,
+      ],
+      "sql": "UPDATE master_rule_data SET last_run_summary = ? WHERE id = ?",
+    },
+    {
+      "params": [
         1,
       ],
       "sql": "UPDATE master_rule_data SET last_run_at = UNIX_TIMESTAMP() WHERE id = ?",
@@ -4520,6 +4562,13 @@ exports[`SD bid executor, golden > AI strategy, dry run 1`] = `
         1794830400,
       ],
       "sql": "INSERT IGNORE INTO bid_outcomes (marketplace_id, ad_type, entity_id, changed_on, master_ru",
+    },
+    {
+      "params": [
+        "{"at":1794830400,"checked":16,"changed":8,"failed":0,"mode":"dry_run"}",
+        1,
+      ],
+      "sql": "UPDATE master_rule_data SET last_run_summary = ? WHERE id = ?",
     },
     {
       "params": [
@@ -5345,6 +5394,13 @@ exports[`SD bid executor, golden > AI strategy, live 1`] = `
     },
     {
       "params": [
+        "{"at":1794830400,"checked":16,"changed":8,"failed":0,"mode":"live"}",
+        1,
+      ],
+      "sql": "UPDATE master_rule_data SET last_run_summary = ? WHERE id = ?",
+    },
+    {
+      "params": [
         1,
       ],
       "sql": "UPDATE master_rule_data SET last_run_at = UNIX_TIMESTAMP() WHERE id = ?",
@@ -5536,6 +5592,13 @@ exports[`SD bid executor, golden > Rule Book rule, dry run 1`] = `
   ],
   "marked": [],
   "writes": [
+    {
+      "params": [
+        "{"at":1794830400,"checked":10,"changed":4,"failed":0,"mode":"dry_run"}",
+        1,
+      ],
+      "sql": "UPDATE master_rule_data SET last_run_summary = ? WHERE id = ?",
+    },
     {
       "params": [
         1,
@@ -5824,6 +5887,13 @@ exports[`SD bid executor, golden > Rule Book rule, live 1`] = `
         1794830400,
       ],
       "sql": "INSERT INTO change_events (marketplace_id,ad_type,entity_type,entity_id,entity_label,match",
+    },
+    {
+      "params": [
+        "{"at":1794830400,"checked":10,"changed":3,"failed":1,"mode":"live"}",
+        1,
+      ],
+      "sql": "UPDATE master_rule_data SET last_run_summary = ? WHERE id = ?",
     },
     {
       "params": [
@@ -7053,6 +7123,13 @@ exports[`SP bid executor, golden > AI strategy with a comparison group 1`] = `
     },
     {
       "params": [
+        "{"at":1794830400,"checked":15,"changed":12,"failed":0,"mode":"live"}",
+        1,
+      ],
+      "sql": "UPDATE master_rule_data SET last_run_summary = ? WHERE id = ?",
+    },
+    {
+      "params": [
         1,
       ],
       "sql": "UPDATE master_rule_data SET last_run_at = UNIX_TIMESTAMP() WHERE id = ?",
@@ -7378,6 +7455,13 @@ exports[`SP bid executor, golden > AI strategy, dry run 1`] = `
         1794830400,
       ],
       "sql": "INSERT IGNORE INTO bid_outcomes (marketplace_id, ad_type, entity_id, changed_on, master_ru",
+    },
+    {
+      "params": [
+        "{"at":1794830400,"checked":17,"changed":9,"failed":0,"mode":"dry_run"}",
+        1,
+      ],
+      "sql": "UPDATE master_rule_data SET last_run_summary = ? WHERE id = ?",
     },
     {
       "params": [
@@ -8317,6 +8401,13 @@ exports[`SP bid executor, golden > AI strategy, live 1`] = `
     },
     {
       "params": [
+        "{"at":1794830400,"checked":17,"changed":9,"failed":0,"mode":"live"}",
+        1,
+      ],
+      "sql": "UPDATE master_rule_data SET last_run_summary = ? WHERE id = ?",
+    },
+    {
+      "params": [
         1,
       ],
       "sql": "UPDATE master_rule_data SET last_run_at = UNIX_TIMESTAMP() WHERE id = ?",
@@ -8539,6 +8630,13 @@ exports[`SP bid executor, golden > Rule Book rule, dry run 1`] = `
   ],
   "marked": [],
   "writes": [
+    {
+      "params": [
+        "{"at":1794830400,"checked":12,"changed":5,"failed":0,"mode":"dry_run"}",
+        1,
+      ],
+      "sql": "UPDATE master_rule_data SET last_run_summary = ? WHERE id = ?",
+    },
     {
       "params": [
         1,
@@ -8903,6 +9001,13 @@ exports[`SP bid executor, golden > Rule Book rule, live 1`] = `
         1794830400,
       ],
       "sql": "INSERT INTO change_events (marketplace_id,ad_type,entity_type,entity_id,entity_label,match",
+    },
+    {
+      "params": [
+        "{"at":1794830400,"checked":12,"changed":4,"failed":1,"mode":"live"}",
+        1,
+      ],
+      "sql": "UPDATE master_rule_data SET last_run_summary = ? WHERE id = ?",
     },
     {
       "params": [
