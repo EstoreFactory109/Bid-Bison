@@ -1,0 +1,92 @@
+/**
+ * A seller whose account is linked to eStore Factory (sf_user_id set) signs in there, not on Bid Bison's form:
+ * login answers EsfSignInRequired (after the password check, so it never reveals a linked email) and forgot password
+ * sends no Bid Bison code. Staff, agencies, agency clients and unlinked sellers keep the form.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const findByEmail = vi.fn();
+const isAgencyManaged = vi.fn();
+const setVerificationCode = vi.fn();
+const sendOtpEmail = vi.fn();
+
+vi.mock('../../repositories/user.repository.js', () => ({
+  userRepository: {
+    findByEmail: (...a: unknown[]) => findByEmail(...a),
+    isAgencyManaged: (...a: unknown[]) => isAgencyManaged(...a),
+    setVerificationCode: (...a: unknown[]) => setVerificationCode(...a),
+    stampLastActive: async () => undefined,
+  },
+}));
+vi.mock('../../services/mail.service.js', () => ({
+  sendOtpEmail: (...a: unknown[]) => sendOtpEmail(...a),
+  sendWelcomeEmail: async () => undefined,
+  sendNewUserNotification: async () => undefined,
+}));
+vi.mock('../../utils/hash.js', () => ({
+  hashPassword: async (p: string) => `h:${p}`,
+  comparePassword: async (plain: string, hashed: string) => hashed === `h:${plain}`,
+}));
+vi.mock('../../services/agency-access.service.js', () => ({
+  agencyAccessService: { resolveAccessStateForUser: async () => 'active' },
+}));
+
+const { authService, EsfSignInRequired } = await import('../../services/auth.service.js');
+
+const seller = (extra: Record<string, unknown> = {}) => ({
+  id: 9, email: 'sam@example.com', name: 'Sam Lee', user_type: 3, parent: 0, email_verify: 1, status: 0,
+  password: 'h:Secret123!', sf_user_id: 'sf-9', ...extra,
+});
+
+beforeEach(() => {
+  isAgencyManaged.mockResolvedValue(false);
+  setVerificationCode.mockResolvedValue(undefined);
+  sendOtpEmail.mockResolvedValue(undefined);
+});
+
+describe('login for accounts linked to eStore Factory', () => {
+  it('a linked seller with the right password is sent to eStore Factory', async () => {
+    findByEmail.mockResolvedValue(seller());
+    await expect(authService.login({ email: 'sam@example.com', password: 'Secret123!' })).rejects.toBeInstanceOf(EsfSignInRequired);
+  });
+
+  it('a wrong password gets the usual answer, even for a linked seller', async () => {
+    findByEmail.mockResolvedValue(seller());
+    await expect(authService.login({ email: 'sam@example.com', password: 'nope' })).rejects.toThrow('Invalid credentials');
+  });
+
+  it.each([
+    ['an unlinked seller', { sf_user_id: null }],
+    ['an organization without a link', { user_type: 4, sf_user_id: '' }],
+    ['the super admin', { user_type: 1 }],
+    ['an agency', { user_type: 2 }],
+    ['a seller under an agency (parent)', { parent: 5 }],
+  ])('%s signs in on the form', async (_name, extra) => {
+    findByEmail.mockResolvedValue(seller(extra));
+    const result = await authService.login({ email: 'sam@example.com', password: 'Secret123!' });
+    expect(result.auth_token).toBeTruthy();
+  });
+
+  it('an agency client (mapping row) signs in on the form', async () => {
+    findByEmail.mockResolvedValue(seller());
+    isAgencyManaged.mockResolvedValue(true);
+    const result = await authService.login({ email: 'sam@example.com', password: 'Secret123!' });
+    expect(result.auth_token).toBeTruthy();
+  });
+});
+
+describe('forgot password for accounts linked to eStore Factory', () => {
+  it('sends no Bid Bison code to a linked seller, with the same answer as everyone', async () => {
+    findByEmail.mockResolvedValue(seller());
+    const result = await authService.forgotPassword({ email: 'sam@example.com' });
+    expect(result.message).toMatch(/If this email is registered/);
+    expect(sendOtpEmail).not.toHaveBeenCalled();
+    expect(setVerificationCode).not.toHaveBeenCalled();
+  });
+
+  it('still sends the code to an unlinked seller', async () => {
+    findByEmail.mockResolvedValue(seller({ sf_user_id: null }));
+    await authService.forgotPassword({ email: 'sam@example.com' });
+    expect(sendOtpEmail).toHaveBeenCalledTimes(1);
+  });
+});

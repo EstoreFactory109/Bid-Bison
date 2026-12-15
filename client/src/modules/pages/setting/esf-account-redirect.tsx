@@ -1,6 +1,6 @@
 import React, { useEffect } from "react";
 import { useLocation } from "react-router-dom";
-import { EsfAccountTab, esfAccountUrl, usesEsfAccountPages } from "../../../core/auth/esfSession";
+import { EsfAccountTab, esfAccountUrl, usesEsfAccountPage } from "../../../core/auth/esfSession";
 
 /** Which eStore Factory account tab stands in for a Bid Bison account page. */
 export function esfTabFor(pathname: string, search = ""): EsfAccountTab {
@@ -24,7 +24,9 @@ const EsfAccountRedirect = () => {
 };
 
 /** Bid Bison's own page, or (for an eStore Factory seller) a hand-off to eStore Factory's account page. */
-export const EsfAccountGate = ({ page }: { page: React.ReactNode }) =>
-  usesEsfAccountPages() ? <EsfAccountRedirect /> : <>{page}</>;
+export const EsfAccountGate = ({ page }: { page: React.ReactNode }) => {
+  const location = useLocation();
+  return usesEsfAccountPage(esfTabFor(location.pathname, location.search)) ? <EsfAccountRedirect /> : <>{page}</>;
+};
 
 export default EsfAccountRedirect;

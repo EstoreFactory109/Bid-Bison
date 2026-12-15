@@ -157,3 +157,20 @@ export const usesEsfAccountPages = (): boolean => {
   }
   return type === "3" || type === "4";
 };
+
+/**
+ * eStore Factory runs this account's plan (billing_owner 'esf'). Someone who still pays Bid Bison directly in Stripe
+ * keeps Bid Bison's own Plans & Billing pages, the only place to manage that subscription.
+ */
+export const esfBillsAccount = (): boolean => {
+  try {
+    const user = JSON.parse(localStorage.getItem("user_data") || "{}") as { billing_owner?: string | null };
+    return user?.billing_owner === "esf";
+  } catch {
+    return false;
+  }
+};
+
+/** This account page goes to eStore Factory (plans and billing only when eStore Factory bills the account). */
+export const usesEsfAccountPage = (tab: EsfAccountTab): boolean =>
+  usesEsfAccountPages() && (tab !== "subscription" || esfBillsAccount());

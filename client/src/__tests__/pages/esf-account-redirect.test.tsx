@@ -3,7 +3,7 @@
  * Bid Bison's own pages hand off there. Staff inside an account, agencies and Bid Bison logins keep Bid Bison's pages.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 vi.stubEnv('VITE_ESF_URL', 'https://access.esf.example');
@@ -25,6 +25,7 @@ beforeEach(() => {
   vi.stubGlobal('location', { ...window.location, replace });
 });
 afterEach(() => {
+  cleanup();
   localStorage.clear();
   vi.unstubAllGlobals();
 });
@@ -75,9 +76,23 @@ describe('EsfAccountGate', () => {
     );
 
   it('hands an eStore Factory seller to the matching tab', () => {
+    localStorage.setItem('user_data', JSON.stringify({ billing_owner: 'esf' }));
     at('/subscription-plan');
     expect(replace).toHaveBeenCalledWith('https://access.esf.example/account/#subscription');
     expect(screen.queryByText('Bid Bison page')).toBeNull();
+  });
+
+  it('keeps Plans & Billing here for someone who pays Bid Bison directly, and still moves the profile', () => {
+    localStorage.setItem('user_data', JSON.stringify({ billing_owner: null }));
+    at('/subscription-plan');
+    expect(replace).not.toHaveBeenCalled();
+    expect(screen.getByText('Bid Bison page')).toBeTruthy();
+  });
+
+  it('moves the profile of a direct payer to eStore Factory', () => {
+    localStorage.setItem('user_data', JSON.stringify({ billing_owner: null }));
+    at('/profile');
+    expect(replace).toHaveBeenCalledWith('https://access.esf.example/account/#account');
   });
 
   it('keeps Bid Bison\'s page for everyone else', () => {
