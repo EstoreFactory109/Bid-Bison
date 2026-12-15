@@ -18,9 +18,8 @@ import productAnalytics from "./product-analytics";
 import productDetails from "./product-details";
 import recommendationAlerts from "./recommendation-alerts";
 import ruleManagement from "./rule-management";
-import setting from "./setting";
 import targetingReport from "./targeting-report";
-import { isAccountManagerSession, isAdminSession } from "../../../../core/auth/adminSession";
+import { isAdminSession } from "../../../../core/auth/adminSession";
 import accountManagers from "./account-managers";
 import myAccounts from "./my-accounts";
 import userAccounts from "./user-accounts";
@@ -35,8 +34,6 @@ const getSidebarPayload = () => {
     }
   })();
   const isSwitchUser = userData?.login_source === "switch_user";
-  // An account manager inside an assigned account does not get the owner's settings.
-  const isManagerSession = isAccountManagerSession();
 
   return {
     users: [
@@ -55,7 +52,7 @@ const getSidebarPayload = () => {
       ...history,
       // Staff only while it is tested.
       ...(isAdminSession() ? profit : []),
-      ...(isManagerSession ? [] : setting),
+      // Settings are under the gear at the foot of the sidebar (My Profile, Amazon Accounts, ...), not in this list.
       ...bookACall,
       ...(isSwitchUser ? applicationLogs : []),
       ...userAccounts,

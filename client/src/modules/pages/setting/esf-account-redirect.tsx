@@ -1,5 +1,6 @@
 import React, { useEffect } from "react";
 import { useLocation } from "react-router-dom";
+import { BrandSplash } from "../style";
 import { EsfAccountTab, esfAccountUrl, usesEsfAccountPage } from "../../../core/auth/esfSession";
 
 /** Which eStore Factory account tab stands in for a Bid Bison account page. */
@@ -16,11 +17,8 @@ const EsfAccountRedirect = () => {
   useEffect(() => {
     window.location.replace(target);
   }, [target]);
-  return (
-    <div style={{ padding: 48, textAlign: "center", color: "var(--color-text-muted)" }} role="status">
-      Opening your eStore Factory account…
-    </div>
-  );
+  // The app's splash while the browser goes to eStore Factory, so it reads as one product.
+  return <BrandSplash />;
 };
 
 /** Bid Bison's own page, or (for an eStore Factory seller) a hand-off to eStore Factory's account page. */

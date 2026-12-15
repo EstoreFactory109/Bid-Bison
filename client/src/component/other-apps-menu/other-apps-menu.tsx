@@ -1,19 +1,21 @@
-import { AppstoreOutlined, ExportOutlined } from "@ant-design/icons";
+import { AppstoreOutlined, RightOutlined } from "@ant-design/icons";
 import { Button, Dropdown, Tooltip } from "antd";
 import React, { useState } from "react";
+import { esfServicesUrl, isEsfLoginEnabled } from "../../core/auth/esfSession";
 
-// The sister products. Each opens in a new tab: signing in there is its own login.
-const OTHER_APPS = [
-  { name: "SellerQI", href: "https://members.sellerqi.com/", logo: "/assets/media/sellerqi-icon.png" },
-  { name: "Refunzo", href: "https://members.refunzo.com/app/", logo: "/assets/media/refunzo-icon.png" },
+// The other eStore Factory tools, named as on eStore Factory's services page. Each goes to that page (same tab),
+// where the tool is opened or started.
+const otherTools = () => [
+  { name: "Amazon FBA Refunds Tool", href: esfServicesUrl(), logo: "/assets/media/refunzo-icon.png" },
 ];
 
 /**
- * A grid button at the far right of the top bar. It opens a small window headed
- * "Our other apps" with SellerQI and Refunzo (logo and name).
+ * A grid button at the far right of the top bar. It opens a small window headed "Our other tools" with the
+ * Amazon FBA Refunds Tool, which goes to eStore Factory's services page. Hidden when eStore Factory is not set up.
  */
 const OtherAppsMenu = () => {
   const [open, setOpen] = useState(false);
+  if (!isEsfLoginEnabled()) return null;
 
   return (
     <Dropdown
@@ -24,7 +26,7 @@ const OtherAppsMenu = () => {
       popupRender={() => (
         <div
           role="menu"
-          aria-label="Our other apps"
+          aria-label="Our other tools"
           style={{
             width: 264,
             overflow: "hidden",
@@ -44,15 +46,13 @@ const OtherAppsMenu = () => {
               color: "var(--color-text-primary)",
             }}
           >
-            Our other apps
+            Our other tools
           </div>
           <div style={{ padding: 8, display: "flex", flexDirection: "column", gap: 4 }}>
-            {OTHER_APPS.map((app) => (
+            {otherTools().map((app) => (
               <a
                 key={app.name}
                 href={app.href}
-                target="_blank"
-                rel="noopener noreferrer"
                 role="menuitem"
                 onClick={() => setOpen(false)}
                 className="other-apps-item"
@@ -82,7 +82,7 @@ const OtherAppsMenu = () => {
                   <img src={app.logo} alt="" style={{ width: "100%", height: "100%", objectFit: "contain" }} />
                 </span>
                 <span style={{ flex: 1, fontSize: 14, fontWeight: 600 }}>{app.name}</span>
-                <ExportOutlined style={{ fontSize: 12, color: "var(--color-text-disabled)" }} />
+                <RightOutlined style={{ fontSize: 11, color: "var(--color-text-disabled)" }} />
               </a>
             ))}
           </div>
@@ -90,11 +90,11 @@ const OtherAppsMenu = () => {
         </div>
       )}
     >
-      <Tooltip title={open ? "" : "Our other apps"} placement="left">
+      <Tooltip title={open ? "" : "Our other tools"} placement="left">
         <Button
           type="text"
           shape="circle"
-          aria-label="Our other apps"
+          aria-label="Our other tools"
           aria-haspopup="true"
           aria-expanded={open}
           icon={<AppstoreOutlined style={{ fontSize: "16px" }} />}

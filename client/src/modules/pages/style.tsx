@@ -1,3 +1,4 @@
+import React, { useState } from "react";
 import styled from "styled-components";
 
 /**
@@ -82,14 +83,139 @@ export const PageJsWrapper = styled.div<{ $fullScreen?: boolean }>`
   }
 `;
 
-/** The full-screen splash: PageIndex while it checks the session, and the public pages
- *  (sign in, sign up...) while their code loads. */
-export const BrandSplash = () => (
-  <PageJsWrapper $fullScreen>
-    <svg viewBox="0 0 680 160" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Bid Bison">
-      <text x="50%" y="50%" dy=".35em" textAnchor="middle">
-        Bid Bison
-      </text>
-    </svg>
-  </PageJsWrapper>
-);
+// One full splash cycle (outline, colour, hold, back); the same in client/index.html (#boot-loader).
+export const SPLASH_CYCLE_MS = 3000;
+
+declare global {
+  interface Window {
+    __splashT0?: number;
+  }
+}
+
+/**
+ * How far into its cycle the splash is, counted from the first splash shown (index.html stamps
+ * window.__splashT0; without it the first one mounted does). Start-up swaps one splash for another
+ * (index.html, the sign-in page's shared-login check, then PageIndex), each a new element; a negative
+ * animation-delay of this many ms lets the new one carry on where the last one was, so it never restarts.
+ */
+export const splashPhaseMs = (now = performance.now()): number => {
+  if (typeof window === "undefined") return 0;
+  if (window.__splashT0 == null) window.__splashT0 = now;
+  return Math.max(0, now - window.__splashT0) % SPLASH_CYCLE_MS;
+};
+
+const RED_EDGE =
+  "drop-shadow(1px 0 0 #E5484D) drop-shadow(-1px 0 0 #E5484D) drop-shadow(0 1px 0 #E5484D) drop-shadow(0 -1px 0 #E5484D)";
+
+const SplashWrapper = styled.div`
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  padding: 24px 16px;
+  box-sizing: border-box;
+  /* Always dark, whatever the theme: the logo is drawn as a red outline on black first. */
+  background: #0f1117;
+  font-family: Inter, Helvetica, "sans-serif";
+
+  .bb-splash-logo {
+    position: relative;
+    width: min(62vw, 240px);
+    aspect-ratio: 958 / 663;
+  }
+  .bb-splash-logo img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    animation-duration: ${SPLASH_CYCLE_MS}ms;
+    animation-iteration-count: infinite;
+    animation-delay: var(--bb-splash-delay, 0ms);
+  }
+  /* 1. The logo's shape, black with a red edge: a red outline of the logo on the black screen. */
+  .bb-splash-outline {
+    filter: brightness(0) ${RED_EDGE};
+    animation-name: bb-splash-outline;
+  }
+  /* 2. The logo in its own colours, fading in over the outline; a thin red edge stays so it reads on black. */
+  .bb-splash-colour {
+    filter: ${RED_EDGE};
+    animation-name: bb-splash-colour;
+  }
+  .bb-splash-powered {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    animation: bb-splash-powered ${SPLASH_CYCLE_MS}ms infinite;
+    animation-delay: var(--bb-splash-delay, 0ms);
+  }
+  .bb-splash-powered span {
+    font-size: 10px;
+    line-height: 1;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: #9a9cae;
+  }
+  .bb-splash-powered img {
+    width: 108px;
+    height: auto;
+  }
+
+  @keyframes bb-splash-outline {
+    0% { opacity: 0; transform: scale(0.92); }
+    15% { opacity: 1; transform: scale(1); }
+    40% { opacity: 1; transform: scale(1); }
+    60% { opacity: 0; transform: scale(1); }
+    100% { opacity: 0; transform: scale(1); }
+  }
+  @keyframes bb-splash-colour {
+    0%, 40% { opacity: 0; }
+    65% { opacity: 1; }
+    90% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+  @keyframes bb-splash-powered {
+    0%, 50% { opacity: 0; transform: translateY(8px); }
+    70% { opacity: 1; transform: translateY(0); }
+    90% { opacity: 1; transform: translateY(0); }
+    100% { opacity: 0; transform: translateY(0); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .bb-splash-logo img,
+    .bb-splash-powered {
+      animation: none;
+    }
+    .bb-splash-outline { opacity: 0; }
+  }
+`;
+
+/** The full-screen splash: PageIndex while it checks the session, the sign-in page while it signs an eStore Factory
+ *  customer in, and the public pages while their code loads. The Bid Bison logo appears as a red outline, takes its
+ *  colours, then "Powered by eStore Factory" comes up under it. */
+export const BrandSplash = () => {
+  const [phase] = useState(splashPhaseMs);
+  return (
+    <SplashWrapper
+      role="status"
+      aria-live="polite"
+      aria-label="Bid Bison is loading"
+      data-testid="brand-splash"
+      style={{ "--bb-splash-delay": `${-Math.round(phase)}ms` } as React.CSSProperties}
+    >
+      <div className="bb-splash-logo" aria-hidden="true">
+        <img className="bb-splash-outline" src="/assets/media/bidbison_logo.png" alt="" />
+        <img className="bb-splash-colour" src="/assets/media/bidbison_logo.png" alt="" />
+      </div>
+      <div className="bb-splash-powered" aria-hidden="true">
+        <span>Powered by</span>
+        <img src="/assets/media/estore_factory_logo.svg" alt="" />
+      </div>
+    </SplashWrapper>
+  );
+};
