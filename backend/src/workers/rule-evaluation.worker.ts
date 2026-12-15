@@ -770,6 +770,8 @@ async function applyAndLog(
   for (const p of pending) {
     const r = result.get(p.entityId) ?? { ok: false, reason: 'Not attempted' };
     if (r.ok) applied++;
+    // The AI check's report counts a refused bid change in its own group, not as "on track".
+    else if (ai && !isStateMode) ai.check.refused.add(p.entityId);
     await writeLog(pool, { ...p.log, status: r.ok ? 'success' : 'failed', ...(r.ok ? {} : { remark: r.reason }) });
   }
   return applied;

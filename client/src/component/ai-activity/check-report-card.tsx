@@ -1,7 +1,8 @@
 import { Button } from "antd";
 import { useState } from "react";
 import CheckDetailsModal, { type Tab } from "./check-details-modal";
-import { dateTimeText, inText, useAiSummary } from "./use-ai-summary";
+import { heldSplit, visibleGroups } from "./check-groups";
+import { bucketsOf, dateTimeText, inText, useAiSummary } from "./use-ai-summary";
 
 /**
  * The AI Check Report: the proof, every 48 hours, that the AI looked at the seller's account
@@ -59,6 +60,7 @@ export default function CheckReportCard({
 
   if (!marketplaceId || !summary || !summary.active) return null;
   const c = summary.last_check;
+  const b = c ? bucketsOf(c) : null;
   const judged = c ? c.judged_worked + c.judged_flat + c.judged_worse : 0;
   const when = summary.running
     ? "AI is analysing your account now…"
@@ -75,7 +77,7 @@ export default function CheckReportCard({
   ) : (
     <>
       <div className="fs-6 text-gray-800 mb-4">
-        Checked <b>{c.seen.toLocaleString("en-US")}</b> keywords
+        Checked <b>{b!.total.toLocaleString("en-US")}</b> keywords
         {c.campaigns > 0 && (c.campaigns_in_scope ?? 0) > c.campaigns ? (
           // Not every managed campaign could be looked at: say how many, and the details say why.
           <> across <b>{c.campaigns}</b> of {c.campaigns_in_scope} campaigns{" "}
@@ -83,23 +85,15 @@ export default function CheckReportCard({
         ) : c.campaigns > 0 && <> across <b>{c.campaigns}</b> {c.campaigns === 1 ? "campaign" : "campaigns"}</>}
         {embedded && <span className="text-muted"> · {dateTimeText(c.at)}</span>}
       </div>
+      {/* One box per group; each keyword is in exactly one, so the boxes add up to the number checked. */}
       <div className="d-flex flex-wrap gap-3">
-        <Stat accent="success" count={c.left_alone} label="On track, left alone" />
-        <Stat
-          accent="primary" count={c.raised}
-          label="Bids raised"
-          onClick={c.raised > 0 ? () => setOpen("raised") : undefined}
-        />
-        <Stat
-          accent="primary" count={c.lowered}
-          label="Bids lowered"
-          onClick={c.lowered > 0 ? () => setOpen("lowered") : undefined}
-        />
-        {(c.watching ?? 0) > 0 && (
-          <Stat accent="warning" count={c.watching ?? 0} label="Spend, no sale yet" onClick={() => setOpen("watching")} />
-        )}
-        <Stat accent="success" count={c.kept} label="Kept, it's working" onClick={c.kept > 0 ? () => setOpen("kept") : undefined} />
-        <Stat accent="warning" count={c.measuring} label="Measuring last change" onClick={c.measuring > 0 ? () => setOpen("measuring") : undefined} />
+        {visibleGroups(b!).map((g) => (
+          <Stat
+            key={g.key} accent={g.accent} count={b![g.key]} label={g.label}
+            sub={g.key === "held" ? heldSplit(b!) || undefined : undefined}
+            onClick={b![g.key] > 0 ? () => setOpen(g.key) : undefined}
+          />
+        ))}
       </div>
       <div className="d-flex flex-wrap align-items-center justify-content-between gap-3 mt-4">
         <div className="text-gray-700 fs-7">
@@ -114,7 +108,7 @@ export default function CheckReportCard({
             <span className="text-muted">The AI waits about a week to judge each change before touching that keyword again.</span>
           )}
         </div>
-        <Button onClick={() => setOpen(c.raised > 0 || c.lowered === 0 ? "raised" : "lowered")}>See every keyword</Button>
+        <Button onClick={() => setOpen(b!.raised > 0 || b!.lowered === 0 ? "raised" : "lowered")}>See every keyword</Button>
       </div>
     </>
   );

@@ -56,6 +56,12 @@ export const aiCheckRuns = mysqlTable(
     judged_worked:  int('judged_worked').notNull().default(0),
     judged_flat:    int('judged_flat').notNull().default(0),
     judged_worse:   int('judged_worse').notNull().default(0),
+    /**
+     * JSON CheckBuckets (utils/ai-check.util.ts partitionCheck): every checked keyword in exactly
+     * one group, so the report adds up. NULL on checks from before it was recorded (bucketsOfRun
+     * rebuilds those from the columns).
+     */
+    buckets:        text('buckets'),
     /** One plain-words sentence for the seller. */
     headline:       varchar('headline', { length: 500 }),
     created_at:     bigint('created_at', { mode: 'number' }).notNull(),

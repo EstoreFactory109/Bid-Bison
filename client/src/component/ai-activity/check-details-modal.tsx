@@ -1,26 +1,18 @@
 import { Empty, Modal, Skeleton, Tabs, Tag } from "antd";
 import { useEffect, useState } from "react";
 import { httpClient } from "../../core/api/httpClient";
-import { dateTimeText, type AiCheck, type AiDecision } from "./use-ai-summary";
+import { CHECK_GROUPS, heldSplit, visibleGroups, type GroupKey } from "./check-groups";
+import { bucketsOf, dateTimeText, type AiCheck, type AiDecision } from "./use-ai-summary";
 
 /**
- * One AI check, keyword by keyword: every bid it raised (old and new bid) and lowered, the
- * changes it held back and why (thin evidence, your own lower bid), the keywords with spend
- * and no sale yet and why they were left, what it kept because the last change worked, and
- * what it left alone while still measuring. Each row carries the plain-words reason the server
- * wrote. Keywords that were simply fine are only counted, not listed.
+ * One AI check, keyword by keyword, in the same groups as the report card's boxes (check-groups.ts):
+ * every keyword is in exactly one tab, so the tabs add up to the number checked. Tabs with rows
+ * list each keyword with the plain-words reason the server wrote (raised and lowered with old and
+ * new bid, held back and why, spend with no sale yet and why, kept, measuring); the groups that
+ * are only counted (on track, your own changes, comparison group) say what they mean.
  */
 
-export type Tab = "raised" | "lowered" | "held" | "watching" | "kept" | "measuring";
-
-const TABS: Array<{ key: Tab; label: string; actions: AiDecision["action"][]; empty: string }> = [
-  { key: "raised", label: "Raised", actions: ["raise"], empty: "The AI did not raise any bids in this check." },
-  { key: "lowered", label: "Lowered", actions: ["lower"], empty: "The AI did not lower any bids in this check." },
-  { key: "held", label: "Held back", actions: ["held"], empty: "No change was held back." },
-  { key: "watching", label: "Spend, no sale yet", actions: ["watching"], empty: "No keyword with spend and no sale was left in this check." },
-  { key: "kept", label: "Kept: working", actions: ["kept"], empty: "No earlier change had been shown to work yet." },
-  { key: "measuring", label: "Measuring", actions: ["measuring"], empty: "No change was waiting on results." },
-];
+export type Tab = GroupKey;
 
 function Row({ d }: { d: AiDecision }) {
   const up = d.action === "raise";
@@ -73,18 +65,8 @@ export default function CheckDetailsModal({
 
   const shown = full ?? (check as AiCheck | null);
 
-  // Raised / lowered / kept / measuring come from the check; held and watching are counted
-  // from the rows (older checks have none).
-  const rowCount = (a: AiDecision["action"]) => (decisions ?? []).filter((d) => d.action === a).length;
-  const counts: Record<Tab, number> = {
-    raised: shown?.raised ?? 0,
-    lowered: shown?.lowered ?? 0,
-    held: shown?.held ?? rowCount("held"),
-    watching: shown?.watching ?? rowCount("watching"),
-    kept: shown?.kept ?? 0,
-    measuring: shown?.measuring ?? 0,
-  };
-
+  const groups = shown ? bucketsOf(shown) : null;
+  const tabs = groups ? visibleGroups(groups) : CHECK_GROUPS.filter((g) => g.always);
   return (
     <Modal
       open={open}
@@ -93,7 +75,8 @@ export default function CheckDetailsModal({
       width={760}
       title={shown?.at ? `AI check · ${dateTimeText(shown.at)}` : "AI check"}
     >
-      {shown?.headline && <div className="text-gray-700 fs-6 mb-4">{shown.headline}</div>}
+      {/* An older check's headline used overlapping groups that do not match the tabs: not shown. */}
+      {shown?.headline && shown.groups_recorded !== false && <div className="text-gray-700 fs-6 mb-4">{shown.headline}</div>}
       {(shown?.skipped_campaigns?.length ?? 0) > 0 && (
         <div className="bg-light-warning rounded px-4 py-3 mb-4 fs-7 text-gray-800">
           <b>{shown!.skipped_campaigns!.length}</b> of {shown!.campaigns_in_scope} managed campaigns had nothing to check:
@@ -105,27 +88,38 @@ export default function CheckDetailsModal({
           </ul>
         </div>
       )}
-      {shown && (shown.left_alone ?? 0) > 0 && (
-        <div className="bg-light-success rounded px-4 py-3 mb-4 fs-7 text-gray-800">
-          ✅ <b>{(shown.left_alone ?? 0).toLocaleString("en-US")}</b> keywords were already on track, so the AI looked and left them alone on purpose.
-          {(counts.watching ?? 0) > 0 && <> Keywords with spend and no sale yet are listed under <b>Spend, no sale yet</b>, each with why the AI is waiting.</>}
-        </div>
-      )}
       <Tabs
         activeKey={tab}
         onChange={(k) => setTab(k as Tab)}
-        items={TABS.filter((t) => counts[t.key] > 0 || t.key === "raised" || t.key === "lowered").map((t) => ({
-          key: t.key,
-          label: `${t.label} (${counts[t.key].toLocaleString("en-US")})`,
-          children: decisions === null ? (
-            <Skeleton active paragraph={{ rows: 4 }} />
-          ) : (() => {
-            const rows = decisions.filter((d) => t.actions.includes(d.action));
-            return rows.length ? (
-              <div style={{ maxHeight: 420, overflowY: "auto" }}>{rows.map((d) => <Row key={d.id} d={d} />)}</div>
-            ) : <Empty description={t.empty} image={Empty.PRESENTED_IMAGE_SIMPLE} />;
-          })(),
-        }))}
+        items={tabs.map((t) => {
+          const count = groups?.[t.key] ?? 0;
+          const split = t.key === "held" && groups ? heldSplit(groups) : "";
+          return {
+            key: t.key,
+            label: `${t.tab} (${count.toLocaleString("en-US")})`,
+            children: !t.actions.length ? (
+              // Only counted, never listed: say what the group means.
+              <div className="text-gray-700 fs-7 py-3">{t.about}</div>
+            ) : decisions === null ? (
+              <Skeleton active paragraph={{ rows: 4 }} />
+            ) : (() => {
+              const rows = decisions.filter((d) => t.actions.includes(d.action));
+              if (!rows.length) return <Empty description={t.about} image={Empty.PRESENTED_IMAGE_SIMPLE} />;
+              return (
+                <>
+                  {split && <div className="text-muted fs-7 mb-2">{split}</div>}
+                  {rows.length < count && (
+                    <div className="text-muted fs-7 mb-2">
+                      Showing {rows.length.toLocaleString("en-US")} of {count.toLocaleString("en-US")}
+                      {t.key === "watching" ? ", the ones with the most spend" : ""}.
+                    </div>
+                  )}
+                  <div style={{ maxHeight: 420, overflowY: "auto" }}>{rows.map((d) => <Row key={d.id} d={d} />)}</div>
+                </>
+              );
+            })(),
+          };
+        })}
       />
     </Modal>
   );

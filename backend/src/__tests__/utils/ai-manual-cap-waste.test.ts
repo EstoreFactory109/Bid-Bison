@@ -168,10 +168,11 @@ describe('check headline', () => {
     strategies: 1, campaigns: 2, seen: 97, raised: 0, lowered: 1, measuring: 0, kept: 0, left_alone: 90,
     judged_worked: 0, judged_flat: 0, judged_worse: 0,
   };
-  it('names waste cuts, raises stopped at the seller bid and keywords being watched', () => {
+  it('names waste cuts inside the cuts, and keywords being watched', () => {
+    // Raises stopped at the seller's bid are rows under Held back (or a smaller raise), not a group of their own.
     const line = headlineFor({ ...base, waste_cut: 1, manual_cap: 2, watching: 6 });
-    expect(line).toContain('1 keyword with no sale cut for spending more than an order may cost');
-    expect(line).toContain('2 raises stopped at your own lower bid');
+    expect(line).toContain('1 bid adjusted (1 lowered; 1 keyword with no sale cut for spending more than an order may cost)');
+    expect(line).not.toContain('stopped at your own lower bid');
     expect(line).toContain('6 with spend and no sale yet, watched');
     expect(line).not.toContain('—');
   });

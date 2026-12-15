@@ -1221,7 +1221,7 @@ exports[`SB bid executor, golden > AI strategy with a comparison group 1`] = `
         0,
         0,
         0,
-        "AI checked 15 keywords: 12 bids adjusted; 3 held back unchanged as a comparison group.",
+        "AI checked 15 keywords: 12 bids adjusted (12 lowered); 3 held back unchanged as a comparison group.",
         1794830400,
         7,
       ],
@@ -1249,6 +1249,13 @@ exports[`SB bid executor, golden > AI strategy with a comparison group 1`] = `
         7,
       ],
       "sql": "UPDATE ai_check_runs SET held = ?, watching = ? WHERE id = ?",
+    },
+    {
+      "params": [
+        "{"total":15,"on_track":0,"raised":0,"lowered":12,"held":0,"watching":0,"kept":0,"measuring":0,"yours":0,"holdout":3,"not_applied":0,"other":0,"held_raises":0,"held_cuts":0,"yours_changed":0,"yours_locked":0}",
+        7,
+      ],
+      "sql": "UPDATE ai_check_runs SET buckets = ? WHERE id = ?",
     },
     {
       "params": [
@@ -2465,11 +2472,11 @@ exports[`SB bid executor, golden > AI strategy, live 1`] = `
         6,
         1,
         0,
-        3,
+        2,
         0,
         0,
         1,
-        "AI checked 14 keywords: 3 already fine and left alone; 9 bids adjusted (1 of them taking back an earlier change that did not pay off); 1 keyword with no sale cut for spending more than an order may cost; 1 keyword left alone because you changed its bid in the last 14 days; 1 with spend and no sale yet, watched (the report says why each was left); 1 still being measured. Of 1 earlier change with results in, 0 worked.",
+        "AI checked 14 keywords: 2 already fine and left alone; 9 bids adjusted (3 raised, 6 lowered; 1 taking back an earlier change that did not pay off; 1 keyword with no sale cut for spending more than an order may cost); 1 with spend and no sale yet, watched; 1 still being measured; 1 keyword left alone because you changed its bid in the last 14 days. Of 1 earlier change with results in, 0 worked.",
         1794830400,
         7,
       ],
@@ -2497,6 +2504,13 @@ exports[`SB bid executor, golden > AI strategy, live 1`] = `
         7,
       ],
       "sql": "UPDATE ai_check_runs SET held = ?, watching = ? WHERE id = ?",
+    },
+    {
+      "params": [
+        "{"total":14,"on_track":2,"raised":3,"lowered":6,"held":0,"watching":1,"kept":0,"measuring":1,"yours":1,"holdout":0,"not_applied":0,"other":0,"held_raises":0,"held_cuts":0,"yours_changed":1,"yours_locked":0}",
+        7,
+      ],
+      "sql": "UPDATE ai_check_runs SET buckets = ? WHERE id = ?",
     },
     {
       "params": [
@@ -4247,7 +4261,7 @@ exports[`SD bid executor, golden > AI strategy with a comparison group 1`] = `
         0,
         0,
         0,
-        "AI checked 15 keywords: 12 bids adjusted; 3 held back unchanged as a comparison group.",
+        "AI checked 15 keywords: 12 bids adjusted (12 lowered); 3 held back unchanged as a comparison group.",
         1794830400,
         7,
       ],
@@ -4275,6 +4289,13 @@ exports[`SD bid executor, golden > AI strategy with a comparison group 1`] = `
         7,
       ],
       "sql": "UPDATE ai_check_runs SET held = ?, watching = ? WHERE id = ?",
+    },
+    {
+      "params": [
+        "{"total":15,"on_track":0,"raised":0,"lowered":12,"held":0,"watching":0,"kept":0,"measuring":0,"yours":0,"holdout":3,"not_applied":0,"other":0,"held_raises":0,"held_cuts":0,"yours_changed":0,"yours_locked":0}",
+        7,
+      ],
+      "sql": "UPDATE ai_check_runs SET buckets = ? WHERE id = ?",
     },
     {
       "params": [
@@ -5359,11 +5380,11 @@ exports[`SD bid executor, golden > AI strategy, live 1`] = `
         5,
         1,
         0,
-        4,
+        3,
         0,
         0,
         1,
-        "AI checked 14 keywords: 4 already fine and left alone; 8 bids adjusted (1 of them taking back an earlier change that did not pay off); 1 keyword with no sale cut for spending more than an order may cost; 1 keyword left alone because you changed its bid in the last 14 days; 1 with spend and no sale yet, watched (the report says why each was left); 1 still being measured. Of 1 earlier change with results in, 0 worked.",
+        "AI checked 14 keywords: 3 already fine and left alone; 8 bids adjusted (3 raised, 5 lowered; 1 taking back an earlier change that did not pay off; 1 keyword with no sale cut for spending more than an order may cost); 1 with spend and no sale yet, watched; 1 still being measured; 1 keyword left alone because you changed its bid in the last 14 days. Of 1 earlier change with results in, 0 worked.",
         1794830400,
         7,
       ],
@@ -5391,6 +5412,13 @@ exports[`SD bid executor, golden > AI strategy, live 1`] = `
         7,
       ],
       "sql": "UPDATE ai_check_runs SET held = ?, watching = ? WHERE id = ?",
+    },
+    {
+      "params": [
+        "{"total":14,"on_track":3,"raised":3,"lowered":5,"held":0,"watching":1,"kept":0,"measuring":1,"yours":1,"holdout":0,"not_applied":0,"other":0,"held_raises":0,"held_cuts":0,"yours_changed":1,"yours_locked":0}",
+        7,
+      ],
+      "sql": "UPDATE ai_check_runs SET buckets = ? WHERE id = ?",
     },
     {
       "params": [
@@ -7071,7 +7099,7 @@ exports[`SP bid executor, golden > AI strategy with a comparison group 1`] = `
         0,
         0,
         0,
-        "AI checked 15 keywords: 12 bids adjusted; 3 held back unchanged as a comparison group.",
+        "AI checked 15 keywords: 12 bids adjusted (12 lowered); 3 held back unchanged as a comparison group.",
         1794830400,
         7,
       ],
@@ -7099,6 +7127,13 @@ exports[`SP bid executor, golden > AI strategy with a comparison group 1`] = `
         7,
       ],
       "sql": "UPDATE ai_check_runs SET held = ?, watching = ? WHERE id = ?",
+    },
+    {
+      "params": [
+        "{"total":15,"on_track":0,"raised":0,"lowered":12,"held":0,"watching":0,"kept":0,"measuring":0,"yours":0,"holdout":3,"not_applied":0,"other":0,"held_raises":0,"held_cuts":0,"yours_changed":0,"yours_locked":0}",
+        7,
+      ],
+      "sql": "UPDATE ai_check_runs SET buckets = ? WHERE id = ?",
     },
     {
       "params": [
@@ -8331,11 +8366,11 @@ exports[`SP bid executor, golden > AI strategy, live 1`] = `
         6,
         1,
         0,
-        1,
         0,
         0,
+        0,
         1,
-        "AI checked 12 keywords: 1 already fine and left alone; 9 bids adjusted (1 of them taking back an earlier change that did not pay off); 1 keyword with no sale cut for spending more than an order may cost; 1 keyword left alone because you changed its bid in the last 14 days; 1 with spend and no sale yet, watched (the report says why each was left); 1 still being measured. Of 1 earlier change with results in, 0 worked.",
+        "AI checked 12 keywords: 9 bids adjusted (3 raised, 6 lowered; 1 taking back an earlier change that did not pay off; 1 keyword with no sale cut for spending more than an order may cost); 1 with spend and no sale yet, watched; 1 still being measured; 1 keyword left alone because you changed its bid in the last 14 days. Of 1 earlier change with results in, 0 worked.",
         1794830400,
         7,
       ],
@@ -8363,6 +8398,13 @@ exports[`SP bid executor, golden > AI strategy, live 1`] = `
         7,
       ],
       "sql": "UPDATE ai_check_runs SET held = ?, watching = ? WHERE id = ?",
+    },
+    {
+      "params": [
+        "{"total":12,"on_track":0,"raised":3,"lowered":6,"held":0,"watching":1,"kept":0,"measuring":1,"yours":1,"holdout":0,"not_applied":0,"other":0,"held_raises":0,"held_cuts":0,"yours_changed":1,"yours_locked":0}",
+        7,
+      ],
+      "sql": "UPDATE ai_check_runs SET buckets = ? WHERE id = ?",
     },
     {
       "params": [

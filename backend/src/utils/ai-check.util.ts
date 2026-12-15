@@ -380,6 +380,10 @@ export interface CheckCounts {
   waste_cut?: number;
   /** Keywords a person changed in the last MANUAL_CHANGE_HOLD_DAYS, left alone (utils/ai-raise.util.ts). */
   manual_protected?: number;
+  /** Keywords the seller locked (ai_keyword_locks), left alone. */
+  locked?: number;
+  /** Changes worked out but not made: Amazon refused them, or a limit kept the bid where it was. */
+  not_applied?: number;
   /** Changes held back, each with a reason row in the report. */
   held?: number;
   /** Spend and no sale yet, not acted on; each with a reason row in the report. */
@@ -411,27 +415,42 @@ export function placementLine(c: Pick<CheckCounts, 'placement_raised' | 'placeme
   return `Top of Search boost ${bits.join(', ')} (bids in ${up + down === 1 ? 'that campaign wait' : 'those campaigns wait'} for the next check)`;
 }
 
+/**
+ * The headline names the same groups as the report's boxes and tabs (partitionCheck), in the
+ * same order, so its numbers add up to "AI checked N keywords". Sub-counts (rollbacks, waste
+ * cuts, raises vs cuts held) are written inside the group they belong to, never as a group.
+ */
 export function headlineFor(c: CheckCounts): string {
   const placements = placementLine(c);
   if (c.seen === 0) {
     return placements ? `AI checked your strategies: ${placements}.` : 'AI checked your strategies; there were no active keywords to look at yet.';
   }
+  const n = (v: number): string => v.toLocaleString('en-US');
   const changed = c.raised + c.lowered;
   const parts: string[] = [];
-  if (c.left_alone > 0) parts.push(`${c.left_alone.toLocaleString('en-US')} already fine and left alone`);
+  if (c.left_alone > 0) parts.push(`${n(c.left_alone)} already fine and left alone`);
   if (changed > 0) {
+    const of: string[] = [[c.raised ? `${n(c.raised)} raised` : '', c.lowered ? `${n(c.lowered)} lowered` : ''].filter(Boolean).join(', ')];
     const rb = c.rolled_back ?? 0;
-    parts.push(`${plural(changed, 'bid')} adjusted${rb > 0 ? ` (${rb.toLocaleString('en-US')} of them taking back an earlier change that did not pay off)` : ''}`);
+    if (rb > 0) of.push(`${n(rb)} taking back an earlier change that did not pay off`);
+    if ((c.waste_cut ?? 0) > 0) of.push(`${plural(c.waste_cut!, 'keyword')} with no sale cut for spending more than an order may cost`);
+    parts.push(`${plural(changed, 'bid')} adjusted (${of.join('; ')})`);
   }
-  if ((c.waste_cut ?? 0) > 0) parts.push(`${plural(c.waste_cut!, 'keyword')} with no sale cut for spending more than an order may cost`);
-  if ((c.manual_cap ?? 0) > 0) parts.push(`${plural(c.manual_cap!, 'raise')} stopped at your own lower bid`);
-  if ((c.manual_protected ?? 0) > 0) parts.push(`${plural(c.manual_protected!, 'keyword')} left alone because you changed ${c.manual_protected === 1 ? 'its bid' : 'their bids'} in the last 14 days`);
-  if ((c.watching ?? 0) > 0) parts.push(`${c.watching!.toLocaleString('en-US')} with spend and no sale yet, watched (the report says why each was left)`);
-  if ((c.raise_held ?? 0) > 0) parts.push(`${plural(c.raise_held!, 'raise')} held back until there is more evidence`);
-  if ((c.cut_held ?? 0) > 0) parts.push(`${plural(c.cut_held!, 'cut')} held back because the keyword still sells`);
-  if (c.kept > 0) parts.push(`${c.kept.toLocaleString('en-US')} kept because the last change worked`);
-  if (c.measuring > 0) parts.push(`${c.measuring.toLocaleString('en-US')} still being measured`);
-  if ((c.holdout ?? 0) > 0) parts.push(`${c.holdout!.toLocaleString('en-US')} held back unchanged as a comparison group`);
+  const held = c.held ?? 0;
+  if (held > 0) {
+    const of: string[] = [];
+    if ((c.raise_held ?? 0) > 0) of.push(plural(c.raise_held!, 'raise'));
+    if ((c.cut_held ?? 0) > 0) of.push(plural(c.cut_held!, 'cut'));
+    parts.push(`${plural(held, 'change')} held back${of.length ? ` (${of.join(', ')})` : ''}`);
+  }
+  if ((c.watching ?? 0) > 0) parts.push(`${n(c.watching!)} with spend and no sale yet, watched`);
+  if (c.kept > 0) parts.push(`${n(c.kept)} kept because the last change worked`);
+  if (c.measuring > 0) parts.push(`${n(c.measuring)} still being measured`);
+  const mine = c.manual_protected ?? 0, locked = c.locked ?? 0;
+  if (mine > 0) parts.push(`${plural(mine, 'keyword')} left alone because you changed ${mine === 1 ? 'its bid' : 'their bids'} in the last 14 days`);
+  if (locked > 0) parts.push(`${plural(locked, 'keyword')} you locked, left alone`);
+  if ((c.holdout ?? 0) > 0) parts.push(`${n(c.holdout!)} held back unchanged as a comparison group`);
+  if ((c.not_applied ?? 0) > 0) parts.push(`${plural(c.not_applied!, 'change')} that did not go through (Amazon refused it or a limit kept the bid)`);
   if (placements) parts.push(placements);
   let line = `AI checked ${plural(c.seen, 'keyword')}: ${parts.join('; ')}.`;
   if (c.watch_until) {
@@ -490,6 +509,171 @@ export const MIN_VERDICTS_FOR_RATE = 5;
 export function successRate(o: { worked: number; flat: number; worse: number }): { total: number; rate: number | null } {
   const total = o.worked + o.flat + o.worse;
   return { total, rate: total >= MIN_VERDICTS_FOR_RATE ? Math.round((o.worked / total) * 100) : null };
+}
+
+/**
+ * The groups of one AI check, one per keyword. A keyword can meet several reasons in one check
+ * (two strategies on the same campaign: measuring for one, raised by the other; a raise held in
+ * one tier and a cut held in the next), so each keyword lands in exactly ONE group, the first of
+ * this order that applies. The groups then add up to the number checked.
+ */
+export const CHECK_BUCKET_ORDER = [
+  'raised', 'lowered', 'kept', 'measuring', 'yours', 'holdout', 'held', 'watching', 'not_applied', 'on_track',
+] as const;
+export type CheckBucketKey = typeof CHECK_BUCKET_ORDER[number];
+
+export interface CheckBuckets {
+  /** Keywords checked = the sum of every group below (other included). */
+  total: number;
+  on_track: number;
+  raised: number;
+  lowered: number;
+  /** A change the AI wanted and held back, with a reason row each. */
+  held: number;
+  /** Spend and no sale yet, not acted on. */
+  watching: number;
+  kept: number;
+  measuring: number;
+  /** The seller changed the bid in the last 14 days, or locked the keyword. */
+  yours: number;
+  /** Comparison group: never changed on purpose. */
+  holdout: number;
+  /** A change was worked out but did not go through (Amazon refused it, or a limit kept the bid). */
+  not_applied: number;
+  /** Older checks only: keywords the check did not put in a group (0 on every new check). */
+  other: number;
+  /** Inside `held`: raises and cuts (null on older checks, which did not record the split). */
+  held_raises: number | null;
+  held_cuts: number | null;
+  /** Inside `yours`: changed by the seller, locked by the seller. */
+  yours_changed: number;
+  yours_locked: number;
+}
+
+export interface CheckPartitionInput {
+  seen: Iterable<string>;
+  raised: Iterable<string>;
+  lowered: Iterable<string>;
+  kept: Iterable<string>;
+  measuring: Iterable<string>;
+  /** A person changed the bid in the last 14 days (skipped). */
+  manualProtected: Iterable<string>;
+  /** Every locked keyword of the marketplace; only the checked ones count. */
+  locked: Iterable<string>;
+  holdout: Iterable<string>;
+  /** Held-back notes: the direction of the change that was held. */
+  held: Map<string, 'raise' | 'cut'>;
+  watching: Iterable<string>;
+  /** Changes worked out but not made: refused by Amazon, or held with no reason row. */
+  notApplied: Iterable<string>;
+}
+
+/** Puts every keyword of a check in exactly one group (CHECK_BUCKET_ORDER). Pure. */
+export function partitionCheck(s: CheckPartitionInput): { buckets: CheckBuckets; bucketOf: Map<string, CheckBucketKey> } {
+  const seen = new Set(s.seen);
+  const bucketOf = new Map<string, CheckBucketKey>();
+  const put = (ids: Iterable<string>, key: CheckBucketKey): void => {
+    for (const id of ids) if (id && !bucketOf.has(id)) bucketOf.set(id, key);
+  };
+  const manual = new Set(s.manualProtected);
+  const lockedSeen = [...s.locked].filter((id) => seen.has(id) && !manual.has(id));
+  put(s.raised, 'raised');
+  put(s.lowered, 'lowered');
+  put(s.kept, 'kept');
+  put(s.measuring, 'measuring');
+  put(manual, 'yours');
+  put(lockedSeen, 'yours');
+  put(s.holdout, 'holdout');
+  put(s.held.keys(), 'held');
+  put(s.watching, 'watching');
+  put(s.notApplied, 'not_applied');
+  put(seen, 'on_track');
+
+  const b: CheckBuckets = {
+    total: bucketOf.size, on_track: 0, raised: 0, lowered: 0, held: 0, watching: 0, kept: 0, measuring: 0,
+    yours: 0, holdout: 0, not_applied: 0, other: 0, held_raises: 0, held_cuts: 0, yours_changed: 0, yours_locked: 0,
+  };
+  for (const [id, key] of bucketOf) {
+    b[key]++;
+    if (key === 'held') { if (s.held.get(id) === 'raise') b.held_raises!++; else b.held_cuts!++; }
+    if (key === 'yours') { if (manual.has(id)) b.yours_changed++; else b.yours_locked++; }
+  }
+  return { buckets: b, bucketOf };
+}
+
+/** The groups as headline / report counts (CheckCounts fields). Pure. */
+export function countsOfBuckets(b: CheckBuckets): Pick<CheckCounts,
+  'seen' | 'raised' | 'lowered' | 'measuring' | 'kept' | 'left_alone' | 'holdout' | 'held' | 'watching' |
+  'raise_held' | 'cut_held' | 'manual_protected' | 'locked' | 'not_applied'> {
+  return {
+    seen: b.total, raised: b.raised, lowered: b.lowered, measuring: b.measuring, kept: b.kept, left_alone: b.on_track,
+    holdout: b.holdout, held: b.held, watching: b.watching, raise_held: b.held_raises ?? 0, cut_held: b.held_cuts ?? 0,
+    manual_protected: b.yours_changed, locked: b.yours_locked, not_applied: b.not_applied,
+  };
+}
+
+/** Per-keyword groups an older check's bid_decisions rows give (one row group per keyword, CHECK_BUCKET_ORDER). */
+export interface LegacyRowBuckets { raised: number; lowered: number; kept: number; measuring: number; held: number }
+
+/**
+ * SQL: one group per keyword of a check from its bid_decisions rows, in CHECK_BUCKET_ORDER, for
+ * checks stored before `ai_check_runs.buckets` existed. `watching` rows are capped per check, so
+ * that count comes from the run row instead. Placeholder: check_id.
+ */
+export const LEGACY_ROW_BUCKETS_SQL = `
+  SELECT bucket, COUNT(*) AS n FROM (
+    SELECT entity_id,
+           CASE WHEN SUM(action = 'raise') > 0 THEN 'raised'
+                WHEN SUM(action = 'lower') > 0 THEN 'lowered'
+                WHEN SUM(action = 'kept') > 0 THEN 'kept'
+                WHEN SUM(action = 'measuring') > 0 THEN 'measuring'
+                WHEN SUM(action = 'holdout') > 0 THEN 'holdout'
+                WHEN SUM(action = 'held') > 0 THEN 'held'
+                ELSE 'watching' END AS bucket
+      FROM bid_decisions WHERE check_id = ? GROUP BY entity_id
+  ) x GROUP BY bucket`;
+
+/** "345 keywords left alone because you changed..." in an older check's headline (its only record of it). */
+const LEGACY_MANUAL_RE = /([\d,]+) keywords? left alone because you changed/;
+
+/**
+ * The groups of a stored check. New checks carry them (`buckets` JSON); older ones are rebuilt
+ * from their columns, with `rows` (LEGACY_ROW_BUCKETS_SQL) taking out keywords counted in two
+ * groups, the seller-changed keywords taken out of "on track" (they were counted there), and
+ * whatever is left of `seen` shown as `other`. Pure.
+ */
+export function bucketsOfRun(r: Record<string, unknown>, rows?: LegacyRowBuckets | null): CheckBuckets {
+  const raw = r['buckets'];
+  if (raw) {
+    try {
+      const v = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Partial<CheckBuckets>;
+      if (v && typeof v === 'object' && Number.isFinite(Number(v.total))) {
+        const num = (k: keyof CheckBuckets): number => Number(v[k]) || 0;
+        return {
+          total: num('total'), on_track: num('on_track'), raised: num('raised'), lowered: num('lowered'), held: num('held'),
+          watching: num('watching'), kept: num('kept'), measuring: num('measuring'), yours: num('yours'),
+          holdout: num('holdout'), not_applied: num('not_applied'), other: num('other'),
+          held_raises: v.held_raises == null ? null : num('held_raises'), held_cuts: v.held_cuts == null ? null : num('held_cuts'),
+          yours_changed: num('yours_changed'), yours_locked: num('yours_locked'),
+        };
+      }
+    } catch { /* fall through to the columns */ }
+  }
+  const n = (k: string): number => Number(r[k]) || 0;
+  const m = LEGACY_MANUAL_RE.exec(String(r['headline'] ?? ''));
+  const yours = Math.min(m ? Number(m[1]!.replace(/,/g, '')) || 0 : 0, n('left_alone'));
+  const b: CheckBuckets = {
+    total: 0, on_track: n('left_alone') - yours,
+    raised: rows ? rows.raised : n('raised'), lowered: rows ? rows.lowered : n('lowered'),
+    held: rows ? rows.held : n('held'), watching: n('watching'),
+    kept: rows ? rows.kept : n('kept'), measuring: rows ? rows.measuring : n('measuring'),
+    yours, holdout: n('holdout'), not_applied: 0, other: 0,
+    held_raises: null, held_cuts: null, yours_changed: yours, yours_locked: 0,
+  };
+  const sum = b.on_track + b.raised + b.lowered + b.held + b.watching + b.kept + b.measuring + b.yours + b.holdout;
+  b.other = Math.max(0, n('seen') - sum);
+  b.total = sum + b.other;
+  return b;
 }
 
 /** One timeline line for a finished check. */

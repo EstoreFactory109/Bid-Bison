@@ -30,6 +30,8 @@ import {
   judgeChange,
   peerTrend,
   planFor,
+  partitionCheck, countsOfBuckets,
+  type CheckBuckets, type CheckBucketKey,
   type PeerTrend,
   type CheckCounts,
   type Direction,
@@ -297,10 +299,32 @@ export class AiCheck {
     this.notes.set(entityId, { action, reason, info, adType: scope.adType, masterId: scope.masterId });
   }
 
-  /** Notes for keywords no other decision covers. */
+  /** Bid changes Amazon refused in this check (applyAndLog): worked out, not made. */
+  readonly refused = new Set<string>();
+
+  /**
+   * Every keyword of this check in exactly one group (utils/ai-check.util.ts partitionCheck), so
+   * the report's boxes, its tabs and the headline all add up to the number checked.
+   */
+  partition(): ReturnType<typeof partitionCheck> {
+    const held = new Map<string, 'raise' | 'cut'>();
+    const watching: string[] = [];
+    for (const [id, n] of this.notes) {
+      if (n.action === 'held') held.set(id, Number(n.info.newBid ?? 0) > Number(n.info.oldBid ?? 0) ? 'raise' : 'cut');
+      else watching.push(id);
+    }
+    return partitionCheck({
+      seen: this.seen, raised: this.raised, lowered: this.lowered, kept: this.kept, measuring: this.measuring,
+      manualProtected: this.manualProtected, locked: this.locked, holdout: this.holdout, held, watching,
+      // A raise / cut worked out and then made smaller, with no hold row: it did not go through.
+      notApplied: [...this.refused, ...this.raiseHeld.keys(), ...this.cutHeld.keys(), ...this.manualHeld, ...this.watchHeld],
+    });
+  }
+
+  /** Notes for keywords whose group is a note's (held / watching): exactly the report's rows for those tabs. */
   private openNotes(): Array<[string, Note]> {
-    const decided = new Set<string>([...this.raised, ...this.lowered, ...this.measuring, ...this.kept, ...this.holdout]);
-    return [...this.notes].filter(([id]) => !decided.has(id));
+    const { bucketOf } = this.partition();
+    return [...this.notes].filter(([id, n]) => bucketOf.get(id) === (n.action === 'held' ? 'held' : 'watching'));
   }
 
   private constructor(
@@ -414,29 +438,17 @@ export class AiCheck {
     }));
   }
 
-  counts(): CheckCounts {
-    const acted = new Set<string>([...this.raised, ...this.lowered, ...this.measuring, ...this.kept, ...this.holdout, ...this.raiseHeld.keys(), ...this.cutHeld.keys(), ...this.manualHeld, ...this.notes.keys()]);
-    const open = this.openNotes();
-    let left = 0;
-    for (const id of this.seen) if (!acted.has(id)) left++;
+  counts(): CheckCounts & { buckets: CheckBuckets } {
+    const { buckets, bucketOf } = this.partition();
+    const inGroup = (key: CheckBucketKey) => (id: string) => bucketOf.get(id) === key;
     return {
       strategies: this.strategies.size,
       campaigns: this.campaigns.size,
-      seen: this.seen.size,
-      raised: this.raised.size,
-      lowered: this.lowered.size,
-      measuring: this.measuring.size,
-      kept: this.kept.size,
-      left_alone: left,
-      holdout: this.holdout.size,
-      raise_held: [...this.raiseHeld.keys()].filter((id) => !this.raised.has(id)).length,
-      cut_held: [...this.cutHeld.keys()].filter((id) => !this.lowered.has(id)).length,
-      rolled_back: [...this.rolledBack].filter((id) => this.lowered.has(id) || this.raised.has(id)).length,
+      ...countsOfBuckets(buckets),
+      buckets,
+      rolled_back: [...this.rolledBack].filter((id) => inGroup('lowered')(id) || inGroup('raised')(id)).length,
       manual_cap: [...this.manualHeld].filter((id) => !this.lowered.has(id)).length,
-      waste_cut: [...this.wasteFlagged].filter((id) => this.lowered.has(id)).length,
-      manual_protected: this.manualProtected.size,
-      held: open.filter(([, n]) => n.action === 'held').length,
-      watching: open.filter(([, n]) => n.action === 'watching').length,
+      waste_cut: [...this.wasteFlagged].filter(inGroup('lowered')).length,
       watch_until: this.watchUntil,
       watch_held: this.watchHeld.size,
       placement_raised: [...this.placementChanged.values()].filter((p) => p.direction === 'raise').length,
@@ -469,6 +481,7 @@ export class AiCheck {
       ).catch(() => null);
       await this.pool.query(`UPDATE ai_check_runs SET holdout = ? WHERE id = ?`, [c.holdout ?? 0, this.id]).catch(() => null);
       await this.pool.query(`UPDATE ai_check_runs SET held = ?, watching = ? WHERE id = ?`, [c.held ?? 0, c.watching ?? 0, this.id]).catch(() => null);
+      await this.pool.query(`UPDATE ai_check_runs SET buckets = ? WHERE id = ?`, [JSON.stringify(c.buckets), this.id]).catch(() => null);
       await this.pool.query(`UPDATE ai_check_runs SET placement_raised = ?, placement_lowered = ? WHERE id = ?`, [c.placement_raised ?? 0, c.placement_lowered ?? 0, this.id]).catch(() => null);
       await this.writeNotes();
     } catch (err) {
