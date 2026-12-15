@@ -16,6 +16,16 @@ function isDuplicateKeyError(err: unknown): boolean {
 }
 
 export const userRepository = {
+  /** True when an agency manages this seller (an agency_seller_mapping row), whatever its own fields say. */
+  async isAgencyManaged(id: string | number): Promise<boolean> {
+    const rows = await db
+      .select({ managed: sql<number>`EXISTS (SELECT 1 FROM agency_seller_mapping m WHERE m.seller_id = ${Number(id)} AND m.agency_id <> 0)` })
+      .from(users)
+      .where(eq(users.id, Number(id)))
+      .limit(1);
+    return Boolean(Number(rows[0]?.managed ?? 0));
+  },
+
   async findByEmail(email: string): Promise<User | undefined> {
     const rows = await db.select().from(users).where(eq(users.email, email)).limit(1);
     return rows[0];

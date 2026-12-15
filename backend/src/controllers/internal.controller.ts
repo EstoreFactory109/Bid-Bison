@@ -62,6 +62,33 @@ export const internalController = {
     }
   },
 
+  /** The accounts moving to eStore Factory's sign-in, a page at a time. The answer carries password hashes: never log it. */
+  async exportAccounts(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await internalProvisioningService.exportAccounts(req.body) });
+    } catch (err) {
+      fail(res, err, 'account export');
+    }
+  },
+
+  /** Links a moved account to its eStore Factory person; billing stays as it is. */
+  async linkAccount(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await internalProvisioningService.linkAccount(req.body) });
+    } catch (err) {
+      fail(res, err, 'account link');
+    }
+  },
+
+  /** A moved customer's Amazon connections. The answer carries refresh tokens: never logged. */
+  async exportConnections(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await internalProvisioningService.exportConnections(req.body) });
+    } catch (err) {
+      fail(res, err, 'connections export');
+    }
+  },
+
   /** eStore Factory's end-to-end check (outbox -> worker -> signed call). */
   async ping(_req: Request, res: Response): Promise<void> {
     res.json({ data: { ok: true } });

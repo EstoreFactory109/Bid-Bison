@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { authService } from '../services/auth.service.js';
+import { authService, EsfSignInRequired } from '../services/auth.service.js';
 import { countries } from '../utils/countries.js';
 import type { AcquisitionInput, LoginInput, OtpPurpose } from '../models/user.model.js';
 import {
@@ -130,6 +130,10 @@ export const authController = {
       const result = await authService.login({ email, password });
       res.status(200).json({ success: true, ...result });
     } catch (err) {
+      if (err instanceof EsfSignInRequired) {
+        res.status(409).json({ success: false, code: err.code, message: err.message });
+        return;
+      }
       const message = clientErrorMessage(err, 'Login failed');
       unauthorized(res, message);
     }

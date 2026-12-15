@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('../../repositories/esf-account.repository.js', () => ({
-  esfAccountRepository: { findBySfUserId: vi.fn(), findByEmail: vi.fn(), link: vi.fn(), create: vi.fn(), applyBilling: vi.fn() },
+  esfAccountRepository: { findBySfUserId: vi.fn(), findByEmail: vi.fn(), link: vi.fn(), linkOnly: vi.fn(), listForMove: vi.fn(), create: vi.fn(), applyBilling: vi.fn() },
 }));
 vi.mock('../../repositories/subscription.repository.js', () => ({
   subscriptionRepository: { getPlanByStripePrice: vi.fn(async () => ({ id: 7 })), upsertSubscription: vi.fn() },
@@ -204,6 +204,12 @@ describe('self-serve check (asked before eStore Factory starts a plan)', () => {
     vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row });
     expect(await svc.checkSelfServe(ask)).toEqual({ selfServe: false });
   });
+  it('a customer moved to the eStore Factory sign-in who still pays Bid Bison directly is self-serve (their own row)', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row, email: 'old@example.com' });
+    vi.mocked(repo.findByEmail).mockResolvedValue({ ...row, billing_owner: null, sf_user_id: 'esf-u1', stripe_status: 'active', stripe_renewal_date: T });
+    expect(await svc.checkSelfServe(ask)).toEqual({ selfServe: true, status: 'active', renewalDate: T });
+    expect(repo.findByEmail).toHaveBeenLastCalledWith('old@example.com');
+  });
   it('rejects a malformed request', async () => {
     await expect(svc.checkSelfServe({ sfUserId: 'x' })).rejects.toMatchObject({ status: 400 });
   });
@@ -261,6 +267,15 @@ describe('SP-API credential sets', () => {
     vi.mocked(settings.sellerQiOldConfigured).mockReturnValueOnce(false);
     await expect(svc.provisionAccount(withSets())).rejects.toMatchObject({ status: 503 });
     expect(settings.writeSpCredential).not.toHaveBeenCalled();
+  });
+
+  it("stores a moved customer's own Bid Bison token with Bid Bison's own client", async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row });
+    await svc.provisionAccount(push({
+      amazon: { spApi: [{ country: 'US', marketplaceId: 'ATVPDKIKX0DER', isPrimary: true, sellingPartnerId: 'A1SELLER', refreshToken: 'Atzr|bb-token-1', credentials: 'bidbison' }], ads: [] },
+    }));
+    expect(JSON.stringify(vi.mocked(lwaRefresh).mock.calls[0])).toContain('"lwa-id"');
+    expect(vi.mocked(settings.writeSpCredential).mock.calls[0]![2].credentials).toBe('old');
   });
 
   it('refuses a new-set token when the new credentials are not configured here', async () => {

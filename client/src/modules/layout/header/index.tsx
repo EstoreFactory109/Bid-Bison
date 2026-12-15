@@ -1,7 +1,7 @@
 import { BellOutlined, DownOutlined, MoonOutlined, ShopOutlined, SunOutlined, UserOutlined } from "@ant-design/icons";
 import React, { useContext, useEffect, useState } from "react";
 import { GlobalContext } from "../../../commonContext";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { HeaderWrapper } from "./style";
 import { Button, Dropdown, Select, Tooltip } from "antd";
 import { MakeApiCall } from "../../../apis/make-api-call";
@@ -9,7 +9,7 @@ import { DisplayNotification, safeJsonParse } from "../../../config";
 import { useTheme } from "../../../app/theme/ThemeContext";
 import { setAuthToken, setSubUserToken } from "../../../core/auth/tokenStorage";
 import { isAccountManagerSession } from "../../../core/auth/adminSession";
-import { esfAccountUrl, usesEsfAccountPages } from "../../../core/auth/esfSession";
+import { esfAccountUrl, usesEsfAccountPage, usesEsfAccountPages } from "../../../core/auth/esfSession";
 import { homePathForUserType, isAccountManagerUserType } from "../../../core/auth/userTypes";
 import AiPill from "../../../component/ai-activity/ai-pill";
 import OtherAppsMenu from "../../../component/other-apps-menu/other-apps-menu";
@@ -438,7 +438,11 @@ const Header = (props) => {
                       ["amazon", "Amazon Accounts"],
                       ["subscription", "Plans & Billing"],
                       ["support", "Support"],
-                    ] as const).map(([tab, label]) => ({ key: tab, label: <a href={esfAccountUrl(tab)}>{label}</a> })),
+                    ] as const).map(([tab, label]) => ({
+                      key: tab,
+                      // Plans & Billing stays on Bid Bison for someone who pays Bid Bison directly.
+                      label: usesEsfAccountPage(tab) ? <a href={esfAccountUrl(tab)}>{label}</a> : <Link to="/subscription-plan">{label}</Link>,
+                    })),
                   }}
                 >
                   <Button

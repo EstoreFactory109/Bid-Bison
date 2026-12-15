@@ -20,6 +20,9 @@ const requireEsf = (scope: string) => (req: Request, res: Response, next: NextFu
 
 router.post('/accounts/check', requireEsf('accounts:read'), internalController.checkAccount);
 router.post('/accounts/data-status', requireEsf('accounts:read'), internalController.dataStatus);
+router.post('/accounts/export', requireEsf('accounts:export'), internalController.exportAccounts);
+router.post('/accounts/link', requireEsf('accounts:write'), internalController.linkAccount);
+router.post('/accounts/connections', requireEsf('accounts:export'), internalController.exportConnections);
 router.post('/accounts', requireEsf('accounts:write'), internalController.provisionAccount);
 router.post('/billing-state', requireEsf('billing:write'), internalController.billingState);
 router.post('/ping', requireEsf('system:ping'), internalController.ping);

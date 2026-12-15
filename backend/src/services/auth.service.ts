@@ -12,7 +12,7 @@ import { appSettingsRepository } from '../repositories/app-settings.repository.j
 import { isLifecycleFlowEnabled } from '../config/lifecycle-flows.js';
 import { lifecycleEventService } from './lifecycle-event.service.js';
 import { logger } from '../utils/logger.js';
-import { isAccountManager } from '../constants/user-types.js';
+import { isAccountManager, isAgencyUserType, isSellerOrOrganization } from '../constants/user-types.js';
 import { generateUserToken, type ImpersonatorRole } from '../utils/auth-token.js';
 import { toAcquisitionColumns } from '../utils/acquisition.util.js';
 import { conversionTrackingService } from './conversion-tracking.service.js';
@@ -83,6 +83,26 @@ function otpStillValid(user: User): boolean {
   const issued = user.updated_at;
   if (issued === null || issued === undefined) return false;
   return Math.floor(Date.now() / 1000) - issued <= OTP_TTL_SECONDS;
+}
+
+
+/**
+ * A seller who now signs in on eStore Factory (their account was linked: sf_user_id set). Bid Bison's own form and
+ * password reset send them there, so they keep one password. Agencies move too. Staff and agency clients are never linked
+ * this way and keep this form.
+ */
+export class EsfSignInRequired extends Error {
+  readonly code = 'USE_ESF_SIGN_IN';
+  constructor() {
+    super('Your Bid Bison account now uses your eStore Factory sign-in.');
+  }
+}
+
+async function signsInOnEsf(user: { id: number | string; user_type: number | null; parent?: number | null; sf_user_id?: string | null }): Promise<boolean> {
+  const type = Number(user.user_type);
+  if (!user.sf_user_id || !(isSellerOrOrganization(type) || isAgencyUserType(type))) return false;
+  if (Number(user.parent ?? 0) !== 0) return false;
+  return !(await userRepository.isAgencyManaged(user.id));
 }
 
 export const authService = {
@@ -301,6 +321,8 @@ export const authService = {
     const GENERIC_MSG = 'If this email is registered, an OTP has been sent';
     const user = await userRepository.findByEmail(input.email);
     if (!user || !isEmailVerified(user)) return { message: GENERIC_MSG };
+    // A linked seller's password lives on eStore Factory: no Bid Bison code (the page points them to eStore Factory's reset).
+    if (await signsInOnEsf(user)) return { message: GENERIC_MSG };
 
     const otp = generateOtp();
     const otpCode = parseOtpToInt(otp);
@@ -349,6 +371,8 @@ export const authService = {
 
     const valid = await comparePassword(input.password, user.password);
     if (!valid) throw new Error('Invalid credentials');
+    // Checked only after the password, so this answer never tells a stranger which emails are linked.
+    if (await signsInOnEsf(user)) throw new EsfSignInRequired();
 
     // Activity signal for the "connected but inactive" lifecycle email (Email6) —
     // stamped at login only, not per-request, to avoid a DB write on every API call.
