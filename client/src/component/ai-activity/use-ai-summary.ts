@@ -89,7 +89,7 @@ export interface AiSummary {
 
 export interface AiDecision {
   id: number;
-  action: "raise" | "lower" | "measuring" | "kept" | "held" | "watching";
+  action: "raise" | "lower" | "measuring" | "kept" | "held" | "watching" | "not_applied";
   entity_id: string;
   label: string;
   match_type: string | null;

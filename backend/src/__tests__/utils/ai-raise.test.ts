@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CUT_MIN_STEP_PCT, RAISE_MAX_STEP_PCT, ROLLBACK_PREFIX, cautiousCut, cautiousRaise, changeText, directionGuard, rollbackBid, rollbackText,
-  cutStepPct, idealCutBid, raiseStepPct, rollbackLimit, wasteMinClicks,
+  cutStepPct, idealCutBid, notAppliedText, raiseStepPct, raiseStillPays, rollbackLimit, wasteMinClicks,
   type PriorBidChange,
 } from '../../utils/ai-raise.util.js';
 import { headlineFor } from '../../utils/ai-check.util.js';
@@ -205,5 +205,46 @@ describe('the change line says what was really sent', () => {
   it('says so when the AI went further than the rule, towards the target', () => {
     expect(changeText('DECREASE 15%', '$', 1, 0.75, true, 0.85))
       .toBe("Bid DECREASE 25% (instead of the rule's 15%, towards the bid that puts it on your target ACoS): $1 → $0.75");
+  });
+});
+
+describe('a raise that now pays is not rolled back', () => {
+  // Replay, 15 Dec 2026: 41 of 70 raise rollbacks since 1 Nov were on keywords selling at or
+  // under target (e.g. 14 orders at 8.85% ACoS, target 12%); 19 of those cuts were judged worse.
+  it('keeps a raise on a keyword selling at or under target', () => {
+    expect(raiseStillPays(prior({}), { orders: 14, acos: 8.85 }, 12)).toBe(true);
+    expect(raiseStillPays(prior({}), { orders: 2, acos: 12 }, 12)).toBe(true);
+  });
+
+  it('still rolls back over target, with no sale, or without a target', () => {
+    expect(raiseStillPays(prior({}), { orders: 5, acos: 13 }, 12)).toBe(false);
+    expect(raiseStillPays(prior({}), { orders: 0, acos: 0 }, 12)).toBe(false);
+    expect(raiseStillPays(prior({}), { orders: 5, acos: 8 }, null)).toBe(false);
+  });
+
+  it('never applies to a cut', () => {
+    expect(raiseStillPays(prior({ direction: 'lower' }), { orders: 5, acos: 8 }, 12)).toBe(false);
+  });
+});
+
+describe('notAppliedText: why a wanted change did not go through (Dec 2026)', () => {
+  it('names Amazon\'s refusal first', () => {
+    expect(notAppliedText({ refused: 'Bid below minimum', raiseNote: 'step_capped' })).toBe('Amazon refused the change: Bid below minimum');
+    expect(notAppliedText({ refused: '' })).toBe('Amazon refused the change');
+  });
+  it('then the seller\'s own bid and the learning period', () => {
+    expect(notAppliedText({ manualHeld: true, watchHeld: true })).toMatch(/your own lower bid/);
+    expect(notAppliedText({ watchHeld: true })).toMatch(/Learning period/);
+  });
+  it('words each guard note, raise or cut', () => {
+    expect(notAppliedText({ raiseNote: 'step_capped' })).toBe('The raise came out too small to move the bid');
+    expect(notAppliedText({ cutNote: 'step_capped' })).toBe('The cut came out too small to move the bid');
+    expect(notAppliedText({ cutNote: 'near_target' })).toMatch(/close to the target/);
+    expect(notAppliedText({})).toBe('A limit kept the bid where it was');
+  });
+  it('never uses an em dash', () => {
+    for (const n of ['safety_check', 'rolled_back_recently', 'last_cut_failed'] as const) {
+      expect(notAppliedText({ raiseNote: n })).not.toContain('\u2014');
+    }
   });
 });

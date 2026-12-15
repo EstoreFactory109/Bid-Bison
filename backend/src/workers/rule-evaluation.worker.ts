@@ -41,7 +41,7 @@ import { getBidLimits } from '../utils/bid-limits.util.js';
 import { atLeastFloor } from '../utils/max-bid.util.js';
 import { inHoldout } from '../utils/ai-holdout.util.js';
 import { userRepository } from '../repositories/user.repository.js';
-import { RAISES_STOPPED_TEXT, isSevereBleeder, watchOnlyCut, watchText, allowedCostPerOrder, applyManualCeiling, cautiousCut, cautiousRaise, changeText, directionGuard, heldText, isNoConvertTier, manualCapRestore, manualCapText, manualRestoreText, raiseBrokeCeiling, rollbackBid, rollbackLimit, rollbackText, tierMinClicks, wasteMinClicks, wasteStep, wasteVerdict } from '../utils/ai-raise.util.js';
+import { RAISES_STOPPED_TEXT, isSevereBleeder, watchOnlyCut, watchText, allowedCostPerOrder, applyManualCeiling, cautiousCut, cautiousRaise, changeText, directionGuard, heldText, isNoConvertTier, manualCapRestore, manualCapText, manualRestoreText, raiseBrokeCeiling, raiseStillPays, rollbackBid, rollbackLimit, rollbackText, tierMinClicks, wasteMinClicks, wasteStep, wasteVerdict } from '../utils/ai-raise.util.js';
 import { capBid } from '../utils/max-bid.util.js';
 import { learnedMinBids, maxBidResolver } from '../repositories/max-bid.repository.js';
 import { sdBidControlRepository } from '../repositories/sd-bid-control.repository.js';
@@ -275,7 +275,9 @@ async function entitiesToSkip(
  * seller's own lower bid (back to that bid). A rollback that would raise is held at the seller's
  * own lower bid too. Null outside an AI check.
  */
-function aiRollback(entityId: string, currentBid: number, decimals: number): { bid: number; text: (cur: string) => string } | null {
+function aiRollback(
+  entityId: string, currentBid: number, decimals: number, m?: { orders: number; acos: number },
+): { bid: number; text: (cur: string) => string } | null {
   const ai = currentAiScope();
   const prior = ai?.check.prior.get(entityId);
   if (!ai || !prior) return null;
@@ -285,6 +287,8 @@ function aiRollback(entityId: string, currentBid: number, decimals: number): { b
     ai.check.rolledBack.add(entityId);
     return { bid: restore, text: (cur) => manualRestoreText(prior, cap, cur) };
   }
+  // A raise that now sells at or under target is kept, whatever the verdict said.
+  if (m && raiseStillPays(prior, m, ai.targetAcos)) return null;
   const back = rollbackBid(prior, currentBid, decimals);
   if (back == null) return null;
   // Taking back a cut is a raise: held while the safety check has raises stopped.
@@ -774,7 +778,13 @@ async function applyAndLog(
     const r = result.get(p.entityId) ?? { ok: false, reason: 'Not attempted' };
     if (r.ok) applied++;
     // The AI check's report counts a refused bid change in its own group, not as "on track".
-    else if (ai && !isStateMode) ai.check.refused.add(p.entityId);
+    else if (ai && !isStateMode) {
+      ai.check.noteRefused(p.entityId, r.reason, {
+        label: String(p.log.keyword_text ?? p.log.target_text ?? ''), matchType: p.log.match_type ?? null,
+        campaignId: p.log.campaign_id ?? null, campaignName: p.log.campaign_name ?? null,
+        oldBid: p.log.old_bid ?? null, newBid: p.log.new_bid ?? null,
+      });
+    }
     await writeLog(pool, { ...p.log, status: r.ok ? 'success' : 'failed', ...(r.ok ? {} : { remark: r.reason }) });
   }
   return applied;
@@ -1051,7 +1061,7 @@ function decideBid(
   if (aiPlacementHold(c.info.campaignId)) return null;
   noteChecked();
   // A raise by the AI that made things worse is taken back before any rule is looked at.
-  const rollback = aiRollback(c.id, c.baseBid, s.decimals);
+  const rollback = aiRollback(c.id, c.baseBid, s.decimals, c.metrics);
   let passed = rollback ? true : evaluateRule({ criteria: s.criteria as never }, c.metrics).passed;
   const waste = !passed && wasteTier ? aiWaste(c.id, s.criteria, c.metrics, c.info) : null;
   if (waste) passed = true;

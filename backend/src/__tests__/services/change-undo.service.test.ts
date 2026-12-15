@@ -156,6 +156,15 @@ describe('afterWindow, the days a change is measured over', () => {
     expect(afterWindow(at(2026, 9, 14), null, today).days).toBe(0);
     expect(afterWindow(at(2026, 9, 15), null, today).days).toBe(0);
   });
+
+  it('stops at the newest reported day, so days not in yet are not read as no clicks', () => {
+    expect(afterWindow(at(2026, 9, 5), null, today, '2026-10-12')).toEqual({ from: '2026-10-06', to: '2026-10-12', days: 7 });
+    // Report not in yet for any day after the change: too soon, not "0 clicks".
+    expect(afterWindow(at(2026, 9, 12), null, today, '2026-10-12').days).toBe(0);
+    // A report newer than yesterday never stretches the window; unknown = yesterday.
+    expect(afterWindow(at(2026, 9, 5), null, today, '2026-10-20').to).toBe('2026-10-14');
+    expect(afterWindow(at(2026, 9, 5), at(2026, 9, 9), today, '2026-10-12').to).toBe('2026-10-08');
+  });
 });
 
 describe('undoing a strategy change', () => {

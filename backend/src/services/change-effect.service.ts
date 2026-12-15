@@ -12,7 +12,8 @@
  *   campaign budget / on-off    the campaign's numbers before and after
  *
  * Read-only and best-effort: a change whose numbers cannot be read simply has no line.
- * Report data runs to yesterday, so a change made today has nothing to show yet.
+ * The days after a change are counted only up to the newest day Amazon's report has arrived
+ * for (never past yesterday): a day with no report yet is not "a day with 0 clicks".
  *
  * UNITS: money is the marketplace's own currency; ACoS is a percent.
  */
@@ -44,7 +45,7 @@ export interface ChangeEffect {
   verdict: Verdict | null;
   /** One plain sentence about the verdict, from judgeChange. */
   reason: string | null;
-  /** True when it is too soon for any numbers (the change is from today or yesterday). */
+  /** True when there are no reported days after the change yet (made today, or the report is late). */
   too_soon: boolean;
   /** Blocked terms: whose numbers `before` holds, the campaign it was blocked in or the whole account. */
   scope?: 'campaign' | 'account';
@@ -73,15 +74,29 @@ function stats(days: number, r: RowDataPacket | undefined): Stats {
 
 /**
  * The window a change is measured over: from the day after it, to the day before the next
- * change of the same thing (so a later change's effect is never credited to this one), and
- * never past yesterday. Pure, for the tests.
+ * change of the same thing (so a later change's effect is never credited to this one), never
+ * past yesterday and never past `dataThrough`, the newest day the report holds (null = not
+ * known, yesterday). Reports land a day or more late, and the days not in yet used to count
+ * as days with no clicks. Pure, for the tests.
  */
-export function afterWindow(changedAt: number, nextChangeAt: number | null, today: Date): { from: string; to: string; days: number } {
+export function afterWindow(
+  changedAt: number, nextChangeAt: number | null, today: Date, dataThrough: string | null = null,
+): { from: string; to: string; days: number } {
   const from = addDays(dayOf(changedAt), 1);
-  const yesterday = addDays(ymd(today), -1);
-  const cap = nextChangeAt ? addDays(dayOf(nextChangeAt), -1) : yesterday;
-  const to = cap < yesterday ? cap : yesterday;
+  let to = addDays(ymd(today), -1);
+  if (nextChangeAt) { const cap = addDays(dayOf(nextChangeAt), -1); if (cap < to) to = cap; }
+  if (dataThrough && dataThrough < to) to = dataThrough;
   return { from, to, days: Math.max(0, daysBetween(from, to) + 1) };
+}
+
+/** Newest report day (YYYY-MM-DD) of one ad type's keyword report, or null when unreadable. */
+async function newestKeywordReportDay(dbName: string, mkt: string, adType: string): Promise<string | null> {
+  const t = TARGET_REPORT[adType] ?? TARGET_REPORT['SP']!;
+  const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+    `SELECT DATE_FORMAT(MAX(report_date), '%Y-%m-%d') AS d FROM ${t.table} WHERE marketplace_id = ?`, [mkt],
+  ).catch(() => [[] as RowDataPacket[]] as const);
+  const d = String((rows as RowDataPacket[])[0]?.['d'] ?? '');
+  return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null;
 }
 
 const cache = new Map<string, { at: number; effect: ChangeEffect | null }>();
@@ -107,6 +122,13 @@ export const changeEffectService = {
     const out = new Map<number, ChangeEffect | null>();
     const settings = await autopilotRepository.getSettings(dbName, marketplaceId).catch(() => null);
     const target = settings?.target_acos ?? null;
+    // The newest reported day per ad type, read once per call.
+    const throughOf = new Map<string, Promise<string | null>>();
+    const through = (adType: string | null): Promise<string | null> => {
+      const k = adType && TARGET_REPORT[adType] ? adType : 'SP';
+      if (!throughOf.has(k)) throughOf.set(k, newestKeywordReportDay(dbName, marketplaceId, k));
+      return throughOf.get(k)!;
+    };
 
     // Keyword and target changes (most of any page) are read in ONE query per ad type: each
     // keyword's daily numbers over the span every row needs, summed per window in memory.
@@ -121,9 +143,10 @@ export const changeEffectService = {
       return true;
     });
     for (const [adType, list] of groupBy(kwRows, (r) => r.ad_type ?? 'SP')) {
-      const daily = await this.dailyStats(dbName, marketplaceId, adType, list, nextChangeAt, today).catch(() => null);
+      const dataThrough = await through(adType);
+      const daily = await this.dailyStats(dbName, marketplaceId, adType, list, nextChangeAt, today, dataThrough).catch(() => null);
       for (const r of list) {
-        const effect = daily ? this.fromDaily(r, daily.get(String(r.entity_id)) ?? new Map(), nextChangeAt.get(r.id) ?? null, target, today) : null;
+        const effect = daily ? this.fromDaily(r, daily.get(String(r.entity_id)) ?? new Map(), nextChangeAt.get(r.id) ?? null, target, today, dataThrough) : null;
         cache.set(`${dbName}|${r.id}|${nextChangeAt.get(r.id) ?? '-'}|${ymd(today)}`, { at: Date.now(), effect });
         out.set(r.id, effect);
       }
@@ -136,7 +159,9 @@ export const changeEffectService = {
         const key = `${dbName}|${r.id}|${next ?? '-'}|${ymd(today)}`;
         const hit = cache.get(key);
         if (hit && Date.now() - hit.at < CACHE_MS) { out.set(r.id, hit.effect); continue; }
-        const effect = await this.one(dbName, marketplaceId, r, next, target, today).catch(() => null);
+        const effect = await through(r.ad_type)
+          .then((dataThrough) => this.one(dbName, marketplaceId, r, next, target, today, dataThrough))
+          .catch(() => null);
         cache.set(key, { at: Date.now(), effect });
         out.set(r.id, effect);
       }
@@ -149,13 +174,13 @@ export const changeEffectService = {
   /** keyword id → day → numbers, for every row in `list`, in one query. */
   async dailyStats(
     dbName: string, mkt: string, adType: string, list: ChangeEventRow[],
-    nextChangeAt: Map<number, number | null>, today: Date,
+    nextChangeAt: Map<number, number | null>, today: Date, dataThrough: string | null = null,
   ): Promise<Map<string, Map<string, { clicks: number; spend: number; sales: number; orders: number }>>> {
     const t = TARGET_REPORT[adType] ?? TARGET_REPORT['SP']!;
     let from = '9999-12-31', to = '0000-01-01';
     for (const r of list) {
       const b = addDays(dayOf(r.created_at), -COMPARE_WINDOW_DAYS);
-      const w = afterWindow(r.created_at, nextChangeAt.get(r.id) ?? null, today);
+      const w = afterWindow(r.created_at, nextChangeAt.get(r.id) ?? null, today, dataThrough);
       if (b < from) from = b;
       if (w.to > to) to = w.to;
     }
@@ -192,6 +217,7 @@ export const changeEffectService = {
     nextChangeAt: number | null,
     targetAcos: number | null,
     today: Date,
+    dataThrough: string | null = null,
   ): ChangeEffect {
     const sum = (from: string, to: string, n: number): Stats => {
       const acc = { clicks: 0, spend: 0, sales: 0, orders: 0 };
@@ -202,7 +228,7 @@ export const changeEffectService = {
       return stats(n, acc as unknown as RowDataPacket);
     };
     const changeDay = dayOf(r.created_at);
-    const win = afterWindow(r.created_at, nextChangeAt, today);
+    const win = afterWindow(r.created_at, nextChangeAt, today, dataThrough);
     const tooSoon = win.days <= 0;
     const after = tooSoon ? null : sum(win.from, win.to, win.days);
     if (r.field === 'created') {
@@ -262,13 +288,14 @@ export const changeEffectService = {
 
   async one(
     dbName: string, mkt: string, r: ChangeEventRow, nextChangeAt: number | null, targetAcos: number | null, today: Date,
+    dataThrough: string | null = null,
   ): Promise<ChangeEffect | null> {
     if (!r.entity_id) return null;
     const isTarget = r.entity_type === 'keyword' || r.entity_type === 'target';
 
     if (isTarget && (r.field === 'bid' || r.field === 'created')) {
       const t = TARGET_REPORT[r.ad_type ?? 'SP'] ?? TARGET_REPORT['SP']!;
-      const win = afterWindow(r.created_at, nextChangeAt, today);
+      const win = afterWindow(r.created_at, nextChangeAt, today, dataThrough);
       const tooSoon = win.days <= 0;
       const changeDay = dayOf(r.created_at);
       const beforeFrom = addDays(changeDay, -COMPARE_WINDOW_DAYS);
@@ -319,7 +346,7 @@ export const changeEffectService = {
     }
 
     if (r.entity_type === 'campaign' && (r.field === 'budget' || r.field === 'state')) {
-      const win = afterWindow(r.created_at, nextChangeAt, today);
+      const win = afterWindow(r.created_at, nextChangeAt, today, dataThrough);
       const changeDay = dayOf(r.created_at);
       const snap = async (from: string, to: string): Promise<Stats> => {
         const b = await advertisingRepository.getCampaignMetricsSnapshot(dbName, mkt, from, to, String(r.entity_id));

@@ -174,6 +174,11 @@ export const AI_ENGINE_CHANGELOG: readonly EngineChange[] = [
     title: 'Top of Search tuning only with the seller\'s permission',
     description: 'The AI check moved the Top of Search boost on every account with an AI strategy, with no switch to stop it (That Mouse keeps placements at 0%). It now runs only when Autopilot\'s "Change placement modifiers" is on, and only on the campaigns Autopilot runs. Placement changes in History can now be undone.',
   },
+  {
+    date: '2026-12-15',
+    title: 'A raise that now pays is not taken back',
+    description: 'A raise judged "made it worse" was rolled back even when the keyword was selling at or under the target ACoS by the time of the next check. Of the 70 raises taken back between 16 Nov and 14 Dec 2026, 41 were on keywords selling at or under target (Jack 31), and those were the cuts that cost sales. Now a raise is rolled back only while the keyword has no sale or sells above the target ACoS. Cuts and their rollbacks are unchanged.',
+  },
 ];
 
 /** The entries dated inside [from, to] (YYYY-MM-DD, inclusive), oldest first. */

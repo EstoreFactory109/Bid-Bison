@@ -12,6 +12,10 @@ vi.mock('../../repositories/subscription.repository.js', () => ({
 }));
 vi.mock('../../lib/stripe-plans.js', () => ({ ensureDbPlans: vi.fn(async () => undefined), getEnvPlanByKey: vi.fn(() => null) }));
 vi.mock('../../utils/lwa-refresh.util.js', () => ({ lwaRefresh: vi.fn(async () => ({ access_token: 'Atza|fresh' })) }));
+vi.mock('../../utils/amazon-oauth.js', async (orig) => ({
+  ...(await orig<typeof import('../../utils/amazon-oauth.js')>()),
+  listAdvertisingProfiles: vi.fn(async () => []),
+}));
 vi.mock('../../services/db-provisioner.service.js', () => ({ dbProvisionerService: { provisionUserDb: vi.fn() } }));
 vi.mock('../../services/event-seeder.service.js', () => ({ eventSeederService: { reconcileFetchState: vi.fn(async () => true) } }));
 vi.mock('../../services/scheduler.service.js', () => ({ schedulerService: { registerForUser: vi.fn(async () => undefined) } }));
@@ -30,10 +34,6 @@ vi.mock('../../services/user-setting.service.js', () => ({
   writeSpCredential: vi.fn(async () => undefined),
 }));
 
-vi.mock('../../utils/amazon-oauth.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../utils/amazon-oauth.js')>()),
-  listAdvertisingProfiles: vi.fn(async () => []),
-}));
 
 const { esfAccountRepository: repo } = await import('../../repositories/esf-account.repository.js');
 const { subscriptionRepository } = await import('../../repositories/subscription.repository.js');
@@ -43,7 +43,8 @@ const { eventSeederService } = await import('../../services/event-seeder.service
 const settings = await import('../../services/user-setting.service.js');
 const { lwaRefresh } = await import('../../utils/lwa-refresh.util.js');
 const { listAdvertisingProfiles } = await import('../../utils/amazon-oauth.js');
-const { internalProvisioningService: svc, InternalRequestError, profileDetails } = await import('../../services/internal-provisioning.service.js');
+const oauth = await import('../../utils/amazon-oauth.js');
+const { internalProvisioningService: svc, InternalRequestError, profileDetails, profileAccountInfo } = await import('../../services/internal-provisioning.service.js');
 
 const T = 1_780_000_000;
 const billing = (over: Record<string, unknown> = {}) => ({
@@ -138,6 +139,40 @@ describe('account push', () => {
     const result = await svc.provisionAccount(push());
     expect(result.skipped).toEqual([{ marketplaceId: 'ATVPDKIKX0DER', reason: 'Marketplace limit reached' }]);
     expect(schedulerService.registerForUser).toHaveBeenCalled();
+  });
+
+  it('reads the brand and Seller / Vendor from Amazon when the push leaves them out (Ankan Mandal, Dec 2026)', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row });
+    vi.mocked(oauth.listAdvertisingProfiles).mockResolvedValueOnce([
+      { profileId: 999, accountInfo: { name: 'Other', type: 'vendor' } },
+      { profileId: 111, accountInfo: { name: 'RS Industries LLC', type: 'seller' } },
+    ]);
+    const p = push();
+    Object.assign((p.data as { amazon: { ads: Record<string, unknown>[] } }).amazon.ads[0]!, { accountName: null, accountType: null });
+    await svc.provisionAccount(p);
+    expect(oauth.listAdvertisingProfiles).toHaveBeenCalledWith('Atza|fresh', 'ads-id', 'na');
+    expect(JSON.parse(vi.mocked(settings.writeAdsCredential).mock.calls[0]![2].credentialDetails))
+      .toMatchObject({ seller_name: 'RS Industries LLC', seller_type: 'seller' });
+  });
+
+  it('does not ask Amazon when the push names them, and a failed read falls back as before', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row });
+    await svc.provisionAccount(push());
+    expect(oauth.listAdvertisingProfiles).not.toHaveBeenCalled();
+
+    vi.mocked(oauth.listAdvertisingProfiles).mockRejectedValueOnce(new Error('HTTP 401'));
+    const p = push();
+    Object.assign((p.data as { amazon: { ads: Record<string, unknown>[] } }).amazon.ads[0]!, { accountName: null, accountType: null });
+    vi.mocked(settings.writeAdsCredential).mockClear();
+    await svc.provisionAccount(p);
+    expect(JSON.parse(vi.mocked(settings.writeAdsCredential).mock.calls[0]![2].credentialDetails))
+      .toMatchObject({ seller_name: 'Ada Lovelace', seller_type: '' });
+  });
+
+  it('profileAccountInfo picks the profile by id and ignores blanks', () => {
+    expect(profileAccountInfo([{ profileId: '1', accountInfo: { name: ' B ', type: 'Vendor' } }], '1')).toEqual({ name: 'B', type: 'vendor' });
+    expect(profileAccountInfo([{ profileId: '1', accountInfo: { name: '' } }], '1')).toEqual({ name: null, type: null });
+    expect(profileAccountInfo([], '1')).toEqual({ name: null, type: null });
   });
 
   it('refuses a malformed body with 400 (eStore Factory does not retry it)', async () => {

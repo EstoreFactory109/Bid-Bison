@@ -42,8 +42,8 @@ export const CHECK_GROUPS: CheckGroup[] = [
     about: "You changed these bids in the last 14 days, or locked the keyword, so the AI left them alone." },
   { key: "holdout", label: "Comparison group", tab: "Comparison group", accent: "muted", actions: [], always: false,
     about: "Left unchanged on purpose, so the AI's changes can be measured against keywords it did not touch." },
-  { key: "not_applied", label: "Did not go through", tab: "Did not go through", accent: "muted", actions: [], always: false,
-    about: "The AI worked out a change, but Amazon refused it or a limit kept the bid where it was. These are looked at again in the next check." },
+  { key: "not_applied", label: "Did not go through", tab: "Did not go through", accent: "muted", actions: ["not_applied"], always: false,
+    about: "The AI worked out a change, but Amazon refused it or a limit kept the bid where it was. These are looked at again in the next check. Checks before 16 Dec 2026 only counted them, so their keywords are not listed." },
   { key: "other", label: "Other", tab: "Other", accent: "muted", actions: [], always: false,
     about: "This check ran before every keyword was put in a group, so these were not recorded in one." },
 ];

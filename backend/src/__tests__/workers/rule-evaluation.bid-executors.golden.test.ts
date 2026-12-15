@@ -185,7 +185,9 @@ function aiRows(adType: AdType): K[] {
     { id: 'nosale', bid: 1, clicks: 30, spend: 20 },
     { id: 'waste', bid: 2.24, clicks: 12, spend: 19.05 },
     { id: 'young', bid: 1, clicks: 2, spend: 3 },
-    { id: 'rb', bid: 1.2, clicks: 25, spend: 10, sales: 40, orders: 2 },
+    { id: 'rb', bid: 1.2, clicks: 25, spend: 12, sales: 40, orders: 2 },
+    // A raise judged worse that now sells at the target ACoS is kept (15 Dec 2026).
+    { id: 'rbpays', bid: 1.2, clicks: 25, spend: 10, sales: 40, orders: 2 },
     { id: 'meas', bid: 0.9, clicks: 40, spend: 10, sales: 100, orders: 5 },
     { id: 'mcap', bid: 1, clicks: 60, spend: 7.8, sales: 120, orders: 8 },
     { id: 'plc', campaign: 'c2', adGroup: 'ag2', bid: 1, clicks: 30, spend: 20 },
@@ -217,9 +219,10 @@ function aiScenario(adType: AdType, mode: Mode): Scenario {
     costTypes: [{ campaign_id: 'c3', cost_type: 'vcpm' }, { campaign_id: 'c1', cost_type: 'cpc' }],
     controlled: new Map([['agAmz', 0.5]]),
     placements: new Map([['c2', { top: 50, rest: 0, product: 0 }]]),
-    prior: [priorRow('rb', '2026-11-01', 1, 1.2), priorRow('meas', '2026-11-13', 1, 0.9)],
+    prior: [priorRow('rb', '2026-11-01', 1, 1.2), priorRow('rbpays', '2026-11-01', 1, 1.2), priorRow('meas', '2026-11-13', 1, 0.9)],
     windows: [
       { id: 'rb', b_clicks: 40, b_spend: 10, b_sales: 100, b_orders: 5, a_clicks: 40, a_spend: 30, a_sales: 5, a_orders: 1 },
+      { id: 'rbpays', b_clicks: 40, b_spend: 10, b_sales: 100, b_orders: 5, a_clicks: 40, a_spend: 30, a_sales: 5, a_orders: 1 },
       { id: 'meas', b_clicks: 10, b_spend: 3, b_sales: 20, b_orders: 1, a_clicks: 2, a_spend: 1, a_sales: 0, a_orders: 0 },
     ],
     manual: [{ entity_id: 'mcap', old_value: '1.5', new_value: '1', source: 'outside', created_at: nowSec - 2 * 86_400 }],
@@ -305,6 +308,7 @@ describe.each(['SP', 'SB', 'SD'] as const)('%s bid executor, golden', (adType) =
     expect(sent).toEqual(expect.arrayContaining(['raise', 'nosale', 'waste', 'rb']));
     expect(sent).not.toContain('meas');
     expect(sent).not.toContain('young');
+    expect(sent).not.toContain('rbpays');
     expect(r.logs.find((l) => l['keyword_id'] === 'rb')?.['display_change_text']).toMatch(/^Rolled back/);
     if (adType === 'SB') { expect(sent).not.toContain('theme'); expect(sent).not.toContain('vcpm'); }
     if (adType === 'SD') { expect(sent).not.toContain('vcpm'); expect(sent).not.toContain('amzset'); }

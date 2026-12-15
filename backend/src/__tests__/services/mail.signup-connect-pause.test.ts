@@ -80,6 +80,26 @@ describe('sending by default', () => {
   );
 });
 
+describe('what the account-connected email says (Ankan Mandal, Dec 2026)', () => {
+  it('names the brand and the Amazon account type, and the connection path apart', async () => {
+    const mail = await loadMail(undefined);
+    await mail.sendAccountConnectedNotification('Ankan Mandal', 'a@example.com', 'eStore Factory', 'Amazon.com',
+      { brand: 'RS Industries <LLC>', sellerType: 'seller' });
+    const html = String(sendMail.mock.calls[0]![0].html);
+    expect(html).toContain('RS Industries &lt;LLC&gt;');
+    expect(html).toMatch(/Account Type<\/div>\s*<div[^>]*>Seller</);
+    expect(html).toMatch(/Connected Through<\/div>\s*<div[^>]*>eStore Factory</);
+    expect(html).not.toMatch(/Account Type<\/div>\s*<div[^>]*>eStore Factory</);
+  });
+
+  it('says "Not known yet" instead of leaving the brand out', async () => {
+    const mail = await loadMail(undefined);
+    await mail.sendAccountConnectedNotification('Jane', 'j@example.com', 'Seller Central (SP-API)', 'Amazon.com');
+    const html = String(sendMail.mock.calls[0]![0].html);
+    expect(html).toMatch(/Brand<\/div>\s*<div[^>]*>Not known yet</);
+  });
+});
+
 describe('pausing', () => {
   it.each(['off', 'false', '0', 'no', 'OFF', ' False '])(
     'pauses the signup notification for %j',

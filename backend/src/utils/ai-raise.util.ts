@@ -158,7 +158,23 @@ export function rollbackBid(prior: PriorBidChange | undefined, currentBid: numbe
   return prior.oldBid;
 }
 
-export type RuleDirection = 'INCREASE' | 'DECREASE' | 'SET_TO' | string;
+/**
+ * A raise judged worse is NOT taken back while the keyword sells at or under the target ACoS
+ * now (replay, 15 Dec 2026: since 24 Nov most AI cuts on keywords selling under target were
+ * rollbacks of raises a noisy verdict had called worse, e.g. 14 orders at 8.85% ACoS against a
+ * 12% target cut back a penny; cuts of selling keywords lost sales against the comparison group).
+ */
+export function raiseStillPays(
+  prior: Pick<PriorBidChange, 'direction'> | undefined,
+  now: { orders: number; acos: number },
+  targetAcos: number | null,
+): boolean {
+  if (!prior || prior.direction !== 'raise') return false;
+  if (!targetAcos || !(targetAcos > 0)) return false;
+  return now.orders > 0 && now.acos > 0 && now.acos <= targetAcos;
+}
+
+export type RuleDirection ='INCREASE' | 'DECREASE' | 'SET_TO' | string;
 
 /**
  * A rule moves a bid only the way it says: a raise rule never lowers it, a cut rule never
@@ -535,6 +551,36 @@ export function wasteVerdict(i: {
 /** Plain words for a raise or cut the AI held back (bid_decisions action `held`). */
 /** The held line for a raise the safety check stopped (Autopilot spend check or monthly budget). */
 export const RAISES_STOPPED_TEXT = 'Raise held: raises paused by the safety check';
+
+/**
+ * Why a change the AI worked out did not go through, for a "Did not go through" row of the
+ * check report (one per keyword). The first that applies wins: Amazon's refusal, then the seller's
+ * own lower bid, the learning period, then the raise / cut guard that stopped it. Pure.
+ */
+export function notAppliedText(c: {
+  refused?: string | null;
+  manualHeld?: boolean;
+  watchHeld?: boolean;
+  raiseNote?: string | null;
+  cutNote?: string | null;
+}): string {
+  if (c.refused != null) return c.refused ? `Amazon refused the change: ${c.refused}` : 'Amazon refused the change';
+  if (c.manualHeld) return 'Held at your own lower bid, set in the last 14 days';
+  if (c.watchHeld) return 'Learning period: the AI is only watching on this account for now';
+  const note = c.raiseNote ?? c.cutNote;
+  const what = c.raiseNote ? 'raise' : 'cut';
+  switch (note) {
+    case 'safety_check': return RAISES_STOPPED_TEXT;
+    case 'step_capped': return `The ${what} came out too small to move the bid`;
+    case 'not_enough_evidence': return `The ${what} was held: not enough clicks and orders yet`;
+    case 'above_target': return 'The raise was held: ACoS is above the target';
+    case 'near_target': return 'The cut was held: ACoS is close to the target';
+    case 'last_raise_failed': return 'The raise was held: the last raise did not pay off';
+    case 'last_cut_failed': return 'The cut was held: the last cut cost sales';
+    case 'rolled_back_recently': return `The ${what} was held: the AI took back the same kind of change here less than ${ROLLBACK_BLOCK_DAYS} days ago`;
+    default: return 'A limit kept the bid where it was';
+  }
+}
 
 export function heldText(note: RaiseDecision['note'] | CutDecision['note'], m: { clicks: number; orders: number; acos: number }, targetAcos: number | null): string | null {
   switch (note) {

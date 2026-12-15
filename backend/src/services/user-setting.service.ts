@@ -1,3 +1,4 @@
+import type { RowDataPacket } from 'mysql2/promise';
 import { userRepository } from '../repositories/user.repository.js';
 import { userSettingRepository } from '../repositories/user-setting.repository.js';
 import {
@@ -11,7 +12,7 @@ import {
 } from '../utils/amazon-oauth.js';
 import { eventSeederService } from './event-seeder.service.js';
 import { schedulerService } from './scheduler.service.js';
-import { sendAccountConnectedNotification } from './mail.service.js';
+import { sendAccountConnectedNotification, type ConnectedAccountInfo } from './mail.service.js';
 import { conversionTrackingService } from './conversion-tracking.service.js';
 import { emailSequenceQueue } from '../queues/email-sequence.queue.js';
 import { lifecycleEventService } from './lifecycle-event.service.js';
@@ -50,6 +51,27 @@ function credentialsFullyConnected(rows: { [key: string]: unknown }[]): boolean 
  * first fetch actually completes (see first-analysis-email.service.ts). Email5 is
  * a separate, faster "aha moment" built from live Ads API structure, not reports.
  */
+/**
+ * The brand and Amazon account type for the team email, from the saved credentials: the
+ * Advertising-API row of that marketplace first (it carries both), else any credential's
+ * brand. Best-effort: unreadable details give nulls. Exported for the tests.
+ */
+export function connectedAccountInfo(rows: RowDataPacket[], marketplaceId: string): ConnectedAccountInfo {
+  const parsed = rows.filter((r) => Number(r['status'] ?? 1) === 1).map((r) => {
+    let d: Record<string, unknown> = {};
+    try {
+      const raw = r['credential_details'];
+      d = (typeof raw === 'string' ? JSON.parse(raw) : raw ?? {}) as Record<string, unknown>;
+    } catch { /* unreadable details: no brand from this row */ }
+    return { type: String(r['credential_type'] ?? ''), mkt: String(r['marketplace_id'] ?? ''), d };
+  });
+  const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  const ads = parsed.find((p) => p.type === 'Advertising-API' && p.mkt === marketplaceId)
+    ?? parsed.find((p) => p.type === 'Advertising-API');
+  const brand = text(ads?.d['seller_name']) ?? parsed.map((p) => text(p.d['seller_name'])).find(Boolean) ?? null;
+  return { brand, sellerType: text(ads?.d['seller_type']) };
+}
+
 async function notifyAccountConnected(
   userId: string,
   dbName: string,
@@ -68,7 +90,7 @@ async function notifyAccountConnected(
   if (!user?.email) return;
 
   // Notify team — fires every time both are connected, including re-connects
-  sendAccountConnectedNotification(user.name ?? 'Unknown', user.email, credentialType, marketplace).catch((err: unknown) => {
+  sendAccountConnectedNotification(user.name ?? 'Unknown', user.email, credentialType, marketplace, connectedAccountInfo(rows, marketplaceId)).catch((err: unknown) => {
     console.error(`[user-setting] Account-connected notification failed for userId=${userId}:`, err);
   });
 

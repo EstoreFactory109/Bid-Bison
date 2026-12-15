@@ -26,6 +26,19 @@ import type { SpCredentialSet } from './user-setting.service.js';
  * Every step is idempotent: eStore Factory retries a message until it gets a 2xx, so the same push can arrive twice.
  */
 
+/**
+ * The brand name and Seller / Vendor of one Ads profile, from Amazon's profile list. eStore Factory may push an Ads
+ * profile without them; the account then read as the person's own name with no type in Manage Users and the team
+ * email until a later push filled them in (Ankan Mandal, user 678, Dec 2026).
+ */
+export function profileAccountInfo(profiles: unknown[], profileId: string): { name: string | null; type: string | null } {
+  const p = profiles.find((x) => String((x as Record<string, unknown>)?.['profileId'] ?? '') === String(profileId)) as Record<string, unknown> | undefined;
+  const info = (p?.['accountInfo'] ?? {}) as Record<string, unknown>;
+  const name = typeof info['name'] === 'string' && info['name'].trim() ? info['name'].trim() : null;
+  const type = typeof info['type'] === 'string' && info['type'].trim() ? info['type'].trim().toLowerCase() : null;
+  return { name, type };
+}
+
 export class InternalRequestError extends Error {
   constructor(public readonly status: number, message: string) {
     super(message);
@@ -230,8 +243,8 @@ async function withProfileDetails(userId: string, ads: PushedAd[], clientId: str
           ad = {
             ...ad,
             accountInfoId: ad.accountInfoId ?? found.accountInfoId,
-            accountName:   ad.accountName ?? found.accountName,
-            accountType:   ad.accountType ?? found.accountType,
+            accountName:   ad.accountName?.trim() || found.accountName,
+            accountType:   ad.accountType?.trim() || found.accountType,
             currencyCode:  ad.currencyCode ?? found.currencyCode,
             timezone:      ad.timezone ?? found.timezone,
             countryCode:   ad.countryCode ?? found.countryCode,
@@ -328,6 +341,9 @@ async function provisionAccount(body: unknown): Promise<ProvisionResult> {
   }
   const ads = [...adsReady].sort((a, b) => Number(primary.has(b.ad.marketplaceId)) - Number(primary.has(a.ad.marketplaceId)));
   for (const { ad, accessToken } of ads) {
+    // Blank counts as missing (main's fix); withProfileDetails has already read Amazon's list for anything not sent.
+    const accountName = ad.accountName?.trim() || null;
+    const accountType = ad.accountType?.trim() || null;
     const credentialDetails = JSON.stringify({
       seller_id:           ad.accountInfoId,
       marketplace_id:      ad.marketplaceId,
@@ -338,8 +354,8 @@ async function provisionAccount(body: unknown): Promise<ProvisionResult> {
       return_url:          cfg.advertising_return_url,
       access_token:        accessToken,
       refresh_token:       ad.refreshToken,
-      seller_name:         ad.accountName ?? user.name,
-      seller_type:         ad.accountType ?? '',
+      seller_name:         accountName ?? user.name,
+      seller_type:         accountType ?? '',
       client_id:           cfg.advertising_client_id,
       client_secret:       cfg.advertising_client_secret,
       token_type:          'bearer',

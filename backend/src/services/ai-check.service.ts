@@ -40,7 +40,7 @@ import {
 } from '../utils/ai-check.util.js';
 import {
   EARLY_DAYS, MANUAL_CAP_HOLD_DAYS, ROLLBACK_HALF_STEP_DAYS, ROLLBACK_PREFIX,
-  manualCeilings, manuallyChanged, raiseBrokeCeiling, watchDaysFor, WATCH_NEW_ACCOUNT_DAYS, type ManualCap, type RollbackMark,
+  manualCeilings, notAppliedText, manuallyChanged, raiseBrokeCeiling, watchDaysFor, WATCH_NEW_ACCOUNT_DAYS, type ManualCap, type RollbackMark,
 } from '../utils/ai-raise.util.js';
 import { loadAveragePriceByAsin } from '../repositories/inventory.repository.js';
 import { autopilotRepository } from '../repositories/autopilot.repository.js';
@@ -123,7 +123,11 @@ export const currentAiScope = (): MasterScope | undefined => aiCheckStore.getSto
 
 /** Called by the executors for every keyword/target they look at, once per tier. */
 export function aiSeen(entityId: string): void {
-  currentAiScope()?.check.seen.add(entityId);
+  const s = currentAiScope();
+  if (!s) return;
+  s.check.seen.add(entityId);
+  // The strategy and ad type a keyword was checked under, for rows written at finish().
+  if (!s.check.scopeOf.has(entityId)) s.check.scopeOf.set(entityId, { adType: s.adType, masterId: s.masterId });
 }
 
 /** True when this check changed the campaign's Top of Search boost: its bids wait for the next check. */
@@ -301,6 +305,17 @@ export class AiCheck {
 
   /** Bid changes Amazon refused in this check (applyAndLog): worked out, not made. */
   readonly refused = new Set<string>();
+  /** What the refused changes were: the keyword, both bids and Amazon's reason (from the log row). */
+  readonly refusedInfo = new Map<string, { reason: string; info: NoteInfo }>();
+  /** The strategy and ad type each keyword was first checked under (aiSeen). */
+  readonly scopeOf = new Map<string, { adType: AdTypeKey; masterId: number }>();
+
+  /** Amazon refused a bid change the AI sent (applyAndLog). */
+  noteRefused(entityId: string, reason: string | null | undefined, info: NoteInfo): void {
+    if (!entityId) return;
+    this.refused.add(entityId);
+    this.refusedInfo.set(entityId, { reason: String(reason ?? '').trim(), info });
+  }
 
   /**
    * Every keyword of this check in exactly one group (utils/ai-check.util.ts partitionCheck), so
@@ -484,8 +499,63 @@ export class AiCheck {
       await this.pool.query(`UPDATE ai_check_runs SET buckets = ? WHERE id = ?`, [JSON.stringify(c.buckets), this.id]).catch(() => null);
       await this.pool.query(`UPDATE ai_check_runs SET placement_raised = ?, placement_lowered = ? WHERE id = ?`, [c.placement_raised ?? 0, c.placement_lowered ?? 0, this.id]).catch(() => null);
       await this.writeNotes();
+      await this.writeNotApplied();
     } catch (err) {
       logger.warn(`ai-check: could not close check ${this.id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /**
+   * One `not_applied` row per keyword in the "Did not go through" group, with why, so the report's
+   * tab lists them (it only showed a count before, Dec 2026). Refusals carry the keyword from the
+   * log row; the rest are named from all_targeting_list. Best-effort.
+   */
+  private async writeNotApplied(): Promise<void> {
+    if (!this.id) return;
+    const ids = [...this.partition().bucketOf].filter(([, b]) => b === 'not_applied').map(([id]) => id);
+    if (!ids.length) return;
+    try {
+      const meta = new Map<string, RowDataPacket>();
+      const unknown = ids.filter((id) => !this.refusedInfo.has(id));
+      for (const part of chunk(unknown, 500)) {
+        const [rows] = await this.pool.query<RowDataPacket[]>(
+          `SELECT keyword_id, COALESCE(NULLIF(keyword, ''), targeting) AS label, match_type, campaign_id, campaign_name, keyword_bid
+             FROM all_targeting_list WHERE marketplace_id = ? AND keyword_id IN (?)`,
+          [this.marketplaceId, part],
+        );
+        for (const r of rows) meta.set(String(r['keyword_id']), r);
+      }
+      const rows = ids.map((id) => {
+        const ref = this.refusedInfo.get(id);
+        const m = meta.get(id);
+        const info: NoteInfo = ref?.info ?? {
+          label: String(m?.['label'] ?? ''), matchType: m?.['match_type'] ?? null,
+          campaignId: m?.['campaign_id'] ?? null, campaignName: m?.['campaign_name'] ?? null,
+          oldBid: m?.['keyword_bid'] != null ? Number(m['keyword_bid']) : null, newBid: null,
+        };
+        const reason = notAppliedText({
+          refused: ref ? ref.reason : this.refused.has(id) ? '' : null,
+          manualHeld: this.manualHeld.has(id), watchHeld: this.watchHeld.has(id),
+          raiseNote: this.raiseHeld.get(id) ?? null, cutNote: this.cutHeld.get(id) ?? null,
+        });
+        const scope = this.scopeOf.get(id);
+        return [
+          this.id, this.marketplaceId, scope?.adType ?? 'SP', id, info.label.slice(0, 255), info.matchType ?? null,
+          info.campaignId ?? null, String(info.campaignName ?? '').slice(0, 255), 'not_applied',
+          info.oldBid ?? null, info.newBid ?? null, reason.slice(0, 500), scope?.masterId ?? null, now(),
+        ];
+      });
+      for (const part of chunk(rows, 400)) {
+        await this.pool.query(
+          `INSERT INTO bid_decisions
+             (check_id, marketplace_id, ad_type, entity_id, entity_label, match_type, campaign_id, campaign_name,
+              action, old_bid, new_bid, reason, master_rule_id, created_at)
+           VALUES ${part.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').join(',')}`,
+          part.flat(),
+        );
+      }
+    } catch (err) {
+      logger.warn(`ai-check: could not record not-applied rows: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
