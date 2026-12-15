@@ -19,6 +19,26 @@ import AutomationNote from "../../../../../component/automation-note";
  * whole behaviour: 10 clicks promotes far more aggressively than 30, and a seller comparing
  * this against what they would have done by hand needs to see them.
  */
+/**
+ * Keywords added and negatives added, apart. `autopilot/automation` sends `harvested` and
+ * `blocked`; `applied` is their sum (all an older server sends, then the split is unknown).
+ * "Keywords added" used to show `applied`, so blocked search terms were counted as keywords.
+ */
+export function harvestCounts(rule: any): { added: number; blocked: number | null; applied: number } {
+  const applied = Number(rule?.applied ?? 0);
+  if (rule?.harvested == null) return { added: applied, blocked: null, applied };
+  return { added: Number(rule.harvested) || 0, blocked: Number(rule?.blocked ?? 0) || 0, applied };
+}
+
+/**
+ * Whether to offer "Let AI do it". Not while the AI already runs harvesting here: Autopilot on
+ * with a harvesting rule (live or waiting for its plan). The offer is for a seller whose
+ * thresholds are saved but whom Autopilot does not run.
+ */
+export function showAutomationOffer(mode: string | null | undefined, rule: any): boolean {
+  return (mode ?? "off") === "off" && rule?.status !== "ACTIVE";
+}
+
 const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null }) => {
   const navigate = useNavigate();
   const [settings, setSettings] = useState<any>(null);
@@ -127,7 +147,7 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
   }
 
   const live = rule?.status === "ACTIVE";
-  const applied = Number(rule?.applied ?? 0);
+  const { added, blocked, applied } = harvestCounts(rule);
   const previewed = Number(rule?.previewed ?? 0);
 
   return (
@@ -168,21 +188,34 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
         )}
 
         <div className="row g-5 mb-6">
-          <div className="col-md-4">
+          <div className="col-md-3">
             <div className="text-muted fs-8">Keywords added</div>
-            <div className="fs-2 fw-bold">{applied.toLocaleString()}</div>
+            <div className="fs-2 fw-bold">{added.toLocaleString()}</div>
             {previewed > 0 && applied === 0 && (
               <div className="text-muted fs-8 mt-1">{previewed.toLocaleString()} previewed, none applied yet</div>
             )}
           </div>
-          <div className="col-md-4">
+          <div className="col-md-3">
+            <div className="text-muted fs-8">Negatives added</div>
+            <div className="fs-2 fw-bold">{blocked == null ? "-" : blocked.toLocaleString()}</div>
+            {blocked != null && blocked > 0 && (
+              <button
+                type="button"
+                className="btn btn-link p-0 fs-8"
+                onClick={() => navigate("/keyword-management/keyword-harvesting/manage-negatives?added_by=autopilot")}
+              >
+                See them
+              </button>
+            )}
+          </div>
+          <div className="col-md-3">
             <div className="text-muted fs-8">Last run</div>
             <div className="fs-5 fw-bold">
               {rule?.lastRun ? dayjs(rule.lastRun * 1000).format("MMM DD, YYYY") : "-"}
             </div>
             <div className="text-muted fs-8 mt-1">Runs daily, early morning</div>
           </div>
-          <div className="col-md-4">
+          <div className="col-md-3">
             <div className="text-muted fs-8">Marketplace</div>
             <div className="fs-5 fw-bold">{settings?.bid_currency ?? marketplaceId}</div>
           </div>
@@ -228,7 +261,10 @@ const HarvestingAutomation = ({ marketplaceId }: { marketplaceId: string | null 
           </div>
         </div>
 
-        <AutomationNote target="harvesting" what="keyword harvesting" className="mt-7" />
+        {/* The offer to let the AI do it, only when it is not already doing it. */}
+        {showAutomationOffer(mode, rule) && (
+          <AutomationNote target="harvesting" what="keyword harvesting" className="mt-7" />
+        )}
 
         <div className="d-flex align-items-center gap-3 mt-5">
           <button className="btn btn-sm btn-light-primary" onClick={() => setSetupOpen(true)}>

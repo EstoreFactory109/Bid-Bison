@@ -54,7 +54,8 @@ describe("Keyword Harvesting", { timeout: 30000 }, () => {
   it("opens on Recommended winners and shows no sales instead of ACoS 0%", async () => {
     mockApi([term("b0h78bb9ty")]);
     renderTable();
-    await screen.findByText("b0h78bb9ty");
+    // An ASIN search term is shown in capitals (utils/format displaySearchTerm).
+    await screen.findByText("B0H78BB9TY");
     expect(searchBodies[0].metric_filter).toEqual([
       { attribute: "unit_ordered", operator: ">=", value: "2" },
       { attribute: "ACoS", operator: "<=", value: "30" },

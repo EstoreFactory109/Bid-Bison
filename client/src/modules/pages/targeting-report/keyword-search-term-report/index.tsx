@@ -27,6 +27,7 @@ import {
 import TableSkeleton from "../../../../component/table-skeleton";
 import ReportBulkAction from "../keyword-report/lib/report-bulk-action";
 import { formatTargetingText } from "../../../../utils/targeting-text";
+import { displaySearchTerm } from "../../../../utils/format";
 import { useReportList } from "../../../../core/report/useReportList";
 
 const KeywordSearchTermsReport = () => {
@@ -166,6 +167,7 @@ const KeywordSearchTermsReport = () => {
       dataIndex: "search_term",
       key: "search_term",
       sortOn: true,
+      render: (v) => displaySearchTerm(v),
     },
     {
       title: "Keyword", // Updated title

@@ -97,10 +97,46 @@ import { spApiHostFor } from '../lib/sp-api.client.js';
 import { round2 as r2 } from '../utils/number.util.js';
 import { requireTenantDbName } from '../repositories/tenant-lookup.repository.js';
 import { BID_SETTING_ACTIONS } from '../utils/bid-lever.util.js';
+import { autopilotRepository } from '../repositories/autopilot.repository.js';
+import { negativeKey, negativeOriginRepository } from '../repositories/negative-origin.repository.js';
+import { originOf, type NegativeOrigin } from '../utils/negative-origin.util.js';
 
 async function requireDb(userId: string): Promise<{ dbName: string }> {
   return { dbName: await requireTenantDbName(userId) };
 }
+
+/**
+ * Manage negatives: who added each negative on this page, and what made a rule block it
+ * (utils/negative-origin.util.ts). Reads only this page's rows; any failed read leaves the
+ * row as "no record" instead of failing the list.
+ */
+async function withNegativeOrigins(
+  dbName: string,
+  marketplaceId: string,
+  rows: RowDataPacket[],
+  owned: Set<number>,
+): Promise<Array<RowDataPacket & { added_by: NegativeOrigin }>> {
+  const entityType = (r: RowDataPacket): string => (r['entity'] === 'keyword' ? 'negative_keyword' : 'negative_target');
+  const events = await negativeOriginRepository.createdEvents(
+    dbName, marketplaceId,
+    rows.filter((r) => r['amazon_id']).map((r) => ({ entity_type: entityType(r), entity_id: String(r['amazon_id']) })),
+  ).catch(() => new Map());
+  const list = [...events.values()];
+  const automated = list.filter((e) => e.source === 'rule' || e.source === 'harvest');
+  const [logs, movedTo, ruleNames] = await Promise.all([
+    negativeOriginRepository.negateLogs(dbName, marketplaceId, automated).catch(() => []),
+    negativeOriginRepository.movedTo(dbName, automated.map((e) => e.id)).catch(() => new Map()),
+    changeEventRepository.ruleNames(dbName, list.filter((e) => !e.source_name && e.source_id).map((e) => Number(e.source_id))),
+  ]);
+  return rows.map((r) => Object.assign(r, {
+    added_by: originOf(
+      { entity: String(r['entity']), value: r['value'] == null ? null : String(r['value']) },
+      r['amazon_id'] ? events.get(negativeKey(entityType(r), String(r['amazon_id']))) : undefined,
+      { owned, ruleNames, logs, movedTo },
+    ),
+  }));
+}
+
 
 // ── Per-product ad state ─────────────────────────────────────────────────────
 //
@@ -4291,13 +4327,16 @@ export const advertisingService = {
     const { dbName } = await requireDb(userId);
     if (!q.marketplace_id) throw new Error('marketplace_id is required');
     const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? q['per-page'] ?? 20);
+    // Autopilot works through ordinary rules: its negatives are told apart by rule ownership.
+    const owned = await autopilotRepository.listOwnMasterIds(dbName, q.marketplace_id).catch(() => new Set<number>());
     const [{ rows, total }, totals] = await Promise.all([
-      advertisingRepository.listNegativeTargeting(dbName, q, limit, offset),
-      advertisingRepository.countNegativesByEntity(dbName, q),
+      advertisingRepository.listNegativeTargeting(dbName, q, limit, offset, [...owned]),
+      advertisingRepository.countNegativesByEntity(dbName, q, [...owned]),
     ]);
+    const records = await withNegativeOrigins(dbName, q.marketplace_id, rows, owned);
     // `totals` deliberately ignores the type filter — see countNegativesByEntity. It is what
     // tells a user staring at a page of ASINs that they also have 572 negative keywords.
-    return { records: rows, totals, pagination: buildPaginationMeta(page, limit, total) };
+    return { records, totals, pagination: buildPaginationMeta(page, limit, total) };
   },
 
   /**
