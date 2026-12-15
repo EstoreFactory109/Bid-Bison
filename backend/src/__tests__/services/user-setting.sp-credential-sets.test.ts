@@ -34,12 +34,12 @@ vi.mock('../../services/ams-subscription.service.js', () => ({ amsSubscriptionSe
 vi.mock('../../services/sales-snapshot.service.js', () => ({ salesSnapshotService: { syncBrandNames: vi.fn() } }));
 vi.mock('../../utils/cache.util.js', () => ({ invalidateAdminUsersList: vi.fn() }));
 
-const { userSettingService, resolveAppConfig, spSetForNewConnections, writeSpCredential } = await import('../../services/user-setting.service.js');
+const { userSettingService, resolveAppConfig, sellerQiOldConfigured, spSetForNewConnections, writeSpCredential } = await import('../../services/user-setting.service.js');
 const { exchangeCodeForTokens } = await import('../../utils/amazon-oauth.js');
 
 
 const US = 'ATVPDKIKX0DER';
-const ENV = ['LWA_CLIENT_ID', 'LWA_CLIENT_SECRET', 'LWA_APPLICATION_ID', 'LWA_NEW_CLIENT_ID', 'LWA_NEW_CLIENT_SECRET', 'LWA_NEW_APPLICATION_ID'] as const;
+const ENV = ['LWA_CLIENT_ID', 'LWA_CLIENT_SECRET', 'LWA_APPLICATION_ID', 'LWA_NEW_CLIENT_ID', 'LWA_NEW_CLIENT_SECRET', 'LWA_NEW_APPLICATION_ID', 'SELLERQI_OLD_LWA_CLIENT_ID', 'SELLERQI_OLD_LWA_CLIENT_SECRET'] as const;
 const saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
 const setNew = (on: boolean) => {
   process.env['LWA_CLIENT_ID'] = 'old-id'; process.env['LWA_CLIENT_SECRET'] = 'old-secret'; process.env['LWA_APPLICATION_ID'] = 'amzn1.sp.solution.app';
@@ -92,6 +92,20 @@ describe('SP-API credential sets', () => {
     repo.findCredentialByTypeAndMarketplace.mockResolvedValue({ id: 41, credential_details: JSON.stringify({ refresh_token: 'r0', client_id: 'old-id' }) });
     await writeSpCredential('192', 'esf_db_test', { accessToken: 'a', refreshToken: 'r-old', marketplaceId: US, sellerName: null, sellingPartnerId: 'A1', isPrimary: true });
     expect(storedClient(repo.updateCredentialById.mock.calls[0]!)).toBe('old-id');
+  });
+
+  it("SellerQI's original client is its own set, separate from Bid Bison's old client", async () => {
+    setNew(true);
+    delete process.env['SELLERQI_OLD_LWA_CLIENT_ID']; delete process.env['SELLERQI_OLD_LWA_CLIENT_SECRET'];
+    expect(sellerQiOldConfigured()).toBe(false);
+    process.env['SELLERQI_OLD_LWA_CLIENT_ID'] = 'sqi-old-id'; process.env['SELLERQI_OLD_LWA_CLIENT_SECRET'] = 'sqi-old-secret';
+    expect(sellerQiOldConfigured()).toBe(true);
+    const cfg = resolveAppConfig({}, 'sellerqi-old');
+    expect([cfg.lwa_client_id, cfg.lwa_client_secret, cfg.lwa_application_id]).toEqual(['sqi-old-id', 'sqi-old-secret', 'amzn1.sp.solution.app']);
+    expect(resolveAppConfig({}).lwa_client_id).toBe('old-id');
+    expect(resolveAppConfig({}, 'new').lwa_client_id).toBe('new-id');
+    await writeSpCredential('192', 'esf_db_test', { accessToken: 'a', refreshToken: 'r-sqi', marketplaceId: US, sellerName: null, sellingPartnerId: 'A1', isPrimary: true, credentials: 'sellerqi-old' });
+    expect(JSON.parse(String(repo.insertCredential.mock.calls[0]?.[1]['credential_details']))['client_id']).toBe('sqi-old-id');
   });
 
   it('the consent link uses the new set (the client builds it from lwa_application_id)', async () => {

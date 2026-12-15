@@ -115,11 +115,18 @@ async function notifyAccountConnected(
  * every new connection and reconnect once it is configured. A refresh token works only with the client that
  * created it, so each credential row keeps the client_id/client_secret it was made with. Advertising is unchanged.
  */
-export type SpCredentialSet = 'old' | 'new';
+export type SpCredentialSet = 'old' | 'new' | 'sellerqi-old';
+// `sellerqi-old` = SellerQI's original LWA client (env SELLERQI_OLD_LWA_CLIENT_ID/SECRET), a different client from
+// Bid Bison's own `old` one: tokens eStore Factory pushes marked `old` were made with it and refresh only with it.
 
 /** The set new SP-API connections (and reconnects) use: `new` once LWA_NEW_CLIENT_ID and _SECRET are set. */
 export function spSetForNewConnections(): SpCredentialSet {
   return process.env['LWA_NEW_CLIENT_ID'] && process.env['LWA_NEW_CLIENT_SECRET'] ? 'new' : 'old';
+}
+
+/** True once SellerQI's original LWA client is configured (SELLERQI_OLD_LWA_CLIENT_ID and _SECRET). */
+export function sellerQiOldConfigured(): boolean {
+  return Boolean(process.env['SELLERQI_OLD_LWA_CLIENT_ID'] && process.env['SELLERQI_OLD_LWA_CLIENT_SECRET']);
 }
 
 export function resolveAppConfig(cfg: Record<string, string | undefined>, set: SpCredentialSet = 'old') {
@@ -147,6 +154,10 @@ export function resolveAppConfig(cfg: Record<string, string | undefined>, set: S
       lwa_client_secret:  process.env['LWA_NEW_CLIENT_SECRET'] ?? '',
       // Same Amazon app with a second client: the application id stays unless a new one is given.
       lwa_application_id: process.env['LWA_NEW_APPLICATION_ID'] || cfg['lwa_application_id'] || process.env['LWA_APPLICATION_ID'] || '',
+    } : {}),
+    ...(set === 'sellerqi-old' && sellerQiOldConfigured() ? {
+      lwa_client_id:      process.env['SELLERQI_OLD_LWA_CLIENT_ID'] ?? '',
+      lwa_client_secret:  process.env['SELLERQI_OLD_LWA_CLIENT_SECRET'] ?? '',
     } : {}),
   };
 }

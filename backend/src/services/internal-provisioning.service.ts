@@ -12,9 +12,10 @@ import { eventSeederService } from './event-seeder.service.js';
 import { schedulerService } from './scheduler.service.js';
 import { amsSubscriptionService } from './ams-subscription.service.js';
 import {
-  amazonAppConfig, notifyAccountConnected, refreshBrandNames, spSetForNewConnections, writeAdsCredential, writeSpCredential,
+  amazonAppConfig, notifyAccountConnected, refreshBrandNames, sellerQiOldConfigured, spSetForNewConnections, writeAdsCredential, writeSpCredential,
 } from './user-setting.service.js';
 import type { BillingInterval, PlanName, SubscriptionStatus } from '../types/advertising.types.js';
+import type { SpCredentialSet } from './user-setting.service.js';
 
 /**
  * The eStore Factory side of an account (internal.routes.ts). eStore Factory owns sign-up, the Amazon connection, the
@@ -230,17 +231,27 @@ async function provisionAccount(body: unknown): Promise<ProvisionResult> {
 
   // Seller Central: primary marketplace first, so it gets is_cogs_consider like the OAuth flow gives it.
   const spApi = [...data.amazon.spApi].sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary));
+  // A token refreshes only with the client that made it: SellerQI marks each one old (SellerQI's original client,
+  // not Bid Bison's) or new (the shared new client). Checked for every token before anything is written.
+  const setOf = (credentials: 'old' | 'new'): SpCredentialSet => (credentials === 'new' ? 'new' : 'sellerqi-old');
   for (const sp of spApi) {
-    if (!known(sp.marketplaceId)) { skipped.push({ marketplaceId: sp.marketplaceId, reason: 'unknown marketplace' }); continue; }
+    if (!known(sp.marketplaceId)) continue;
     if (sp.credentials === 'new' && spSetForNewConnections() !== 'new') {
       throw new InternalRequestError(503, 'A Seller Central token made with the new SP-API credentials was sent, but LWA_NEW_CLIENT_ID / LWA_NEW_CLIENT_SECRET are not set here');
     }
-    const spCfg = sp.credentials === 'new' ? await amazonAppConfig(dbName, 'new') : cfg;
+    if (sp.credentials === 'old' && !sellerQiOldConfigured()) {
+      throw new InternalRequestError(503, "A Seller Central token made with SellerQI's original SP-API credentials was sent, but SELLERQI_OLD_LWA_CLIENT_ID / SELLERQI_OLD_LWA_CLIENT_SECRET are not set here");
+    }
+  }
+  for (const sp of spApi) {
+    if (!known(sp.marketplaceId)) { skipped.push({ marketplaceId: sp.marketplaceId, reason: 'unknown marketplace' }); continue; }
+    const set = setOf(sp.credentials);
+    const spCfg = await amazonAppConfig(dbName, set);
     const accessToken = await accessTokenFor(sp.refreshToken, spCfg.lwa_client_id, spCfg.lwa_client_secret, 'SP-API token');
     await writeSpCredential(userId, dbName, {
       accessToken, refreshToken: sp.refreshToken, marketplaceId: sp.marketplaceId,
       sellerName: null, sellingPartnerId: sp.sellingPartnerId, isPrimary: sp.isPrimary,
-      credentials: sp.credentials,
+      credentials: set,
     });
     connected.push(sp.marketplaceId);
   }

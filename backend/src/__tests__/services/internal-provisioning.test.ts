@@ -18,10 +18,12 @@ vi.mock('../../services/scheduler.service.js', () => ({ schedulerService: { regi
 vi.mock('../../services/ams-subscription.service.js', () => ({ amsSubscriptionService: { ensureForProfile: vi.fn(async () => undefined) } }));
 vi.mock('../../services/user-setting.service.js', () => ({
   amazonAppConfig: vi.fn(async (_db?: string, set = 'old') => ({
-    lwa_client_id: set === 'new' ? 'lwa-new-id' : 'lwa-id', lwa_client_secret: set === 'new' ? 'lwa-new-secret' : 'lwa-secret',
+    lwa_client_id: set === 'new' ? 'lwa-new-id' : set === 'sellerqi-old' ? 'sqi-old-id' : 'lwa-id',
+    lwa_client_secret: set === 'new' ? 'lwa-new-secret' : set === 'sellerqi-old' ? 'sqi-old-secret' : 'lwa-secret',
     advertising_client_id: 'ads-id', advertising_client_secret: 'ads-secret', advertising_return_url: 'https://x/callbackads',
   })),
   spSetForNewConnections: vi.fn(() => 'new'),
+  sellerQiOldConfigured: vi.fn(() => true),
   notifyAccountConnected: vi.fn(async () => undefined),
   refreshBrandNames: vi.fn(async () => undefined),
   writeAdsCredential: vi.fn(async () => undefined),
@@ -201,15 +203,23 @@ describe('SP-API credential sets', () => {
     },
   });
 
-  it('refreshes each token with the client it was made with and stores that set (missing = old)', async () => {
+  it("refreshes an old token with SellerQI's original client (not Bid Bison's) and a new one with the new client (missing = old)", async () => {
     vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row });
     await svc.provisionAccount(withSets());
     const calls = vi.mocked(lwaRefresh).mock.calls.map((c) => JSON.stringify(c));
-    expect(calls.find((c) => c.includes('old-token'))).toContain('lwa-id');
+    expect(calls.find((c) => c.includes('old-token'))).toContain('sqi-old-id');
     expect(calls.find((c) => c.includes('new-token'))).toContain('lwa-new-id');
-    expect(calls.find((c) => c.includes('unmarked'))).toContain('lwa-id');
+    expect(calls.find((c) => c.includes('unmarked'))).toContain('sqi-old-id');
+    expect(calls.some((c) => c.includes('"lwa-id"'))).toBe(false);
     const sets = vi.mocked(settings.writeSpCredential).mock.calls.map((c) => [c[2].marketplaceId, c[2].credentials]);
-    expect(sets).toEqual(expect.arrayContaining([['ATVPDKIKX0DER', 'old'], ['A1F83G8C2ARO7P', 'new'], ['A2EUQ1WTGCTBG2', 'old']]));
+    expect(sets).toEqual(expect.arrayContaining([['ATVPDKIKX0DER', 'sellerqi-old'], ['A1F83G8C2ARO7P', 'new'], ['A2EUQ1WTGCTBG2', 'sellerqi-old']]));
+  });
+
+  it("refuses the whole push, writing nothing, when an old token arrives and SellerQI's original client is not configured", async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row });
+    vi.mocked(settings.sellerQiOldConfigured).mockReturnValueOnce(false);
+    await expect(svc.provisionAccount(withSets())).rejects.toMatchObject({ status: 503 });
+    expect(settings.writeSpCredential).not.toHaveBeenCalled();
   });
 
   it('refuses a new-set token when the new credentials are not configured here', async () => {
