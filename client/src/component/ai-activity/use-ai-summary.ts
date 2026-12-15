@@ -31,6 +31,44 @@ export interface AiCheck {
   judged_flat: number;
   judged_worse: number;
   headline: string | null;
+  /** Every checked keyword in exactly one group; `buckets.total` is the number checked. */
+  buckets?: AiCheckBuckets;
+  /** False for older checks: their groups were rebuilt and their headline does not match them. */
+  groups_recorded?: boolean;
+}
+
+/** The groups of one check (server utils/ai-check.util.ts CheckBuckets); they add up to `total`. */
+export interface AiCheckBuckets {
+  total: number;
+  on_track: number;
+  raised: number;
+  lowered: number;
+  held: number;
+  watching: number;
+  kept: number;
+  measuring: number;
+  yours: number;
+  holdout: number;
+  not_applied: number;
+  other: number;
+  held_raises: number | null;
+  held_cuts: number | null;
+  yours_changed: number;
+  yours_locked: number;
+}
+
+/** A check's groups; from the columns when the server sent none (older server). */
+export function bucketsOf(c: AiCheck): AiCheckBuckets {
+  if (c.buckets) return c.buckets;
+  const b: AiCheckBuckets = {
+    total: 0, on_track: c.left_alone, raised: c.raised, lowered: c.lowered, held: c.held ?? 0, watching: c.watching ?? 0,
+    kept: c.kept, measuring: c.measuring, yours: 0, holdout: 0, not_applied: 0, other: 0,
+    held_raises: null, held_cuts: null, yours_changed: 0, yours_locked: 0,
+  };
+  const sum = b.on_track + b.raised + b.lowered + b.held + b.watching + b.kept + b.measuring;
+  b.other = Math.max(0, c.seen - sum);
+  b.total = sum + b.other;
+  return b;
 }
 
 export interface AiSummary {

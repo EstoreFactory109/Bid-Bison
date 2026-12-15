@@ -1,8 +1,10 @@
 /// <reference types="@testing-library/jest-dom" />
 /**
- * Header AI pill: an account that has not set Autopilot up gets a grey dot and "AI / Autopilot
- * is inactive" (a click opens the Autopilot page) instead of "AI active"; with Autopilot on and
- * a strategy running the green pill is unchanged; Autopilot on with nothing running shows nothing.
+ * Header AI pill: one status, the same as the AI Check Report under it. AI strategies on = "AI
+ * active", Autopilot or not (Autopilot being off is said in the tooltip: Vitalura, Dec 2026, saw
+ * "inactive" next to "Next check in 7 hours"). The grey "AI / Autopilot is inactive" (a click opens
+ * the Autopilot page) only when no strategy is on and Autopilot is not running; Autopilot on with
+ * nothing running shows nothing.
  */
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -38,8 +40,18 @@ beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); });
 afterEach(cleanup);
 
 describe("AiPill", () => {
-  it("Autopilot not set up: grey inactive pill that opens the Autopilot page, even with AI strategies on", async () => {
-    get.mockResolvedValue(summary({ autopilot_on: false, active: true }));
+  it("AI strategies on, Autopilot not set up: green AI active, Autopilot named as off in the tooltip", async () => {
+    get.mockResolvedValue(summary({ autopilot_on: false, active: true, active_strategies: 1, next_check_at: Math.floor(Date.now() / 1000) + 7 * 3600 }));
+    draw();
+    const pill = await screen.findByText("AI active");
+    expect(screen.queryByText(/inactive/)).not.toBeInTheDocument();
+    fireEvent.mouseEnter(pill);
+    expect(await screen.findByText(/Autopilot is off: your AI strategies run on their own/)).toBeInTheDocument();
+    expect(screen.getByText(/1 AI strategy is switched on/)).toBeInTheDocument();
+  });
+
+  it("no AI strategy and Autopilot not running: grey inactive pill that opens the Autopilot page", async () => {
+    get.mockResolvedValue(summary({ autopilot_on: false, active: false, active_strategies: 0 }));
     draw();
     const btn = await screen.findByRole("button", { name: /AI \/ Autopilot is inactive/ });
     expect(screen.queryByText("AI active")).not.toBeInTheDocument();

@@ -6,10 +6,14 @@
  * invented, and a seller whose AI has not run yet gets an honest "not yet", never a number.
  */
 
-import type { RowDataPacket } from 'mysql2/promise';
+import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { aiCheckSchemaService } from './user-db-migration.service.js';
-import { CHECK_EVERY_DAYS, INCONCLUSIVE_SQL, MIN_VERDICTS_FOR_RATE, checkLine, nextAiCheckAt, resultsLine, successRate } from '../utils/ai-check.util.js';
+import {
+  CHECK_EVERY_DAYS, INCONCLUSIVE_SQL, LEGACY_ROW_BUCKETS_SQL, MIN_VERDICTS_FOR_RATE,
+  bucketsOfRun, checkLine, nextAiCheckAt, resultsLine, successRate,
+  type CheckBuckets, type LegacyRowBuckets,
+} from '../utils/ai-check.util.js';
 import { lastScheduledCheckAt, loadKeywordLocks } from './ai-check.service.js';
 import { autopilotInsightsService } from './autopilot-insights.service.js';
 import { autopilotRepository } from '../repositories/autopilot.repository.js';
@@ -57,6 +61,13 @@ export interface CheckSummary {
   judged_flat: number;
   judged_worse: number;
   headline: string | null;
+  /** Every checked keyword in exactly one group; `buckets.total` is the number checked. */
+  buckets: CheckBuckets;
+  /**
+   * False for checks stored before the groups were recorded: their groups are rebuilt
+   * (bucketsOfRun) and their headline uses the old, overlapping groups, so it is not shown.
+   */
+  groups_recorded: boolean;
 }
 
 export interface AiSummary {
@@ -138,7 +149,40 @@ export interface Scoreboard {
   since: number | null;
 }
 
-function toCheck(r: RowDataPacket): CheckSummary {
+/**
+ * For a check stored before `ai_check_runs.buckets`: its keywords' groups from the rows, so a
+ * keyword with two rows (two strategies) is counted once. Null when the row has its groups or
+ * the read fails (bucketsOfRun then uses the columns as they are).
+ */
+async function legacyRowBuckets(pool: Pool, r: RowDataPacket | undefined): Promise<LegacyRowBuckets | null> {
+  if (!r || r['buckets']) return null;
+  try {
+    const [rows] = await pool.query<RowDataPacket[]>(LEGACY_ROW_BUCKETS_SQL, [Number(r['id'])]);
+    const by: Record<string, number> = {};
+    for (const x of rows) by[String(x['bucket'])] = Number(x['n']) || 0;
+    return { raised: by['raised'] ?? 0, lowered: by['lowered'] ?? 0, kept: by['kept'] ?? 0, measuring: by['measuring'] ?? 0, held: by['held'] ?? 0 };
+  } catch {
+    return null;
+  }
+}
+
+/** Group of a bid_decisions action, in CHECK_BUCKET_ORDER (holdout rows are never shown). */
+const ACTION_RANK: Record<string, number> = { raise: 0, lower: 1, kept: 2, measuring: 3, held: 6, watching: 7 };
+
+/**
+ * One row per keyword, the one of its group (CHECK_BUCKET_ORDER): a keyword measuring for one
+ * strategy and raised by another is listed under Raised only, as it is counted.
+ */
+export function onePerKeyword(rows: DecisionRow[]): DecisionRow[] {
+  const best = new Map<string, DecisionRow>();
+  for (const d of rows) {
+    const cur = best.get(d.entity_id);
+    if (!cur || (ACTION_RANK[d.action] ?? 9) < (ACTION_RANK[cur.action] ?? 9)) best.set(d.entity_id, d);
+  }
+  return rows.filter((d) => best.get(d.entity_id) === d);
+}
+
+function toCheck(r: RowDataPacket, legacy?: LegacyRowBuckets | null): CheckSummary {
   const n = (k: string): number => Number(r[k]) || 0;
   return {
     id: n('id'), at: n('created_at'), trigger: r['trigger'] === 'manual' ? 'manual' : 'schedule',
@@ -152,6 +196,8 @@ function toCheck(r: RowDataPacket): CheckSummary {
     held: n('held'), watching: n('watching'),
     judged_worked: n('judged_worked'), judged_flat: n('judged_flat'), judged_worse: n('judged_worse'),
     headline: r['headline'] ? String(r['headline']) : null,
+    buckets: bucketsOfRun(r, legacy),
+    groups_recorded: Boolean(r['buckets']),
   };
 }
 
@@ -226,7 +272,7 @@ export const aiActivityService = {
 
     const active = Number(masters[0][0]?.['n']) || 0;
     const lastRow = last[0][0];
-    const lastCheck = lastRow ? toCheck(lastRow) : null;
+    const lastCheck = lastRow ? toCheck(lastRow, await legacyRowBuckets(pool, lastRow)) : null;
     // The account's one cycle (nextAiCheckAt), the same date on every screen. It used to be the
     // earliest of the strategies' own due dates, so one stale strategy made the header say
     // "due now" while the Autopilot page named a day a week away.
@@ -244,8 +290,8 @@ export const aiActivityService = {
 
     const by: Record<string, number> = {};
     for (const r of outcomes[0]) by[String(r['verdict_group'])] = Number(r['n']) || 0;
-    // The header pill says "active" only for an account that set Autopilot up; an unreadable
-    // setting reads as not set up (the pill then points to the Autopilot page).
+    // The header pill names Autopilot as off in its tooltip (and says "inactive" only when no AI
+    // strategy is on either); an unreadable setting reads as not set up.
     const ap = await autopilotRepository.getSettings(dbName, marketplaceId).catch(() => null);
     const autopilotOn = (ap?.mode === 'auto' || ap?.mode === 'suggest') && ap.paused_at == null;
 
@@ -269,7 +315,7 @@ export const aiActivityService = {
       `SELECT * FROM ai_check_runs WHERE marketplace_id = ? AND status = 'done' ORDER BY id DESC LIMIT ?`,
       [marketplaceId, Math.min(Math.max(limit, 1), 60)],
     ).catch(() => [[] as RowDataPacket[]]);
-    return rows.map(toCheck);
+    return rows.map((r) => toCheck(r));
   },
 
   async check(dbName: string, marketplaceId: string, id: number): Promise<{ check: CheckSummary; decisions: DecisionRow[] } | null> {
@@ -284,7 +330,7 @@ export const aiActivityService = {
          FROM bid_decisions WHERE check_id = ? AND action <> 'holdout' ORDER BY FIELD(action,'raise','lower','held','watching','kept','measuring'), id LIMIT 2000`,
       [id],
     ).catch(() => [[] as RowDataPacket[]]);
-    return { check: toCheck(runs[0]), decisions: rows.map(toDecision) };
+    return { check: toCheck(runs[0], await legacyRowBuckets(pool, runs[0])), decisions: onePerKeyword(rows.map(toDecision)) };
   },
 
   /** The AI's diary, newest first: its checks, results coming in, and what it found or blocked. */
