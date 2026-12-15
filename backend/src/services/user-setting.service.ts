@@ -365,6 +365,7 @@ export async function writeSpCredential(
         client_id:          appCfg.lwa_client_id,
         client_secret:      appCfg.lwa_client_secret,
         selling_partner_id: input.sellingPartnerId ?? details['selling_partner_id'] ?? null,
+        seller_name:        input.sellerName ?? details['seller_name'] ?? null,
       }),
       app_type:        'Marketplace',
       credential_type: 'SP-API',

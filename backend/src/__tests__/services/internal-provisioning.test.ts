@@ -30,6 +30,11 @@ vi.mock('../../services/user-setting.service.js', () => ({
   writeSpCredential: vi.fn(async () => undefined),
 }));
 
+vi.mock('../../utils/amazon-oauth.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../utils/amazon-oauth.js')>()),
+  listAdvertisingProfiles: vi.fn(async () => []),
+}));
+
 const { esfAccountRepository: repo } = await import('../../repositories/esf-account.repository.js');
 const { subscriptionRepository } = await import('../../repositories/subscription.repository.js');
 const { dbProvisionerService } = await import('../../services/db-provisioner.service.js');
@@ -37,7 +42,8 @@ const { schedulerService } = await import('../../services/scheduler.service.js')
 const { eventSeederService } = await import('../../services/event-seeder.service.js');
 const settings = await import('../../services/user-setting.service.js');
 const { lwaRefresh } = await import('../../utils/lwa-refresh.util.js');
-const { internalProvisioningService: svc, InternalRequestError } = await import('../../services/internal-provisioning.service.js');
+const { listAdvertisingProfiles } = await import('../../utils/amazon-oauth.js');
+const { internalProvisioningService: svc, InternalRequestError, profileDetails } = await import('../../services/internal-provisioning.service.js');
 
 const T = 1_780_000_000;
 const billing = (over: Record<string, unknown> = {}) => ({
@@ -226,5 +232,58 @@ describe('SP-API credential sets', () => {
     vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row });
     vi.mocked(settings.spSetForNewConnections).mockReturnValueOnce('old');
     await expect(svc.provisionAccount(withSets())).rejects.toBeInstanceOf(InternalRequestError);
+  });
+});
+
+describe('pushed connections without full details (accounts SellerQI connected before it kept them)', () => {
+  const bare = () => push({
+    amazon: {
+      spApi: [{ country: 'US', region: 'NA', marketplaceId: 'ATVPDKIKX0DER', isPrimary: true, sellingPartnerId: null, refreshToken: 'Atzr|sp-token-1' }],
+      ads: [{
+        country: 'US', region: 'NA', marketplaceId: 'ATVPDKIKX0DER', profileId: '111', countryCode: null, currencyCode: null, timezone: null,
+        accountInfoId: null, accountName: null, accountType: null, refreshToken: 'Atzr|ads-token-1',
+      }],
+    },
+  });
+  const amazonProfiles = [
+    { profileId: 999, countryCode: 'CA', currencyCode: 'CAD', timezone: 'America/Toronto', accountInfo: { id: 'A1OTHER', type: 'seller', name: 'Other' } },
+    { profileId: 111, countryCode: 'US', currencyCode: 'USD', timezone: 'America/Los_Angeles', accountInfo: { id: 'A1SELLER', type: 'seller', name: 'My Brand' } },
+  ];
+
+  it('reads the Ads profile from Amazon and gives the Seller Central row its seller id and name', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row });
+    vi.mocked(listAdvertisingProfiles).mockResolvedValueOnce(amazonProfiles);
+
+    await svc.provisionAccount(bare());
+
+    expect(listAdvertisingProfiles).toHaveBeenCalledWith('Atza|fresh', 'ads-id', 'na');
+    const ads = JSON.parse(vi.mocked(settings.writeAdsCredential).mock.calls[0]![2].credentialDetails);
+    expect(ads).toMatchObject({ seller_id: 'A1SELLER', currency_code: 'USD', time_zone: 'America/Los_Angeles', seller_name: 'My Brand' });
+    expect(vi.mocked(settings.writeSpCredential).mock.calls[0]![2]).toMatchObject({ sellingPartnerId: 'A1SELLER', sellerName: 'My Brand' });
+  });
+
+  it('still saves both connections when Amazon\'s profile list cannot be read', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row });
+    vi.mocked(listAdvertisingProfiles).mockRejectedValueOnce(new Error('Amazon 500'));
+
+    const result = await svc.provisionAccount(bare());
+
+    expect(result.connected).toEqual(['ATVPDKIKX0DER']);
+    expect(settings.writeAdsCredential).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(settings.writeSpCredential).mock.calls[0]![2]).toMatchObject({ sellingPartnerId: null });
+  });
+
+  it('does not call Amazon when every detail was sent', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row });
+    await svc.provisionAccount(push());
+    expect(listAdvertisingProfiles).not.toHaveBeenCalled();
+  });
+
+  it('profileDetails picks the profile by id and ignores junk', () => {
+    expect(profileDetails(amazonProfiles, '111')).toEqual({
+      accountInfoId: 'A1SELLER', accountName: 'My Brand', accountType: 'seller', currencyCode: 'USD', timezone: 'America/Los_Angeles', countryCode: 'US',
+    });
+    expect(profileDetails(amazonProfiles, '222')).toBeNull();
+    expect(profileDetails(null as unknown as unknown[], '111')).toBeNull();
   });
 });

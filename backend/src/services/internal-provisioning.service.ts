@@ -3,7 +3,7 @@ import { esfAccountRepository, type EsfUserRow } from '../repositories/esf-accou
 import { subscriptionRepository } from '../repositories/subscription.repository.js';
 import { ensureDbPlans, getEnvPlanByKey } from '../lib/stripe-plans.js';
 import { lwaRefresh } from '../utils/lwa-refresh.util.js';
-import { getAdvertisingRegion } from '../utils/amazon-oauth.js';
+import { getAdvertisingRegion, listAdvertisingProfiles } from '../utils/amazon-oauth.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { assertSafeDbName } from '../lib/tenant-db.js';
 import { logger } from '../utils/logger.js';
@@ -207,6 +207,62 @@ async function findOrCreateUser(input: z.infer<typeof accountSchema>['data']['us
 
 export type ProvisionResult = { appUserRef: string; connected: string[]; skipped: Array<{ marketplaceId: string; reason: string }> };
 
+type PushedAd = z.infer<typeof accountSchema>['data']['amazon']['ads'][number];
+
+/**
+ * Each pushed Ads token with a fresh access token and the profile's details. A detail SellerQI did not send (seller id,
+ * name, type, currency, time zone, country) is read from Amazon's profile list, once per token and region. A failed
+ * lookup is logged and the connection is saved with what was sent: missing details never block it.
+ */
+async function withProfileDetails(userId: string, ads: PushedAd[], clientId: string, clientSecret: string): Promise<Array<{ ad: PushedAd; accessToken: string }>> {
+  const lists = new Map<string, Promise<unknown[]>>();
+  const out: Array<{ ad: PushedAd; accessToken: string }> = [];
+  for (const pushed of ads) {
+    const accessToken = await accessTokenFor(pushed.refreshToken, clientId, clientSecret, 'Ads token');
+    let ad = pushed;
+    if (!ad.accountInfoId || !ad.currencyCode || !ad.timezone || !ad.accountType || !ad.accountName) {
+      const region = getAdvertisingRegion(ad.marketplaceId);
+      const key = `${region}|${ad.refreshToken}`;
+      if (!lists.has(key)) lists.set(key, listAdvertisingProfiles(accessToken, clientId, region));
+      try {
+        const found = profileDetails(await lists.get(key)!, ad.profileId);
+        if (found) {
+          ad = {
+            ...ad,
+            accountInfoId: ad.accountInfoId ?? found.accountInfoId,
+            accountName:   ad.accountName ?? found.accountName,
+            accountType:   ad.accountType ?? found.accountType,
+            currencyCode:  ad.currencyCode ?? found.currencyCode,
+            timezone:      ad.timezone ?? found.timezone,
+            countryCode:   ad.countryCode ?? found.countryCode,
+          } as PushedAd;
+        } else {
+          logger.warn(`esf: Ads profile ${ad.profileId} not in Amazon's profile list userId=${userId}; saved with the details sent`);
+        }
+      } catch (err) {
+        logger.warn(`esf: Ads profile details not read userId=${userId} profile=${ad.profileId}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    out.push({ ad, accessToken });
+  }
+  return out;
+}
+
+/** One profile's details from Amazon's /v2/profiles answer (pure). */
+export function profileDetails(list: unknown[], profileId: string): {
+  accountInfoId: string | null; accountName: string | null; accountType: string | null;
+  currencyCode: string | null; timezone: string | null; countryCode: string | null;
+} | null {
+  const p = (Array.isArray(list) ? list : []).find((x) => x && typeof x === 'object' && String((x as Record<string, unknown>)['profileId']) === String(profileId)) as Record<string, unknown> | undefined;
+  if (!p) return null;
+  const info = (p['accountInfo'] && typeof p['accountInfo'] === 'object' ? p['accountInfo'] : {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
+  return {
+    accountInfoId: str(info['id']), accountName: str(info['name']), accountType: str(info['type']),
+    currencyCode: str(p['currencyCode']), timezone: str(p['timezone']), countryCode: str(p['countryCode']),
+  };
+}
+
 async function provisionAccount(body: unknown): Promise<ProvisionResult> {
   const { data } = parse(accountSchema, body);
   let user = await findOrCreateUser(data.user);
@@ -243,14 +299,22 @@ async function provisionAccount(body: unknown): Promise<ProvisionResult> {
       throw new InternalRequestError(503, "A Seller Central token made with SellerQI's original SP-API credentials was sent, but SELLERQI_OLD_LWA_CLIENT_ID / SELLERQI_OLD_LWA_CLIENT_SECRET are not set here");
     }
   }
+  // Advertising tokens first, with the profile's details. SellerQI has them only for connections made through its new
+  // onboarding; for older ones Amazon's profile list fills them in (seller id, name, currency, time zone), and a seller
+  // profile's account id is also the Selling Partner id the Seller Central row needs (Buy Box alert).
+  const adsReady = await withProfileDetails(userId, data.amazon.ads.filter((ad) => known(ad.marketplaceId)), cfg.advertising_client_id, cfg.advertising_client_secret);
+  const sellerOf = new Map(adsReady.filter((a) => a.ad.accountType === 'seller' && a.ad.accountInfoId)
+    .map((a) => [a.ad.marketplaceId, { id: a.ad.accountInfoId as string, name: a.ad.accountName }]));
+
   for (const sp of spApi) {
     if (!known(sp.marketplaceId)) { skipped.push({ marketplaceId: sp.marketplaceId, reason: 'unknown marketplace' }); continue; }
+    const fromAds = sellerOf.get(sp.marketplaceId);
     const set = setOf(sp.credentials);
     const spCfg = await amazonAppConfig(dbName, set);
     const accessToken = await accessTokenFor(sp.refreshToken, spCfg.lwa_client_id, spCfg.lwa_client_secret, 'SP-API token');
     await writeSpCredential(userId, dbName, {
       accessToken, refreshToken: sp.refreshToken, marketplaceId: sp.marketplaceId,
-      sellerName: null, sellingPartnerId: sp.sellingPartnerId, isPrimary: sp.isPrimary,
+      sellerName: fromAds?.name ?? null, sellingPartnerId: sp.sellingPartnerId ?? fromAds?.id ?? null, isPrimary: sp.isPrimary,
       credentials: set,
     });
     connected.push(sp.marketplaceId);
@@ -259,10 +323,11 @@ async function provisionAccount(body: unknown): Promise<ProvisionResult> {
   // Advertising: one profile per marketplace, built the way saveAdProfile builds it from Amazon's profile list.
   const adsProfiles: Array<{ marketplaceId: string; profileId: string }> = [];
   const primary = new Set(spApi.filter((s) => s.isPrimary).map((s) => s.marketplaceId));
-  const ads = [...data.amazon.ads].sort((a, b) => Number(primary.has(b.marketplaceId)) - Number(primary.has(a.marketplaceId)));
-  for (const ad of ads) {
-    if (!known(ad.marketplaceId)) { skipped.push({ marketplaceId: ad.marketplaceId, reason: 'unknown marketplace' }); continue; }
-    const accessToken = await accessTokenFor(ad.refreshToken, cfg.advertising_client_id, cfg.advertising_client_secret, 'Ads token');
+  for (const ad of data.amazon.ads) {
+    if (!known(ad.marketplaceId)) skipped.push({ marketplaceId: ad.marketplaceId, reason: 'unknown marketplace' });
+  }
+  const ads = [...adsReady].sort((a, b) => Number(primary.has(b.ad.marketplaceId)) - Number(primary.has(a.ad.marketplaceId)));
+  for (const { ad, accessToken } of ads) {
     const credentialDetails = JSON.stringify({
       seller_id:           ad.accountInfoId,
       marketplace_id:      ad.marketplaceId,
