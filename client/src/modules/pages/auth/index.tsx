@@ -67,7 +67,9 @@ function Login() {
         localStorage.clear();
         storeEsfSession(result);
         SetUserInformation(contextValue, result as unknown as LoginResponseData);
-        checkOnboardingAndRedirect();
+        // An agency signed in on eStore Factory lands on its clients, as after the form.
+        if (String(localStorage.getItem("user_type")) === "2") GetSubUserList();
+        else checkOnboardingAndRedirect();
         return;
       }
       if (result.code === "ESF_NOT_PROVISIONED") setEsfState("setting-up");

@@ -12,7 +12,7 @@ import { appSettingsRepository } from '../repositories/app-settings.repository.j
 import { isLifecycleFlowEnabled } from '../config/lifecycle-flows.js';
 import { lifecycleEventService } from './lifecycle-event.service.js';
 import { logger } from '../utils/logger.js';
-import { isAccountManager, isSellerOrOrganization } from '../constants/user-types.js';
+import { isAccountManager, isAgencyUserType, isSellerOrOrganization } from '../constants/user-types.js';
 import { generateUserToken, type ImpersonatorRole } from '../utils/auth-token.js';
 import { toAcquisitionColumns } from '../utils/acquisition.util.js';
 import { conversionTrackingService } from './conversion-tracking.service.js';
@@ -88,8 +88,8 @@ function otpStillValid(user: User): boolean {
 
 /**
  * A seller who now signs in on eStore Factory (their account was linked: sf_user_id set). Bid Bison's own form and
- * password reset send them there, so they keep one password. Staff, agencies and agency clients are never linked this way
- * and keep this form.
+ * password reset send them there, so they keep one password. Agencies move too. Staff and agency clients are never linked
+ * this way and keep this form.
  */
 export class EsfSignInRequired extends Error {
   readonly code = 'USE_ESF_SIGN_IN';
@@ -99,7 +99,8 @@ export class EsfSignInRequired extends Error {
 }
 
 async function signsInOnEsf(user: { id: number | string; user_type: number | null; parent?: number | null; sf_user_id?: string | null }): Promise<boolean> {
-  if (!user.sf_user_id || !isSellerOrOrganization(Number(user.user_type))) return false;
+  const type = Number(user.user_type);
+  if (!user.sf_user_id || !(isSellerOrOrganization(type) || isAgencyUserType(type))) return false;
   if (Number(user.parent ?? 0) !== 0) return false;
   return !(await userRepository.isAgencyManaged(user.id));
 }

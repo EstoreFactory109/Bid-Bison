@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { esfAccountRepository, type EsfUserRow } from '../repositories/esf-account.repository.js';
+import { esfAccountRepository, type EsfUserRow, type LinkOnlyResult } from '../repositories/esf-account.repository.js';
 import { subscriptionRepository } from '../repositories/subscription.repository.js';
 import { ensureDbPlans, getEnvPlanByKey } from '../lib/stripe-plans.js';
 import { lwaRefresh } from '../utils/lwa-refresh.util.js';
@@ -400,4 +400,66 @@ async function applyBillingState(body: unknown): Promise<{ applied: boolean }> {
   return { applied: await applyBilling(user, data.billing) };
 }
 
-export const internalProvisioningService = { provisionAccount, applyBillingState, checkSelfServe };
+const exportSchema = z.object({
+  afterId: z.number().int().min(0).default(0),
+  limit: z.number().int().min(1).max(100).default(100),
+});
+
+export type MoveAccount = {
+  appUserRef: string; email: string; name: string; firstName: string; lastName: string; countryCode: string | null;
+  passwordHash: string; userType: number; sfUserId: string | null; billingOwner: string | null;
+  stripeStatus: string | null; paysBidBison: boolean;
+};
+
+/**
+ * The accounts that move to eStore Factory's one sign-in (POST /internal/v1/accounts/export), a page at a time.
+ * Carries the bcrypt hash so the person keeps their password: only over this signed internal call, never logged.
+ */
+async function exportAccounts(body: unknown): Promise<{ accounts: MoveAccount[]; nextAfterId: number | null }> {
+  const parsed = exportSchema.safeParse(body ?? {});
+  if (!parsed.success) throw new InternalRequestError(400, 'Invalid export request');
+  const { afterId, limit } = parsed.data;
+  const rows = await esfAccountRepository.listForMove(afterId, limit);
+  const accounts = rows.filter((r) => r.password && r.email).map((r) => ({
+    appUserRef: String(r.id),
+    email: r.email.trim().toLowerCase(),
+    name: r.name ?? '',
+    firstName: r.first_name?.trim() ?? '',
+    lastName: r.last_name?.trim() ?? '',
+    countryCode: r.country_code || null,
+    passwordHash: r.password,
+    userType: Number(r.user_type),
+    sfUserId: r.sf_user_id || null,
+    billingOwner: r.billing_owner || null,
+    stripeStatus: r.stripe_status || null,
+    paysBidBison: hasLiveSelfServe(r),
+  }));
+  return { accounts, nextAfterId: rows.length === limit ? rows[rows.length - 1]!.id : null };
+}
+
+const linkOnlySchema = z.object({
+  appUserRef: z.string().regex(/^\d{1,12}$/),
+  email: z.string().email().max(255),
+  sfUserId: z.string().min(1).max(36),
+});
+
+const LINK_REFUSED: Partial<Record<LinkOnlyResult, [number, string]>> = {
+  not_found: [404, 'No such account'],
+  email_mismatch: [409, 'The email does not match this account'],
+  other_account: [409, 'This account is linked to another eStore Factory person'],
+  sf_in_use: [409, 'This eStore Factory person is linked to another account'],
+};
+
+/** Links a moved account to its eStore Factory person (POST /internal/v1/accounts/link). Billing is not touched. */
+async function linkAccount(body: unknown): Promise<{ linked: boolean; already: boolean }> {
+  const parsed = linkOnlySchema.safeParse(body);
+  if (!parsed.success) throw new InternalRequestError(400, 'Invalid link request');
+  const { appUserRef, email, sfUserId } = parsed.data;
+  const result = await esfAccountRepository.linkOnly(Number(appUserRef), email, sfUserId);
+  const refused = LINK_REFUSED[result];
+  if (refused) throw new InternalRequestError(refused[0], refused[1]);
+  if (result === 'linked') logger.info(`esf: moved userId=${appUserRef} to eStore Factory sign-in`);
+  return { linked: result === 'linked', already: result === 'already' };
+}
+
+export const internalProvisioningService = { provisionAccount, applyBillingState, checkSelfServe, exportAccounts, linkAccount };

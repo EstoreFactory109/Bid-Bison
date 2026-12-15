@@ -1,7 +1,7 @@
 /**
  * A seller whose account is linked to eStore Factory (sf_user_id set) signs in there, not on Bid Bison's form:
  * login answers EsfSignInRequired (after the password check, so it never reveals a linked email) and forgot password
- * sends no Bid Bison code. Staff, agencies, agency clients and unlinked sellers keep the form.
+ * sends no Bid Bison code. A linked agency too. Staff, agency clients and unlinked accounts keep the form.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -50,6 +50,11 @@ describe('login for accounts linked to eStore Factory', () => {
     await expect(authService.login({ email: 'sam@example.com', password: 'Secret123!' })).rejects.toBeInstanceOf(EsfSignInRequired);
   });
 
+  it('a linked agency is sent to eStore Factory too', async () => {
+    findByEmail.mockResolvedValue(seller({ user_type: 2 }));
+    await expect(authService.login({ email: 'sam@example.com', password: 'Secret123!' })).rejects.toBeInstanceOf(EsfSignInRequired);
+  });
+
   it('a wrong password gets the usual answer, even for a linked seller', async () => {
     findByEmail.mockResolvedValue(seller());
     await expect(authService.login({ email: 'sam@example.com', password: 'nope' })).rejects.toThrow('Invalid credentials');
@@ -59,7 +64,7 @@ describe('login for accounts linked to eStore Factory', () => {
     ['an unlinked seller', { sf_user_id: null }],
     ['an organization without a link', { user_type: 4, sf_user_id: '' }],
     ['the super admin', { user_type: 1 }],
-    ['an agency', { user_type: 2 }],
+    ['an agency without a link', { user_type: 2, sf_user_id: null }],
     ['a seller under an agency (parent)', { parent: 5 }],
   ])('%s signs in on the form', async (_name, extra) => {
     findByEmail.mockResolvedValue(seller(extra));

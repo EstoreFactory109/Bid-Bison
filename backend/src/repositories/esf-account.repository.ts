@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, eq, isNull, lt, or } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { db } from '../config/db.js';
 import { users } from '../db/schema.js';
 import { USER_TYPE } from '../constants/user-types.js';
@@ -112,4 +112,54 @@ async function isEsfBilledCustomer(customerId: string): Promise<boolean> {
   return rows[0]?.billing_owner === 'esf';
 }
 
-export const esfAccountRepository = { findBySfUserId, findByEmail, link, create, applyBilling, isEsfBilled, isEsfBilledCustomer };
+/** One account the move to eStore Factory copies (sign-in details only: the password is the stored bcrypt hash). */
+export type MoveAccountRow = {
+  id: number; email: string; name: string; first_name: string | null; last_name: string | null; country_code: string | null;
+  password: string; user_type: number; sf_user_id: string | null; billing_owner: string | null; stripe_status: string | null;
+};
+
+/**
+ * The customers who sign in themselves: verified, not deleted sellers / organizations / agencies, minus an agency's
+ * clients (the agency works for them inside Bid Bison). Paged by id.
+ */
+async function listForMove(afterId: number, limit: number): Promise<MoveAccountRow[]> {
+  return db.select({
+    id: users.id, email: users.email, name: users.name, first_name: users.first_name, last_name: users.last_name,
+    country_code: users.country_code, password: users.password, user_type: users.user_type,
+    sf_user_id: users.sf_user_id, billing_owner: users.billing_owner, stripe_status: users.stripe_status,
+  }).from(users)
+    .where(and(
+      gt(users.id, afterId),
+      inArray(users.user_type, [USER_TYPE.ROLE_USER, USER_TYPE.ROLE_SELLER, USER_TYPE.ROLE_ORGANIZATION]),
+      eq(users.email_verify, 1),
+      isNull(users.deleted_at),
+      sql`COALESCE(${users.parent}, 0) = 0`,
+      sql`NOT EXISTS (SELECT 1 FROM agency_seller_mapping m WHERE m.seller_id = ${users.id} AND m.agency_id <> 0)`,
+    ))
+    .orderBy(asc(users.id))
+    .limit(limit) as Promise<MoveAccountRow[]>;
+}
+
+export type LinkOnlyResult = 'linked' | 'already' | 'not_found' | 'email_mismatch' | 'other_account' | 'sf_in_use';
+
+/**
+ * Links an account to its eStore Factory person and nothing else: billing stays with whoever bills it today.
+ * The conditional UPDATE never overwrites another person's link.
+ */
+async function linkOnly(id: number, email: string, sfUserId: string): Promise<LinkOnlyResult> {
+  const rows = await db.select({ email: users.email, sf_user_id: users.sf_user_id }).from(users)
+    .where(and(eq(users.id, id), isNull(users.deleted_at))).limit(1);
+  const row = rows[0];
+  if (!row) return 'not_found';
+  if (row.email.trim().toLowerCase() !== email.trim().toLowerCase()) return 'email_mismatch';
+  if (row.sf_user_id === sfUserId) return 'already';
+  if (row.sf_user_id) return 'other_account';
+  const holder = await findBySfUserId(sfUserId);
+  if (holder && holder.id !== id) return 'sf_in_use';
+  const [result] = await db.update(users)
+    .set({ sf_user_id: sfUserId })
+    .where(and(eq(users.id, id), isNull(users.sf_user_id)));
+  return (result as { affectedRows?: number })?.affectedRows ? 'linked' : 'other_account';
+}
+
+export const esfAccountRepository = { findBySfUserId, findByEmail, link, linkOnly, listForMove, create, applyBilling, isEsfBilled, isEsfBilledCustomer };
