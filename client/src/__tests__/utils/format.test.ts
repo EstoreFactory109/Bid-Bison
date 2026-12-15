@@ -1,5 +1,19 @@
 import { describe, it, expect } from 'vitest';
-import { adTypeLabel, capitalizeWord, formatDay, formatMoneyCents } from '../../utils/format';
+import { adTypeLabel, capitalizeWord, displaySearchTerm, formatDay, formatMoneyCents } from '../../utils/format';
+
+describe('displaySearchTerm', () => {
+  it('shows an ASIN search term in capitals', () => {
+    expect(displaySearchTerm('b0h8st9hgx')).toBe('B0H8ST9HGX');
+    expect(displaySearchTerm(' B0h8st9hgx ')).toBe('B0H8ST9HGX');
+  });
+
+  it('leaves every other term exactly as it is', () => {
+    expect(displaySearchTerm('pokémon cards')).toBe('pokémon cards');
+    expect(displaySearchTerm('b0h8st9hgx cards')).toBe('b0h8st9hgx cards');
+    expect(displaySearchTerm('b0h8st9hg')).toBe('b0h8st9hg');
+    expect(displaySearchTerm(null)).toBe('');
+  });
+});
 
 describe('formatMoneyCents', () => {
   it('always shows two decimals, thousands separators and no space after the sign', () => {

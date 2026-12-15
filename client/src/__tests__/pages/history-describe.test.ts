@@ -37,6 +37,17 @@ suite("History wording", () => {
       .toBe("blocked");
   });
 
+  it("names product targets in the server's plain words, and ASINs in capitals", () => {
+    // The server sends "Product B0..." / "Views remarketing, 90 days" (entityLabelFor).
+    expect(describe(item({ entity_type: "target", entity_label: "Product B0F7LRFLK3" }), "$").title)
+      .toBe("Bid for target Product B0F7LRFLK3 went up");
+    expect(describe(item({ entity_type: "target", entity_label: "Views remarketing, 90 days", field: "created", old_value: null, new_value: "0.4" }), "$").title)
+      .toBe("New target Views remarketing, 90 days added at $0.40");
+    // An older server's bare ASIN still reads in capitals.
+    expect(describe(item({ entity_type: "negative_target", entity_label: "b0h8st9hgx", field: "created", new_value: null }), "$").title)
+      .toBe("B0H8ST9HGX was blocked, your ads won't show for it");
+  });
+
   it("says a strategy was switched", () => {
     expect(describe(item({ entity_type: "strategy", field: "strategy", old_value: "Reduce ACoS", new_value: "Scale Winners" }), "$").title)
       .toBe('Strategy changed from "Reduce ACoS" to "Scale Winners"');

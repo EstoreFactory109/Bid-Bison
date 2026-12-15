@@ -5,7 +5,7 @@
  * row is ONE sentence ("Bid for "running shoes" went up"), one before → after pair when there
  * is one, and who did it. Kept pure and in its own file so the wording is tested, not eyeballed.
  */
-import { formatMoney } from "../../../../utils/format";
+import { displaySearchTerm, formatMoney } from "../../../../utils/format";
 
 export interface HistoryItem {
   id: number;
@@ -142,9 +142,11 @@ export function thingName(i: Pick<HistoryItem, "entity_type" | "entity_label" | 
   const label = i.entity_label;
   switch (i.entity_type) {
     case "keyword":          return label ? `keyword ${q(label)}` : "a keyword";
-    case "target":           return label ? `product target ${q(label)}` : "a product target";
-    case "negative_keyword":
-    case "negative_target":  return label ? q(label) : "a search term";
+    // The server words product targets ("Product B0F7LRFLK3", "Views remarketing, 90 days",
+    // backend utils/target-label.util.ts entityLabelFor), so they are not quoted again.
+    case "target":           return label ? `target ${displaySearchTerm(label)}` : "a product target";
+    case "negative_keyword": return label ? q(label) : "a search term";
+    case "negative_target":  return label ? displaySearchTerm(label) : "a product";
     case "campaign":         return `campaign ${q(label ?? i.campaign_name) || ""}`.trim();
     case "ad_group":         return label ? `ad group ${q(label)}` : "an ad group";
     case "portfolio":        return label ? `portfolio ${q(label)}` : "a portfolio";
@@ -233,9 +235,11 @@ export function describe(i: HistoryItem, currency: string): Described {
       }
       return { ...base, kind: "blocked", title: `${capital(thing)} was blocked, your ads won't show for it`, fromTo: null };
     }
-    const kind = i.entity_type === "target" ? "product target" : "keyword";
     const bid = i.new_value != null ? ` at ${money(i.new_value, currency)}` : "";
-    return { ...base, kind: "added", title: `New ${kind} ${q(i.entity_label)} added${bid}`, fromTo: null };
+    const title = i.entity_type === "target"
+      ? `New ${thing} added${bid}`
+      : `New keyword ${q(i.entity_label)} added${bid}`;
+    return { ...base, kind: "added", title, fromTo: null };
   }
 
   if (i.field === "removed") {

@@ -40,6 +40,7 @@ import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { logger } from '../utils/logger.js';
 import { getPresetByName } from '../config/rule-presets.js';
 import { noEmDash } from '../utils/plain-text.util.js';
+import { entityLabelFor } from '../utils/target-label.util.js';
 import { changeEffectService, type ChangeEffect } from './change-effect.service.js';
 import type { HistoryKind } from '../utils/history-kind.util.js';
 
@@ -62,7 +63,8 @@ export function plainNames<T extends ChangeEventRow>(r: T): T {
   return {
     ...r,
     source_name: noEmDash(r.source_name),
-    entity_label: strategy ? noEmDash(r.entity_label) : r.entity_label,
+    // Product targets in plain words ("Product B0..", "Views remarketing, 90 days").
+    entity_label: strategy ? noEmDash(r.entity_label) : entityLabelFor(r.entity_type, r.entity_label),
     old_value: strategy ? noEmDash(r.old_value) : r.old_value,
     new_value: strategy ? noEmDash(r.new_value) : r.new_value,
   };

@@ -1,6 +1,7 @@
 import type { Pool, RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { TIMEZONE_BY_MARKETPLACE } from '../utils/marketplace.data.js';
+import { addedBySql, parseAddedBy } from '../utils/negative-origin.util.js';
 import { buildHavingClause, parseMetricFilters } from '../utils/advertising-filter.util.js';
 import {
   currentAttributionWindow, spCols, snapshotSalesExpr, snapshotOrdersExpr,
@@ -3028,9 +3029,12 @@ export const advertisingRepository = {
     q: {
       marketplace_id: string; entity?: string; level?: string;
       campaign_id?: string; ad_group_id?: string; match_type?: string; search?: string;
+      added_by?: string;
     },
     limit: number,
     offset: number,
+    /** Autopilot's own rule ids, for the "Added by" filter. */
+    owned: number[] = [],
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
     const pool = getTenantPool(dbName);
 
@@ -3070,6 +3074,14 @@ export const advertisingRepository = {
     if (q.ad_group_id) { conds.push('n.ad_group_id = ?'); filterParams.push(q.ad_group_id); }
     if (q.match_type) { conds.push('n.match_type = ?'); filterParams.push(q.match_type); }
     if (q.search) { conds.push('n.value LIKE ?'); filterParams.push(`%${q.search}%`); }
+    const addedBy = parseAddedBy(q.added_by);
+    if (addedBy) {
+      const f = addedBySql(addedBy, {
+        entityType: `(CASE n.entity WHEN 'keyword' THEN 'negative_keyword' ELSE 'negative_target' END)`,
+        amazonId: 'n.amazon_id', isKeyword: `n.entity = 'keyword'`, value: 'n.value',
+      }, q.marketplace_id, owned);
+      conds.push(f.sql); filterParams.push(...f.params);
+    }
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
 
     const [countRows] = await pool.query<RowDataPacket[]>(
@@ -3109,13 +3121,27 @@ export const advertisingRepository = {
    */
   async countNegativesByEntity(
     dbName: string,
-    q: { marketplace_id: string; level?: string; campaign_id?: string; ad_group_id?: string; match_type?: string; search?: string },
+    q: { marketplace_id: string; level?: string; campaign_id?: string; ad_group_id?: string; match_type?: string; search?: string; added_by?: string },
+    owned: number[] = [],
   ): Promise<{ keyword: number; target: number }> {
     const pool = getTenantPool(dbName);
+    const addedBy = parseAddedBy(q.added_by);
 
     const conds = (valueCol: string, matchCol: string | null): { sql: string; params: unknown[] } => {
       const parts = ['marketplace_id = ?', 'deleted_at IS NULL'];
       const params: unknown[] = [q.marketplace_id];
+      if (addedBy) {
+        // Table-qualified: inside the change_events subquery a bare column would be ambiguous.
+        const kw = matchCol != null;
+        const table = kw ? 'advertising_negative_keywords' : 'advertising_negative_product_targeting';
+        const f = addedBySql(addedBy, {
+          entityType: kw ? `'negative_keyword'` : `'negative_target'`,
+          amazonId: `${table}.${kw ? 'keyword_id' : 'target_id'}`,
+          isKeyword: kw ? '1 = 1' : '1 = 0',
+          value: kw ? `${table}.keyword_text` : `${table}.expression_value`,
+        }, q.marketplace_id, owned);
+        parts.push(f.sql); params.push(...f.params);
+      }
       if (q.level && q.level !== 'all') { parts.push('level = ?'); params.push(q.level); }
       if (q.campaign_id) { parts.push('campaign_id = ?'); params.push(q.campaign_id); }
       if (q.ad_group_id) { parts.push('ad_group_id = ?'); params.push(q.ad_group_id); }

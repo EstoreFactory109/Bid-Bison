@@ -50,6 +50,16 @@ export const capitalizeWord = (value: unknown): string => {
   return raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : "";
 };
 
+/**
+ * A search term (or target text) as a seller reads it: an ASIN in capitals ("b0h8st9hgx" ->
+ * "B0H8ST9HGX", how Amazon prints ASINs everywhere else), any other term exactly as given.
+ * Display only: filters and requests keep the stored text.
+ */
+export const displaySearchTerm = (value: unknown): string => {
+  const raw = String(value ?? "");
+  return /^\s*b0[a-z0-9]{8}\s*$/i.test(raw) ? raw.trim().toUpperCase() : raw;
+};
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /**
