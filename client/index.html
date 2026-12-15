@@ -79,25 +79,35 @@
   <noscript><img height="1" width="1" style="display:none"
       src="https://www.facebook.com/tr?id=1512950013707209&ev=PageView&noscript=1" /></noscript>
   <div class="d-flex flex-column flex-root" id="root">
-    <!-- Shown until the app starts (React replaces everything inside #root). The same
-         "Bid Bison" splash the app shows while it works out where to send the user
-         (PageJsWrapper in src/modules/pages/style.tsx); copied here because this runs
-         before any of the app's code or styles exist. Keep the two in step. -->
-    <div id="boot-loader" style="position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px 16px;box-sizing:border-box;font-family:Inter,Helvetica,sans-serif;">
-      <svg viewBox="0 0 680 160" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Bid Bison" style="width:min(100%,680px);height:auto;font-size:96px;font-weight:800;overflow:visible;">
-        <text class="boot-stroke" x="50%" y="50%" dy=".35em" text-anchor="middle">Bid Bison</text>
-      </svg>
+    <!-- Shown until the app starts (React replaces everything inside #root). The same splash the app shows while it
+         works out where to send the user (BrandSplash in src/modules/pages/style.tsx); copied here because this runs
+         before any of the app's code or styles exist. Keep the two in step. window.__splashT0 lets the app's splash
+         carry on from where this one is instead of starting again. -->
+    <script>window.__splashT0 = performance.now();</script>
+    <div id="boot-loader" role="status" aria-label="Bid Bison is loading" style="position:fixed;inset:0;z-index:2000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;padding:24px 16px;box-sizing:border-box;background:#0f1117;font-family:Inter,Helvetica,sans-serif;">
+      <div class="bb-boot-logo" aria-hidden="true">
+        <img class="bb-boot-outline" src="/assets/media/bidbison_logo.png" alt="" />
+        <img class="bb-boot-colour" src="/assets/media/bidbison_logo.png" alt="" />
+      </div>
+      <div class="bb-boot-powered" aria-hidden="true">
+        <span>Powered by</span>
+        <img src="/assets/media/estore_factory_logo.svg" alt="" />
+      </div>
       <div id="boot-text" style="display:none;color:#9a9cae;text-align:center;"></div>
       <button id="boot-reload" type="button" onclick="location.reload()" style="display:none;padding:8px 18px;border:0;border-radius:6px;background:#e6332a;color:#fff;cursor:pointer;">Reload</button>
     </div>
     <style>
-      #boot-loader .boot-stroke { animation: boot-stroke 2.5s infinite alternate; stroke-width: 2; stroke: #E5484D; }
-      @keyframes boot-stroke {
-        0% { fill: rgba(229, 72, 77, 0); stroke: #E5484D; stroke-dashoffset: 25%; stroke-dasharray: 0 50%; stroke-width: 2; }
-        70% { fill: rgba(229, 72, 77, 0); stroke: #E5484D; }
-        80% { fill: rgba(229, 72, 77, 0); stroke: #E5484D; stroke-width: 3; }
-        100% { fill: #E5484D; stroke: rgba(229, 72, 77, 0); stroke-dashoffset: -25%; stroke-dasharray: 50% 0; stroke-width: 0; }
-      }
+      #boot-loader .bb-boot-logo { position: relative; width: min(62vw, 240px); aspect-ratio: 958 / 663; }
+      #boot-loader .bb-boot-logo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; animation-duration: 3000ms; animation-iteration-count: infinite; }
+      #boot-loader .bb-boot-outline { filter: brightness(0) drop-shadow(1px 0 0 #E5484D) drop-shadow(-1px 0 0 #E5484D) drop-shadow(0 1px 0 #E5484D) drop-shadow(0 -1px 0 #E5484D); animation-name: bb-splash-outline; }
+      #boot-loader .bb-boot-colour { filter: drop-shadow(1px 0 0 #E5484D) drop-shadow(-1px 0 0 #E5484D) drop-shadow(0 1px 0 #E5484D) drop-shadow(0 -1px 0 #E5484D); animation-name: bb-splash-colour; }
+      #boot-loader .bb-boot-powered { display: flex; flex-direction: column; align-items: center; gap: 8px; animation: bb-splash-powered 3000ms infinite; }
+      #boot-loader .bb-boot-powered span { font-size: 10px; line-height: 1; letter-spacing: 0.18em; text-transform: uppercase; color: #9a9cae; }
+      #boot-loader .bb-boot-powered img { width: 108px; height: auto; }
+      @keyframes bb-splash-outline { 0% { opacity: 0; transform: scale(0.92); } 15% { opacity: 1; transform: scale(1); } 40% { opacity: 1; transform: scale(1); } 60% { opacity: 0; transform: scale(1); } 100% { opacity: 0; transform: scale(1); } }
+      @keyframes bb-splash-colour { 0%, 40% { opacity: 0; } 65% { opacity: 1; } 90% { opacity: 1; } 100% { opacity: 0; } }
+      @keyframes bb-splash-powered { 0%, 50% { opacity: 0; transform: translateY(8px); } 70% { opacity: 1; transform: translateY(0); } 90% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; transform: translateY(0); } }
+      @media (prefers-reduced-motion: reduce) { #boot-loader .bb-boot-logo img, #boot-loader .bb-boot-powered { animation: none; } #boot-loader .bb-boot-outline { opacity: 0; } }
     </style>
   </div>
   <script>

@@ -25,6 +25,9 @@ export const isEsfSession = (): boolean => {
   }
 };
 
+/** eStore Factory's services page (Your tools: the dashboard, the Ads tool, the FBA refunds tool). */
+export const esfServicesUrl = (): string => `${ESF_URL}/service-selection/`;
+
 /** eStore Factory sign-in; `?service=bidbison` makes it send the person back here (the address comes from its server). */
 export const esfPageUrl = (page: "sign-in" | "sign-up" | "forgot-password"): string =>
   `${ESF_URL}/${page}/?service=bidbison`;

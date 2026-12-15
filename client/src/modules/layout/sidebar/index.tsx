@@ -6,11 +6,25 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { GlobalContext } from "../../../commonContext";
 import { PhotoUrl, safeJsonParse } from "../../../config";
 import { useTheme } from "../../../app/theme/ThemeContext";
-import { signOutEverywhere } from "../../../core/auth/esfSession";
+import {
+  esfAccountUrl,
+  esfBillsAccount,
+  signOutEverywhere,
+  usesEsfAccountPages,
+  type EsfAccountTab,
+} from "../../../core/auth/esfSession";
 import { isAccountManagerSession } from "../../../core/auth/adminSession";
 import { isAccountManagerUserType } from "../../../core/auth/userTypes";
 
 const { useToken } = theme;
+
+// The gear card's rows for an eStore Factory seller: eStore Factory's account page, one tab per row.
+const ESF_ACCOUNT_ROWS: { tab: EsfAccountTab; label: string }[] = [
+  { tab: "account", label: "My Profile" },
+  { tab: "amazon", label: "Amazon Accounts" },
+  { tab: "subscription", label: "Plans & Billing" },
+  { tab: "support", label: "Support" },
+];
 
 const Sidebar = (props) => {
   const { sidebarToggle, setSidebarToggle } = props;
@@ -30,6 +44,7 @@ const Sidebar = (props) => {
   const payload = getSidebarPayload();
   const userData = safeJsonParse(contextValue?.data?.user_data);
   const isDarkMode = mode === "dark";
+  const esfAccount = usesEsfAccountPages();
   const signOutClassName = `menu-link px-5 justify-content-center sidebar-sign-out ${
     isDarkMode ? "" : "bg-gray-300 text-gray-900 bg-hover-gray-500"
   }`;
@@ -100,34 +115,29 @@ const Sidebar = (props) => {
         }}
       >
         <div
-          className="aside-logo flex-column-auto px-9 mb-9 py-5 text-center justify-content-center d-block mx-6"
+          className="aside-logo flex-column-auto px-6 pt-7 pb-5 mb-4 text-center d-block"
           id="kt_aside_logo"
-          style={{
-            background: "var(--color-surface)",
-            borderRadius: " 0px 0px 30px 30px",
-            border: "1px solid var(--color-border)",
-            boxShadow: "0 0 40px rgba(0,0,0,0.4)",
-          }}
         >
-          {/* The logo is a block with its own height (958 x 663 file), so "Powered by" always sits
-              below it and never overlaps, before or after the image loads. */}
+          {/* The Bid Bison logo straight on the sidebar, no box (as SellerQI and Refunzo): white on the dark theme,
+              the normal dark logo on the light one. The image block keeps its own height (958 x 663 file), so
+              "Powered by" always sits below it, before or after the image loads. */}
           <div className="d-flex justify-content-center">
             <img
-              alt="Logo"
-              src="/assets/media/bidbison_logo.png"
+              alt="Bid Bison"
+              src={isDarkMode ? "/assets/media/bidbison_logo_white.png" : "/assets/media/bidbison_logo.png"}
               className="logo jello-horizontal"
-              style={{ display: "block", width: 112, height: 78, objectFit: "contain" }}
+              style={{ display: "block", width: 124, height: 86, objectFit: "contain" }}
             />
           </div>
           <div
             className="d-flex flex-column align-items-center"
-            style={{ gap: 4, marginTop: 16, position: "relative" }}
+            style={{ gap: 6, marginTop: 14 }}
           >
             <span
               style={{
-                fontSize: 10,
+                fontSize: 9.5,
                 lineHeight: 1,
-                letterSpacing: "0.06em",
+                letterSpacing: "0.16em",
                 textTransform: "uppercase",
                 color: "var(--color-text-muted)",
               }}
@@ -138,7 +148,7 @@ const Sidebar = (props) => {
               alt="eStore Factory"
               src="/assets/media/estore_factory_logo.svg"
               style={{
-                width: 96,
+                width: 92,
                 height: "auto",
                 // The file is white; turn it dark on the light theme so it stays visible.
                 filter: isDarkMode ? "none" : "brightness(0) opacity(0.75)",
@@ -263,26 +273,47 @@ const Sidebar = (props) => {
                       {contextValue?.data?.user_type != 1 &&
                         !isAccountManagerUserType(contextValue?.data?.user_type) &&
                         !isAccountManagerSession() && (
-                        <>
-                          <div className="separator my-2" />
-                          <div
-                            className="menu-item px-5 my-1"
-                            onClick={() => {
-                              navigate("/setting");
-                            }}
-                          >
-                            <span className="menu-link px-5">My Profile</span>
-                          </div>
-                          <div className="separator my-2" />
-                          <div
-                            className="menu-item px-5 my-1"
-                            onClick={() => {
-                              navigate("/callbacksp");
-                            }}
-                          >
-                            <span className="menu-link px-5">Account Settings</span>
-                          </div>
-                        </>
+                        esfAccount ? (
+                          // Account & Settings live on eStore Factory's account page (as on SellerQI): plain links, so
+                          // no Bid Bison page shows on the way. Plans & Billing stays here for a direct Stripe payer.
+                          <>
+                            <div className="separator my-2" />
+                            {ESF_ACCOUNT_ROWS.map(({ tab, label }) => (
+                              <div className="menu-item px-5 my-1" key={tab}>
+                                {tab === "subscription" && !esfBillsAccount() ? (
+                                  <span className="menu-link px-5" onClick={() => navigate("/subscription-plan")}>
+                                    {label}
+                                  </span>
+                                ) : (
+                                  <a className="menu-link px-5" href={esfAccountUrl(tab)}>
+                                    {label}
+                                  </a>
+                                )}
+                              </div>
+                            ))}
+                          </>
+                        ) : (
+                          <>
+                            <div className="separator my-2" />
+                            <div
+                              className="menu-item px-5 my-1"
+                              onClick={() => {
+                                navigate("/setting");
+                              }}
+                            >
+                              <span className="menu-link px-5">My Profile</span>
+                            </div>
+                            <div className="separator my-2" />
+                            <div
+                              className="menu-item px-5 my-1"
+                              onClick={() => {
+                                navigate("/callbacksp");
+                              }}
+                            >
+                              <span className="menu-link px-5">Account Settings</span>
+                            </div>
+                          </>
+                        )
                       )}
                       <div className="separator my-2" />
                       <div className="menu-item px-5">

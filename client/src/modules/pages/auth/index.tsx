@@ -4,6 +4,7 @@ import { GlobalContext } from "../../../commonContext";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification } from "../../../config";
 import AuthShell from "./lib/auth-shell";
+import { BrandSplash } from "../style";
 import { Input } from "antd";
 import { setAuthToken, setSubUserToken, hasAuthToken } from "../../../core/auth/tokenStorage";
 import { isSetupIncomplete } from "../../../core/auth/setupStatus";
@@ -270,21 +271,20 @@ function Login() {
     );
   };
 
+  // Opened from eStore Factory: the same splash the app shows while it loads, from this check (and its hand-off to
+  // eStore Factory's sign-in) all the way into the app, so it never looks like a jump to another site.
+  if (esfState === "checking") return <BrandSplash />;
   if (esfState !== "off") {
     return (
       <AuthShell>
         <div className="d-flex flex-center flex-column flex-column-fluid px-lg-10 pb-15 pb-lg-10 text-center">
-          {esfState === "checking" ? (
-            <div className="text-gray-600 fw-semibold fs-5">Signing you in...</div>
-          ) : (
-            <>
+          <>
               <h1 className="text-gray-900 fw-bold fs-2x mb-3 auth-heading">Your account is being set up</h1>
               <div className="text-gray-600 fw-semibold fs-6 mb-6">
                 This takes a minute after you choose your plan. Open Bid Bison again from eStore Factory.
               </div>
               <a className="btn btn-primary" href={esfPageUrl("sign-in")}>Back to eStore Factory</a>
-            </>
-          )}
+          </>
         </div>
       </AuthShell>
     );
