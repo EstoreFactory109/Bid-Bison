@@ -3,7 +3,7 @@ import { esfAccountRepository, type EsfUserRow } from '../repositories/esf-accou
 import { subscriptionRepository } from '../repositories/subscription.repository.js';
 import { ensureDbPlans, getEnvPlanByKey } from '../lib/stripe-plans.js';
 import { lwaRefresh } from '../utils/lwa-refresh.util.js';
-import { getAdvertisingRegion } from '../utils/amazon-oauth.js';
+import { getAdvertisingRegion, listAdvertisingProfiles } from '../utils/amazon-oauth.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { assertSafeDbName } from '../lib/tenant-db.js';
 import { logger } from '../utils/logger.js';
@@ -24,6 +24,19 @@ import type { BillingInterval, PlanName, SubscriptionStatus } from '../types/adv
  *
  * Every step is idempotent: eStore Factory retries a message until it gets a 2xx, so the same push can arrive twice.
  */
+
+/**
+ * The brand name and Seller / Vendor of one Ads profile, from Amazon's profile list. eStore Factory may push an Ads
+ * profile without them; the account then read as the person's own name with no type in Manage Users and the team
+ * email until a later push filled them in (Ankan Mandal, user 678, Dec 2026).
+ */
+export function profileAccountInfo(profiles: unknown[], profileId: string): { name: string | null; type: string | null } {
+  const p = profiles.find((x) => String((x as Record<string, unknown>)?.['profileId'] ?? '') === String(profileId)) as Record<string, unknown> | undefined;
+  const info = (p?.['accountInfo'] ?? {}) as Record<string, unknown>;
+  const name = typeof info['name'] === 'string' && info['name'].trim() ? info['name'].trim() : null;
+  const type = typeof info['type'] === 'string' && info['type'].trim() ? info['type'].trim().toLowerCase() : null;
+  return { name, type };
+}
 
 export class InternalRequestError extends Error {
   constructor(public readonly status: number, message: string) {
@@ -245,6 +258,20 @@ async function provisionAccount(body: unknown): Promise<ProvisionResult> {
   for (const ad of ads) {
     if (!known(ad.marketplaceId)) { skipped.push({ marketplaceId: ad.marketplaceId, reason: 'unknown marketplace' }); continue; }
     const accessToken = await accessTokenFor(ad.refreshToken, cfg.advertising_client_id, cfg.advertising_client_secret, 'Ads token');
+    let accountName = ad.accountName?.trim() || null;
+    let accountType = ad.accountType?.trim() || null;
+    if (!accountName || !accountType) {
+      try {
+        const fromAmazon = profileAccountInfo(
+          await listAdvertisingProfiles(accessToken, cfg.advertising_client_id, getAdvertisingRegion(ad.marketplaceId)),
+          ad.profileId,
+        );
+        accountName ??= fromAmazon.name;
+        accountType ??= fromAmazon.type;
+      } catch (err) {
+        logger.warn(`esf: Ads profile name not read from Amazon userId=${userId} marketplace=${ad.marketplaceId}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     const credentialDetails = JSON.stringify({
       seller_id:           ad.accountInfoId,
       marketplace_id:      ad.marketplaceId,
@@ -255,8 +282,8 @@ async function provisionAccount(body: unknown): Promise<ProvisionResult> {
       return_url:          cfg.advertising_return_url,
       access_token:        accessToken,
       refresh_token:       ad.refreshToken,
-      seller_name:         ad.accountName ?? user.name,
-      seller_type:         ad.accountType ?? '',
+      seller_name:         accountName ?? user.name,
+      seller_type:         accountType ?? '',
       client_id:           cfg.advertising_client_id,
       client_secret:       cfg.advertising_client_secret,
       token_type:          'bearer',
