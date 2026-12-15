@@ -1182,6 +1182,7 @@ const RuleBook = () => {
               setSelectedActionLog({});
             }}
             selectedMarketplace={selected_marketplace}
+            currencySign={currency_list?.[selected_marketplace] || selected_currency_sign}
           />
         )}
 

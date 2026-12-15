@@ -8,6 +8,7 @@ import { MakeApiCall } from "../../../../apis/make-api-call";
 import EsfTable from "../../../../component/esf-table";
 import Pagination from "../../../../component/esf-table/lib/pagination";
 import NoDataTable from "../../../../component/no-data-table";
+import { formatMoneyCents } from "../../../../utils/format";
 import {
   ConvertParams,
   DefaultPerPage,
@@ -16,6 +17,8 @@ import {
 
 export default function (props) {
   const { show, onHide, selectedActionLog, selectedMarketplace } = props;
+  // The marketplace's own currency sign (That Mouse UK showed "$" for pounds).
+  const currency: string = props.currencySign || "$";
 
   const [logList, setLogList] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -167,7 +170,7 @@ export default function (props) {
       width: 90,
       render: (text) => {
         const v = text?.old_bid ?? text?.old_budget;
-        return <span>{v != null ? `$${v}` : "-"}</span>;
+        return <span>{v != null ? formatMoneyCents(Number(v), currency) : "-"}</span>;
       },
     },
     {
@@ -176,7 +179,7 @@ export default function (props) {
       width: 90,
       render: (text) => {
         const v = text?.new_bid ?? text?.new_budget;
-        return <span>{v != null ? `$${v}` : "-"}</span>;
+        return <span>{v != null ? formatMoneyCents(Number(v), currency) : "-"}</span>;
       },
     },
     {

@@ -827,6 +827,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
             setSelectedActionLog(null);
           }}
           selectedMarketplace={selectedMarketplace}
+          currencySign={currencySign}
         />
       )}
 
