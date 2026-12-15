@@ -158,7 +158,23 @@ export function rollbackBid(prior: PriorBidChange | undefined, currentBid: numbe
   return prior.oldBid;
 }
 
-export type RuleDirection = 'INCREASE' | 'DECREASE' | 'SET_TO' | string;
+/**
+ * A raise judged worse is NOT taken back while the keyword sells at or under the target ACoS
+ * now (replay, 15 Dec 2026: since 24 Nov most AI cuts on keywords selling under target were
+ * rollbacks of raises a noisy verdict had called worse, e.g. 14 orders at 8.85% ACoS against a
+ * 12% target cut back a penny; cuts of selling keywords lost sales against the comparison group).
+ */
+export function raiseStillPays(
+  prior: Pick<PriorBidChange, 'direction'> | undefined,
+  now: { orders: number; acos: number },
+  targetAcos: number | null,
+): boolean {
+  if (!prior || prior.direction !== 'raise') return false;
+  if (!targetAcos || !(targetAcos > 0)) return false;
+  return now.orders > 0 && now.acos > 0 && now.acos <= targetAcos;
+}
+
+export type RuleDirection ='INCREASE' | 'DECREASE' | 'SET_TO' | string;
 
 /**
  * A rule moves a bid only the way it says: a raise rule never lowers it, a cut rule never

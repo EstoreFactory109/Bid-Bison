@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CUT_MIN_STEP_PCT, RAISE_MAX_STEP_PCT, ROLLBACK_PREFIX, cautiousCut, cautiousRaise, changeText, directionGuard, rollbackBid, rollbackText,
-  cutStepPct, idealCutBid, raiseStepPct, rollbackLimit, wasteMinClicks,
+  cutStepPct, idealCutBid, raiseStepPct, raiseStillPays, rollbackLimit, wasteMinClicks,
   type PriorBidChange,
 } from '../../utils/ai-raise.util.js';
 import { headlineFor } from '../../utils/ai-check.util.js';
@@ -205,5 +205,24 @@ describe('the change line says what was really sent', () => {
   it('says so when the AI went further than the rule, towards the target', () => {
     expect(changeText('DECREASE 15%', '$', 1, 0.75, true, 0.85))
       .toBe("Bid DECREASE 25% (instead of the rule's 15%, towards the bid that puts it on your target ACoS): $1 → $0.75");
+  });
+});
+
+describe('a raise that now pays is not rolled back', () => {
+  // Replay, 15 Dec 2026: 41 of 70 raise rollbacks since 1 Nov were on keywords selling at or
+  // under target (e.g. 14 orders at 8.85% ACoS, target 12%); 19 of those cuts were judged worse.
+  it('keeps a raise on a keyword selling at or under target', () => {
+    expect(raiseStillPays(prior({}), { orders: 14, acos: 8.85 }, 12)).toBe(true);
+    expect(raiseStillPays(prior({}), { orders: 2, acos: 12 }, 12)).toBe(true);
+  });
+
+  it('still rolls back over target, with no sale, or without a target', () => {
+    expect(raiseStillPays(prior({}), { orders: 5, acos: 13 }, 12)).toBe(false);
+    expect(raiseStillPays(prior({}), { orders: 0, acos: 0 }, 12)).toBe(false);
+    expect(raiseStillPays(prior({}), { orders: 5, acos: 8 }, null)).toBe(false);
+  });
+
+  it('never applies to a cut', () => {
+    expect(raiseStillPays(prior({ direction: 'lower' }), { orders: 5, acos: 8 }, 12)).toBe(false);
   });
 });
