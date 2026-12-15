@@ -29,7 +29,8 @@ function Resetpassword() {
     if (response?.status) {
       DisplayNotification("success", "Success", response?.data?.message);
       setLoading(false);
-      navigate("/sign-in");
+      const staff = new URLSearchParams(window.location.search).get("staff") === "1";
+      navigate(staff ? "/sign-in?staff=1" : "/sign-in");
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);

@@ -29,6 +29,26 @@ export const isEsfSession = (): boolean => {
 export const esfPageUrl = (page: "sign-in" | "sign-up" | "forgot-password"): string =>
   `${ESF_URL}/${page}/?service=bidbison`;
 
+/** Bid Bison's own public pages that eStore Factory has replaced. */
+export type ReplacedPage = "sign-up" | "forgot-password" | "reset-password" | "pricing";
+
+/**
+ * Where an old Bid Bison page goes on eStore Factory. A password reset there is started from forgot password (its email
+ * carries the link), so /reset-password goes there too. Plans are bought on eStore Factory's Bid Bison plans page.
+ */
+export const esfReplacementUrl = (page: ReplacedPage): string => {
+  if (page === "pricing") return `${ESF_URL}/plans/bidbison/?service=bidbison`;
+  if (page === "reset-password") return esfPageUrl("forgot-password");
+  return esfPageUrl(page);
+};
+
+/** Bid Bison staff (`?staff=1`) keep the password pages; everything else goes to eStore Factory when it is on. */
+export const redirectsToEsf = (page: ReplacedPage, search: string): boolean => {
+  if (!isEsfLoginEnabled()) return false;
+  const staff = new URLSearchParams(search).get("staff") === "1";
+  return !(staff && (page === "forgot-password" || page === "reset-password"));
+};
+
 export const goToEsfSignIn = (): void => {
   window.location.assign(esfPageUrl("sign-in"));
 };

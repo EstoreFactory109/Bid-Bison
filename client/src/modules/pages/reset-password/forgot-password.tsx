@@ -22,7 +22,8 @@ function Forgotpassword() {
     if (response?.status) {
       DisplayNotification("success", "Success", response?.data?.message);
       setLoading(false);
-      navigate(`/reset-password?email=${encodeURIComponent(email)}`);
+      const staff = new URLSearchParams(window.location.search).get("staff") === "1";
+      navigate(`/reset-password?email=${encodeURIComponent(email)}${staff ? "&staff=1" : ""}`);
     } else {
       setLoading(false);
       DisplayNotification("error", "Error", response?.message);
