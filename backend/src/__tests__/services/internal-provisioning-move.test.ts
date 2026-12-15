@@ -33,9 +33,14 @@ vi.mock('../../services/user-setting.service.js', () => ({
   writeSpCredential: vi.fn(async () => undefined),
 }));
 
+const tenantQuery = vi.fn();
+vi.mock('../../lib/tenant-db.js', async (orig) => ({
+  ...(await orig<typeof import('../../lib/tenant-db.js')>()),
+  getTenantPool: vi.fn(() => ({ query: tenantQuery })),
+}));
 
 const { esfAccountRepository: repo } = await import('../../repositories/esf-account.repository.js');
-const { internalProvisioningService: svc, InternalRequestError } = await import('../../services/internal-provisioning.service.js');
+const { internalProvisioningService: svc, InternalRequestError, connectionsOf, spMarkerOf } = await import('../../services/internal-provisioning.service.js');
 
 const row = (over: Record<string, unknown> = {}) => ({
   id: 10, email: ' Ada@Example.com ', name: 'Ada Lovelace', first_name: 'Ada', last_name: 'Lovelace', country_code: 'US',
@@ -99,5 +104,72 @@ describe('linkAccount', () => {
 
   it('refuses a bad body', async () => {
     await expect(svc.linkAccount({ ...body, appUserRef: 'x' })).rejects.toMatchObject({ status: 400 });
+  });
+});
+
+describe('exportConnections (a moved customer\'s Amazon connections)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env['LWA_NEW_CLIENT_ID'] = 'lwa-new-id';
+    process.env['SELLERQI_OLD_LWA_CLIENT_ID'] = 'sqi-old-id';
+  });
+
+  const sp = (over: Record<string, unknown> = {}, details: Record<string, unknown> = {}) => ({
+    credential_type: 'SP-API', marketplace_id: 'ATVPDKIKX0DER', profile_id: 'A1SELLER', status: 1, is_cogs_consider: 1,
+    reconnect_required_at: null, deleted_at: null,
+    credential_details: JSON.stringify({ refresh_token: 'Atzr|sp', client_id: 'lwa-id', selling_partner_id: 'A1SELLER', seller_name: 'Ada Co', ...details }),
+    ...over,
+  });
+  const ads = (over: Record<string, unknown> = {}, details: Record<string, unknown> = {}) => ({
+    credential_type: 'Advertising-API', marketplace_id: 'ATVPDKIKX0DER', profile_id: '111', status: 1, is_cogs_consider: 0,
+    reconnect_required_at: null, deleted_at: null,
+    credential_details: JSON.stringify({ refresh_token: 'Atzr|ads', seller_id: 'ENTITY1', seller_name: 'Ada Co', seller_type: 'seller', country_code: 'US', currency_code: 'USD', time_zone: 'America/Los_Angeles', ...details }),
+    ...over,
+  });
+
+  it('names which client made each Seller Central token', () => {
+    expect(spMarkerOf('lwa-new-id')).toBe('new');
+    expect(spMarkerOf('sqi-old-id')).toBe('old');
+    expect(spMarkerOf('lwa-id')).toBe('bidbison');
+    expect(spMarkerOf('')).toBe('bidbison');
+  });
+
+  it('returns live Seller Central and Advertising connections in SellerQI\'s shape', () => {
+    const out = connectionsOf([
+      sp(), sp({ marketplace_id: 'A2EUQ1WTGCTBG2', is_cogs_consider: 0, reconnect_required_at: 123 }, { client_id: 'lwa-new-id' }),
+      ads(), sp({ status: 0 }), ads({ deleted_at: 5 }), sp({}, { refresh_token: '' }), { ...sp(), credential_details: 'not json' },
+    ] as never);
+    expect(out.spApi).toEqual([
+      { marketplaceId: 'ATVPDKIKX0DER', countryCode: 'US', sellingPartnerId: 'A1SELLER', sellerName: 'Ada Co', refreshToken: 'Atzr|sp', credentials: 'bidbison', isPrimary: true, needsReconnect: false },
+      { marketplaceId: 'A2EUQ1WTGCTBG2', countryCode: 'CA', sellingPartnerId: 'A1SELLER', sellerName: 'Ada Co', refreshToken: 'Atzr|sp', credentials: 'new', isPrimary: false, needsReconnect: true },
+    ]);
+    expect(out.ads).toEqual([{
+      marketplaceId: 'ATVPDKIKX0DER', countryCode: 'US', profileId: '111', currencyCode: 'USD', timezone: 'America/Los_Angeles',
+      accountInfoId: 'ENTITY1', accountName: 'Ada Co', accountType: 'seller', refreshToken: 'Atzr|ads', needsReconnect: false,
+    }]);
+  });
+
+  it('answers only for the account linked to that person', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ id: 10, db_name: 'esf_db_abc_ada' } as never);
+    tenantQuery.mockResolvedValue([[sp(), ads()]]);
+    const out = await svc.exportConnections({ appUserRef: '10', sfUserId: 'sf-1' });
+    expect(out.spApi).toHaveLength(1);
+    expect(out.ads).toHaveLength(1);
+
+    await expect(svc.exportConnections({ appUserRef: '11', sfUserId: 'sf-1' })).rejects.toMatchObject({ status: 404 });
+    vi.mocked(repo.findBySfUserId).mockResolvedValue(undefined);
+    await expect(svc.exportConnections({ appUserRef: '10', sfUserId: 'sf-1' })).rejects.toBeInstanceOf(InternalRequestError);
+    await expect(svc.exportConnections({ appUserRef: 'x', sfUserId: 'sf-1' })).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('a tenant that cannot be read fails instead of looking empty', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ id: 10, db_name: 'esf_db_abc_ada' } as never);
+    tenantQuery.mockRejectedValue(new Error('connection lost'));
+    await expect(svc.exportConnections({ appUserRef: '10', sfUserId: 'sf-1' })).rejects.toThrow('connection lost');
+  });
+
+  it('no tenant DB = no connections', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ id: 10, db_name: null } as never);
+    expect(await svc.exportConnections({ appUserRef: '10', sfUserId: 'sf-1' })).toEqual({ spApi: [], ads: [] });
   });
 });

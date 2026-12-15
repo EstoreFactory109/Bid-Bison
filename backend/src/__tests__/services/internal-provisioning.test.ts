@@ -269,6 +269,15 @@ describe('SP-API credential sets', () => {
     expect(settings.writeSpCredential).not.toHaveBeenCalled();
   });
 
+  it("stores a moved customer's own Bid Bison token with Bid Bison's own client", async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row });
+    await svc.provisionAccount(push({
+      amazon: { spApi: [{ country: 'US', marketplaceId: 'ATVPDKIKX0DER', isPrimary: true, sellingPartnerId: 'A1SELLER', refreshToken: 'Atzr|bb-token-1', credentials: 'bidbison' }], ads: [] },
+    }));
+    expect(JSON.stringify(vi.mocked(lwaRefresh).mock.calls[0])).toContain('"lwa-id"');
+    expect(vi.mocked(settings.writeSpCredential).mock.calls[0]![2].credentials).toBe('old');
+  });
+
   it('refuses a new-set token when the new credentials are not configured here', async () => {
     vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row });
     vi.mocked(settings.spSetForNewConnections).mockReturnValueOnce('old');

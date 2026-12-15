@@ -5,7 +5,8 @@ import { ensureDbPlans, getEnvPlanByKey } from '../lib/stripe-plans.js';
 import { lwaRefresh } from '../utils/lwa-refresh.util.js';
 import { getAdvertisingRegion, listAdvertisingProfiles } from '../utils/amazon-oauth.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
-import { assertSafeDbName } from '../lib/tenant-db.js';
+import { assertSafeDbName, getTenantPool } from '../lib/tenant-db.js';
+import type { RowDataPacket } from 'mysql2/promise';
 import { logger } from '../utils/logger.js';
 import { dbProvisionerService } from './db-provisioner.service.js';
 import { eventSeederService } from './event-seeder.service.js';
@@ -84,8 +85,9 @@ const accountSchema = z.object({
         isPrimary: z.boolean().default(false),
         sellingPartnerId: z.string().max(128).nullable(),
         refreshToken: token,
-        // Which of SellerQI's two SP-API client sets made the token (missing = the original one).
-        credentials: z.enum(['old', 'new']).default('old'),
+        // Which client made the token (missing = SellerQI's original one): old = SellerQI's original, new = the shared
+        // new client, bidbison = Bid Bison's own (a moved customer's own connection, handed back after the move).
+        credentials: z.enum(['old', 'new', 'bidbison']).default('old'),
       })).max(30),
       ads: z.array(z.object({
         country: z.string().max(8),
@@ -303,7 +305,8 @@ async function provisionAccount(body: unknown): Promise<ProvisionResult> {
   const spApi = [...data.amazon.spApi].sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary));
   // A token refreshes only with the client that made it: SellerQI marks each one old (SellerQI's original client,
   // not Bid Bison's) or new (the shared new client). Checked for every token before anything is written.
-  const setOf = (credentials: 'old' | 'new'): SpCredentialSet => (credentials === 'new' ? 'new' : 'sellerqi-old');
+  const setOf = (credentials: 'old' | 'new' | 'bidbison'): SpCredentialSet =>
+    (credentials === 'new' ? 'new' : credentials === 'bidbison' ? 'old' : 'sellerqi-old');
   for (const sp of spApi) {
     if (!known(sp.marketplaceId)) continue;
     if (sp.credentials === 'new' && spSetForNewConnections() !== 'new') {
@@ -463,4 +466,80 @@ async function linkAccount(body: unknown): Promise<{ linked: boolean; already: b
   return { linked: result === 'linked', already: result === 'already' };
 }
 
-export const internalProvisioningService = { provisionAccount, applyBillingState, checkSelfServe, exportAccounts, linkAccount };
+const connectionsSchema = z.object({
+  appUserRef: z.string().regex(/^\d{1,12}$/),
+  sfUserId: z.string().min(1).max(36),
+});
+
+/** Which client made a stored SP-API token, in SellerQI's words: its own clients are old / new, Bid Bison's is bidbison. */
+export function spMarkerOf(clientId: string): 'old' | 'new' | 'bidbison' {
+  const id = clientId.trim();
+  if (id && id === (process.env['LWA_NEW_CLIENT_ID'] ?? '').trim()) return 'new';
+  if (id && id === (process.env['SELLERQI_OLD_LWA_CLIENT_ID'] ?? '').trim()) return 'old';
+  return 'bidbison';
+}
+
+export type MovedSpConnection = {
+  marketplaceId: string; countryCode: string | null; sellingPartnerId: string | null; sellerName: string | null;
+  refreshToken: string; credentials: 'old' | 'new' | 'bidbison'; isPrimary: boolean; needsReconnect: boolean;
+};
+export type MovedAdsConnection = {
+  marketplaceId: string; countryCode: string | null; profileId: string; currencyCode: string | null; timezone: string | null;
+  accountInfoId: string | null; accountName: string | null; accountType: string | null; refreshToken: string; needsReconnect: boolean;
+};
+
+/** The pure part of exportConnections: the live credential rows of a tenant DB, in the shape SellerQI stores. */
+export function connectionsOf(rows: RowDataPacket[]): { spApi: MovedSpConnection[]; ads: MovedAdsConnection[] } {
+  const spApi: MovedSpConnection[] = [];
+  const ads: MovedAdsConnection[] = [];
+  const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : typeof v === 'number' ? String(v) : null);
+  for (const row of rows) {
+    if (Number(row['status']) !== 1 || row['deleted_at']) continue;
+    let d: Record<string, unknown> = {};
+    try { d = JSON.parse(String(row['credential_details'] ?? '{}')) ?? {}; } catch { continue; }
+    const refreshToken = text(d['refresh_token']);
+    const marketplaceId = text(row['marketplace_id']);
+    if (!refreshToken || !marketplaceId) continue;
+    const mkt = getMarketplaceById(marketplaceId);
+    const needsReconnect = row['reconnect_required_at'] != null;
+    if (row['credential_type'] === 'SP-API') {
+      spApi.push({
+        marketplaceId, countryCode: mkt?.country_code ?? null,
+        sellingPartnerId: text(d['selling_partner_id']) ?? text(row['profile_id']), sellerName: text(d['seller_name']),
+        refreshToken, credentials: spMarkerOf(text(d['client_id']) ?? ''), isPrimary: Number(row['is_cogs_consider']) === 1, needsReconnect,
+      });
+    } else if (row['credential_type'] === 'Advertising-API') {
+      const profileId = text(row['profile_id']) ?? text(d['profile_id']);
+      if (!profileId) continue;
+      ads.push({
+        marketplaceId, countryCode: text(d['country_code']) ?? mkt?.country_code ?? null, profileId,
+        currencyCode: text(d['currency_code']) ?? mkt?.currency_code ?? null, timezone: text(d['time_zone']),
+        accountInfoId: text(d['seller_id']), accountName: text(d['seller_name']), accountType: text(d['seller_type']),
+        refreshToken, needsReconnect,
+      });
+    }
+  }
+  return { spApi, ads };
+}
+
+/**
+ * A moved customer's Amazon connections (Seller Central and Advertising), so eStore Factory can offer its dashboard
+ * without asking them to connect Amazon again. Only for an account already linked to that eStore Factory person.
+ * The answer carries refresh tokens: never log it.
+ */
+async function exportConnections(body: unknown): Promise<{ spApi: MovedSpConnection[]; ads: MovedAdsConnection[] }> {
+  const parsed = connectionsSchema.safeParse(body);
+  if (!parsed.success) throw new InternalRequestError(400, 'Invalid connections request');
+  const row = await esfAccountRepository.findBySfUserId(parsed.data.sfUserId);
+  if (!row || row.id !== Number(parsed.data.appUserRef)) throw new InternalRequestError(404, 'No Bid Bison account is linked to this person');
+  if (!row.db_name) return { spApi: [], ads: [] };
+  assertSafeDbName(row.db_name);
+  // Read errors are not swallowed: an unreadable tenant must not look like "no connections".
+  const [rows] = await getTenantPool(row.db_name).query<RowDataPacket[]>(
+    `SELECT credential_type, credential_details, marketplace_id, profile_id, status, is_cogs_consider, reconnect_required_at, deleted_at
+       FROM user_credentials WHERE deleted_at IS NULL AND status = 1 AND credential_type IN ('SP-API', 'Advertising-API') ORDER BY id`,
+  );
+  return connectionsOf(rows);
+}
+
+export const internalProvisioningService = { provisionAccount, applyBillingState, checkSelfServe, exportAccounts, linkAccount, exportConnections };

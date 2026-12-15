@@ -80,6 +80,15 @@ export const internalController = {
     }
   },
 
+  /** A moved customer's Amazon connections. The answer carries refresh tokens: never logged. */
+  async exportConnections(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await internalProvisioningService.exportConnections(req.body) });
+    } catch (err) {
+      fail(res, err, 'connections export');
+    }
+  },
+
   /** eStore Factory's end-to-end check (outbox -> worker -> signed call). */
   async ping(_req: Request, res: Response): Promise<void> {
     res.json({ data: { ok: true } });
