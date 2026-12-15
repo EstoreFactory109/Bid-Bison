@@ -1,3 +1,5 @@
+import dayjs from "dayjs";
+
 /**
  * Shared display formatters. Each one reproduces, character for character, the local
  * helper it replaced; helpers that round or separate differently were left where they are.
@@ -66,6 +68,13 @@ export const formatDay = (value: unknown): string => {
   const month = MONTHS[Number(m[2]) - 1];
   if (!month) return text;
   return `${month} ${m[3]}, ${m[1]}`;
+};
+
+/** A moment (ISO text or ms) in local time, "Dec 14, 2026 9:05 AM"; empty or invalid gives "". */
+export const formatDateTime = (value: unknown): string => {
+  if (value == null || value === "") return "";
+  const d = dayjs(value as string | number);
+  return d.isValid() ? d.format("MMM D, YYYY h:mm A") : "";
 };
 
 /**

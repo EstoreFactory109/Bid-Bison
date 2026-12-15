@@ -14,7 +14,8 @@ import { productLaunchRepository } from '../repositories/product-launch.reposito
 import { capBid } from '../utils/max-bid.util.js';
 import { blocksStockRule, isOwnStockRule, sameScopeRules, stockBidBandsProblem, stockClashMessage, stockProductClash, stockRuleSub, stockScopeLists, summarizeStockRule, type StockProducts } from '../utils/stock-rule.util.js';
 import { stockBidCapRepository } from '../repositories/stock-bid-cap.repository.js';
-import { loadStockByAsin, resolveGuardAsins, stockDataWarning } from '../repositories/inventory.repository.js';
+import { loadStockByAsin, stockDataWarning } from '../repositories/inventory.repository.js';
+import { stockRuleProducts } from '../repositories/stock-rule-products.repository.js';
 import { getTenantPool as getTenantPoolFor } from '../lib/tenant-db.js';
 import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { unadvertisedProductsService } from './unadvertised-products.service.js';
@@ -356,15 +357,9 @@ async function assertStockProductsFree(
   throw new RuleConflictError(stockClashMessage(overlap, lists.campaigns.length > 0 && !lists.asins.length));
 }
 
-/**
- * The products a stock rule watches, read the way the guard reads them: every product, its
- * ASIN list, or the products advertised in its campaigns (resolveGuardAsins).
- */
-async function stockProductsOf(dbName: string, marketplaceId: string, subs: Array<Record<string, unknown>>): Promise<StockProducts> {
-  const sub = stockRuleSub(subs);
-  const { campaigns, asins } = sub ? stockScopeLists(sub) : { campaigns: [], asins: [] };
-  if (!campaigns.length && !asins.length) return 'all';
-  return new Set(await resolveGuardAsins(getTenantPoolFor(dbName), marketplaceId, campaigns.map((c) => c.id), asins));
+/** The products a stock rule watches (inventory.repository stockRuleProducts). */
+function stockProductsOf(dbName: string, marketplaceId: string, subs: Array<Record<string, unknown>>): Promise<StockProducts> {
+  return stockRuleProducts(getTenantPoolFor(dbName), marketplaceId, subs);
 }
 
 /** The account's 30-day average cost per click (SP), the bid suggested when Amazon gives none. */

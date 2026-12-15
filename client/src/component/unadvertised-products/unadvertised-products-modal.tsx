@@ -3,6 +3,8 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { MakeApiCall } from "../../apis/make-api-call";
 import { GlobalContext } from "../../commonContext";
 import { isAdminSession } from "../../core/auth/adminSession";
+import { accountScopeOf } from "../../core/report/accountScope";
+import { formatDateTime } from "../../utils/format";
 import NewBadge from "../new-badge/new-badge";
 
 /**
@@ -21,10 +23,30 @@ import NewBadge from "../new-badge/new-badge";
  *
  * The list comes from GET advertising/unadvertised-products (backend
  * unadvertised-products.service.ts). A large account's first answer can be `pending`; the
- * popup then asks once more a minute later.
+ * popup then asks once more a minute later. Each product carries its days of cover; products a
+ * switched-on stock rule would pause at once are left out by the server (`left_out_low_stock`).
+ *
+ * The panel belongs to ONE account: it is rendered by PageIndex, which stays mounted when staff
+ * go back to Manage Users or open another customer, so its list is kept with the account scope
+ * it was read for and shown only while that scope is the current one (That Mouse's list showed
+ * over Manage Users and then on KultureGames' Dashboard, Dec 2026).
  */
 
-interface Product { asin: string; sku: string | null; title: string | null; image: string | null; stock: number; is_new?: boolean; launched_at?: string | null }
+export interface Product {
+  asin: string; sku: string | null; title: string | null; image: string | null; stock: number;
+  is_new?: boolean; launched_at?: string | null;
+  days_of_cover?: number | null; no_recent_sales?: boolean; low_stock?: boolean;
+}
+
+interface Loaded { scope: string; count: number; products: Product[]; stockAsOf: string | null; leftOutLowStock: number }
+
+/** "12 days of cover", "Low stock: 3 days of cover", "No sales in 30 days", or "" when not known. */
+export function coverText(p: Product): string {
+  if (p.no_recent_sales) return "No sales in 30 days";
+  if (p.days_of_cover == null) return "";
+  const days = `${p.days_of_cover} day${p.days_of_cover === 1 ? "" : "s"} of cover`;
+  return p.low_stock ? `Low stock: ${days}` : days;
+}
 
 const SHOWN = 8;
 /** Pages where the popup would interrupt the very thing it asks for. */
@@ -63,7 +85,7 @@ const UnadvertisedProductsModal = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [open, setOpen] = useState(false);
-  const [data, setData] = useState<{ count: number; products: Product[] } | null>(null);
+  const [data, setData] = useState<Loaded | null>(null);
   /** "and N more" clicked: every product the API sent, in a scrolling list. */
   const [expanded, setExpanded] = useState(false);
 
@@ -72,9 +94,16 @@ const UnadvertisedProductsModal = () => {
   const marketplaceId = isSeller ? marketplaceOf(ctx) : null;
   const dismissKey = marketplaceId ? `unadvertised_dismissed:${userIdOf()}:${marketplaceId}` : "";
   const quiet = QUIET_PATHS.some((p) => location.pathname.startsWith(p));
+  // The account the list belongs to: user (a staff switch changes it), agency client, header
+  // account and marketplace. Empty outside a seller session (admin screens): nothing shows.
+  const scope = marketplaceId ? `${accountScopeOf(ctx?.data)}|${marketplaceId}` : "";
+  const showing = open && !!data && data.scope === scope;
+
+  // Another account (or none): close the panel. Its list is never shown under another scope.
+  useEffect(() => { setOpen(false); setExpanded(false); }, [scope]);
 
   useEffect(() => {
-    if (!marketplaceId || quiet || open) return;
+    if (!scope || quiet || showing) return;
     if (isHidden(dismissKey)) return;
     let cancelled = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -84,14 +113,19 @@ const UnadvertisedProductsModal = () => {
       const body = (res.data as any)?.data;
       if (body?.pending && attempt < 2) { retry = setTimeout(() => load(attempt + 1), 60_000); return; }
       // Closed while this answer was on its way (another tab, or an earlier load's panel).
-      if (body?.count > 0 && !isHidden(dismissKey)) { setData({ count: body.count, products: body.products ?? [] }); setExpanded(false); setOpen(true); }
+      if (body?.count > 0 && !isHidden(dismissKey)) {
+        setData({ scope, count: body.count, products: body.products ?? [], stockAsOf: body.stock_as_of ?? null, leftOutLowStock: Number(body.left_out_low_stock) || 0 });
+        setExpanded(false);
+        setOpen(true);
+      }
     };
     void load(0);
+    // Leaving the account cancels an answer still on its way (`cancelled`), so it never lands on another.
     return () => { cancelled = true; if (retry) clearTimeout(retry); };
     // Re-checked when the account or marketplace changes, or the seller leaves a quiet page.
-  }, [marketplaceId, quiet]);
+  }, [scope, quiet]);
 
-  if (!data || !open) return null;
+  if (!data || !showing) return null;
 
   const hideForToday = () => {
     try { localStorage.setItem(dismissKey, today()); } catch { /* the visit flag still holds */ }
@@ -140,6 +174,14 @@ const UnadvertisedProductsModal = () => {
           These products are in stock but have no ad in any campaign, so they get no sales from
           ads. Add a campaign for them, or dismiss this until tomorrow.
         </p>
+        {(data.stockAsOf || data.leftOutLowStock > 0) && (
+          <p className="fs-8 text-muted mb-3">
+            {data.stockAsOf && <>Stock as of {formatDateTime(data.stockAsOf)}, from Amazon's inventory report. Seller Central may show a newer figure.</>}
+            {data.leftOutLowStock > 0 && (
+              <>{data.stockAsOf ? " " : ""}{data.leftOutLowStock} product{data.leftOutLowStock === 1 ? " is" : "s are"} not listed: a stock rule would pause {data.leftOutLowStock === 1 ? "its" : "their"} ads straight away for low stock.</>
+            )}
+          </p>
+        )}
         <div className="d-flex flex-column gap-3 mb-3">
           {visible.map((p) => (
             <div key={p.asin} className="d-flex align-items-center gap-3">
@@ -150,7 +192,12 @@ const UnadvertisedProductsModal = () => {
                 <div className="fs-7 fw-semibold text-gray-900 text-truncate">{p.title || p.asin}<NewBadge isNew={p.is_new} launchedAt={p.launched_at} /></div>
                 <div className="fs-8 text-muted">{p.asin}{p.sku ? ` · ${p.sku}` : ""}</div>
               </div>
-              <span className="badge badge-light-success">{p.stock} in stock</span>
+              <div className="d-flex flex-column align-items-end flex-shrink-0">
+                <span className="badge badge-light-success">{p.stock} in stock</span>
+                {coverText(p) && (
+                  <span className={`fs-8 mt-1 ${p.low_stock ? "text-warning fw-semibold" : "text-muted"}`}>{coverText(p)}</span>
+                )}
+              </div>
             </div>
           ))}
           {more > 0 && (canExpand

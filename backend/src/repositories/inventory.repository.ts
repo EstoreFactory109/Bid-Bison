@@ -22,7 +22,14 @@ const ASIN_QUERY_CHUNK = 500;
  * reading (the AFN report has no such column). NOT part of `qty`: the stock rule may count it
  * to delay a pause, never to resume.
  */
-export type StockReading = { qty: number; source: string; asOf?: string | null; receiving?: number };
+/** `asOfAt`: when that inventory report was saved (Unix seconds, the oldest SKU row of the ASIN), for "stock as of". */
+export type StockReading = { qty: number; source: string; asOf?: string | null; asOfAt?: number | null; receiving?: number };
+
+/** `{ asOfAt }` from a row's `as_of_at` (Unix seconds), or nothing when it is not known. */
+const asOfAtOf = (raw: unknown): { asOfAt?: number } => {
+  const n = Number(raw);
+  return raw != null && Number.isFinite(n) && n > 0 ? { asOfAt: n } : {};
+};
 
 /** A Manage Inventory (MYI) row older than this many days gives way to the AFN report. */
 export const MYI_FRESH_DAYS = 3;
@@ -73,7 +80,8 @@ export async function loadStockByAsin(
     const [myiRows] = await pool.query<RowDataPacket[]>(
       `SELECT i.asin AS asin, SUM(i.afn_fulfillable_quantity) AS stock,
               SUM(COALESCE(i.afn_inbound_receiving_quantity, 0)) AS receiving,
-              DATE_FORMAT(FROM_UNIXTIME(MIN(i.created_at)), '%Y-%m-%d') AS as_of
+              DATE_FORMAT(FROM_UNIXTIME(MIN(i.created_at)), '%Y-%m-%d') AS as_of,
+              MIN(i.created_at) AS as_of_at
        FROM get_fba_myi_all_inventory_data i
        JOIN (
          SELECT sku, MAX(id) AS max_id
@@ -95,6 +103,7 @@ export async function loadStockByAsin(
       const receiving = Number(r['receiving']);
       myi.set(asin, {
         qty: Number(r['stock']), source: 'FBA Manage Inventory report', asOf: r['as_of'] ? String(r['as_of']) : null,
+        ...asOfAtOf(r['as_of_at']),
         ...(Number.isFinite(receiving) && receiving > 0 ? { receiving } : {}),
       });
     }
@@ -106,7 +115,7 @@ export async function loadStockByAsin(
     const afnWanted = batch.filter(a => !stock.has(a));
     const [fbaRows] = afnWanted.length ? await pool.query<RowDataPacket[]>(
       `SELECT i.asin AS asin, SUM(i.afn_fulfillable_quantity) AS stock,
-              MIN(LEFT(i.snapshot_date, 10)) AS as_of
+              MIN(LEFT(i.snapshot_date, 10)) AS as_of, MIN(i.created_at) AS as_of_at
        FROM fba_fulfilled_inventory i
        JOIN (
          SELECT sku, MAX(id) AS max_id
@@ -125,7 +134,7 @@ export async function loadStockByAsin(
     for (const r of fbaRows as RowDataPacket[]) {
       const asin = String(r['asin'] ?? '').toUpperCase();
       if (!asin || r['stock'] === null || r['stock'] === undefined) continue;
-      stock.set(asin, { qty: Number(r['stock']), source: 'FBA inventory report', asOf: ymdOf(r['as_of']) ?? null });
+      stock.set(asin, { qty: Number(r['stock']), source: 'FBA inventory report', asOf: ymdOf(r['as_of']) ?? null, ...asOfAtOf(r['as_of_at']) });
     }
 
     // 1c. An older MYI row, for products neither report above covered. Still Amazon's own count,
@@ -680,11 +689,13 @@ export async function loadStockDaysByAsin(
   asins: string[],
   start: string,
   end: string,
+  /** Stock already read with loadStockByAsin for these ASINs (saves reading it twice). */
+  preloaded?: Map<string, StockReading>,
 ): Promise<Map<string, number | null>> {
   const out = new Map<string, number | null>();
   if (!asins.length) return out;
   const [stock, units, oos] = await Promise.all([
-    loadStockByAsin(pool, marketplaceId, asins),
+    preloaded ? { stock: preloaded } : loadStockByAsin(pool, marketplaceId, asins),
     loadDailyUnitsByAsin(pool, marketplaceId, asins, start, end),
     loadOutOfStockDates(pool, marketplaceId, asins, start, end),
   ]);

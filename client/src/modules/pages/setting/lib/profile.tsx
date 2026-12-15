@@ -437,6 +437,21 @@ const Profile = () => {
   };
 
   /* ── Change password ──────────────────────────────────────────── */
+  /**
+   * A password manager that filled Current Password may press Update Password itself: That
+   * Mouse saw "Please fill in all password fields" about 3 s after opening Settings, with no
+   * click. A click no person made (`isTrusted` false), with no new password typed, is ignored;
+   * the form's own submit (button or Enter) then never runs.
+   */
+  const onUpdatePasswordClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (!e.nativeEvent.isTrusted && !newPassword && !confirmPassword) e.preventDefault();
+  };
+
+  const onPasswordSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    void handleChangePassword();
+  };
+
   const handleChangePassword = async () => {
     if (!currentPassword || !newPassword || !confirmPassword) {
       DisplayNotification("error", "Error", "Please fill in all password fields");
@@ -591,6 +606,10 @@ const Profile = () => {
           </div>
         </div>
 
+        {/* A real change-password form: browsers then fill only Current Password, and offer a
+            new one (not the saved one) for the two new fields. */}
+        <form onSubmit={onPasswordSubmit} noValidate>
+        <input type="text" name="username" autoComplete="username" value={userData?.email || ""} readOnly style={{ display: "none" }} />
         {/* Current password — full width */}
         <div style={{ marginBottom: 16 }}>
           <div className="field-label">Current Password</div>
@@ -599,6 +618,8 @@ const Profile = () => {
             <input
               className="field-input"
               type="password"
+              name="current-password"
+              autoComplete="current-password"
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
               placeholder="Enter current password"
@@ -615,6 +636,8 @@ const Profile = () => {
               <input
                 className="field-input"
                 type={showNewPw ? "text" : "password"}
+                name="new-password"
+                autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="Enter new password"
@@ -636,6 +659,8 @@ const Profile = () => {
               <input
                 className="field-input"
                 type={showConfirmPw ? "text" : "password"}
+                name="confirm-password"
+                autoComplete="new-password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Confirm new password"
@@ -653,8 +678,9 @@ const Profile = () => {
 
         <div className="form-action-row">
           <button
+            type="submit"
             className="btn-primary-action"
-            onClick={handleChangePassword}
+            onClick={onUpdatePasswordClick}
             disabled={isUpdatingPassword}
           >
             {isUpdatingPassword ? (
@@ -670,6 +696,7 @@ const Profile = () => {
             )}
           </button>
         </div>
+        </form>
       </div>
 
       {/* Primary Marketplace card hidden */}
