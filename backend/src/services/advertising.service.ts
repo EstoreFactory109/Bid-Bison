@@ -14,7 +14,8 @@ import { productLaunchRepository } from '../repositories/product-launch.reposito
 import { capBid } from '../utils/max-bid.util.js';
 import { blocksStockRule, isOwnStockRule, sameScopeRules, stockBidBandsProblem, stockClashMessage, stockProductClash, stockRuleSub, stockScopeLists, summarizeStockRule, type StockProducts } from '../utils/stock-rule.util.js';
 import { stockBidCapRepository } from '../repositories/stock-bid-cap.repository.js';
-import { loadStockByAsin, resolveGuardAsins, stockDataWarning } from '../repositories/inventory.repository.js';
+import { loadStockByAsin, stockDataWarning } from '../repositories/inventory.repository.js';
+import { stockRuleProducts } from '../repositories/stock-rule-products.repository.js';
 import { getTenantPool as getTenantPoolFor } from '../lib/tenant-db.js';
 import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { unadvertisedProductsService } from './unadvertised-products.service.js';
@@ -56,6 +57,8 @@ import {
   parseJsonColumn, summarizeSbAds, toStringList,
 } from '../utils/sb-creative.util.js';
 import { logger } from '../utils/logger.js';
+import { nextRuleRunAt, parseRunSummary } from '../utils/rule-run-summary.util.js';
+import { campaignReportRuleMinute } from '../utils/jitter.util.js';
 import { lifecycleActivationService } from './lifecycle-activation.service.js';
 import type {
   CampaignListQuery, AllCampaignsQuery, PortfolioListQuery,
@@ -96,10 +99,46 @@ import { spApiHostFor } from '../lib/sp-api.client.js';
 import { round2 as r2 } from '../utils/number.util.js';
 import { requireTenantDbName } from '../repositories/tenant-lookup.repository.js';
 import { BID_SETTING_ACTIONS } from '../utils/bid-lever.util.js';
+import { autopilotRepository } from '../repositories/autopilot.repository.js';
+import { negativeKey, negativeOriginRepository } from '../repositories/negative-origin.repository.js';
+import { originOf, type NegativeOrigin } from '../utils/negative-origin.util.js';
 
 async function requireDb(userId: string): Promise<{ dbName: string }> {
   return { dbName: await requireTenantDbName(userId) };
 }
+
+/**
+ * Manage negatives: who added each negative on this page, and what made a rule block it
+ * (utils/negative-origin.util.ts). Reads only this page's rows; any failed read leaves the
+ * row as "no record" instead of failing the list.
+ */
+async function withNegativeOrigins(
+  dbName: string,
+  marketplaceId: string,
+  rows: RowDataPacket[],
+  owned: Set<number>,
+): Promise<Array<RowDataPacket & { added_by: NegativeOrigin }>> {
+  const entityType = (r: RowDataPacket): string => (r['entity'] === 'keyword' ? 'negative_keyword' : 'negative_target');
+  const events = await negativeOriginRepository.createdEvents(
+    dbName, marketplaceId,
+    rows.filter((r) => r['amazon_id']).map((r) => ({ entity_type: entityType(r), entity_id: String(r['amazon_id']) })),
+  ).catch(() => new Map());
+  const list = [...events.values()];
+  const automated = list.filter((e) => e.source === 'rule' || e.source === 'harvest');
+  const [logs, movedTo, ruleNames] = await Promise.all([
+    negativeOriginRepository.negateLogs(dbName, marketplaceId, automated).catch(() => []),
+    negativeOriginRepository.movedTo(dbName, automated.map((e) => e.id)).catch(() => new Map()),
+    changeEventRepository.ruleNames(dbName, list.filter((e) => !e.source_name && e.source_id).map((e) => Number(e.source_id))),
+  ]);
+  return rows.map((r) => Object.assign(r, {
+    added_by: originOf(
+      { entity: String(r['entity']), value: r['value'] == null ? null : String(r['value']) },
+      r['amazon_id'] ? events.get(negativeKey(entityType(r), String(r['amazon_id']))) : undefined,
+      { owned, ruleNames, logs, movedTo },
+    ),
+  }));
+}
+
 
 // ── Per-product ad state ─────────────────────────────────────────────────────
 //
@@ -356,15 +395,9 @@ async function assertStockProductsFree(
   throw new RuleConflictError(stockClashMessage(overlap, lists.campaigns.length > 0 && !lists.asins.length));
 }
 
-/**
- * The products a stock rule watches, read the way the guard reads them: every product, its
- * ASIN list, or the products advertised in its campaigns (resolveGuardAsins).
- */
-async function stockProductsOf(dbName: string, marketplaceId: string, subs: Array<Record<string, unknown>>): Promise<StockProducts> {
-  const sub = stockRuleSub(subs);
-  const { campaigns, asins } = sub ? stockScopeLists(sub) : { campaigns: [], asins: [] };
-  if (!campaigns.length && !asins.length) return 'all';
-  return new Set(await resolveGuardAsins(getTenantPoolFor(dbName), marketplaceId, campaigns.map((c) => c.id), asins));
+/** The products a stock rule watches (inventory.repository stockRuleProducts). */
+function stockProductsOf(dbName: string, marketplaceId: string, subs: Array<Record<string, unknown>>): Promise<StockProducts> {
+  return stockRuleProducts(getTenantPoolFor(dbName), marketplaceId, subs);
 }
 
 /** The account's 30-day average cost per click (SP), the bid suggested when Amazon gives none. */
@@ -867,7 +900,7 @@ function matchTypeLabel(v: unknown): string {
 async function recordPlacementChanges(
   dbName: string, marketplaceId: string, campaignId: string,
   sent: Array<{ predicate: string; percentage: number }>, source: ChangeSource,
-  by: { sourceId?: number | null; sourceName?: string | null } = {},
+  by: { sourceId?: number | null; sourceName?: string | null; record?: boolean } = {},
 ): Promise<void> {
   const { placementField } = await import('../utils/outside-change.util.js');
   const pool = (await import('../lib/tenant-db.js')).getTenantPool(dbName);
@@ -891,7 +924,8 @@ async function recordPlacementChanges(
     });
     await pool.query(`UPDATE all_campaign_list SET ${column[field]} = ? WHERE campaign_id = ? AND marketplace_id = ?`, [Number(p.percentage), campaignId, marketplaceId]).catch(() => undefined);
   }
-  if (events.length) changeEventService.recordInBackground(dbName, events);
+  // An undo records its own History row (with undo_of_id), so it asks for none here.
+  if (events.length && by.record !== false) changeEventService.recordInBackground(dbName, events);
 }
 
 function campaignChanges(
@@ -1856,11 +1890,22 @@ export const advertisingService = {
       limit, offset,
     );
 
+    // Last run (what it checked and changed) and next run, shown per rule on the Rule Book: a run
+    // that changed nothing writes no log row, so the list was the only place to show it ran.
+    const summaries = await advertisingRepository
+      .ruleRunSummaries(dbName, (rows as Record<string, unknown>[]).map((r) => Number(r['id'])))
+      .catch((err: Error) => {
+        logger.warn(`listRules: run summaries not read: ${err.message}`);
+        return new Map<number, unknown>();
+      });
+    const nowSec = Math.floor(Date.now() / 1000);
     const parsed = (rows as Record<string, unknown>[]).map(r => ({
       ...r,
       campaign_list:     safeJsonParse(r['campaign_list'], {}),
       asin_included:     safeJsonParse(r['asin_included'], []),
       schedule_week_days: safeJsonParse(r['schedule_week_days'], []),
+      last_run_summary:  parseRunSummary(summaries.get(Number(r['id']))),
+      next_run_at:       nextRuleRunAt(r, nowSec, campaignReportRuleMinute(userId, String(r['marketplace_id'] ?? ''))),
     }));
 
     // Stock rules: each row carries its levels as the guard reads them and the other rules
@@ -3433,7 +3478,7 @@ export const advertisingService = {
     userId: string,
     body: { marketplace_id: string; updates: Array<{ campaign_id: string; placement: string; percentage: number }> },
     /** `sourceId` / `sourceName`: the rule behind an automated change (History), e.g. the AI's placement tuning. */
-    opts: { source?: ChangeSource; sourceId?: number | null; sourceName?: string | null } = {},
+    opts: { source?: ChangeSource; sourceId?: number | null; sourceName?: string | null; recordHistory?: boolean } = {},
   ): Promise<MutationResult & { held_count?: number }> {
     const { dbName } = await requireDb(userId);
     const { placementToSend, PLACEMENT_PREDICATE } = await import('../utils/placement-cpc.util.js');
@@ -3473,7 +3518,7 @@ export const advertisingService = {
         const event = createAuditEvent('placement', campaignId, 'UPDATE_PLACEMENT', null, { placements: sent }, 'live');
         if (accepted.has(campaignId)) {
           event.status = 'applied';
-          await recordPlacementChanges(dbName, body.marketplace_id, campaignId, sent, opts.source ?? 'you', { sourceId: opts.sourceId, sourceName: opts.sourceName });
+          await recordPlacementChanges(dbName, body.marketplace_id, campaignId, sent, opts.source ?? 'you', { sourceId: opts.sourceId, sourceName: opts.sourceName, record: opts.recordHistory });
         } else {
           event.status = 'failed';
           event.error = reason ?? 'Amazon did not confirm the change.';
@@ -4295,13 +4340,16 @@ export const advertisingService = {
     const { dbName } = await requireDb(userId);
     if (!q.marketplace_id) throw new Error('marketplace_id is required');
     const { limit, offset, page } = buildPagination(q.page, q.pageSize ?? q['per-page'] ?? 20);
+    // Autopilot works through ordinary rules: its negatives are told apart by rule ownership.
+    const owned = await autopilotRepository.listOwnMasterIds(dbName, q.marketplace_id).catch(() => new Set<number>());
     const [{ rows, total }, totals] = await Promise.all([
-      advertisingRepository.listNegativeTargeting(dbName, q, limit, offset),
-      advertisingRepository.countNegativesByEntity(dbName, q),
+      advertisingRepository.listNegativeTargeting(dbName, q, limit, offset, [...owned]),
+      advertisingRepository.countNegativesByEntity(dbName, q, [...owned]),
     ]);
+    const records = await withNegativeOrigins(dbName, q.marketplace_id, rows, owned);
     // `totals` deliberately ignores the type filter — see countNegativesByEntity. It is what
     // tells a user staring at a page of ASINs that they also have 572 negative keywords.
-    return { records: rows, totals, pagination: buildPaginationMeta(page, limit, total) };
+    return { records, totals, pagination: buildPaginationMeta(page, limit, total) };
   },
 
   /**

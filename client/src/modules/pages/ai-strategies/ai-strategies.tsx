@@ -1,5 +1,5 @@
 import { Button, Dropdown, Modal, Popconfirm, Segmented, Table, Tag, Tooltip } from "antd";
-import React, { useContext, useEffect, useState } from "react";
+import React, { useContext, useEffect, useMemo, useState } from "react";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { httpClient } from "../../../core/api/httpClient";
 import { GlobalContext } from "../../../commonContext";
@@ -25,6 +25,7 @@ import { useStrategyOwner } from "./lib/strategy-conflict-modal";
 import { conflictOf } from "./lib/strategy-conflict";
 import { DownOutlined, MoreOutlined, PlusOutlined } from "@ant-design/icons";
 import { forgetCampaignOwners } from "./lib/campaign-owners";
+import { withDisplayNames } from "./lib/strategy-names";
 
 /**
  * AI Strategies page.
@@ -393,14 +394,9 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
     }
   };
 
-  // "<preset> · N campaigns" names carry a count that went stale when campaigns were added
-  // (That Mouse: "· 1 campaign" over 2): the title shows the count of the real campaign list.
-  const strategyTitle = (name: unknown, count: number): string => {
-    const n = String(name ?? "");
-    return /\s·\s\d+ campaigns?$/.test(n) && count > 0
-      ? n.replace(/\s·\s\d+ campaigns?$/, ` · ${count} campaign${count === 1 ? "" : "s"}`)
-      : n;
-  };
+  // The names the list shows (lib/strategy-names.ts): the real campaign count, the preset's
+  // current spelling, and "(#id)" on two strategies that would otherwise read the same.
+  const shownStrategies = useMemo(() => withDisplayNames(strategies as any[], presets as any[]), [strategies, presets]);
 
   const confirmDelete = (r: any) =>
     Modal.confirm({
@@ -422,7 +418,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
         const names = campaignNames(r?.campaign_list);
         return (
           <div className="d-flex flex-column">
-            <span className="fw-bold text-gray-900">{strategyTitle(t, names.length) || "-"}</span>
+            <span className="fw-bold text-gray-900">{t || "-"}</span>
             {names.length > 0 && (
               <Tooltip title={names.join(", ")}>
                 <span className="text-muted fs-7" style={{ cursor: "default" }}>
@@ -672,7 +668,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
                 rowKey={(r) => r?.id ?? r?.preset_key}
                 loading={strategiesLoading}
                 columns={isAgency ? agencyStrategyColumns : strategyColumns}
-                dataSource={strategies}
+                dataSource={isAgency ? strategies : shownStrategies}
                 // Each strategy opens to show how it is doing: KPIs, before/after, what it
                 // changed and its products. Loaded only when opened.
                 expandable={isAgency ? undefined : {
@@ -831,6 +827,7 @@ const AiStrategies = ({ embedded = false }: { embedded?: boolean }) => {
             setSelectedActionLog(null);
           }}
           selectedMarketplace={selectedMarketplace}
+          currencySign={currencySign}
         />
       )}
 

@@ -1,6 +1,7 @@
 import type { Pool, RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { TIMEZONE_BY_MARKETPLACE } from '../utils/marketplace.data.js';
+import { addedBySql, parseAddedBy } from '../utils/negative-origin.util.js';
 import { buildHavingClause, parseMetricFilters } from '../utils/advertising-filter.util.js';
 import {
   currentAttributionWindow, spCols, snapshotSalesExpr, snapshotOrdersExpr,
@@ -547,7 +548,6 @@ export const advertisingRepository = {
     const params: unknown[] = [];
 
     if (q.marketplace_id)  { conds.push('marketplace_id = ?');     params.push(q.marketplace_id); }
-    if (q.state)           { conds.push('UPPER(state) = ?');       params.push(q.state.toUpperCase()); }
     if (q.targeting_type)  { conds.push('targeting_settings = ?'); params.push(q.targeting_type); }
     if (q.campaign_type) {
       const types = q.campaign_type.split(',').map(s => s.trim()).filter(Boolean);
@@ -557,10 +557,22 @@ export const advertisingRepository = {
       }
     }
 
+    // One row per campaign, the newest (MAX(id)), as listAllCampaignsMeta: the sync can append
+    // a campaign more than once, and an old row's ENABLED used to list a campaign that is now
+    // paused, or list it twice (Alfresco, Dec 2026: the Day Parting picker held 92 campaigns
+    // against 70 enabled). The state filter reads the newest row only.
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+    const stateWhere = q.state ? 'WHERE UPPER(t.state) = ?' : '';
+    if (q.state) params.push(q.state.toUpperCase());
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, ad_type as campaign_type, state, campaign_id, campaign_name
-       FROM all_campaign_list ${where}`,
+      `SELECT t.id, t.ad_type AS campaign_type, t.state, t.campaign_id, t.campaign_name
+       FROM all_campaign_list t
+       INNER JOIN (
+         SELECT campaign_id, ad_type, MAX(id) AS max_id
+         FROM all_campaign_list ${where}
+         GROUP BY campaign_id, ad_type
+       ) dedup ON t.id = dedup.max_id
+       ${stateWhere}`,
       params,
     );
     return rows;
@@ -1734,6 +1746,22 @@ export const advertisingRepository = {
       [...params, limit, offset],
     ).catch(() => [[] as RowDataPacket[], null]);
     return { rows: rows as RowDataPacket[], total };
+  },
+
+  /**
+   * Each rule's last run summary (master_rule_data.last_run_summary, raw JSON) by id. Its own
+   * query so the rule list still loads on a tenant whose column the boot backfill has not added
+   * yet: there it answers an empty map.
+   */
+  async ruleRunSummaries(dbName: string, ids: number[]): Promise<Map<number, unknown>> {
+    const out = new Map<number, unknown>();
+    if (!ids.length) return out;
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT id, last_run_summary FROM master_rule_data WHERE id IN (${ids.map(() => '?').join(',')})`,
+      ids,
+    );
+    for (const r of rows as RowDataPacket[]) out.set(Number(r['id']), r['last_run_summary']);
+    return out;
   },
 
   async getMasterRuleById(dbName: string, id: number): Promise<{
@@ -3028,9 +3056,12 @@ export const advertisingRepository = {
     q: {
       marketplace_id: string; entity?: string; level?: string;
       campaign_id?: string; ad_group_id?: string; match_type?: string; search?: string;
+      added_by?: string;
     },
     limit: number,
     offset: number,
+    /** Autopilot's own rule ids, for the "Added by" filter. */
+    owned: number[] = [],
   ): Promise<{ rows: RowDataPacket[]; total: number }> {
     const pool = getTenantPool(dbName);
 
@@ -3070,6 +3101,14 @@ export const advertisingRepository = {
     if (q.ad_group_id) { conds.push('n.ad_group_id = ?'); filterParams.push(q.ad_group_id); }
     if (q.match_type) { conds.push('n.match_type = ?'); filterParams.push(q.match_type); }
     if (q.search) { conds.push('n.value LIKE ?'); filterParams.push(`%${q.search}%`); }
+    const addedBy = parseAddedBy(q.added_by);
+    if (addedBy) {
+      const f = addedBySql(addedBy, {
+        entityType: `(CASE n.entity WHEN 'keyword' THEN 'negative_keyword' ELSE 'negative_target' END)`,
+        amazonId: 'n.amazon_id', isKeyword: `n.entity = 'keyword'`, value: 'n.value',
+      }, q.marketplace_id, owned);
+      conds.push(f.sql); filterParams.push(...f.params);
+    }
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
 
     const [countRows] = await pool.query<RowDataPacket[]>(
@@ -3109,13 +3148,27 @@ export const advertisingRepository = {
    */
   async countNegativesByEntity(
     dbName: string,
-    q: { marketplace_id: string; level?: string; campaign_id?: string; ad_group_id?: string; match_type?: string; search?: string },
+    q: { marketplace_id: string; level?: string; campaign_id?: string; ad_group_id?: string; match_type?: string; search?: string; added_by?: string },
+    owned: number[] = [],
   ): Promise<{ keyword: number; target: number }> {
     const pool = getTenantPool(dbName);
+    const addedBy = parseAddedBy(q.added_by);
 
     const conds = (valueCol: string, matchCol: string | null): { sql: string; params: unknown[] } => {
       const parts = ['marketplace_id = ?', 'deleted_at IS NULL'];
       const params: unknown[] = [q.marketplace_id];
+      if (addedBy) {
+        // Table-qualified: inside the change_events subquery a bare column would be ambiguous.
+        const kw = matchCol != null;
+        const table = kw ? 'advertising_negative_keywords' : 'advertising_negative_product_targeting';
+        const f = addedBySql(addedBy, {
+          entityType: kw ? `'negative_keyword'` : `'negative_target'`,
+          amazonId: `${table}.${kw ? 'keyword_id' : 'target_id'}`,
+          isKeyword: kw ? '1 = 1' : '1 = 0',
+          value: kw ? `${table}.keyword_text` : `${table}.expression_value`,
+        }, q.marketplace_id, owned);
+        parts.push(f.sql); params.push(...f.params);
+      }
       if (q.level && q.level !== 'all') { parts.push('level = ?'); params.push(q.level); }
       if (q.campaign_id) { parts.push('campaign_id = ?'); params.push(q.campaign_id); }
       if (q.ad_group_id) { parts.push('ad_group_id = ?'); params.push(q.ad_group_id); }

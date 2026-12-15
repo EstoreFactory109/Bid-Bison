@@ -35,6 +35,7 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
 
   const [marketplaceList, setMarketplaceList] = useState<any[]>([]);
   const [marketplaceId, setMarketplaceId] = useState<string | null>(null);
+  const [currencyList, setCurrencyList] = useState<Record<string, string>>({});
   const [marketplaceName, setMarketplaceName] = useState("");
 
   const [rules, setRules] = useState<any[]>([]);
@@ -81,6 +82,7 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
 
     const preferred = getPreferredMarketplaceId(list);
     setMarketplaceList(list);
+    setCurrencyList(marketplace?.currency_list || {});
     setMarketplaceId(preferred);
     setMarketplaceName(list.find((m: any) => m?.marketplace_id === preferred)?.marketplace || "");
     await loadRules(preferred);
@@ -531,6 +533,7 @@ const InventoryGuard = ({ embedded = false }: { embedded?: boolean }) => {
           show={logOpen}
           selectedActionLog={logRule}
           selectedMarketplace={marketplaceId}
+          currencySign={marketplaceId ? currencyList[marketplaceId] : undefined}
           onHide={() => { setLogOpen(false); setLogRule(null); }}
         />
       )}

@@ -3,17 +3,18 @@ import { useContext, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { GlobalContext } from "../../commonContext";
 import CheckDetailsModal from "./check-details-modal";
-import { agoText, inText, useAiSummary } from "./use-ai-summary";
+import { agoText, inText, useAiSummary, type AiSummary } from "./use-ai-summary";
 
 /**
  * The small "AI is working" pill in the header, on every page. Green dot, when the AI last
  * checked, when it checks next; the dot pulses while a check is running. Click it to open the
  * last check keyword by keyword.
  *
- * Sellers only. "Active" only when Autopilot is set up and an AI strategy is switched on for the
- * selected marketplace: a pill that said "active" with nothing running would be the one thing
- * here that is false. An account that has not set Autopilot up gets a grey dot and "AI /
- * Autopilot is inactive"; clicking it opens the Autopilot page.
+ * Sellers only. One status, the same as the AI Check Report under it (aiPillState): "AI active"
+ * whenever an AI strategy is switched on for the selected marketplace, with or without Autopilot
+ * (Autopilot being off is said in the tooltip). The grey "AI / Autopilot is inactive" only when
+ * no AI strategy is on and Autopilot is not running; clicking it opens the Autopilot page.
+ * Autopilot on with no strategy running yet shows nothing.
  */
 
 const PULSE_CSS = `
@@ -30,6 +31,29 @@ function marketplaceOf(raw: unknown): string | null {
   }
 }
 
+/**
+ * The pill's one status. `active`: an AI strategy is switched on (it is checked every 48 hours,
+ * Autopilot or not). `inactive`: no AI strategy and no Autopilot running. `hidden`: Autopilot is
+ * on with nothing running yet (the Autopilot page says why). Pure.
+ */
+export function aiPillState(s: Pick<AiSummary, "active" | "autopilot_on">): "active" | "inactive" | "hidden" {
+  if (s.active) return "active";
+  // An older server that does not send the flag: nothing, as before.
+  return s.autopilot_on === false ? "inactive" : "hidden";
+}
+
+/** What the green pill's tooltip says; Autopilot being off is said here, not as the status. */
+export function pillTooltip(s: Pick<AiSummary, "autopilot_on" | "last_check" | "active_strategies">): string {
+  const n = s.active_strategies;
+  const base = s.last_check
+    ? "See what the AI did in its last check."
+    : "The AI checks your strategies every 48 hours.";
+  const running = `${n.toLocaleString("en-US")} AI ${n === 1 ? "strategy is" : "strategies are"} switched on.`;
+  return s.autopilot_on === false
+    ? `${base} ${running} Autopilot is off: your AI strategies run on their own.`
+    : `${base} ${running}`;
+}
+
 export default function AiPill() {
   const ctx = useContext(GlobalContext) as any;
   const userType = String(ctx?.data?.user_type ?? localStorage.getItem("user_type") ?? "");
@@ -40,10 +64,12 @@ export default function AiPill() {
   const navigate = useNavigate();
 
   if (!marketplaceId || !summary) return null;
-  // Autopilot not set up: grey dot, and a click opens the Autopilot page to start it.
-  if (summary.autopilot_on === false) {
+  const state = aiPillState(summary);
+  if (state === "hidden") return null;
+  // Nothing running: grey dot, and a click opens the Autopilot page to start it.
+  if (state === "inactive") {
     return (
-      <Tooltip title="Autopilot is not set up. Click to open the Autopilot page." placement="bottom">
+      <Tooltip title="No AI strategy is switched on and Autopilot is not running. Click to open the Autopilot page." placement="bottom">
         <button
           type="button"
           onClick={() => navigate("/automation/autopilot")}
@@ -56,7 +82,6 @@ export default function AiPill() {
       </Tooltip>
     );
   }
-  if (!summary.active) return null;
   const c = summary.last_check;
 
   // A check that did not finish, or one more than a day late, is said plainly: a silent
@@ -75,7 +100,7 @@ export default function AiPill() {
   return (
     <>
       <style>{PULSE_CSS}</style>
-      <Tooltip title={c ? "See what the AI did in its last check" : "The AI checks your strategies every 48 hours"} placement="bottom">
+      <Tooltip title={pillTooltip(summary)} placement="bottom">
         <button
           type="button"
           onClick={() => c && setOpen(true)}

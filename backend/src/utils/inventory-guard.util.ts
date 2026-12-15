@@ -438,6 +438,84 @@ export function guardDataNotes(i: {
 }
 
 
+// ─── stock per SKU (FBA and merchant-fulfilled offers of one ASIN) ──────────
+
+/**
+ * One SKU (offer) of an ASIN and its own stock (repositories/inventory.repository.ts
+ * `loadSkuStock`). FBA: Amazon's fulfillable count. FBM (merchant fulfilled): the listing's
+ * quantity. `qty` null = unknown, never read as 0.
+ */
+export interface SkuStock {
+  sku: string;
+  channel: 'FBA' | 'FBM';
+  qty: number | null;
+  /** Where qty came from, or why it is unknown. */
+  source: string;
+  asOf?: string | null;
+  /** FBA units Amazon is receiving now (Manage Inventory report), when above 0. */
+  receiving?: number;
+}
+
+/** "SKU X (FBA)" / "SKU X (merchant fulfilled)". */
+export function skuLabel(s: Pick<SkuStock, 'sku' | 'channel'>): string {
+  return `SKU ${s.sku} (${s.channel === 'FBA' ? 'FBA' : 'merchant fulfilled'})`;
+}
+
+/** "SKU X (FBA): 0 units, per the FBA Manage Inventory report", or "...: stock unknown, <why>". */
+export function skuStockText(s: SkuStock): string {
+  return s.qty === null
+    ? `${skuLabel(s)}: stock unknown, ${s.source}`
+    : `${skuLabel(s)}: ${s.qty} unit${s.qty === 1 ? '' : 's'}, per the ${s.source}`;
+}
+
+/** The SKU entry of an ad's SKU (case-insensitive), or undefined. */
+export function skuStockOf(skus: readonly SkuStock[], sku: string | undefined): SkuStock | undefined {
+  const key = String(sku ?? '').trim().toUpperCase();
+  return key ? skus.find((s) => s.sku.toUpperCase() === key) : undefined;
+}
+
+/**
+ * The product's stock when it has a merchant-fulfilled offer: the sum of every SKU's own figure,
+ * FBA and FBM. Null when the ASIN is FBA only: the caller then keeps the FBA reports' ASIN figure,
+ * as before. The FBA reports alone read an ASIN as out of stock while its FBM offer still had
+ * units to sell (That Mouse UK, Dec 2026). SKUs with an unknown figure add nothing here, and their
+ * ads are never paused on the other SKUs' figures (`adPauseBlock`). Pure, for the tests.
+ */
+export function multiOfferStock(skus: readonly SkuStock[]):
+  | { qty: number; source: string; asOf: string | null; receiving?: number }
+  | { unknown: string }
+  | null {
+  if (!skus.some((s) => s.channel === 'FBM')) return null;
+  const known = skus.filter((s) => s.qty !== null);
+  const detail = skus.map(skuStockText).join('; ');
+  if (!known.length) return { unknown: `no SKU of this product has a usable stock figure (${detail})` };
+  const asOfs = known.map((s) => s.asOf).filter((d): d is string => Boolean(d)).sort();
+  const receiving = known.reduce((n, s) => n + (s.receiving ?? 0), 0);
+  return {
+    qty: known.reduce((n, s) => n + (s.qty ?? 0), 0),
+    source: `stock of every SKU together (${detail})`,
+    asOf: asOfs[0] ?? null,
+    ...(receiving > 0 && { receiving }),
+  };
+}
+
+/**
+ * Why an ad of a low-stock product must NOT be paused, or null when it may be. Each ad is judged
+ * on its own SKU: an ad whose SKU has no usable stock figure is left running rather than paused
+ * on another SKU's figure. Ads with no SKU, or when no SKU figures could be read at all, follow
+ * the product figure (as before) unless the product also sells merchant fulfilled, where the
+ * FBA reports say nothing about the ad's offer. Pure, for the tests.
+ */
+export function adPauseBlock(adSku: string | undefined, skus: readonly SkuStock[]): string | null {
+  const multi = skus.some((s) => s.channel === 'FBM');
+  if (!adSku) return multi ? 'the ad\'s SKU is not known and the product is sold both FBA and merchant fulfilled, so its own stock cannot be read' : null;
+  if (!skus.length) return null;
+  const own = skuStockOf(skus, adSku);
+  if (!own) return `SKU ${adSku} is in neither the latest listings nor the FBA inventory reports, so its own stock is unknown`;
+  if (own.qty === null) return `${skuLabel(own)}: stock unknown, ${own.source}`;
+  return null;
+}
+
 // ─── inbound stock: may delay a pause, never resumes ─────────────────────────
 
 /**

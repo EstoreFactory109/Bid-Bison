@@ -70,11 +70,11 @@ describe('rolling back a raise that made things worse', () => {
   });
 
   it('is named in the check headline', () => {
-    const line = headlineFor({ strategies: 1, campaigns: 1, seen: 50, raised: 0, lowered: 3, measuring: 0, kept: 0, left_alone: 40, raise_held: 7, rolled_back: 2, judged_worked: 0, judged_flat: 0, judged_worse: 0 });
-    expect(line).toContain('3 bids adjusted (2 of them taking back an earlier change that did not pay off)');
-    expect(line).toContain('7 raises held back until there is more evidence');
-    expect(headlineFor({ strategies: 1, campaigns: 1, seen: 50, raised: 0, lowered: 1, measuring: 0, kept: 0, left_alone: 40, cut_held: 4, judged_worked: 0, judged_flat: 0, judged_worse: 0 }))
-      .toContain('4 cuts held back because the keyword still sells');
+    const line = headlineFor({ strategies: 1, campaigns: 1, seen: 50, raised: 0, lowered: 3, measuring: 0, kept: 0, left_alone: 40, held: 7, raise_held: 7, rolled_back: 2, judged_worked: 0, judged_flat: 0, judged_worse: 0 });
+    expect(line).toContain('3 bids adjusted (3 lowered; 2 taking back an earlier change that did not pay off)');
+    expect(line).toContain('7 changes held back (7 raises)');
+    expect(headlineFor({ strategies: 1, campaigns: 1, seen: 50, raised: 0, lowered: 1, measuring: 0, kept: 0, left_alone: 40, held: 9, raise_held: 5, cut_held: 4, judged_worked: 0, judged_flat: 0, judged_worse: 0 }))
+      .toContain('9 changes held back (5 raises, 4 cuts)');
   });
 });
 

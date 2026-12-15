@@ -1103,6 +1103,8 @@ export interface NegativeTargetingQuery {
   ad_group_id?: string;
   match_type?: string;
   search?: string;
+  /** "Added by" filter (utils/negative-origin.util.ts NegativeAddedBy). */
+  added_by?: string;
   page?: number | string;
   pageSize?: number | string;
   'per-page'?: number | string;

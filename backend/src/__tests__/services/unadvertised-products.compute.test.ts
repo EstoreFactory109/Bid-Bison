@@ -25,11 +25,21 @@ const query = vi.fn(async (sql: string) => {
 vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: () => ({ query }) }));
 vi.mock('../../repositories/user.repository.js', () => ({ userRepository: {} }));
 vi.mock('../../repositories/product-launch.repository.js', () => ({ productLaunchRepository: { launchInfo: async () => new Map() } }));
+const cover = new Map<string, number | null>();
+const stockRules: Array<{ id: number; name: string; rule_status: string; subs: unknown[] }> = [];
 vi.mock('../../repositories/inventory.repository.js', () => ({
   loadStockByAsin: async () => ({
-    stock: new Map(['B0NOAD', 'B0STOCK', 'B0SB', 'B0RUN'].map((a) => [a, { qty: 10, source: 'FBA inventory report' }])),
+    stock: new Map(['B0NOAD', 'B0STOCK', 'B0SB', 'B0RUN'].map((a) => [a, { qty: 10, source: 'FBA Manage Inventory report', asOfAt: 1_800_000_000 }])),
     unknown: new Map(),
   }),
+  loadStockDaysByAsin: async () => cover,
+}));
+vi.mock('../../repositories/stock-rule-products.repository.js', () => ({
+  stockRuleProducts: async (_p: unknown, _m: string, subs: Array<Record<string, unknown>>) =>
+    (subs[0]?.['asin_included'] ? new Set(String(subs[0]['asin_included']).split(',')) : 'all'),
+}));
+vi.mock('../../repositories/advertising.repository.js', () => ({
+  advertisingRepository: { listStockRulesWithSubs: async () => stockRules },
 }));
 vi.mock('../../lib/amazon-advertising.client.js', () => ({
   AmazonAdvertisingClient: class {
@@ -59,5 +69,21 @@ describe('stock but no campaign: stock rule pauses, Sponsored Brands, pictures',
     expect(sqls.some((s) => s.includes('adv_inventory_guard_state'))).toBe(false);
     // Any ad counts, Sponsored Brands included: only products with no ad at all are left.
     expect(res.products.map((p) => p.asin)).toEqual(['B0NOAD', 'B0STOCK']);
+  });
+
+  it('adds days of cover and the stock time, and leaves out what a switched-on stock rule would pause at once', async () => {
+    unadvertisedProductsService.forget('esf_db_test', 'A1F83G8C2ARO7P');
+    cover.set('B0NOAD', 3).set('B0STOCK', 40);
+    stockRules.push(
+      { id: 1, name: 'Low stock', rule_status: 'ACTIVE', subs: [{ rule_type: 'products', criteria: JSON.stringify([{ attribute: 'days_of_stock', value: '5' }]), asin_included: 'B0NOAD' }] },
+      // Switched off: never leaves anything out.
+      { id: 2, name: 'Old', rule_status: 'INACTIVE', subs: [{ rule_type: 'products', criteria: JSON.stringify([{ attribute: 'days_of_stock', value: '60' }]) }] },
+    );
+    const res = await unadvertisedProductsService.compute('esf_db_test', 'A1F83G8C2ARO7P', 'any');
+    expect(res.products.map((p) => [p.asin, p.days_of_cover])).toEqual([['B0STOCK', 40]]);
+    expect(res.left_out_low_stock).toBe(1);
+    expect(res.stock_as_of).toBe(new Date(1_800_000_000 * 1000).toISOString());
+    expect(res.products[0]!.stock_source).toBe('FBA Manage Inventory report');
+    cover.clear(); stockRules.length = 0;
   });
 });

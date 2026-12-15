@@ -7,7 +7,8 @@
  */
 import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { logger } from '../utils/logger.js';
-import { computeDaysOfStock, type DailyUnitsRow } from '../utils/inventory-guard.util.js';
+import { computeDaysOfStock, type DailyUnitsRow, type SkuStock } from '../utils/inventory-guard.util.js';
+import { LATEST_LISTING_SNAPSHOT_JOIN } from '../utils/product-alert.util.js';
 // ymdOf: a DATE column (mysql2 Date) or string as YYYY-MM-DD; undefined when empty or invalid.
 import { dateValueToYmd as ymdOf, shiftYmdUtc, todayYmd } from '../utils/time.util.js';
 import { chunk as chunked } from '../utils/number.util.js';
@@ -22,7 +23,14 @@ const ASIN_QUERY_CHUNK = 500;
  * reading (the AFN report has no such column). NOT part of `qty`: the stock rule may count it
  * to delay a pause, never to resume.
  */
-export type StockReading = { qty: number; source: string; asOf?: string | null; receiving?: number };
+/** `asOfAt`: when that inventory report was saved (Unix seconds, the oldest SKU row of the ASIN), for "stock as of". */
+export type StockReading = { qty: number; source: string; asOf?: string | null; asOfAt?: number | null; receiving?: number };
+
+/** `{ asOfAt }` from a row's `as_of_at` (Unix seconds), or nothing when it is not known. */
+const asOfAtOf = (raw: unknown): { asOfAt?: number } => {
+  const n = Number(raw);
+  return raw != null && Number.isFinite(n) && n > 0 ? { asOfAt: n } : {};
+};
 
 /** A Manage Inventory (MYI) row older than this many days gives way to the AFN report. */
 export const MYI_FRESH_DAYS = 3;
@@ -66,67 +74,17 @@ export async function loadStockByAsin(
   const unknown = new Map<string, string>();
 
   for (const batch of chunked(asins, ASIN_QUERY_CHUNK)) {
-    const holes = batch.map(() => '?').join(',');
-
     // 1. The FBA Manage Inventory report (MYI), the latest row per SKU: the marketplace's own
     //    fulfillable count, where 0 means 0 (see the note above). Used first while fresh.
-    const [myiRows] = await pool.query<RowDataPacket[]>(
-      `SELECT i.asin AS asin, SUM(i.afn_fulfillable_quantity) AS stock,
-              SUM(COALESCE(i.afn_inbound_receiving_quantity, 0)) AS receiving,
-              DATE_FORMAT(FROM_UNIXTIME(MIN(i.created_at)), '%Y-%m-%d') AS as_of
-       FROM get_fba_myi_all_inventory_data i
-       JOIN (
-         SELECT sku, MAX(id) AS max_id
-         FROM get_fba_myi_all_inventory_data
-         WHERE marketplace_id = ? AND sku IS NOT NULL AND sku <> ''
-         GROUP BY sku
-       ) latest ON latest.max_id = i.id
-       WHERE i.marketplace_id = ? AND i.asin IN (${holes})
-       GROUP BY i.asin`,
-      [marketplaceId, marketplaceId, ...batch],
-    ).catch((err) => {
-      logger.warn(`rule-eval: inventory guard stock query (get_fba_myi_all_inventory_data) failed: ${err instanceof Error ? err.message : String(err)}`);
-      return [[] as RowDataPacket[], null];
-    });
     const myi = new Map<string, StockReading>();
-    for (const r of myiRows as RowDataPacket[]) {
-      const asin = String(r['asin'] ?? '').toUpperCase();
-      if (!asin || r['stock'] === null || r['stock'] === undefined) continue;
-      const receiving = Number(r['receiving']);
-      myi.set(asin, {
-        qty: Number(r['stock']), source: 'FBA Manage Inventory report', asOf: r['as_of'] ? String(r['as_of']) : null,
-        ...(Number.isFinite(receiving) && receiving > 0 ? { receiving } : {}),
-      });
-    }
+    for (const [, r] of await readFbaReport(pool, 'myi', marketplaceId, batch, 'asin')) myi.set(r.asin, r.reading);
     const freshFrom = shiftYmdUtc(todayYmd(), -MYI_FRESH_DAYS);
     for (const [asin, reading] of myi) if (reading.asOf && reading.asOf >= freshFrom) stock.set(asin, reading);
 
     // 1b. The FBA inventory report (AFN), for products MYI has no fresh row for. Amazon's own
     //     count too, where 0 means 0.
     const afnWanted = batch.filter(a => !stock.has(a));
-    const [fbaRows] = afnWanted.length ? await pool.query<RowDataPacket[]>(
-      `SELECT i.asin AS asin, SUM(i.afn_fulfillable_quantity) AS stock,
-              MIN(LEFT(i.snapshot_date, 10)) AS as_of
-       FROM fba_fulfilled_inventory i
-       JOIN (
-         SELECT sku, MAX(id) AS max_id
-         FROM fba_fulfilled_inventory
-         WHERE marketplace_id = ? AND sku IS NOT NULL AND sku <> ''
-         GROUP BY sku
-       ) latest ON latest.max_id = i.id
-       WHERE i.marketplace_id = ? AND i.asin IN (${afnWanted.map(() => '?').join(',')})
-       GROUP BY i.asin`,
-      [marketplaceId, marketplaceId, ...afnWanted],
-    ).catch((err) => {
-      logger.warn(`rule-eval: inventory guard stock query (fba_fulfilled_inventory) failed: ${err instanceof Error ? err.message : String(err)}`);
-      return [[] as RowDataPacket[], null];
-    }) : [[] as RowDataPacket[], null];
-
-    for (const r of fbaRows as RowDataPacket[]) {
-      const asin = String(r['asin'] ?? '').toUpperCase();
-      if (!asin || r['stock'] === null || r['stock'] === undefined) continue;
-      stock.set(asin, { qty: Number(r['stock']), source: 'FBA inventory report', asOf: ymdOf(r['as_of']) ?? null });
-    }
+    for (const [, r] of await readFbaReport(pool, 'afn', marketplaceId, afnWanted, 'asin')) stock.set(r.asin, r.reading);
 
     // 1c. An older MYI row, for products neither report above covered. Still Amazon's own count,
     //     read before the listings, whose FBA 0 cannot be trusted: That Mouse's AFN report was
@@ -199,6 +157,151 @@ export async function loadStockByAsin(
   }
 
   return { stock, unknown };
+}
+
+/** The two FBA inventory reports, read the same way (latest row per SKU). */
+const FBA_REPORTS = {
+  myi: {
+    table: 'get_fba_myi_all_inventory_data',
+    source: 'FBA Manage Inventory report',
+    extra: `, SUM(COALESCE(i.afn_inbound_receiving_quantity, 0)) AS receiving,
+              DATE_FORMAT(FROM_UNIXTIME(MIN(i.created_at)), '%Y-%m-%d') AS as_of, MIN(i.created_at) AS as_of_at`,
+  },
+  afn: {
+    table: 'fba_fulfilled_inventory',
+    source: 'FBA inventory report',
+    extra: `, MIN(LEFT(i.snapshot_date, 10)) AS as_of, MIN(i.created_at) AS as_of_at`,
+  },
+} as const;
+
+/**
+ * Fulfillable units from one FBA inventory report, the latest row per SKU, summed per ASIN
+ * (`by` 'asin', keyed by ASIN) or kept per SKU (`by` 'sku', keyed by upper-cased SKU). Amazon's
+ * own count, where 0 means 0. A failed read is logged and reads as no rows.
+ */
+async function readFbaReport(
+  pool: Pool,
+  report: keyof typeof FBA_REPORTS,
+  marketplaceId: string,
+  asins: string[],
+  by: 'asin' | 'sku',
+): Promise<Map<string, { asin: string; sku: string; reading: StockReading }>> {
+  const out = new Map<string, { asin: string; sku: string; reading: StockReading }>();
+  if (!asins.length) return out;
+  const { table, source, extra } = FBA_REPORTS[report];
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT i.asin AS asin, ${by === 'sku' ? 'i.sku' : "''"} AS sku, SUM(i.afn_fulfillable_quantity) AS stock${extra}
+       FROM ${table} i
+       JOIN (
+         SELECT sku, MAX(id) AS max_id
+         FROM ${table}
+         WHERE marketplace_id = ? AND sku IS NOT NULL AND sku <> ''
+         GROUP BY sku
+       ) latest ON latest.max_id = i.id
+       WHERE i.marketplace_id = ? AND i.asin IN (${asins.map(() => '?').join(',')})
+       GROUP BY i.asin${by === 'sku' ? ', i.sku' : ''}`,
+    [marketplaceId, marketplaceId, ...asins],
+  ).catch((err) => {
+    logger.warn(`rule-eval: inventory guard stock query (${table}) failed: ${err instanceof Error ? err.message : String(err)}`);
+    return [[] as RowDataPacket[], null];
+  });
+  for (const r of rows as RowDataPacket[]) {
+    const asin = String(r['asin'] ?? '').toUpperCase();
+    const sku = String(r['sku'] ?? '').trim();
+    if (!asin || (by === 'sku' && !sku) || r['stock'] === null || r['stock'] === undefined) continue;
+    const receiving = Number(r['receiving']);
+    out.set(by === 'sku' ? sku.toUpperCase() : asin, {
+      asin, sku,
+      reading: {
+        qty: Number(r['stock']), source,
+        asOf: report === 'myi' ? (r['as_of'] ? String(r['as_of']) : null) : (ymdOf(r['as_of']) ?? null),
+        ...asOfAtOf(r['as_of_at']),
+        ...(report === 'myi' && Number.isFinite(receiving) && receiving > 0 ? { receiving } : {}),
+      },
+    });
+  }
+  return out;
+}
+
+/**
+ * Stock of every SKU (offer) of these ASINs, keyed by ASIN.
+ *
+ * One ASIN can be sold as several offers, e.g. an FBA SKU and a merchant-fulfilled (FBM) SKU.
+ * `loadStockByAsin` reads the FBA reports for the whole ASIN, so an FBA SKU at 0 read as the
+ * product being out of stock while its FBM offer had 13 to sell, and the stock rule paused the
+ * FBM ad (That Mouse UK, Dec 2026). Here each SKU keeps its own figure:
+ *   - FBA SKU: the FBA reports in the same order as `loadStockByAsin` (fresh MYI, AFN, older
+ *     MYI), else a POSITIVE listing figure (the FBA overlay ran), else unknown (`qty` null);
+ *   - FBM SKU: its quantity in the latest listings snapshot when the listing is Active (0 when
+ *     it is not Active: it cannot sell); a missing figure is unknown.
+ * SKUs are those of the latest listings snapshot, plus any SKU in the FBA reports. A read that
+ * fails reads as no SKUs, never as 0.
+ */
+export async function loadSkuStock(
+  pool: Pool,
+  marketplaceId: string,
+  asins: string[],
+): Promise<Map<string, SkuStock[]>> {
+  const out = new Map<string, SkuStock[]>();
+  const freshFrom = shiftYmdUtc(todayYmd(), -MYI_FRESH_DAYS);
+
+  for (const batch of chunked(asins, ASIN_QUERY_CHUNK)) {
+    const [listingRows] = await pool.query<RowDataPacket[]>(
+      `SELECT p.asin1 AS asin, p.seller_sku AS sku, p.fulfillment_channel AS channel, p.status AS status,
+              COALESCE(p.stock_quantity, p.quantity) AS qty
+         FROM product_report_data p
+         ${LATEST_LISTING_SNAPSHOT_JOIN}
+        WHERE p.marketplace_id = ? AND p.asin1 IN (${batch.map(() => '?').join(',')})`,
+      [marketplaceId, marketplaceId, marketplaceId, ...batch],
+    ).catch((err) => {
+      logger.warn(`rule-eval: inventory guard SKU stock query (product_report_data) failed: ${err instanceof Error ? err.message : String(err)}`);
+      return [[] as RowDataPacket[], null];
+    });
+    const [myi, afn] = await Promise.all([
+      readFbaReport(pool, 'myi', marketplaceId, batch, 'sku'),
+      readFbaReport(pool, 'afn', marketplaceId, batch, 'sku'),
+    ]);
+
+    const skus = new Map<string, SkuStock & { asin: string }>();
+    for (const r of listingRows as RowDataPacket[]) {
+      const asin = String(r['asin'] ?? '').toUpperCase();
+      const sku = String(r['sku'] ?? '').trim();
+      if (!asin || !sku) continue;
+      const fba = String(r['channel'] ?? '').toUpperCase().startsWith('AMAZON');
+      const raw = r['qty'];
+      const qty = raw === null || raw === undefined || !Number.isFinite(Number(raw)) ? null : Number(raw);
+      const key = sku.toUpperCase();
+      const myiRow = myi.get(key)?.reading;
+      const fbaReading = (myiRow?.asOf && myiRow.asOf >= freshFrom ? myiRow : undefined) ?? afn.get(key)?.reading ?? myiRow;
+      if (fba) {
+        skus.set(key, fbaReading
+          ? { asin, sku, channel: 'FBA', ...fbaReading }
+          : qty !== null && qty > 0
+            ? { asin, sku, channel: 'FBA', qty, source: 'listings report' }
+            : { asin, sku, channel: 'FBA', qty: null, source: 'no FBA inventory report row, and a listing 0 is not trusted for FBA' });
+      } else {
+        const active = String(r['status'] ?? '').trim().toLowerCase() === 'active';
+        skus.set(key, !active
+          ? { asin, sku, channel: 'FBM', qty: 0, source: 'listings report, listing not Active' }
+          : qty === null
+            ? { asin, sku, channel: 'FBM', qty: null, source: 'its listing carries no quantity' }
+            : { asin, sku, channel: 'FBM', qty, source: 'listings report' });
+      }
+    }
+    // FBA SKUs the listings snapshot does not hold (a listing removed, or the snapshot behind).
+    for (const [key, r] of [...myi, ...afn]) {
+      if (skus.has(key)) continue;
+      const myiRow = myi.get(key)?.reading;
+      const reading = (myiRow?.asOf && myiRow.asOf >= freshFrom ? myiRow : undefined) ?? afn.get(key)?.reading ?? myiRow ?? r.reading;
+      skus.set(key, { asin: r.asin, sku: r.sku, channel: 'FBA', ...reading });
+    }
+
+    for (const { asin, ...s } of skus.values()) {
+      const list = out.get(asin);
+      if (list) list.push(s); else out.set(asin, [s]);
+    }
+  }
+  return out;
 }
 
 /**
@@ -680,11 +783,13 @@ export async function loadStockDaysByAsin(
   asins: string[],
   start: string,
   end: string,
+  /** Stock already read with loadStockByAsin for these ASINs (saves reading it twice). */
+  preloaded?: Map<string, StockReading>,
 ): Promise<Map<string, number | null>> {
   const out = new Map<string, number | null>();
   if (!asins.length) return out;
   const [stock, units, oos] = await Promise.all([
-    loadStockByAsin(pool, marketplaceId, asins),
+    preloaded ? { stock: preloaded } : loadStockByAsin(pool, marketplaceId, asins),
     loadDailyUnitsByAsin(pool, marketplaceId, asins, start, end),
     loadOutOfStockDates(pool, marketplaceId, asins, start, end),
   ]);

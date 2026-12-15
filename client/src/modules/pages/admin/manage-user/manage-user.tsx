@@ -157,12 +157,18 @@ const ManageUser = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   // The filters live in the URL, and "Login as user" -> back to admin returns to /manage-user
   // with no query string, so they were lost (a selected "Autopilot" card reset). The query is
-  // kept per tab in sessionStorage and used when the page opens without one.
+  // kept per tab in sessionStorage and used when the page opens without one. The search text
+  // is NOT brought back: it was the account just visited ("kulturemouse"), and typing the next
+  // name after it searched "kulturemouse..." (Dec 2026). Filters and sort still return.
   const [startParams] = useState<URLSearchParams>(() => {
     if ([...searchParams.keys()].length) return searchParams;
     try {
       const saved = sessionStorage.getItem(MANAGE_USER_QUERY_KEY);
-      if (saved) return new URLSearchParams(saved);
+      if (saved) {
+        const restored = new URLSearchParams(saved);
+        restored.delete("search");
+        return restored;
+      }
     } catch { /* storage switched off: start from defaults */ }
     return searchParams;
   });
@@ -285,6 +291,7 @@ const ManageUser = () => {
   // ── Refs -----------------------------------------------------------------
 
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const searchJustFocused = useRef(false);
   const planFilterRef = useRef<HTMLDivElement | null>(null);
   const userTypeFilterRef = useRef<HTMLDivElement | null>(null);
   const fetchThrottleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1112,6 +1119,12 @@ const ManageUser = () => {
                       placeholder="Search name, email, brand…"
                       size="large"
                       value={searchInput}
+                      // A click selects what is there, so typing a new name replaces it. The
+                      // mouseup that ends the focusing click would move the caret and drop the
+                      // selection, so that one mouseup is ignored.
+                      onFocus={(e) => { e.target.select(); searchJustFocused.current = true; }}
+                      onMouseUp={(e) => { if (searchJustFocused.current) { e.preventDefault(); searchJustFocused.current = false; } }}
+                      onBlur={() => { searchJustFocused.current = false; }}
                       onChange={(e) => setSearchInput((e.target.value || "").replace(/\s+/g, " "))}
                       onPressEnter={(e) => {
                         const entered = ((e.target as HTMLInputElement).value || "").trim();

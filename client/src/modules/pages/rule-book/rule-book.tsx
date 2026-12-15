@@ -30,6 +30,7 @@ import InventoryGuard from "../inventory-guard/inventory-guard";
 import BetaBadge from "../../../component/beta-badge";
 import { canLoadPageData } from "../../../core/auth/subscriptionAccess";
 import { forgetCampaignOwners } from "../ai-strategies/lib/campaign-owners";
+import { lastRunText, nextRunText } from "./lib/run-info";
 
 const TABS = [
   { key: "ai-strategies", label: "AI Strategies" },
@@ -734,6 +735,21 @@ const RuleBook = () => {
     // },
 
     {
+      // Last and next run (lib/run-info.ts): a run that changes nothing leaves no log row.
+      title: "Runs",
+      width: 300,
+      render: (text) => {
+        const last = lastRunText(text);
+        return (
+          <div className="d-flex flex-column fs-7" style={{ lineHeight: 1.5 }}>
+            <span><span className="text-muted">Last run: </span>{last.line}</span>
+            {last.detail && <span className="text-warning">{last.detail}</span>}
+            <span><span className="text-muted">Next run: </span>{nextRunText(text)}</span>
+          </div>
+        );
+      },
+    },
+    {
       title: "Action Log",
       width: 150,
       render: (text) => (
@@ -1166,6 +1182,7 @@ const RuleBook = () => {
               setSelectedActionLog({});
             }}
             selectedMarketplace={selected_marketplace}
+            currencySign={currency_list?.[selected_marketplace] || selected_currency_sign}
           />
         )}
 

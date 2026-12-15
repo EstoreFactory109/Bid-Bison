@@ -3,10 +3,12 @@ import React, { useEffect, useState } from "react";
 import { Modal } from "react-bootstrap";
 import { Select, Tooltip } from "antd";
 import { logStatusOf } from "./log-status";
+import { lastRunText, valueColumnLabels } from "./run-info";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 import EsfTable from "../../../../component/esf-table";
 import Pagination from "../../../../component/esf-table/lib/pagination";
 import NoDataTable from "../../../../component/no-data-table";
+import { formatMoneyCents } from "../../../../utils/format";
 import {
   ConvertParams,
   DefaultPerPage,
@@ -15,6 +17,8 @@ import {
 
 export default function (props) {
   const { show, onHide, selectedActionLog, selectedMarketplace } = props;
+  // The marketplace's own currency sign (That Mouse UK showed "$" for pounds).
+  const currency: string = props.currencySign || "$";
 
   const [logList, setLogList] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -82,6 +86,10 @@ export default function (props) {
   // Only stock rules carry an ASIN. Showing the column unconditionally would add
   // an always-empty column to every bid and budget rule's log.
   const hasAsin = (logList || []).some((r: any) => r?.asin);
+  // Old / New Bid only fit a bid rule: a budget rule's columns say budget (lib/run-info.ts).
+  const valueLabels = valueColumnLabels(selectedActionLog?.rule_type);
+  // A run that changed nothing writes no row: say when the rule last ran and what it checked.
+  const lastRun = selectedActionLog?.last_run_summary || selectedActionLog?.last_run_at ? lastRunText(selectedActionLog) : null;
 
   const columns = [
     {
@@ -157,21 +165,21 @@ export default function (props) {
       ),
     },
     {
-      title: "Old Bid",
+      title: valueLabels.old,
       key: "old_bid",
       width: 90,
       render: (text) => {
         const v = text?.old_bid ?? text?.old_budget;
-        return <span>{v != null ? `$${v}` : "-"}</span>;
+        return <span>{v != null ? formatMoneyCents(Number(v), currency) : "-"}</span>;
       },
     },
     {
-      title: "New Bid",
+      title: valueLabels.next,
       key: "new_bid",
       width: 90,
       render: (text) => {
         const v = text?.new_bid ?? text?.new_budget;
-        return <span>{v != null ? `$${v}` : "-"}</span>;
+        return <span>{v != null ? formatMoneyCents(Number(v), currency) : "-"}</span>;
       },
     },
     {
@@ -236,6 +244,12 @@ export default function (props) {
                 ]}
               />
             </div>
+            {lastRun && (
+              <div className="fs-7 mb-3">
+                <span className="text-muted">Last run: </span>{lastRun.line}
+                {lastRun.detail && <div className="text-warning">{lastRun.detail}</div>}
+              </div>
+            )}
             <div className="row">
               <div className="table-responsive">
                 {loading ? (

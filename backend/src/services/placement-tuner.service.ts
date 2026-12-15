@@ -70,10 +70,34 @@ export const placementTunerService = {
   },
 };
 
+/**
+ * The Autopilot strategies whose campaigns the tuner may change, or null when placement changes
+ * are not switched on (no Autopilot settings, the switch off, or either could not be read).
+ */
+async function tunerAllowedMasters(job: TunerJob): Promise<Set<number> | null> {
+  try {
+    const settings = await autopilotRepository.getSettings(job.dbName, job.marketplaceId);
+    if (!settings?.allow_placement_changes) return null;
+    const owned = await autopilotRepository.listOwnMasterIds(job.dbName, job.marketplaceId);
+    return owned.size ? owned : null;
+  } catch (err) {
+    logger.warn(`placement-tuner: permission not read for userId=${job.userId} marketplace=${job.marketplaceId}: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+}
+
 async function runTuner(job: TunerJob, check: AiCheck, masters: Array<Record<string, unknown>>): Promise<void> {
   // Learning period: the AI only watches, so placements are left as they are.
   if (check.watchUntil) return;
-  const owner = tunableCampaigns(masters);
+  // Placements change only with the seller's permission (That Mouse, Dec 2026: Top of Search
+  // was moved every check while "Change placement modifiers" was off). The switch is Autopilot's
+  // (Change settings > More than bids), so only campaigns Autopilot runs are tuned. Fails closed.
+  const allowed = await tunerAllowedMasters(job);
+  if (!allowed) {
+    logger.info(`placement-tuner: off (placement changes not switched on) userId=${job.userId} marketplace=${job.marketplaceId}`);
+    return;
+  }
+  const owner = tunableCampaigns(masters.filter((m) => allowed.has(Number(m['id']))));
   if (!owner.size) return;
   const ids = [...owner.keys()];
   const { start, end } = placementWindow();

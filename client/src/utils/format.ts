@@ -1,3 +1,5 @@
+import dayjs from "dayjs";
+
 /**
  * Shared display formatters. Each one reproduces, character for character, the local
  * helper it replaced; helpers that round or separate differently were left where they are.
@@ -50,6 +52,16 @@ export const capitalizeWord = (value: unknown): string => {
   return raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : "";
 };
 
+/**
+ * A search term (or target text) as a seller reads it: an ASIN in capitals ("b0h8st9hgx" ->
+ * "B0H8ST9HGX", how Amazon prints ASINs everywhere else), any other term exactly as given.
+ * Display only: filters and requests keep the stored text.
+ */
+export const displaySearchTerm = (value: unknown): string => {
+  const raw = String(value ?? "");
+  return /^\s*b0[a-z0-9]{8}\s*$/i.test(raw) ? raw.trim().toUpperCase() : raw;
+};
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /**
@@ -66,6 +78,13 @@ export const formatDay = (value: unknown): string => {
   const month = MONTHS[Number(m[2]) - 1];
   if (!month) return text;
   return `${month} ${m[3]}, ${m[1]}`;
+};
+
+/** A moment (ISO text or ms) in local time, "Dec 14, 2026 9:05 AM"; empty or invalid gives "". */
+export const formatDateTime = (value: unknown): string => {
+  if (value == null || value === "") return "";
+  const d = dayjs(value as string | number);
+  return d.isValid() ? d.format("MMM D, YYYY h:mm A") : "";
 };
 
 /**

@@ -18,6 +18,7 @@ import KeywordSearchtermFilter from "./keyword-searchterm-filter";
 import NegativeKeywordSearchtermFilter from "./negative-keyword-filter";
 import { advertisingProfileId } from "../../../../../utils/profile-id";
 import { useLatestRequest } from "../../../../../core/report/useLatestRequest";
+import { displaySearchTerm } from "../../../../../utils/format";
 
 // Shared table UI for the manual Keyword Harvesting page. Server-driven: the backend applies
 // performance-threshold filters (metric_filter → SQL HAVING), pagination, and sorting, so the
@@ -477,10 +478,10 @@ const HarvestTable = (props) => {
     if (!response?.status) { DisplayNotification("error", "Error", response?.message); return; }
     const { failedByText, firstError } = readResult(response);
     if (failedByText.has(String(row.search_term))) {
-      DisplayNotification("error", "Not created", `Amazon rejected "${row.search_term}": ${failedByText.get(String(row.search_term))}`);
+      DisplayNotification("error", "Not created", `Amazon rejected "${displaySearchTerm(row.search_term)}": ${failedByText.get(String(row.search_term))}`);
     } else {
       setSavedKeys((p) => new Set(p).add(row.uid));
-      DisplayNotification("success", "Success", `${isNegative ? "Added" : "Harvested"} "${row.search_term}"`);
+      DisplayNotification("success", "Success", `${isNegative ? "Added" : "Harvested"} "${displaySearchTerm(row.search_term)}"`);
     }
   };
 
@@ -626,7 +627,7 @@ const HarvestTable = (props) => {
       render: (t, r) => (
         <div>
           <div className="fw-bold text-gray-800 fs-6">
-            {t}
+            {displaySearchTerm(t)}
             {r.is_asin ? (
               <Tooltip title={isNegative
                 ? "A product (ASIN) search term, it is blocked with a negative product target, not a negative keyword."

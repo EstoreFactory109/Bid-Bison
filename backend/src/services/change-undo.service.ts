@@ -40,8 +40,14 @@ import { maxBidResolver } from '../repositories/max-bid.repository.js';
 import { logger } from '../utils/logger.js';
 import { getPresetByName } from '../config/rule-presets.js';
 import { noEmDash } from '../utils/plain-text.util.js';
+import { entityLabelFor } from '../utils/target-label.util.js';
 import { changeEffectService, type ChangeEffect } from './change-effect.service.js';
 import type { HistoryKind } from '../utils/history-kind.util.js';
+import { PLACEMENT_PREDICATE } from '../utils/outside-change.util.js';
+
+const PLACEMENT_WORDS: Record<string, string> = {
+  placement_top: 'Top of Search', placement_rest: 'Rest of Search', placement_product: 'Product pages',
+};
 
 export const HISTORY_PAGE_SIZE = 50;
 
@@ -62,7 +68,8 @@ export function plainNames<T extends ChangeEventRow>(r: T): T {
   return {
     ...r,
     source_name: noEmDash(r.source_name),
-    entity_label: strategy ? noEmDash(r.entity_label) : r.entity_label,
+    // Product targets in plain words ("Product B0..", "Views remarketing, 90 days").
+    entity_label: strategy ? noEmDash(r.entity_label) : entityLabelFor(r.entity_type, r.entity_label),
     old_value: strategy ? noEmDash(r.old_value) : r.old_value,
     new_value: strategy ? noEmDash(r.new_value) : r.new_value,
   };
@@ -89,7 +96,7 @@ export interface HistoryPage {
 const UNDOABLE_FIELDS: Record<string, string[]> = {
   keyword:          ['bid', 'state', 'created'],
   target:           ['bid', 'state', 'created'],
-  campaign:         ['budget', 'state', 'name'],
+  campaign:         ['budget', 'state', 'name', 'placement_top', 'placement_rest', 'placement_product'],
   ad_group:         ['bid', 'state'],
   portfolio:        ['budget'],
   product_ad:       ['state'],
@@ -280,6 +287,9 @@ export const changeUndoService = {
       await renameCampaign(dbName, marketplaceId, row, row.old_value);
       await updateLocalCopy(dbName, marketplaceId, row, 'name', row.old_value);
       undoEvent = { ...context(row), entity_label: row.old_value, campaign_name: row.old_value, field: 'name', old_value: row.new_value, new_value: row.old_value };
+    } else if (row.entity_type === 'campaign' && PLACEMENT_PREDICATE[row.field]) {
+      await restorePlacement(userId, marketplaceId, row);
+      undoEvent = { ...context(row), field: row.field as ChangeEventInput['field'], old_value: row.new_value, new_value: row.old_value };
     } else if (row.field === 'created' && (row.entity_type === 'negative_keyword' || row.entity_type === 'negative_target')) {
       await removeNegative(dbName, userId, marketplaceId, row);
       undoEvent = { ...context(row), field: 'removed' };
@@ -317,6 +327,22 @@ async function renameCampaign(dbName: string, marketplaceId: string, row: Change
   if (!r.some((x) => x?.code === 'SUCCESS')) throw new UndoRefused(`Amazon did not accept it: ${r[0]?.details ?? r[0]?.code ?? 'no answer'}`);
 }
 
+/**
+ * Puts a Sponsored Products placement adjustment back through the app's own placement path
+ * (account placement limit, Amazon's per-campaign answer, stored copy updated). History is
+ * written by the undo itself, so the path records none.
+ */
+async function restorePlacement(userId: string, marketplaceId: string, row: ChangeEventRow): Promise<void> {
+  const { advertisingService } = await import('./advertising.service.js');
+  const res = await advertisingService.bulkUpdateCampaignPlacements(
+    userId,
+    { marketplace_id: marketplaceId, updates: [{ campaign_id: String(row.entity_id), placement: PLACEMENT_PREDICATE[row.field]!, percentage: Number(row.old_value) }] },
+    { source: 'you', recordHistory: false },
+  ).catch((err: unknown) => { throw new UndoRefused(`Amazon did not accept it: ${err instanceof Error ? err.message : String(err)}`); });
+  const action = ((res as unknown as { actions?: Array<{ status: string; error?: string | null }> }).actions ?? [])[0];
+  if (action?.status !== 'applied') throw new UndoRefused(`Amazon did not accept it: ${action?.error ?? 'no answer'}`);
+}
+
 /** An undo the seller is told "no" to, with a reason meant for them. */
 export class UndoRefused extends Error {}
 
@@ -348,6 +374,7 @@ export function doneMessage(row: ChangeEventRow, currency: string): string {
   if (row.field === 'bid') return `Done! The bid is ${money(row.old_value)} again.`;
   if (row.field === 'budget') return `Done! The budget is ${money(row.old_value)} again.`;
   if (row.field === 'name') return `Done! It is called "${noEmDash(row.old_value)}" again.`;
+  if (PLACEMENT_PREDICATE[row.field]) return `Done! The ${PLACEMENT_WORDS[row.field]} adjustment is ${Number(row.old_value)}% again.`;
   return `Done! It is ${String(row.old_value).toUpperCase() === 'PAUSED' ? 'paused' : 'on'} again.`;
 }
 

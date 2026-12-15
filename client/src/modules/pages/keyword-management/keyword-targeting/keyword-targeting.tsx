@@ -170,6 +170,7 @@ const KeywordTargeting = (props) => {
           <ManageNegatives
             selected_marketplace={selected_marketplace}
             marketplace_list={marketplace_list}
+            currency={selected_currency_sign}
             {...props}
           />
         )}

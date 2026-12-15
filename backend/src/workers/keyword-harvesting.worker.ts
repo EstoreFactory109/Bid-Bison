@@ -81,6 +81,8 @@ import { harvestCampaignService, type HarvestRunScope } from '../services/harves
 import { unixSecondsSql } from '../utils/sql-time.util.js';
 import { learningPeriodUntil } from '../services/ai-check.service.js';
 import { userRepository } from '../repositories/user.repository.js';
+import { newRunTally } from '../utils/rule-run-summary.util.js';
+import { noteChecked, noteLogged, noteNothingToCheck, ruleRunStore, storeRunSummary } from '../lib/rule-run-store.js';
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -254,6 +256,7 @@ async function writeLog(
     status: string;
   },
 ): Promise<void> {
+  noteLogged(p.status);
   // Widen status int → VARCHAR on legacy tenants before writing, so 'success' /
   // 'dry_run' / 'failed' are stored verbatim instead of coercing to 0. Memoized.
   await ensureAppliedRuleLogSchema(pool);
@@ -553,6 +556,7 @@ export async function executeHarvestRule(
     return log;
   };
 
+  noteChecked(searchTerms.length);
   for (const st of searchTerms) {
     evaluated++;
     const term       = String(st['search_term'] ?? '').trim().replace(/\s+/g, ' ');
@@ -1040,6 +1044,8 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
 
   for (const master of masters) {
     const masterId = Number(master['id']);
+    const runTally = newRunTally();
+    ruleRunStore.enterWith(runTally);
     const runData: RuleEvaluationJobData = autopilotLive && isAutopilotHarvestRule(master) ? { ...data, mode: 'live' } : data;
     const harvestCampaigns = harvestCampaignMode({
       enabled: harvestCampaignsOn, autopilotRule: isAutopilotHarvestRule(master), autopilotMode, live: runData.mode === 'live',
@@ -1099,6 +1105,9 @@ async function runKeywordHarvesting(data: RuleEvaluationJobData): Promise<void> 
         );
       }
     }
+    if (!(subRows as RowDataPacket[]).length) noteNothingToCheck('This rule has no conditions switched on, so it has nothing to check.');
+    // What this run did, shown on the Rule Book list (lib/rule-run-store.ts).
+    await storeRunSummary(pool, masterId, runTally, runData.mode, 'keyword-harvest');
     if (forDiary) {
       await noteNoHarvestDestination(data.dbName, data.marketplaceId, { harvested, skippedAutoTerms: skippedAuto.size });
       await harvestCampaignService.noteSuggested(data.dbName, data.marketplaceId, [...suggestedParents], suggestedTerms);

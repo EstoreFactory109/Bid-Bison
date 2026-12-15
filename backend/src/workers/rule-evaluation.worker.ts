@@ -31,8 +31,10 @@ import { changeEventService, adTypeOf as changeAdTypeOf, type ChangeEventInput }
 import { AmazonAdvertisingClient }      from '../lib/amazon-advertising.client.js';
 import { QUEUE_NAMES }                  from '../lib/queue.js';
 import { evaluateRule, computeNewBid, computeNewBudget, computeNewPortfolioBudget } from '../utils/rule-engine.util.js';
-import { PAUSE_STREAK_DAYS, STOCK_STALE_DAYS, computeDaysOfStock, coverWithReceiving, decideGuardAction, demandSample, guardDataNotes, guardRunSummary, guardSignals, pauseHeir, type DailyUnitsRow, type OtherRuleState } from '../utils/inventory-guard.util.js';
+import { PAUSE_STREAK_DAYS, STOCK_STALE_DAYS, adPauseBlock, computeDaysOfStock, coverWithReceiving, decideGuardAction, demandSample, guardDataNotes, guardRunSummary, guardSignals, multiOfferStock, pauseHeir, skuStockOf, skuStockText, type DailyUnitsRow, type OtherRuleState, type SkuStock } from '../utils/inventory-guard.util.js';
 import { isRuleDueToday, nextDueDate } from '../utils/rule-schedule.util.js';
+import { newRunTally } from '../utils/rule-run-summary.util.js';
+import { noteChecked, noteLogged, noteNothingToCheck, ruleRunStore, storeRunSummary } from '../lib/rule-run-store.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
 import { parseStrategyAdType, parseStrategyLookbackDays } from '../utils/ad-type.util.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
@@ -50,7 +52,7 @@ import { placementTunerService, placementWindow } from '../services/placement-tu
 import { lowImpressionService } from '../services/low-impression.service.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
 import { logger }                       from '../utils/logger.js';
-import { loadDailyUnitsByAsin, loadFirstSeenDates, loadOutOfStockDates, loadStockByAsin, resolveGuardAsins } from '../repositories/inventory.repository.js';
+import { loadDailyUnitsByAsin, loadFirstSeenDates, loadOutOfStockDates, loadSkuStock, loadStockByAsin, resolveGuardAsins, type StockReading } from '../repositories/inventory.repository.js';
 import { bandFor, bandLimitText, parseStockBidBands } from '../utils/stock-rule.util.js';
 import { dataFetchGate }                from '../services/data-fetch-gate.service.js';
 import { subscriptionPauseGate }        from '../services/subscription-pause-gate.service.js';
@@ -608,6 +610,7 @@ async function writeLog(
     ai_metrics?: Record<string, number>;
   },
 ): Promise<void> {
+  noteLogged(p.status);
   // Widen status int → VARCHAR on legacy tenants before writing, so 'success' /
   // 'dry_run' / 'failed' are stored verbatim instead of coercing to 0. Memoized.
   await ensureAppliedRuleLogSchema(pool);
@@ -770,6 +773,8 @@ async function applyAndLog(
   for (const p of pending) {
     const r = result.get(p.entityId) ?? { ok: false, reason: 'Not attempted' };
     if (r.ok) applied++;
+    // The AI check's report counts a refused bid change in its own group, not as "on track".
+    else if (ai && !isStateMode) ai.check.refused.add(p.entityId);
     await writeLog(pool, { ...p.log, status: r.ok ? 'success' : 'failed', ...(r.ok ? {} : { remark: r.reason }) });
   }
   return applied;
@@ -1044,6 +1049,7 @@ function decideBid(
 ): { newBid: number; displayText: string; heldForPlacements: boolean } | null {
   // The AI changed this campaign's Top of Search boost in this check: its bids wait for the next one.
   if (aiPlacementHold(c.info.campaignId)) return null;
+  noteChecked();
   // A raise by the AI that made things worse is taken back before any rule is looked at.
   const rollback = aiRollback(c.id, c.baseBid, s.decimals);
   let passed = rollback ? true : evaluateRule({ criteria: s.criteria as never }, c.metrics).passed;
@@ -1242,7 +1248,8 @@ async function executeBudgetRule(
   const campaignList = safeJson<Record<string, string>>(sub['campaign_list'], {});
   const campaignIds  = Object.keys(campaignList).filter(Boolean);
 
-  if (!criteria.length || !campaignIds.length) return;
+  if (!campaignIds.length) { noteNothingToCheck('No campaigns are picked in this rule, so it has nothing to check.'); return; }
+  if (!criteria.length) { noteNothingToCheck('This rule has no conditions, so it has nothing to check.'); return; }
 
   // ── fetch campaign metrics + current budget ──
   const [campRows] = await pool.query<RowDataPacket[]>(
@@ -1269,7 +1276,7 @@ async function executeBudgetRule(
   ).catch(() => [[] as RowDataPacket[], null]);
 
   const campaigns = campRows as RowDataPacket[];
-  if (!campaigns.length) return;
+  if (!campaigns.length) { noteNothingToCheck('None of the campaigns in this rule were found in your account.'); return; }
 
   const applied = await entitiesToSkip(pool, ruleId, data.marketplaceId, campaignIds);
   const td      = today();
@@ -1292,6 +1299,7 @@ async function executeBudgetRule(
       cvr:         Number(camp['cvr'] ?? 0),
     };
 
+    noteChecked();
     const result = evaluateRule({ criteria: criteria as never }, metrics);
     if (!result.passed) continue;
 
@@ -1450,6 +1458,7 @@ async function executePortfolioBudgetRule(
       ctr:  agg.impressions > 0 ? Math.round((agg.clicks / agg.impressions) * 10000) / 100 : 0,
       cvr: 0,
     };
+    noteChecked();
     if (!evaluateRule({ criteria: criteria as never }, metrics).passed) continue;
     matched++;
 
@@ -1575,6 +1584,7 @@ async function executeStateRule(
       acos: Number(kw['acos'] ?? 0), roas: Number(kw['roas'] ?? 0), cpc: Number(kw['cpc'] ?? 0),
       ctr: Number(kw['ctr'] ?? 0), cvr: Number(kw['cvr'] ?? 0),
     };
+    noteChecked();
     if (!evaluateRule({ criteria: criteria as never }, metrics).passed) continue;
     matched++;
     pending.push({
@@ -1653,6 +1663,7 @@ async function executeCampaignStateRule(
       acos: Number(camp['acos'] ?? 0), roas: Number(camp['roas'] ?? 0), cpc: Number(camp['cpc'] ?? 0),
       ctr: Number(camp['ctr'] ?? 0), cvr: Number(camp['cvr'] ?? 0),
     };
+    noteChecked();
     if (!evaluateRule({ criteria: criteria as never }, metrics).passed) continue;
     matched++;
     const disp = `${targetState === 'PAUSED' ? 'Pause' : 'Enable'} campaign: ${String(camp['current_state'] ?? '')} → ${targetState}`;
@@ -1718,6 +1729,8 @@ type PausedAd = {
   campaignName?: string;
   adGroupId?: string;
   adGroupName?: string;
+  /** The ad's SKU (offer), for the logs. Absent on rows written before Dec 2026. */
+  sku?: string;
 };
 
 type GuardStateRow = {
@@ -1891,6 +1904,41 @@ async function setGuardAdStates(
   return results;
 }
 
+/**
+ * Stock per ASIN for the stock rule, plus every SKU's own figure. An ASIN that also sells
+ * merchant fulfilled is read as the sum of its SKUs (`multiOfferStock`): the FBA reports alone
+ * read B0FZLSQK14 as out of stock while its FBM offer had 13 to sell, and its ads were paused
+ * (That Mouse UK, Dec 2026). FBA-only ASINs keep `loadStockByAsin`'s figure, unchanged.
+ */
+async function loadGuardStock(
+  pool: Pool,
+  marketplaceId: string,
+  asins: string[],
+): Promise<{ stock: Map<string, StockReading>; unknown: Map<string, string>; skus: Map<string, SkuStock[]> }> {
+  const [{ stock, unknown }, skus] = await Promise.all([
+    loadStockByAsin(pool, marketplaceId, asins),
+    loadSkuStock(pool, marketplaceId, asins),
+  ]);
+  for (const [asin, list] of skus) {
+    const combined = multiOfferStock(list);
+    if (!combined) continue;
+    if ('unknown' in combined) {
+      stock.delete(asin);
+      unknown.set(asin, combined.unknown);
+    } else {
+      stock.set(asin, combined);
+      unknown.delete(asin);
+    }
+  }
+  return { stock, unknown, skus };
+}
+
+/** "SKU X (FBA): 0 units, per the FBA Manage Inventory report; " for a log remark, or '' when unknown. */
+function skuNote(skus: readonly SkuStock[] | undefined, sku: string | undefined): string {
+  const own = skuStockOf(skus ?? [], sku);
+  return own ? `${skuStockText(own)}; ` : sku ? `SKU ${sku}; ` : '';
+}
+
 /** Recorded ads, one per ad id (the first record wins). */
 function uniqueAds(ads: PausedAd[]): PausedAd[] {
   const seen = new Set<string>();
@@ -1973,7 +2021,7 @@ export async function resumeStoppedRulePauses(pool: Pool, data: RuleEvaluationJo
   if (!stopped.length) return 0;
 
   const asins = [...new Set(stopped.map((r) => String(r['asin'] ?? '').trim().toUpperCase()).filter(Boolean))];
-  const { stock } = await loadStockByAsin(pool, data.marketplaceId, asins);
+  const { stock, skus } = await loadGuardStock(pool, data.marketplaceId, asins);
   const inStock = stopped.filter((r) => (stock.get(String(r['asin'] ?? '').toUpperCase())?.qty ?? 0) > 0);
   if (!inStock.length) return 0;
 
@@ -1994,9 +2042,9 @@ export async function resumeStoppedRulePauses(pool: Pool, data: RuleEvaluationJo
         campaign_id: ad.campaignId, campaign_name: ad.campaignName,
         ad_group_id: ad.adGroupId, ad_group_name: ad.adGroupName,
         target_id: ad.adId, asin,
-        display_change_text: `Re-enable ad (stock rule no longer runs): ${reading?.qty} in stock`,
+        display_change_text: `Re-enable ad (stock rule no longer runs)${ad.sku ? `, SKU ${ad.sku}` : ''}: ${reading?.qty} in stock`,
         remark: res.ok
-          ? `this stock rule paused the ad, the rule is now off, and the product is in stock again (${reading?.qty} units, ${reading?.source ?? 'stock report'})`
+          ? `${skuNote(skus.get(asin), ad.sku)}this stock rule paused the ad, the rule is now off, and the product is in stock again (${reading?.qty} units, ${reading?.source ?? 'stock report'})`
           : res.reason,
         marketplace_id: data.marketplaceId, status: res.ok ? 'success' : 'failed',
       });
@@ -2280,13 +2328,14 @@ async function executeInventoryGuardRule(
   }
 
   const [stockResult, salesResult, oosByAsin, firstSeen] = await Promise.all([
-    loadStockByAsin(pool, data.marketplaceId, universe),
+    loadGuardStock(pool, data.marketplaceId, universe),
     loadDailyUnitsByAsin(pool, data.marketplaceId, universe, start, end),
     loadOutOfStockDates(pool, data.marketplaceId, universe, start, end),
     loadFirstSeenDates(pool, data.marketplaceId, universe, shiftYmdDays(start, -30)),
   ]);
   const stockByAsin = stockResult.stock;
   const stockUnknownByAsin = stockResult.unknown;
+  const skusByAsin = stockResult.skus;
   const unitsByAsin = salesResult.units;
   const diag0 = salesResult.diagnostics;
   const salesSourceByAsin = salesResult.sources;
@@ -2580,8 +2629,23 @@ async function executeInventoryGuardRule(
   // switch it back on against their wishes. If that lookup fails we pause nothing
   // rather than pausing blind.
   const enabledByAsin = new Map<string, AdvertisedAd[]>();
+  // Each ad is paused on its own SKU's stock: an ad whose SKU has no usable figure is left
+  // running (and said so), never paused on another SKU's figure (adPauseBlock).
+  const pausableByAsin = new Map<string, AdvertisedAd[]>();
+  const blockedByAsin = new Map<string, Array<{ ad: AdvertisedAd; reason: string }>>();
+  for (const p of toPause) {
+    const skus = skusByAsin.get(p.asin) ?? [];
+    const ok: AdvertisedAd[] = [];
+    const blocked: Array<{ ad: AdvertisedAd; reason: string }> = [];
+    for (const ad of adsByAsin.get(p.asin) ?? []) {
+      const reason = adPauseBlock(ad.sku, skus);
+      if (reason) blocked.push({ ad, reason }); else ok.push(ad);
+    }
+    pausableByAsin.set(p.asin, ok);
+    if (blocked.length) blockedByAsin.set(p.asin, blocked);
+  }
   if (toPause.length) {
-    const wanted = toPause.flatMap(p => adsByAsin.get(p.asin) ?? []);
+    const wanted = toPause.flatMap(p => pausableByAsin.get(p.asin) ?? []);
     // Only the ads of the products actually being paused are looked up — never a
     // whole campaign — so the request stays proportional to the handful of
     // products whose stock has run low.
@@ -2607,7 +2671,7 @@ async function executeInventoryGuardRule(
       }
 
       for (const p of toPause) {
-        const ads = (adsByAsin.get(p.asin) ?? []).filter(a => liveEnabled.has(a.adId));
+        const ads = (pausableByAsin.get(p.asin) ?? []).filter(a => liveEnabled.has(a.adId));
         if (ads.length) enabledByAsin.set(p.asin, ads);
       }
     } catch (err) {
@@ -2658,9 +2722,10 @@ async function executeInventoryGuardRule(
       const ads = enabledByAsin.get(p.asin) ?? [];
       const okAds: PausedAd[] = [];
 
+      const skus = skusByAsin.get(p.asin);
       for (const ad of ads) {
         const r = results.get(ad.adId) ?? { ok: false, reason: 'Not attempted' };
-        if (r.ok) okAds.push({ adId: ad.adId, adType: ad.adType, campaignId: ad.campaignId, campaignName: ad.campaignName, adGroupId: ad.adGroupId, adGroupName: ad.adGroupName });
+        if (r.ok) okAds.push({ adId: ad.adId, adType: ad.adType, campaignId: ad.campaignId, campaignName: ad.campaignName, adGroupId: ad.adGroupId, adGroupName: ad.adGroupName, ...(ad.sku && { sku: ad.sku }) });
         else failed++;
         await writeLog(pool, {
           date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
@@ -2668,10 +2733,27 @@ async function executeInventoryGuardRule(
           campaign_id: ad.campaignId, campaign_name: ad.campaignName,
           ad_group_id: ad.adGroupId, ad_group_name: ad.adGroupName,
           target_id: ad.adId, asin: p.asin,
-          display_change_text: `Pause ad (low stock): ${coverOf(p)}`,
-          remark: r.ok ? `${p.explain}; ${p.decision.reason}` : r.reason,
+          display_change_text: `Pause ad (low stock)${ad.sku ? `, SKU ${ad.sku}` : ''}: ${coverOf(p)}`,
+          remark: r.ok ? `${skuNote(skus, ad.sku)}${p.explain}; ${p.decision.reason}` : r.reason,
           marketplace_id: data.marketplaceId, status: r.ok ? 'success' : 'failed',
         });
+      }
+
+      // Ads left running because their own SKU's stock is unknown. Logged on the first
+      // attempts only, like "Nothing to pause" below: the product keeps qualifying daily.
+      if (p.state.consecutiveBelowDays < PAUSE_STREAK_DAYS) {
+        for (const { ad, reason } of blockedByAsin.get(p.asin) ?? []) {
+          await writeLog(pool, {
+            date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId,
+            advertising_type: guardAdTypeOf(ad),
+            campaign_id: ad.campaignId, campaign_name: ad.campaignName,
+            ad_group_id: ad.adGroupId, ad_group_name: ad.adGroupName,
+            target_id: ad.adId, asin: p.asin,
+            display_change_text: `Not paused${ad.sku ? `, SKU ${ad.sku}` : ''}: its own stock is unknown`,
+            remark: `${reason}; the product is low (${coverOf(p)}), but this ad is not paused on another SKU's stock`,
+            marketplace_id: data.marketplaceId, status: 'skipped',
+          });
+        }
       }
 
       if (okAds.length) {
@@ -2680,7 +2762,7 @@ async function executeInventoryGuardRule(
         pausedAt = Math.floor(Date.now() / 1000);
         if (!pausedDates.includes(td)) pausedDates.push(td);
         paused++;
-      } else if (!ads.length && p.state.consecutiveBelowDays < PAUSE_STREAK_DAYS) {
+      } else if (!ads.length && !(pausableByAsin.get(p.asin)?.length === 0 && blockedByAsin.has(p.asin)) && p.state.consecutiveBelowDays < PAUSE_STREAK_DAYS) {
         // Nothing was live to pause — every ad for this ASIN is already off.
         // Recording it as ours would let a later resume switch on ads the seller
         // turned off themselves, so the flag stays false.
@@ -2723,8 +2805,8 @@ async function executeInventoryGuardRule(
           campaign_id: ad.campaignId, campaign_name: ad.campaignName,
           ad_group_id: ad.adGroupId, ad_group_name: ad.adGroupName,
           target_id: ad.adId, asin: p.asin,
-          display_change_text: `Re-enable ad (stock recovered): ${coverOf(p)}`,
-          remark: r.ok ? `${p.explain}; ${p.decision.reason}` : r.reason,
+          display_change_text: `Re-enable ad (stock recovered)${ad.sku ? `, SKU ${ad.sku}` : ''}: ${coverOf(p)}`,
+          remark: r.ok ? `${skuNote(skusByAsin.get(p.asin), ad.sku)}${p.explain}; ${p.decision.reason}` : r.reason,
           marketplace_id: data.marketplaceId, status: r.ok ? 'success' : 'failed',
         });
       }
@@ -2837,6 +2919,7 @@ async function executeInventoryGuardRule(
   if (planned.length) {
     const pending = planned.filter(p => !p.inconclusive && !p.state.isPaused && p.decision.action !== 'pause' && p.decision.consecutiveBelowDays > 0).length;
     const skipped = planned.filter(p => p.inconclusive);
+    noteChecked(planned.length);
     await writeLog(pool, {
       date: td, rule_type: 'bid', rule_id: ruleId, master_rule_id: masterId, asin: '',
       display_change_text: guardRunSummary({ checked: planned.length, paused, resumed, pending, skipped: skipped.length }),
@@ -3319,6 +3402,8 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
 
   for (const master of masters) {
     const masterId = Number(master['id']);
+    const runTally = newRunTally();
+    ruleRunStore.enterWith(runTally);
 
     // Honour the schedule the rule's author set. The sweep fires daily, so this is
     // what turns "every 3 days" or "Mondays only" from a stored preference into
@@ -3422,6 +3507,7 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
 
     // An active AI strategy with no rules inside changes nothing, for ever, while looking
     // "on" (account audit, Nov 2026: two strategies since July). Say so in the check.
+    if (!(subRows as RowDataPacket[]).length) noteNothingToCheck('This rule has no conditions switched on, so it has nothing to check.');
     if (isAiStrategy && !(subRows as RowDataPacket[]).length) {
       logger.warn(`rule-eval: AI strategy master=${masterId} has no active sub-rules, it changes nothing userId=${data.userId} marketplace=${data.marketplaceId}`);
       holder.check?.noteEmptyStrategy(Object.keys(safeJson<Record<string, unknown>>((master as Record<string, unknown>)['campaign_list'], {}) ?? {}));
@@ -3585,6 +3671,11 @@ async function runRuleEvaluationBody(data: RuleEvaluationJobData, holder: { chec
       }
       // 'search_term' handled by keyword harvesting (separate feature)
     }
+
+    // What this run did (checked / changed / refused), shown on the Rule Book list: a run that
+    // changed nothing writes no log row, so without this it left no trace at all (Alfresco,
+    // Dec 2026). Search-term rules are run by the keyword-harvesting worker, which stores theirs.
+    if (masterRuleType !== 'search_term') await storeRunSummary(pool, masterId, runTally, data.mode, 'rule-eval');
 
     // When the rule last actually ran, stamped on EVERY route into here — scheduled or
     // "Run now", live or preview. Separate from the scheduling anchor below on purpose:

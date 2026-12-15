@@ -158,3 +158,25 @@ describe('scoreboard', () => {
     expect(s.success.rate).toBeNull();
   });
 });
+
+describe('check details add up', () => {
+  it('lists a keyword with rows from two strategies once, in the group it is counted in, and rebuilds an older run', async () => {
+    answer([
+      ['FROM ai_check_runs WHERE id', [{
+        id: 40, created_at: 1, seen: 6, raised: 1, lowered: 0, measuring: 2, kept: 0, left_alone: 3, held: 0, watching: 0, holdout: 0,
+        headline: 'AI checked 6 keywords: 3 already fine and left alone; 1 keyword left alone because you changed its bid in the last 14 days',
+      }]],
+      ['SELECT bucket', [{ bucket: 'raised', n: 1 }, { bucket: 'measuring', n: 1 }]],
+      ['FROM bid_decisions WHERE check_id', [
+        { id: 1, action: 'raise', entity_id: 'A' },
+        { id: 2, action: 'measuring', entity_id: 'A' },
+        { id: 3, action: 'measuring', entity_id: 'B' },
+        { id: 4, action: 'measuring', entity_id: 'B' },
+      ]],
+    ]);
+    const r = await aiActivityService.check('esf_db_x', 'MP1', 40);
+    expect(r!.decisions.map((d) => [d.entity_id, d.action])).toEqual([['A', 'raise'], ['B', 'measuring']]);
+    // Old run: the seller-changed keyword moves out of on track; the double-counted one is counted once.
+    expect(r!.check.buckets).toMatchObject({ raised: 1, measuring: 1, on_track: 2, yours: 1, other: 1, total: 6 });
+  });
+});

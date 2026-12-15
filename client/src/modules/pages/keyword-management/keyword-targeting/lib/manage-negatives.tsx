@@ -8,6 +8,18 @@ import Pagination from "../../../../../component/esf-table/lib/pagination";
 import NoDataTable from "../../../../../component/no-data-table";
 import { DefaultPerPage, DisplayNotification } from "../../../../../config";
 import { useLatestRequest } from "../../../../../core/report/useLatestRequest";
+import { displaySearchTerm } from "../../../../../utils/format";
+import { ADDED_BY_OPTIONS, addedByLabel, addedByParam, addedReason } from "./negative-origin";
+
+/** The confirm text for removing `n` negatives: how many, and that it cannot be taken back. */
+export function removeConfirmText(n: number): { title: string; description: string } {
+  return {
+    title: n === 1 ? "Remove this negative?" : `Remove ${n} negatives?`,
+    description:
+      `${n === 1 ? "It is" : "They are"} deleted on Amazon for good and stop blocking searches. ` +
+      "This cannot be undone: Amazon does not restore a removed negative, it can only be added again.",
+  };
+}
 
 // "Manage negatives" tab — the negatives that actually exist on Amazon right now, and the
 // only place they can be removed.
@@ -59,7 +71,7 @@ const kindLabel = (row: any): string => {
 };
 
 const ManageNegatives = (props) => {
-  const { selected_marketplace } = props;
+  const { selected_marketplace, currency = "$" } = props;
   const contextValue = useContext(GlobalContext);
 
   /**
@@ -96,6 +108,8 @@ const ManageNegatives = (props) => {
     campaign_id: undefined as string | undefined,
     match_type: "",
     search: "",
+    // `?added_by=autopilot` from the Automation tab's "See them" link.
+    added_by: addedByParam(window.location.search),
   });
 
   // ── Data ──────────────────────────────────────────────────────────────────
@@ -117,6 +131,7 @@ const ManageNegatives = (props) => {
         ...(f.campaign_id ? { campaign_id: f.campaign_id } : {}),
         ...(f.match_type ? { match_type: f.match_type } : {}),
         ...(f.search ? { search: f.search } : {}),
+        ...(f.added_by ? { added_by: f.added_by } : {}),
         page: nextPage,
         pageSize: nextPerPage,
       },
@@ -277,12 +292,17 @@ const ManageNegatives = (props) => {
       fixed: "left",
       render: (v, r) => (
         <div>
-          <div className="fw-bold text-gray-800 fs-6">{v || "-"}</div>
+          <div className="fw-bold text-gray-800 fs-6">{v ? displaySearchTerm(v) : "-"}</div>
           <div className="mt-1">
             <Tag color={r.entity === "keyword" ? "volcano" : "geekblue"}>{kindLabel(r)}</Tag>
             <Tag color={r.advertising_type === "SPONSORED_BRANDS" ? "gold" : "cyan"}>
               {r.advertising_type === "SPONSORED_BRANDS" ? "SB" : "SP"}
             </Tag>
+            {r.added_by?.review && (
+              <Tooltip title="Autopilot blocked a short, broad search term. Short terms can carry a lot of your sales, so check it is one you never want to show for.">
+                <Tag color="orange">Review</Tag>
+              </Tooltip>
+            )}
           </div>
         </div>
       ),
@@ -322,6 +342,28 @@ const ManageNegatives = (props) => {
       render: (v, r) => (r.level === "CAMPAIGN" ? "-" : v || r.ad_group_id || "-"),
     },
     {
+      // From History: who added it (Autopilot, a rule, you, B Mate), and for a rule the
+      // numbers that made it block the term. No record = the Amazon console, another tool, or
+      // before Bid Bison kept History.
+      title: "Added by",
+      key: "added_by",
+      width: 280,
+      render: (_, r) => {
+        const reason = addedReason(r.added_by, currency);
+        return (
+          <div>
+            <div className={r.added_by?.source ? "fw-semibold text-gray-800" : "text-muted"}>
+              {addedByLabel(r.added_by)}
+            </div>
+            {r.added_by?.added_at ? (
+              <div className="text-muted fs-8">Added {moment.unix(Number(r.added_by.added_at)).format("MMM DD, YYYY")}</div>
+            ) : null}
+            {reason && <div className="text-muted fs-8" style={{ whiteSpace: "normal" }}>{reason}</div>}
+          </div>
+        );
+      },
+    },
+    {
       // NOT "Added". Amazon's list endpoints return no creation date for a negative
       // (verified live: adGroupId, campaignId, id, text/expression, matchType, state — and
       // nothing else), so the only date we can honestly show is when a sync first saw it.
@@ -343,8 +385,7 @@ const ManageNegatives = (props) => {
       fixed: "right",
       render: (_, r) => (
         <Popconfirm
-          title="Remove this negative?"
-          description="It will be deleted on Amazon and stop blocking searches."
+          {...removeConfirmText(1)}
           okText="Remove"
           okButtonProps={{ danger: true }}
           onConfirm={() => deleteOne(r)}
@@ -366,7 +407,8 @@ const ManageNegatives = (props) => {
   // message and reads as data loss.
   const hasActiveFilter =
     filters.entity !== "all" || filters.level !== "all" ||
-    Boolean(filters.campaign_id) || Boolean(filters.match_type) || Boolean(filters.search);
+    Boolean(filters.campaign_id) || Boolean(filters.match_type) || Boolean(filters.search) ||
+    Boolean(filters.added_by);
 
   const applyFilter = (patch: any) => {
     setFilters((prev) => ({ ...prev, ...patch }));
@@ -403,6 +445,12 @@ const ManageNegatives = (props) => {
               onChange={(v) => applyFilter({ match_type: v })}
             />
             <Select
+              style={{ width: 260 }}
+              value={filters.added_by}
+              options={ADDED_BY_OPTIONS}
+              onChange={(v) => applyFilter({ added_by: v })}
+            />
+            <Select
               style={{ width: 240 }}
               showSearch
               allowClear
@@ -427,8 +475,7 @@ const ManageNegatives = (props) => {
             {/* Deletion is irreversible on Amazon, and the count is the one thing worth
                 confirming, selecting across a filter change is easy to get wrong. */}
             <Popconfirm
-              title={`Remove ${selectedRowKeys.length} negative${selectedRowKeys.length === 1 ? "" : "s"}?`}
-              description="They will be deleted on Amazon and stop blocking searches."
+              {...removeConfirmText(selectedRowKeys.length)}
               okText="Remove"
               okButtonProps={{ danger: true }}
               onConfirm={deleteSelected}

@@ -279,7 +279,7 @@ export default function GoalStep({
                 <Switch checked={value.allow_placement_changes} onChange={(v) => set("allow_placement_changes", v)} className="mt-1" />
                 <div>
                   <div className="fw-semibold">Change placement modifiers</div>
-                  <div className="text-muted fs-8">Top of search, rest of search and product pages, on Sponsored Products campaigns with enough clicks.</div>
+                  <div className="text-muted fs-8">Top of search, rest of search and product pages, on Sponsored Products campaigns with enough clicks. This also lets each AI check move the Top of search boost. Off: Bid Bison never changes your placements.</div>
                   {value.allow_placement_changes && (
                     <InputNumber className="mt-2" min={1} max={100} addonBefore="Largest step" addonAfter="points" value={value.max_placement_step_pct}
                       onChange={(v) => set("max_placement_step_pct", v == null ? 20 : Number(v))} />
