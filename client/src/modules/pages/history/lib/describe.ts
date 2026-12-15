@@ -100,7 +100,7 @@ export function effectLine(e: ChangeEffect | null | undefined, currency: string)
     if (!b || (b.spend === 0 && b.clicks === 0)) return `It had no spend${where} in the month before it was blocked.`;
     return `In the month before it was blocked it cost ${money(b.spend)} for ${orders(b.orders)}${where}. It costs nothing${where ? " here" : ""} now.`;
   }
-  if (e.too_soon || !e.after) return "Too soon to tell. The results show up from tomorrow.";
+  if (e.too_soon || !e.after) return "Too soon to tell: Amazon's numbers for the days after this change have not arrived yet.";
   const a = e.after;
   if (e.kind === "added") {
     if (a.clicks === 0) return `No clicks yet in ${days(a.days)} since it was added.`;
@@ -112,7 +112,9 @@ export function effectLine(e: ChangeEffect | null | undefined, currency: string)
     return `In ${days(a.days)} since: spend ${money(b.spend / Math.max(1, b.days))} → ${money(a.spend / Math.max(1, a.days))} a day, ` +
       `sales ${money(perDay(b))} → ${money(perDay(a))} a day, ACoS ${acos(b)} → ${acos(a)}.`;
   }
-  return `In ${days(a.days)} since: ACoS ${acos(b)} → ${acos(a)}, sales ${money(perDay(b))} → ${money(perDay(a))} a day, ${a.clicks} clicks.`;
+  const line = `In ${days(a.days)} since: ACoS ${acos(b)} → ${acos(a)}, sales ${money(perDay(b))} → ${money(perDay(a))} a day, ${a.clicks} clicks.`;
+  // Still measuring: say what the verdict waits for ("1 of 7 days and 3 of 20 clicks so far").
+  return e.verdict === "measuring" && e.reason ? `${line} ${e.reason}` : line;
 }
 
 /** What kind of change it was — picks the icon and its colour. */
