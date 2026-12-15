@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { InternalRequestError, internalProvisioningService } from '../services/internal-provisioning.service.js';
+import { firstFetchStatusService } from '../services/first-fetch-status.service.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -39,6 +40,25 @@ export const internalController = {
       res.json({ data: await internalProvisioningService.checkSelfServe(req.body) });
     } catch (err) {
       fail(res, err, 'account check');
+    }
+  },
+
+  /** "Has this person's first Amazon fetch arrived?" eStore Factory keeps Open tool locked until it answers ready. */
+  async dataStatus(req: Request, res: Response): Promise<void> {
+    try {
+      const sfUserId = typeof req.body?.sfUserId === 'string' ? req.body.sfUserId.trim() : '';
+      if (!sfUserId || sfUserId.length > 64) {
+        res.status(400).json({ message: 'sfUserId is required' });
+        return;
+      }
+      const status = await firstFetchStatusService.forSfUser(sfUserId);
+      if (!status) {
+        res.status(404).json({ message: 'No account for this person' });
+        return;
+      }
+      res.json({ data: status });
+    } catch (err) {
+      fail(res, err, 'data status');
     }
   },
 

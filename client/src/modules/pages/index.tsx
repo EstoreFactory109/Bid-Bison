@@ -24,6 +24,7 @@ import { GlobalContext } from "../../commonContext";
 import { MakeApiCall } from "../../apis/make-api-call";
 import AgencyInactive from "./agency-inactive";
 import SubscriptionLocked from "./subscription-locked";
+import DataLoading, { useFirstFetchHold } from "./data-loading";
 import AddPhoneModal from "./add-phone-modal";
 import SubscriptionPausedModal from "./subscription-paused-modal";
 import { isSetupIncomplete } from "../../core/auth/setupStatus";
@@ -91,6 +92,8 @@ const PageIndex = () => {
   const [subscriptionBlocked, setSubscriptionBlocked] = useState(() =>
     isSubscriptionBlocked()
   );
+  // eStore Factory clients wait on DataLoading until their first Amazon fetch is in.
+  const firstFetchHold = useFirstFetchHold(!isTokenChecking);
   const contextValue = useContext(GlobalContext);
   const selectedAccountKey = (contextValue as any)?.data?.selected_account ?? "";
 
@@ -329,6 +332,8 @@ const PageIndex = () => {
         <BrandSplash />
       ) : agencyBlocked ? (
         <AgencyInactive />
+      ) : firstFetchHold && !subscriptionBlocked ? (
+        <DataLoading status={firstFetchHold} />
       ) : subscriptionBlocked && !isUnlockedPath(location.pathname) ? (
         // Unlike the agency lockout, this one keeps the billing, settings and
         // support routes reachable — otherwise "Choose a Plan" would have
