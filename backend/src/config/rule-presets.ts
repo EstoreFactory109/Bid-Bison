@@ -28,6 +28,7 @@ import type {
   BidChangeType,
   BidValueType,
 } from '../types/advertising.types.js';
+import { strategyNameKey } from '../utils/strategy-name.util.js';
 
 /** One criterion of a tier. `ofTarget`/`ofBreakEven` mark a value as a multiple of T/BE. */
 export interface PresetCriterion {
@@ -625,10 +626,9 @@ export const PRESET_DEFAULT_BID_CEILING = 2.5;
  * so dashes, commas and spacing are ignored when matching.
  */
 export function getPresetByName(name: string | null | undefined): RulePreset | undefined {
-  const norm = (s: string): string => s.toLowerCase().replace(/[\u2014\u2013,\-]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!name) return undefined;
-  const want = norm(name);
-  return RULE_PRESETS.find((p) => norm(p.name) === want);
+  const want = strategyNameKey(name);
+  return RULE_PRESETS.find((p) => strategyNameKey(p.name) === want);
 }
 
 export function getPresetByKey(key: string): RulePreset | undefined {

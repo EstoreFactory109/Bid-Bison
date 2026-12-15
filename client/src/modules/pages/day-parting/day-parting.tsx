@@ -417,6 +417,9 @@ const Dayparting = () => {
                   </div>
                 ) : (
                   <>
+                    <p className="text-gray-700 fs-6 mb-3">
+                      Day Parting raises or lowers bids by hour of the day. Add a schedule to start.
+                    </p>
                     <NoDataTable columns={columns} type="no-data" />
                   </>
                 )}

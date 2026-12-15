@@ -32,6 +32,7 @@ import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { changeEventService, type ChangeEventInput } from './change-event.service.js';
 import { strategyInsightsService } from './strategy-insights.service.js';
 import { noEmDash } from '../utils/plain-text.util.js';
+import { strategyNameFor, strategyRenameFor, uniqueStrategyBase, uniqueStrategyName } from '../utils/strategy-name.util.js';
 import { round2 } from '../utils/number.util.js';
 import { requireTenantDbName } from '../repositories/tenant-lookup.repository.js';
 import { bidRuleCampaigns, isScheduledBidRule, setsBids, subRuleCampaigns, withoutCampaigns } from '../utils/bid-lever.util.js';
@@ -671,23 +672,36 @@ async function writeTierRules(
   }
 }
 
-/** The name a strategy carries: "<preset name> · N campaigns". */
-export function strategyNameFor(presetName: string, campaignCount: number): string {
-  return `${presetName} · ${campaignCount} campaign${campaignCount === 1 ? '' : 's'}`;
-}
+// Strategy names (utils/strategy-name.util.ts), re-exported for the callers that import them here.
+export { strategyNameFor, strategyRenameFor };
 
 /**
- * The new name of a strategy whose campaign list now holds `campaignCount` campaigns, or
- * undefined to keep it: only a name of the "<preset name> · N campaigns" form is renamed (any N,
- * so a count that went stale is put right), a name the seller chose is kept. Adding campaigns
- * used to leave the count as it was (That Mouse, Nov 2026: "· 1 campaign" over 2). Pure.
+ * The other AI strategy names of the marketplace that the AI Strategies page lists (switched-off
+ * strategies a later Autopilot plan replaced are hidden there, as in listActiveStrategies): a new
+ * name must differ from all of them. Leaving the replaced ones out keeps Autopilot's weekly plans
+ * from counting up ("... 2", "... 3", ...) for ever.
  */
-export function strategyRenameFor(name: unknown, presetName: unknown, campaignCount: number): string | undefined {
-  if (typeof name !== 'string' || typeof presetName !== 'string' || !presetName) return undefined;
-  const m = /^(.*) · \d+ campaigns?$/.exec(name);
-  if (!m || m[1] !== presetName) return undefined;
-  const next = strategyNameFor(presetName, campaignCount);
-  return next === name ? undefined : next;
+async function strategyNamesOf(dbName: string, marketplaceId: string, exceptId?: number): Promise<string[]> {
+  const [[rows], replaced] = await Promise.all([
+    getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT id, name, rule_status FROM master_rule_data
+       WHERE marketplace_id = ? AND rule_mode = ? AND deleted_at IS NULL`,
+      [marketplaceId, STRATEGY_RULE_MODE],
+    ),
+    autopilotRepository.replacedMasterIds(dbName).catch(() => new Set<number>()),
+  ]);
+  return (rows as RowDataPacket[])
+    .filter((r) => Number(r['id']) !== exceptId)
+    .filter((r) => !(replaced.has(Number(r['id'])) && String(r['rule_status'] ?? '') !== 'ACTIVE'))
+    .map((r) => String(r['name'] ?? ''));
+}
+
+/** strategyNamesOf, or none when it cannot be read: a name that may repeat never blocks an apply. */
+async function strategyNamesOrNone(dbName: string, marketplaceId: string, exceptId?: number): Promise<string[]> {
+  return strategyNamesOf(dbName, marketplaceId, exceptId).catch((err: Error) => {
+    logger.warn(`rule-preset: could not read strategy names marketplace=${marketplaceId}: ${err.message}`);
+    return [];
+  });
 }
 
 /**
@@ -813,9 +827,10 @@ export const rulePresetService = {
     if (input.activate) await settleStrategyOverlaps(dbName, input.marketplace_id, [String(input.campaign_id)], input.take_over_campaign_ids, preset.name);
 
     const campaignList = { [input.campaign_id]: input.campaign_name ?? input.campaign_id };
-    const strategyName =
-      input.strategy_name?.trim() ||
-      `${preset.name} · ${input.campaign_name ?? input.campaign_id}`;
+    const strategyName = uniqueStrategyBase(
+      input.strategy_name?.trim() || `${preset.name} · ${input.campaign_name ?? input.campaign_id}`,
+      await strategyNamesOrNone(dbName, input.marketplace_id),
+    );
 
     const result = await createStrategyFromPreset(dbName, userId, preset, campaignList, {
       marketplace_id: input.marketplace_id,
@@ -1000,7 +1015,7 @@ export const rulePresetService = {
       bid_floor: bidFloor,
       bid_ceiling: bidCeiling,
     };
-    const name = strategyNameFor(preset.name, Object.keys(campaignList).length);
+    const name = uniqueStrategyName(preset.name, Object.keys(campaignList).length, await strategyNamesOrNone(dbName, marketplaceId, masterRuleId));
 
     await advertisingRepository.updateMasterRule(dbName, masterRuleId, {
       name: name.slice(0, 100),
@@ -1178,13 +1193,15 @@ export const rulePresetService = {
     // Split into chunks that fit the TEXT campaign_list column (~64KB). Normal applies are
     // one chunk → one strategy; only very large selections produce multiple strategies.
     const chunks = chunkCampaignMap(campaignList);
+    // One base for every part, unique on the marketplace: "<preset>", else "<preset> 2", ...
+    const base = uniqueStrategyBase(preset.name, await strategyNamesOrNone(dbName, input.marketplace_id));
     const ids: number[] = [];
     for (let i = 0; i < chunks.length; i++) {
       const part = chunks[i]!;
       const partN = Object.keys(part).length;
       const name = chunks.length === 1
-        ? strategyNameFor(preset.name, partN)
-        : `${preset.name} · ${partN} campaigns (part ${i + 1}/${chunks.length})`;
+        ? strategyNameFor(base, partN)
+        : `${base} · ${partN} campaigns (part ${i + 1}/${chunks.length})`;
       const result = await createStrategyFromPreset(dbName, userId, preset, part, {
         marketplace_id: input.marketplace_id,
         marketplace_name: input.marketplace_name,

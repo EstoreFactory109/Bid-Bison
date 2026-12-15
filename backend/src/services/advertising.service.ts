@@ -57,6 +57,8 @@ import {
   parseJsonColumn, summarizeSbAds, toStringList,
 } from '../utils/sb-creative.util.js';
 import { logger } from '../utils/logger.js';
+import { nextRuleRunAt, parseRunSummary } from '../utils/rule-run-summary.util.js';
+import { campaignReportRuleMinute } from '../utils/jitter.util.js';
 import { lifecycleActivationService } from './lifecycle-activation.service.js';
 import type {
   CampaignListQuery, AllCampaignsQuery, PortfolioListQuery,
@@ -1888,11 +1890,22 @@ export const advertisingService = {
       limit, offset,
     );
 
+    // Last run (what it checked and changed) and next run, shown per rule on the Rule Book: a run
+    // that changed nothing writes no log row, so the list was the only place to show it ran.
+    const summaries = await advertisingRepository
+      .ruleRunSummaries(dbName, (rows as Record<string, unknown>[]).map((r) => Number(r['id'])))
+      .catch((err: Error) => {
+        logger.warn(`listRules: run summaries not read: ${err.message}`);
+        return new Map<number, unknown>();
+      });
+    const nowSec = Math.floor(Date.now() / 1000);
     const parsed = (rows as Record<string, unknown>[]).map(r => ({
       ...r,
       campaign_list:     safeJsonParse(r['campaign_list'], {}),
       asin_included:     safeJsonParse(r['asin_included'], []),
       schedule_week_days: safeJsonParse(r['schedule_week_days'], []),
+      last_run_summary:  parseRunSummary(summaries.get(Number(r['id']))),
+      next_run_at:       nextRuleRunAt(r, nowSec, campaignReportRuleMinute(userId, String(r['marketplace_id'] ?? ''))),
     }));
 
     // Stock rules: each row carries its levels as the guard reads them and the other rules
