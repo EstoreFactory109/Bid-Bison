@@ -3,7 +3,9 @@
  * Bid Bison opened from eStore Factory should feel like one product:
  * - the logo splash (not a "Signing you in" page) while it signs the person in, carrying on where the last splash was;
  * - Account & Settings under the gear, going straight to eStore Factory's account page (no Settings row in the list);
- * - the top-right menu lists only the Amazon FBA Refunds Tool, going to eStore Factory's services page.
+ * - the top-right menu lists only the Amazon FBA Refunds Tool, going to eStore Factory's services page;
+ * - a search box in the sidebar finds pages, tabs and account settings (like SellerQI's and Refunzo's);
+ * - the start-up splash stays while the app's own splash is up.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -29,6 +31,7 @@ const { BrandSplash, splashPhaseMs, SPLASH_CYCLE_MS } = await import('../../modu
 const { default: OtherAppsMenu } = await import('../../component/other-apps-menu/other-apps-menu');
 const { default: Sidebar } = await import('../../modules/layout/sidebar');
 const { default: getSidebarPayload } = await import('../../modules/layout/sidebar/lib');
+const { buildNavEntries, findNavMatches } = await import('../../modules/layout/sidebar/lib/nav-search');
 
 const seller = (billingOwner: string | null) => ({
   name: 'Test Seller',
@@ -94,6 +97,17 @@ describe('the splash', () => {
     expect(screen.queryByRole('button', { name: /sign in/i })).toBeNull();
   });
 
+  it('keeps the start-up splash up while it shows, and lets it go after', () => {
+    const boot = { ready: vi.fn(), hold: vi.fn(), release: vi.fn() };
+    window.__bbBoot = boot;
+    const { unmount } = render(<BrandSplash />);
+    expect(boot.hold).toHaveBeenCalledTimes(1);
+    expect(boot.release).not.toHaveBeenCalled();
+    unmount();
+    expect(boot.release).toHaveBeenCalledTimes(1);
+    delete window.__bbBoot;
+  });
+
   it('carries on from the first splash instead of starting again', () => {
     window.__splashT0 = 1000;
     expect(splashPhaseMs(1000)).toBe(0);
@@ -145,5 +159,42 @@ describe('the other tools menu', () => {
     expect(items[0]).toHaveAttribute('href', 'https://access.esf.example/service-selection/');
     expect(items[0]).not.toHaveAttribute('target');
     expect(screen.queryByText('SellerQI')).toBeNull();
+  });
+});
+
+describe('the sidebar search', () => {
+  const labels = (query: string, entries = buildNavEntries(getSidebarPayload().users)) =>
+    findNavMatches(entries, query).map((e) => e.label);
+
+  it('finds pages by name, by another word for them, and with a small typo', () => {
+    expect(labels('harvest')[0]).toBe('Keyword Harvesting');
+    expect(labels('campain')).toContain('Campaign');
+    expect(labels('change log')[0]).toBe('History');
+    expect(labels('zzzz')).toEqual([]);
+  });
+
+  it('finds the tabs inside a page', () => {
+    expect(labels('rule book')[0]).toBe('Rule Book');
+    expect(labels('stock')).toContain('Stock Rules');
+  });
+
+  it("never offers a page the person's menu does not have", () => {
+    expect(labels('manage user')).not.toContain('Manage User');
+    expect(labels('email logs')).toEqual([]);
+  });
+
+  it('is in the sidebar and opens eStore Factory account pages for an eStore Factory seller', () => {
+    renderSidebar(seller('esf'));
+    const box = screen.getByRole('combobox', { name: 'Search pages' });
+    fireEvent.change(box, { target: { value: 'billing' } });
+    const option = screen.getAllByRole('option')[0];
+    expect(option).toHaveTextContent('Plans & Billing');
+    expect(option).toHaveTextContent('Account & Settings');
+  });
+
+  it('says so when nothing matches', () => {
+    renderSidebar(seller('esf'));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Search pages' }), { target: { value: 'qqqqqq' } });
+    expect(screen.getByText('Nothing matches that. Try another word.')).toBeInTheDocument();
   });
 });

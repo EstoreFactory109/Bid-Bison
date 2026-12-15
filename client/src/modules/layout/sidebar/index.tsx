@@ -2,6 +2,8 @@ import { Dropdown, Menu, Popover, theme } from "antd";
 import React, { useContext } from "react";
 import getSidebarPayload from "./lib";
 import { SidebarWrapper } from "./style";
+import NavSearch from "./nav-search";
+import { buildNavEntries, type NavEntry } from "./lib/nav-search";
 import { useLocation, useNavigate } from "react-router-dom";
 import { GlobalContext } from "../../../commonContext";
 import { PhotoUrl, safeJsonParse } from "../../../config";
@@ -91,6 +93,33 @@ const Sidebar = (props) => {
     "/keyword-management/keyword-targeting": "/keyword-management/keyword-harvesting",
   };
 
+  // What the sidebar search can find: the menu shown here, its pages' tabs, and the gear's account rows.
+  const showsAccountRows =
+    contextValue?.data?.user_type != 1 &&
+    !isAccountManagerUserType(contextValue?.data?.user_type) &&
+    !isAccountManagerSession();
+  const accountEntries: NavEntry[] = !showsAccountRows
+    ? []
+    : esfAccount
+    ? ESF_ACCOUNT_ROWS.map(({ tab, label }) => ({
+        label,
+        path: tab === "subscription" && !esfBillsAccount() ? "/subscription-plan" : esfAccountUrl(tab),
+        section: "Account & Settings",
+        keywords:
+          tab === "subscription"
+            ? ["billing", "plan", "invoices", "payment", "card", "subscription"]
+            : tab === "amazon"
+            ? ["amazon", "seller central", "ads", "connect", "marketplace", "reconnect"]
+            : tab === "support"
+            ? ["help", "contact", "ticket"]
+            : ["profile", "account", "password", "settings", "name", "email"],
+      }))
+    : [
+        { label: "My Profile", path: "/setting", section: "Account & Settings", keywords: ["profile", "account", "password", "settings"] },
+        { label: "Account Settings", path: "/callbacksp", section: "Account & Settings", keywords: ["amazon", "seller central", "ads", "connect", "marketplace", "settings"] },
+      ];
+  const navEntries = buildNavEntries(getMenuItems(), accountEntries);
+
   const selectedMenu = () => {
     const path = location?.pathname || "/";
     return MENU_ALIASES[path] ?? path;
@@ -157,10 +186,12 @@ const Sidebar = (props) => {
           </div>
         </div>
 
+        <NavSearch entries={navEntries} onNavigate={() => setSidebarToggle(false)} />
+
         <div
           className="aside-menu flex-column-fluid px-3 mb-9"
           id="kt_aside_menu"
-          style={{ overflowY: "auto", height: "calc(100vh - 260px)" }}
+          style={{ overflowY: "auto", height: "calc(100vh - 308px)" }}
         >
           <div
             className="w-100 d-flex"

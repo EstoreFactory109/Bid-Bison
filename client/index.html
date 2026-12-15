@@ -5,10 +5,20 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <link rel="shortcut icon" href="/assets/media/favicon.png" />
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter:300,400,500,600,700" />
-  <link href="/assets/css/plugins.bundle.css" rel="stylesheet" type="text/css" />
-  <link href="/assets/css/style.bundle.css" rel="stylesheet" type="text/css" />
-  <link href="/assets/css/style.css" rel="stylesheet" type="text/css" />
+  <!-- The big stylesheets load without holding up the first paint, so the splash (top of <body>) shows at once
+       instead of a white screen. media="print" then "all" on load is the usual way; the splash covers the app
+       until every one of them is in (window.__bbBoot below), so nothing shows unstyled. -->
+  <script>window.__bbCssLeft = 4; window.__bbCssIn = function () { window.__bbCssLeft -= 1; if (window.__bbBoot) window.__bbBoot.check(); };</script>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter:300,400,500,600,700" media="print" onload="this.media='all';__bbCssIn()" onerror="__bbCssIn()" />
+  <link href="/assets/css/plugins.bundle.css" rel="stylesheet" type="text/css" media="print" onload="this.media='all';__bbCssIn()" onerror="__bbCssIn()" />
+  <link href="/assets/css/style.bundle.css" rel="stylesheet" type="text/css" media="print" onload="this.media='all';__bbCssIn()" onerror="__bbCssIn()" />
+  <link href="/assets/css/style.css" rel="stylesheet" type="text/css" media="print" onload="this.media='all';__bbCssIn()" onerror="__bbCssIn()" />
+  <noscript>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter:300,400,500,600,700" />
+    <link href="/assets/css/plugins.bundle.css" rel="stylesheet" type="text/css" />
+    <link href="/assets/css/style.bundle.css" rel="stylesheet" type="text/css" />
+    <link href="/assets/css/style.css" rel="stylesheet" type="text/css" />
+  </noscript>
 
   <!-- defer: still run in this order and before the app, but no longer block the first paint. -->
   <script defer src="/assets/js/plugins.bundle.js"></script>
@@ -78,41 +88,90 @@
 <body class="">
   <noscript><img height="1" width="1" style="display:none"
       src="https://www.facebook.com/tr?id=1512950013707209&ev=PageView&noscript=1" /></noscript>
-  <div class="d-flex flex-column flex-root" id="root">
-    <!-- Shown until the app starts (React replaces everything inside #root). The same splash the app shows while it
-         works out where to send the user (BrandSplash in src/modules/pages/style.tsx); copied here because this runs
-         before any of the app's code or styles exist. Keep the two in step. window.__splashT0 lets the app's splash
-         carry on from where this one is instead of starting again. -->
-    <script>window.__splashT0 = performance.now();</script>
-    <div id="boot-loader" role="status" aria-label="Bid Bison is loading" style="position:fixed;inset:0;z-index:2000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;padding:24px 16px;box-sizing:border-box;background:#0f1117;font-family:Inter,Helvetica,sans-serif;">
-      <div class="bb-boot-logo" aria-hidden="true">
-        <img class="bb-boot-outline" src="/assets/media/bidbison_logo.png" alt="" />
-        <img class="bb-boot-colour" src="/assets/media/bidbison_logo.png" alt="" />
-      </div>
-      <div class="bb-boot-powered" aria-hidden="true">
-        <span>Powered by</span>
-        <img src="/assets/media/estore_factory_logo.svg" alt="" />
-      </div>
-      <div id="boot-text" style="display:none;color:#9a9cae;text-align:center;"></div>
-      <button id="boot-reload" type="button" onclick="location.reload()" style="display:none;padding:8px 18px;border:0;border-radius:6px;background:#e6332a;color:#fff;cursor:pointer;">Reload</button>
+  <!-- The start-up splash: the first thing drawn, above the app (outside #root, so React does not replace it). It
+       stays until the stylesheets are in, the app has started and no loading splash of the app is up (BrandSplash in
+       src/modules/pages/style.tsx holds it). Then, as on SellerQI, it waits for the moment the logo is in its colours,
+       holds it there and fades out, showing the page. Same look and keyframes as BrandSplash: keep them in step.
+       window.__splashT0 lets a later BrandSplash carry on from where this one is instead of starting again. -->
+  <script>window.__splashT0 = performance.now();</script>
+  <div id="boot-loader" role="status" aria-label="Bid Bison is loading" style="position:fixed;inset:0;z-index:2100;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;padding:24px 16px;box-sizing:border-box;background:#0f1117;font-family:Inter,Helvetica,sans-serif;">
+    <div class="bb-boot-logo" aria-hidden="true">
+      <img class="bb-boot-outline" src="/assets/media/bidbison_logo.png" alt="" />
+      <img class="bb-boot-colour" src="/assets/media/bidbison_logo.png" alt="" />
     </div>
-    <style>
-      #boot-loader .bb-boot-logo { position: relative; width: min(62vw, 240px); aspect-ratio: 958 / 663; }
-      #boot-loader .bb-boot-logo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; animation-duration: 3000ms; animation-iteration-count: infinite; }
-      #boot-loader .bb-boot-outline { filter: brightness(0) drop-shadow(1px 0 0 #E5484D) drop-shadow(-1px 0 0 #E5484D) drop-shadow(0 1px 0 #E5484D) drop-shadow(0 -1px 0 #E5484D); animation-name: bb-splash-outline; }
-      #boot-loader .bb-boot-colour { filter: drop-shadow(1px 0 0 #E5484D) drop-shadow(-1px 0 0 #E5484D) drop-shadow(0 1px 0 #E5484D) drop-shadow(0 -1px 0 #E5484D); animation-name: bb-splash-colour; }
-      #boot-loader .bb-boot-powered { display: flex; flex-direction: column; align-items: center; gap: 8px; animation: bb-splash-powered 3000ms infinite; }
-      #boot-loader .bb-boot-powered span { font-size: 10px; line-height: 1; letter-spacing: 0.18em; text-transform: uppercase; color: #9a9cae; }
-      #boot-loader .bb-boot-powered img { width: 108px; height: auto; }
-      @keyframes bb-splash-outline { 0% { opacity: 0; transform: scale(0.92); } 15% { opacity: 1; transform: scale(1); } 40% { opacity: 1; transform: scale(1); } 60% { opacity: 0; transform: scale(1); } 100% { opacity: 0; transform: scale(1); } }
-      @keyframes bb-splash-colour { 0%, 40% { opacity: 0; } 65% { opacity: 1; } 90% { opacity: 1; } 100% { opacity: 0; } }
-      @keyframes bb-splash-powered { 0%, 50% { opacity: 0; transform: translateY(8px); } 70% { opacity: 1; transform: translateY(0); } 90% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; transform: translateY(0); } }
-      @media (prefers-reduced-motion: reduce) { #boot-loader .bb-boot-logo img, #boot-loader .bb-boot-powered { animation: none; } #boot-loader .bb-boot-outline { opacity: 0; } }
-    </style>
+    <div class="bb-boot-powered" aria-hidden="true">
+      <span>Powered by</span>
+      <img src="/assets/media/estore_factory_logo.svg" alt="" />
+    </div>
+    <div id="boot-text" style="display:none;color:#9a9cae;text-align:center;"></div>
+    <button id="boot-reload" type="button" onclick="location.reload()" style="display:none;padding:8px 18px;border:0;border-radius:6px;background:#e6332a;color:#fff;cursor:pointer;">Reload</button>
+  </div>
+  <style>
+    #boot-loader .bb-boot-logo { position: relative; width: min(62vw, 240px); aspect-ratio: 958 / 663; }
+    #boot-loader .bb-boot-logo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; animation-duration: 3000ms; animation-iteration-count: infinite; }
+    #boot-loader .bb-boot-outline { filter: brightness(0) drop-shadow(1px 0 0 #E5484D) drop-shadow(-1px 0 0 #E5484D) drop-shadow(0 1px 0 #E5484D) drop-shadow(0 -1px 0 #E5484D); animation-name: bb-splash-outline; }
+    #boot-loader .bb-boot-colour { filter: drop-shadow(1px 0 0 #E5484D) drop-shadow(-1px 0 0 #E5484D) drop-shadow(0 1px 0 #E5484D) drop-shadow(0 -1px 0 #E5484D); animation-name: bb-splash-colour; }
+    #boot-loader .bb-boot-powered { display: flex; flex-direction: column; align-items: center; gap: 8px; animation: bb-splash-powered 3000ms infinite; }
+    #boot-loader .bb-boot-powered span { font-size: 10px; line-height: 1; letter-spacing: 0.18em; text-transform: uppercase; color: #9a9cae; }
+    #boot-loader .bb-boot-powered img { width: 108px; height: auto; }
+    @keyframes bb-splash-outline { 0% { opacity: 0; transform: scale(0.92); } 15% { opacity: 1; transform: scale(1); } 40% { opacity: 1; transform: scale(1); } 60% { opacity: 0; transform: scale(1); } 100% { opacity: 0; transform: scale(1); } }
+    @keyframes bb-splash-colour { 0%, 40% { opacity: 0; } 65% { opacity: 1; } 90% { opacity: 1; } 100% { opacity: 0; } }
+    @keyframes bb-splash-powered { 0%, 50% { opacity: 0; transform: translateY(8px); } 70% { opacity: 1; transform: translateY(0); } 90% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; transform: translateY(0); } }
+    @media (prefers-reduced-motion: reduce) { #boot-loader .bb-boot-logo img, #boot-loader .bb-boot-powered { animation: none; } #boot-loader .bb-boot-outline { opacity: 0; } }
+  </style>
+  <style>
+    #boot-loader { transition: opacity .4s ease; }
+    #boot-loader.bb-boot--done .bb-boot-logo img,
+    #boot-loader.bb-boot--done .bb-boot-powered { animation: none; }
+    #boot-loader.bb-boot--done .bb-boot-outline { opacity: 0; }
+    #boot-loader.bb-boot--done .bb-boot-colour,
+    #boot-loader.bb-boot--done .bb-boot-powered { opacity: 1; transform: none; }
+    #boot-loader.bb-boot--out { opacity: 0; pointer-events: none; }
+  </style>
+  <script>
+    // Takes the start-up splash away once the page is really ready (see the note above). ready() comes from main.tsx
+    // once the app has drawn; hold()/release() from the app's own loading splash; check() from each stylesheet.
+    window.__bbBoot = (function () {
+      var el = document.getElementById('boot-loader');
+      var t0 = window.__splashT0 || performance.now();
+      var CYCLE = 3000, COLOUR_FROM = 1950, COLOUR_TO = 2600; // the logo is fully in colour 65% to 90% of a cycle
+      var MIN_MS = 1500, HOLD_MS = 500, FADE_MS = 400, CSS_WAIT_MS = 8000;
+      var started = false, holds = 0, gone = false;
+      function cssIn() { return window.__bbCssLeft <= 0 || performance.now() - t0 > CSS_WAIT_MS; }
+      function finish() {
+        el.classList.add('bb-boot--done');
+        setTimeout(function () {
+          el.classList.add('bb-boot--out');
+          setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, FADE_MS + 50);
+        }, HOLD_MS);
+      }
+      function check() {
+        if (gone || !started || holds > 0 || !cssIn()) return;
+        gone = true;
+        var now = performance.now() - t0;
+        var at = Math.max(now, MIN_MS);
+        var phase = at % CYCLE;
+        // Freeze only while the logo is already in colour, so nothing jumps.
+        if (phase < COLOUR_FROM) at += COLOUR_FROM - phase;
+        else if (phase > COLOUR_TO) at += CYCLE - phase + COLOUR_FROM;
+        setTimeout(finish, at - now);
+      }
+      // A splash leaving and the next one arriving happen in one render: look again on the next tick.
+      function later() { setTimeout(check, 0); }
+      setTimeout(later, CSS_WAIT_MS + 50);
+      return {
+        ready: function () { started = true; later(); },
+        hold: function () { holds += 1; },
+        release: function () { holds = Math.max(0, holds - 1); later(); },
+        check: later
+      };
+    })();
+  </script>
+  <div class="d-flex flex-column flex-root" id="root">
   </div>
   <script>
-    // If the app has not started (slow connection, a file that failed to load), say so
-    // instead of leaving an empty page. Does nothing once React has replaced #root.
+    // If the app has not started (slow connection, a file that failed to load), say so on the splash
+    // instead of leaving it spinning. Does nothing once the splash has gone.
     (function () {
       function show(msg) {
         var t = document.getElementById('boot-text'), b = document.getElementById('boot-reload');

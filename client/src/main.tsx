@@ -10,3 +10,6 @@ root.render(
     <App />
   </ErrorBoundary>
 );
+
+// The start-up splash (index.html) leaves once the app has drawn its first screen.
+requestAnimationFrame(() => requestAnimationFrame(() => window.__bbBoot?.ready()));

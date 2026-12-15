@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import styled from "styled-components";
 
 /**
@@ -89,6 +89,8 @@ export const SPLASH_CYCLE_MS = 3000;
 declare global {
   interface Window {
     __splashT0?: number;
+    /** The start-up splash in index.html: it stays up while the app shows a loading splash of its own. */
+    __bbBoot?: { ready: () => void; hold: () => void; release: () => void };
   }
 }
 
@@ -200,6 +202,12 @@ const SplashWrapper = styled.div`
  *  colours, then "Powered by eStore Factory" comes up under it. */
 export const BrandSplash = () => {
   const [phase] = useState(splashPhaseMs);
+  // While the app is still working out where to go, the start-up splash above it stays, so the logo
+  // animation never restarts or flickers; it goes once this splash is gone too.
+  useEffect(() => {
+    window.__bbBoot?.hold();
+    return () => window.__bbBoot?.release();
+  }, []);
   return (
     <SplashWrapper
       role="status"
