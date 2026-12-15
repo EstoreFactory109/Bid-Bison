@@ -8,6 +8,8 @@ import { safeCookie, safeLocal } from '../../core/storage/safeStorage';
 import { STORAGE_KEYS } from '../../core/storage/storageKeys';
 
 vi.stubEnv('VITE_ESF_URL', 'https://app.esf.example');
+// The API address too: a real VITE_ESF_API_URL in client/.env must not leak into these tests.
+vi.stubEnv('VITE_ESF_API_URL', '');
 vi.stubEnv('VITE_API_URL', 'https://api.bb.esf.example/api/v1/');
 
 let sent: Array<Record<string, unknown>> = [];

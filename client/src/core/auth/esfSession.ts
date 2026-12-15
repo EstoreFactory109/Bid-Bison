@@ -1,5 +1,6 @@
 import { API_BASE_URL } from "../api/endpointConfig";
 import { clearSession, setAuthToken, setSubUserToken } from "./tokenStorage";
+import { isAdminSession } from "./adminSession";
 
 /**
  * The common login (eStore Factory). People sign in once on eStore Factory, which sets its session cookie on the shared parent
@@ -116,3 +117,23 @@ export async function signOutEverywhere(): Promise<boolean> {
   }
   return false;
 }
+
+/** eStore Factory's account page, on one of its tabs (account, amazon, subscription, support). */
+export type EsfAccountTab = "account" | "amazon" | "subscription" | "support";
+export const esfAccountUrl = (tab: EsfAccountTab): string => `${ESF_URL}/account/#${tab}`;
+
+/**
+ * Profile, Amazon accounts, plans and support live on eStore Factory's account page for a seller who came in
+ * through eStore Factory (as on SellerQI). Staff inside an account, agencies and Bid Bison's own logins keep
+ * Bid Bison's pages.
+ */
+export const usesEsfAccountPages = (): boolean => {
+  if (!isEsfLoginEnabled() || !isEsfSession() || isAdminSession()) return false;
+  let type: string | null = null;
+  try {
+    type = localStorage.getItem("user_type");
+  } catch {
+    return false;
+  }
+  return type === "3" || type === "4";
+};
