@@ -8,6 +8,8 @@ import { safeCookie, safeLocal } from '../../core/storage/safeStorage';
 import { STORAGE_KEYS } from '../../core/storage/storageKeys';
 
 vi.stubEnv('VITE_ESF_URL', 'https://app.esf.example');
+// The API address too: a real VITE_ESF_API_URL in client/.env must not leak into these tests.
+vi.stubEnv('VITE_ESF_API_URL', '');
 vi.stubEnv('VITE_API_URL', 'https://api.bb.esf.example/api/v1/');
 
 let sent: Array<Record<string, unknown>> = [];
@@ -131,5 +133,24 @@ describe('signOutEverywhere', () => {
     expect(await esf.signOutEverywhere()).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(safeCookie.get(STORAGE_KEYS.TOKEN)).toBeNull();
+  });
+});
+
+describe('old Bid Bison pages replaced by eStore Factory', () => {
+  it('sends each one to its eStore Factory page', () => {
+    expect(esf.esfReplacementUrl('sign-up')).toBe('https://app.esf.example/sign-up/?service=bidbison');
+    expect(esf.esfReplacementUrl('forgot-password')).toBe('https://app.esf.example/forgot-password/?service=bidbison');
+    expect(esf.esfReplacementUrl('reset-password')).toBe('https://app.esf.example/forgot-password/?service=bidbison');
+    expect(esf.esfReplacementUrl('pricing')).toBe('https://app.esf.example/plans/bidbison/?service=bidbison');
+  });
+
+  it('redirects everyone except staff on the password pages', () => {
+    for (const page of ['sign-up', 'forgot-password', 'reset-password', 'pricing'] as const) {
+      expect(esf.redirectsToEsf(page, '')).toBe(true);
+    }
+    expect(esf.redirectsToEsf('forgot-password', '?staff=1')).toBe(false);
+    expect(esf.redirectsToEsf('reset-password', '?email=a%40b.com&staff=1')).toBe(false);
+    expect(esf.redirectsToEsf('sign-up', '?staff=1')).toBe(true);
+    expect(esf.redirectsToEsf('pricing', '?staff=1')).toBe(true);
   });
 });

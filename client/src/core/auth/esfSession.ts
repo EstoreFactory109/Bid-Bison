@@ -1,5 +1,6 @@
 import { API_BASE_URL } from "../api/endpointConfig";
 import { clearSession, setAuthToken, setSubUserToken } from "./tokenStorage";
+import { isAdminSession } from "./adminSession";
 
 /**
  * The common login (eStore Factory). People sign in once on eStore Factory, which sets its session cookie on the shared parent
@@ -27,6 +28,26 @@ export const isEsfSession = (): boolean => {
 /** eStore Factory sign-in; `?service=bidbison` makes it send the person back here (the address comes from its server). */
 export const esfPageUrl = (page: "sign-in" | "sign-up" | "forgot-password"): string =>
   `${ESF_URL}/${page}/?service=bidbison`;
+
+/** Bid Bison's own public pages that eStore Factory has replaced. */
+export type ReplacedPage = "sign-up" | "forgot-password" | "reset-password" | "pricing";
+
+/**
+ * Where an old Bid Bison page goes on eStore Factory. A password reset there is started from forgot password (its email
+ * carries the link), so /reset-password goes there too. Plans are bought on eStore Factory's Bid Bison plans page.
+ */
+export const esfReplacementUrl = (page: ReplacedPage): string => {
+  if (page === "pricing") return `${ESF_URL}/plans/bidbison/?service=bidbison`;
+  if (page === "reset-password") return esfPageUrl("forgot-password");
+  return esfPageUrl(page);
+};
+
+/** Bid Bison staff (`?staff=1`) keep the password pages; everything else goes to eStore Factory when it is on. */
+export const redirectsToEsf = (page: ReplacedPage, search: string): boolean => {
+  if (!isEsfLoginEnabled()) return false;
+  const staff = new URLSearchParams(search).get("staff") === "1";
+  return !(staff && (page === "forgot-password" || page === "reset-password"));
+};
 
 export const goToEsfSignIn = (): void => {
   window.location.assign(esfPageUrl("sign-in"));
@@ -116,3 +137,23 @@ export async function signOutEverywhere(): Promise<boolean> {
   }
   return false;
 }
+
+/** eStore Factory's account page, on one of its tabs (account, amazon, subscription, support). */
+export type EsfAccountTab = "account" | "amazon" | "subscription" | "support";
+export const esfAccountUrl = (tab: EsfAccountTab): string => `${ESF_URL}/account/#${tab}`;
+
+/**
+ * Profile, Amazon accounts, plans and support live on eStore Factory's account page for a seller who came in
+ * through eStore Factory (as on SellerQI). Staff inside an account, agencies and Bid Bison's own logins keep
+ * Bid Bison's pages.
+ */
+export const usesEsfAccountPages = (): boolean => {
+  if (!isEsfLoginEnabled() || !isEsfSession() || isAdminSession()) return false;
+  let type: string | null = null;
+  try {
+    type = localStorage.getItem("user_type");
+  } catch {
+    return false;
+  }
+  return type === "3" || type === "4";
+};

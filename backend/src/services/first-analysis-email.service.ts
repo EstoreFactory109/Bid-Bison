@@ -33,7 +33,7 @@ type FetchState = {
   coreFailed: number;    // core events that FAILED
 };
 
-async function getFetchState(dbName: string): Promise<FetchState | null> {
+export async function getFetchState(dbName: string): Promise<FetchState | null> {
   try {
     const pool = getTenantPool(dbName);
     const [aggRows] = await pool.query<RowDataPacket[]>(

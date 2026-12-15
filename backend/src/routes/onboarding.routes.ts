@@ -1,3 +1,4 @@
+import { firstFetchStatusService } from '../services/first-fetch-status.service.js';
 import { reportAccessIssues } from '../utils/sp-report-access.util.js';
 import { Router } from 'express';
 import { authMiddleware } from '../middleware/auth.middleware.js';
@@ -40,8 +41,10 @@ export function resolveSpMarketplace(
 router.get('/onboarding/status', async (req, res) => {
   try {
     const user = await userRepository.findById(req.user!.id);
+    // eStore Factory clients wait on a "loading your data" screen until their first Amazon fetch has arrived.
+    const firstFetch = user ? await firstFetchStatusService.forUser(user).catch(() => ({ state: 'loading' as const, done: 0, total: 0 })) : null;
     if (!user?.db_name) {
-      res.json({ status: true, data: { spConnected: false, adsConnected: false, spMarketplace: null, needsReconnect: [], reportAccess: [] } });
+      res.json({ status: true, data: { spConnected: false, adsConnected: false, spMarketplace: null, needsReconnect: [], reportAccess: [], firstFetch } });
       return;
     }
     const pool = getTenantPool(user.db_name);
@@ -88,6 +91,7 @@ router.get('/onboarding/status', async (req, res) => {
         spMarketplace: resolveSpMarketplace(rows),
         needsReconnect,
         reportAccess,
+        firstFetch,
       },
     });
   } catch {

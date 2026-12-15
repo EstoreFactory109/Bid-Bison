@@ -1,4 +1,5 @@
 import React from "react";
+import { EsfAccountGate } from "../modules/pages/setting/esf-account-redirect";
 
 // Every page is lazy: its code (and the chart / spreadsheet libraries it pulls in) loads when it is
 // first opened, inside PageRouter's Suspense, instead of with the app shell.
@@ -115,7 +116,7 @@ export default [
   },
   {
     path: "/add-amazon-account",
-    component: <AddAmazonAccount />,
+    component: <EsfAccountGate page=<AddAmazonAccount /> />,
     exact: true,
   },
   {
@@ -130,17 +131,17 @@ export default [
   },
   {
     path: "/setting",
-    component: <Setting />,
+    component: <EsfAccountGate page=<Setting /> />,
     exact: true,
   },
   {
     path: "/subscription-plan",
-    component: <Setting />,
+    component: <EsfAccountGate page=<Setting /> />,
     exact: true,
   },
   {
     path: "/support",
-    component: <Setting />,
+    component: <EsfAccountGate page=<Setting /> />,
     exact: true,
   },
   {
@@ -150,17 +151,17 @@ export default [
   },
   {
     path: "/subscription/checkout-success",
-    component: <SubscriptionSuccess />,
+    component: <EsfAccountGate page=<SubscriptionSuccess /> />,
     exact: true,
   },
   {
     path: "/subscription/checkout-cancel",
-    component: <CancelPayment />,
+    component: <EsfAccountGate page=<CancelPayment /> />,
     exact: true,
   },
   {
     path: "/profile",
-    component: <Setting />,
+    component: <EsfAccountGate page=<Setting /> />,
     exact: true,
   },
   {

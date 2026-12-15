@@ -5,7 +5,7 @@ import { BrandSplash } from "./modules/pages/style";
 import AnnouncementBanner from "./modules/layout/announcement-banner";
 import MobileGate from "./modules/layout/mobile-gate";
 import { trackPageView } from "./core/tracking/track";
-import { esfPageUrl, isEsfLoginEnabled } from "./core/auth/esfSession";
+import { esfReplacementUrl, redirectsToEsf, type ReplacedPage } from "./core/auth/esfSession";
 // import SignUp from "./modules/pages/auth/lib/sign-up";
 
 // The public pages load on first visit (the Suspense below shows the splash meanwhile), so a
@@ -36,14 +36,13 @@ function RouteTracker() {
 }
 
 /**
- * Common login: accounts are created and passwords reset on eStore Factory, so these pages send people there. Bid Bison staff
- * (`?staff=1`) keep the forgot-password page. Without VITE_ESF_URL the page renders as before.
+ * Common login: accounts are created, passwords reset and plans bought on eStore Factory, so these old pages send people
+ * there. Bid Bison staff (`?staff=1`) keep the forgot / reset password pages. Without VITE_ESF_URL the page renders as before.
  */
-function OnEsf({ page, children }: { page: "sign-up" | "forgot-password"; children: React.ReactNode }) {
-  const staff = new URLSearchParams(window.location.search).get("staff") === "1";
-  const redirect = isEsfLoginEnabled() && !(staff && page === "forgot-password");
+function OnEsf({ page, children }: { page: ReplacedPage; children: React.ReactNode }) {
+  const redirect = redirectsToEsf(page, window.location.search);
   useEffect(() => {
-    if (redirect) window.location.replace(esfPageUrl(page));
+    if (redirect) window.location.replace(esfReplacementUrl(page));
   }, [redirect, page]);
   return redirect ? <BrandSplash /> : <>{children}</>;
 }
@@ -63,10 +62,10 @@ function AppRouter() {
           <Route path="/sign-up" element={<OnEsf page="sign-up"><SignUp /></OnEsf>} />
           <Route path="/account-setup" element={<AccountSetup />} />
           <Route path="/forgot-password" element={<OnEsf page="forgot-password"><Forgotpassword /></OnEsf>} />
-          <Route path="/reset-password" element={<Resetpassword />} />
+          <Route path="/reset-password" element={<OnEsf page="reset-password"><Resetpassword /></OnEsf>} />
           {/* Account manager invitation: set a password, then sign in. */}
           <Route path="/accept-invite" element={<AcceptInvite />} />
-          <Route path="/pricing" element={<Pricing />} />
+          <Route path="/pricing" element={<OnEsf page="pricing"><Pricing /></OnEsf>} />
           {/* Email Unsubscribe links land here; it asks the person to sign in as that account first. */}
           <Route path="/unsubscribe" element={<Unsubscribe />} />
           {/* <Route path="/client-invitation" element={<ClientInvitation />} /> */}

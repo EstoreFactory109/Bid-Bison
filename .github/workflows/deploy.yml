@@ -148,6 +148,8 @@ jobs:
             VITE_API_URL=${{ secrets.VITE_API_URL }}
             VITE_PHOTO_URL=${{ secrets.VITE_PHOTO_URL }}
             VITE_APP_ENV=PRODUCTION
+            VITE_ESF_URL=${{ secrets.VITE_ESF_URL }}
+            VITE_ESF_API_URL=${{ secrets.VITE_ESF_API_URL }}
           cache-from: type=gha,scope=client
           cache-to: type=gha,mode=max,scope=client,ignore-error=true
 

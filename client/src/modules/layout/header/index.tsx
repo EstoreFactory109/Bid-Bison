@@ -3,12 +3,13 @@ import React, { useContext, useEffect, useState } from "react";
 import { GlobalContext } from "../../../commonContext";
 import { useLocation, useNavigate } from "react-router-dom";
 import { HeaderWrapper } from "./style";
-import { Button, Select, Tooltip } from "antd";
+import { Button, Dropdown, Select, Tooltip } from "antd";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification, safeJsonParse } from "../../../config";
 import { useTheme } from "../../../app/theme/ThemeContext";
 import { setAuthToken, setSubUserToken } from "../../../core/auth/tokenStorage";
 import { isAccountManagerSession } from "../../../core/auth/adminSession";
+import { esfAccountUrl, usesEsfAccountPages } from "../../../core/auth/esfSession";
 import { homePathForUserType, isAccountManagerUserType } from "../../../core/auth/userTypes";
 import AiPill from "../../../component/ai-activity/ai-pill";
 import OtherAppsMenu from "../../../component/other-apps-menu/other-apps-menu";
@@ -426,6 +427,29 @@ const Header = (props) => {
 
             {!hideAccountSettings && (
             <div className="d-flex align-items-center ms-3 ms-lg-4">
+              {usesEsfAccountPages() ? (
+                // Account & settings live on eStore Factory's account page, one tab per row (as on SellerQI).
+                <Dropdown
+                  trigger={["click"]}
+                  placement="bottomRight"
+                  menu={{
+                    items: ([
+                      ["account", "My Profile"],
+                      ["amazon", "Amazon Accounts"],
+                      ["subscription", "Plans & Billing"],
+                      ["support", "Support"],
+                    ] as const).map(([tab, label]) => ({ key: tab, label: <a href={esfAccountUrl(tab)}>{label}</a> })),
+                  }}
+                >
+                  <Button
+                    type="text"
+                    shape="circle"
+                    aria-label="Profile & Settings"
+                    icon={<UserOutlined style={{ fontSize: "16px" }} />}
+                    style={{ color: "var(--color-text-muted)", width: 36, height: 36, display: "flex", alignItems: "center", justifyContent: "center" }}
+                  />
+                </Dropdown>
+              ) : (
               <Tooltip title="Profile & Settings" placement="left">
                 <Button
                   type="text"
@@ -443,6 +467,7 @@ const Header = (props) => {
                   }}
                 />
               </Tooltip>
+              )}
             </div>
             )}
 

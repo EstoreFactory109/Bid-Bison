@@ -8,6 +8,7 @@ import { agencyAccessService } from './agency-access.service.js';
 import { toPublic } from './auth.service.js';
 import { logger } from '../utils/logger.js';
 import type { AuthResponse } from '../models/user.model.js';
+import { USER_TYPE } from '../constants/user-types.js';
 
 /**
  * The common login (eStore Factory). The person signs in once on eStore Factory, which sets the cookie `esf_at` (an RS256 JWT,
@@ -54,6 +55,25 @@ function sessionToken(user: { id: number; email: string }, expSec: number): stri
   );
 }
 
+/**
+ * eStore Factory's admin (SellerQI super admin: the token's `role` is `admin`) is Bid Bison's super admin with the same email,
+ * so one eStore Factory login opens the Bid Bison admin too. `ESF_ADMIN_USER_ID` pins one Bid Bison admin instead, for when
+ * the emails differ. Only an existing, not deleted super admin (user_type 1) is ever used; nothing is created.
+ */
+async function adminAccountFor(claims: Record<string, unknown>) {
+  if (claims.role !== 'admin') return undefined;
+  const pinned = Number(process.env['ESF_ADMIN_USER_ID'] ?? '');
+  const email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : '';
+  const user = Number.isInteger(pinned) && pinned > 0
+    ? await userRepository.findById(pinned)
+    : email ? await userRepository.findByEmail(email) : undefined;
+  if (!user || user.deleted_at || Number(user.user_type) !== USER_TYPE.ROLE_SUPER_ADMIN) {
+    throw new EsfSessionError(403, 'ESF_ADMIN_NOT_LINKED',
+      'No Bid Bison admin account uses your eStore Factory email. Ask for one to be set up, or sign in with your Bid Bison admin password.');
+  }
+  return user;
+}
+
 export const esfSessionService = {
   async exchange(cookieHeader: string | undefined): Promise<AuthResponse> {
     const auth = esfAuth();
@@ -71,10 +91,16 @@ export const esfSessionService = {
       throw new EsfSessionError(401, 'ESF_NO_SESSION', 'Your eStore Factory session has ended.');
     }
 
-    const row = await esfAccountRepository.findBySfUserId(claims.sub);
-    if (!row) throw new EsfSessionError(404, 'ESF_NOT_PROVISIONED', 'Your Bid Bison account is still being set up.');
-    const user = await userRepository.findById(row.id);
-    if (!user || user.deleted_at) throw new EsfSessionError(404, 'ESF_NOT_PROVISIONED', 'Your Bid Bison account is still being set up.');
+    // The admin is never a provisioned seller account: it opens the Bid Bison super admin.
+    const admin = await adminAccountFor(claims);
+    let user = admin;
+    if (!user) {
+      const row = await esfAccountRepository.findBySfUserId(claims.sub);
+      if (!row) throw new EsfSessionError(404, 'ESF_NOT_PROVISIONED', 'Your Bid Bison account is still being set up.');
+      user = await userRepository.findById(row.id);
+      if (!user || user.deleted_at) throw new EsfSessionError(404, 'ESF_NOT_PROVISIONED', 'Your Bid Bison account is still being set up.');
+    }
+    if (admin) logger.info(`esf session: eStore Factory admin signed in as Bid Bison admin userId=${admin.id}`);
 
     userRepository.stampLastActive(user.id).catch((err: unknown) => {
       logger.warn(`esf session: failed to stamp last_active_at for userId=${user.id}: ${String(err)}`);
