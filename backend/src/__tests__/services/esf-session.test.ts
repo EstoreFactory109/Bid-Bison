@@ -19,7 +19,7 @@ vi.mock('../../lib/esf-auth.js', async (importOriginal) => {
   };
 });
 vi.mock('../../repositories/esf-account.repository.js', () => ({ esfAccountRepository: { findBySfUserId: vi.fn() } }));
-vi.mock('../../repositories/user.repository.js', () => ({ userRepository: { findById: vi.fn(), stampLastActive: vi.fn(async () => undefined) } }));
+vi.mock('../../repositories/user.repository.js', () => ({ userRepository: { findById: vi.fn(), findByEmail: vi.fn(), stampLastActive: vi.fn(async () => undefined) } }));
 vi.mock('../../repositories/app-settings.repository.js', () => ({ appSettingsRepository: { getAutopilotEnabled: vi.fn(async () => true) } }));
 vi.mock('../../services/agency-access.service.js', () => ({ agencyAccessService: { resolveAccessStateForUser: vi.fn(async () => 'active') } }));
 vi.mock('../../services/auth.service.js', () => ({ toPublic: ({ password: _p, ...rest }: Record<string, unknown>) => rest }));
@@ -78,5 +78,45 @@ describe('POST /esf/session (esfSessionService.exchange)', () => {
   it('answers 404 while eStore Factory has not provisioned the account yet', async () => {
     vi.mocked(esfAccountRepository.findBySfUserId).mockResolvedValue(undefined as never);
     await rejectsWith(esfSessionService.exchange(cookie(esfToken())), 404, 'ESF_NOT_PROVISIONED');
+  });
+});
+
+describe('the eStore Factory admin', () => {
+  const boss = { id: 1, email: 'boss@example.com', password: 'hash', user_type: 1, deleted_at: null };
+  beforeEach(() => {
+    vi.mocked(userRepository.findByEmail).mockReset().mockResolvedValue(boss as never);
+    delete process.env['ESF_ADMIN_USER_ID'];
+  });
+
+  it('opens the Bid Bison super admin with the same email, never a provisioned seller account', async () => {
+    const out = await esfSessionService.exchange(cookie(esfToken({ role: 'admin', email: 'Boss@Example.com' })));
+    expect(userRepository.findByEmail).toHaveBeenCalledWith('boss@example.com');
+    expect(esfAccountRepository.findBySfUserId).not.toHaveBeenCalled();
+    expect(out.user_data).toMatchObject({ id: 1, user_type: 1, login_source: 'esf' });
+    expect((jwt.decode(out.auth_token) as Record<string, unknown>)['esf']).toBe(true);
+  });
+
+  it('uses ESF_ADMIN_USER_ID when set', async () => {
+    process.env['ESF_ADMIN_USER_ID'] = '5';
+    vi.mocked(userRepository.findById).mockResolvedValue({ ...boss, id: 5 } as never);
+    const out = await esfSessionService.exchange(cookie(esfToken({ role: 'admin' })));
+    expect(userRepository.findById).toHaveBeenCalledWith(5);
+    expect(out.user_data).toMatchObject({ id: 5 });
+    delete process.env['ESF_ADMIN_USER_ID'];
+  });
+
+  it('answers 403 when no Bid Bison super admin matches (a seller with that email is not enough)', async () => {
+    vi.mocked(userRepository.findByEmail).mockResolvedValue({ ...boss, user_type: 3 } as never);
+    await rejectsWith(esfSessionService.exchange(cookie(esfToken({ role: 'admin' }))), 403, 'ESF_ADMIN_NOT_LINKED');
+    vi.mocked(userRepository.findByEmail).mockResolvedValue(undefined as never);
+    await rejectsWith(esfSessionService.exchange(cookie(esfToken({ role: 'admin' }))), 403, 'ESF_ADMIN_NOT_LINKED');
+    vi.mocked(userRepository.findByEmail).mockResolvedValue({ ...boss, deleted_at: 1 } as never);
+    await rejectsWith(esfSessionService.exchange(cookie(esfToken({ role: 'admin' }))), 403, 'ESF_ADMIN_NOT_LINKED');
+  });
+
+  it('a seller token never reaches the admin, even with an admin email', async () => {
+    await esfSessionService.exchange(cookie(esfToken({ role: 'user', email: 'boss@example.com' })));
+    expect(userRepository.findByEmail).not.toHaveBeenCalled();
+    expect(esfAccountRepository.findBySfUserId).toHaveBeenCalled();
   });
 });
