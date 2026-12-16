@@ -38,6 +38,8 @@ import { describeEvent, describeForTool } from './bmate-describe.js';
 import { HISTORY_KINDS, isHistoryKind } from '../utils/history-kind.util.js';
 import { offAmazonReachOf } from '../utils/off-amazon.util.js';
 import { portfolioYmd } from '../utils/portfolio-budget.util.js';
+import { contentFacts, termCoverage } from '../utils/listing-content.util.js';
+import { listingContentService } from './listing-content.service.js';
 import { harvestReviewService } from './harvest-review.service.js';
 import { GRANULARITIES, MAX_BUCKETS, bucketCount, bucketSql, buildTrend, type Granularity, type RawBucket } from '../utils/metric-trend.util.js';
 import { sdAudienceItems } from '../utils/campaign-create.util.js';
@@ -931,6 +933,20 @@ export const BMATE_TOOLS: ToolDef[] = [
         sku: { type: 'string' }, asin: { type: 'string' },
         skus: { type: 'array', items: { type: 'string' }, maxItems: 20 },
         asins: { type: 'array', items: { type: 'string' }, maxItems: 20 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'listing_content',
+    description: 'What the seller\'s own listing says, read live from Amazon (SP-API Listings): title, bullet points, description and backend search terms, for up to 10 products by SKU or ASIN. Optional check_terms (e.g. the seller\'s converting search terms from list_search_terms): for each term it says whether it is in the title, which bullets, the description and the backend terms, so missing keywords can be named. Also plain facts: missing or short bullets, title over the usual limit, backend terms over 249 bytes or empty. Read only; it does not rewrite the listing. Backend terms exist only where the seller entered them.',
+    parameters: {
+      type: 'object',
+      properties: {
+        sku: { type: 'string' }, asin: { type: 'string' },
+        skus: { type: 'array', items: { type: 'string' }, maxItems: 10 },
+        asins: { type: 'array', items: { type: 'string' }, maxItems: 10 },
+        check_terms: { type: 'array', items: { type: 'string' }, maxItems: 30, description: 'Search terms to look for in the listing.' },
       },
       additionalProperties: false,
     },
@@ -2128,6 +2144,46 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
       returned: r.items.length, has_more: r.has_more, ...(r.has_more ? { next_offset: Math.floor(offset / limit) * limit + limit } : {}),
       note: 'Every change in the period, one row per change, newest first. An undone change and its undo both appear. These rows carry no can_undo.',
       changes: r.items.map((i) => describeEvent(i, r.currency)),
+    };
+  },
+
+  async listing_content(ctx, a) {
+    const listOf = (v: unknown, up: boolean): string[] =>
+      (Array.isArray(v) ? v : v == null ? [] : [v]).map((x) => String(x ?? '').trim()).filter(Boolean).map((x) => (up ? x.toUpperCase() : x));
+    const MAX = 10;
+    const skus = [...new Set([...listOf(a['skus'], false), ...listOf(a['sku'], false)])];
+    const asinsAsked = [...new Set([...listOf(a['asins'], true), ...listOf(a['asin'], true)])];
+    if (!skus.length && !asinsAsked.length) throw new ToolRefused('Give a sku or an asin (or skus / asins for several).');
+    const terms = [...new Set(listOf(a['check_terms'], false).map((t) => t.slice(0, 100)))].slice(0, 30);
+    const notFound: string[] = [];
+    for (const asin of asinsAsked) {
+      const rows = await latestListings(ctx, { asin });
+      // The active listing of the ASIN first; one SKU per ASIN.
+      const row = rows.find((r) => String(r['status'] ?? '').toLowerCase() === 'active') ?? rows[0];
+      if (row?.['seller_sku']) skus.push(String(row['seller_sku']));
+      else notFound.push(`ASIN ${asin}`);
+    }
+    const unique = [...new Set(skus)];
+    if (!unique.length) return { found: false, not_found: notFound, note: 'None of these are in this account\'s listings report.' };
+    let results;
+    try { results = await listingContentService.read(ctx.dbName, ctx.marketplaceId, unique.slice(0, MAX)); }
+    catch (err) { throw new ToolRefused(err instanceof Error ? err.message : 'The listing could not be read.'); }
+    return {
+      ...(notFound.length ? { not_found: notFound } : {}),
+      ...(unique.length > MAX ? { cut: `Only the first ${MAX} of ${unique.length} products were read.` } : {}),
+      note: 'Content as the seller stored it on Amazon. A+ content and images are not included. Backend search terms exist only where the seller entered them.',
+      products: results.map((r) => {
+        if (!r.ok) return { sku: r.sku, read: false, reason: r.reason, message: r.message };
+        const c = r.content;
+        return {
+          sku: c.sku, asin: c.asin, brand: c.brand, product_type: c.product_type, status: c.statuses,
+          title: c.title, title_chars: c.title_chars, bullets: c.bullets,
+          description: c.description ? c.description.slice(0, 1500) : null,
+          backend_terms: c.backend_terms, backend_bytes: c.backend_bytes,
+          amazon_issues: c.issues, facts: contentFacts(c),
+          ...(terms.length ? { term_check: termCoverage(terms, c) } : {}),
+        };
+      }),
     };
   },
 
