@@ -8,7 +8,7 @@ import { getTenantPool } from '../lib/tenant-db.js';
 import { normalizedSql } from '../repositories/keyword-entity.repository.js';
 import { SEARCH_TERM_REPORT } from '../utils/targeting-report.util.js';
 import { spCols, type AttributionWindow } from '../utils/attribution-window.util.js';
-import { aggregateNgrams, isWastedGram, wordsOf, type NgramStats, type TermStats } from '../utils/ngram.util.js';
+import { aggregateNgrams, isWastedGram, termMatchesNegative, termsWithAnyGram, wordsOf, type NgramStats, type TermStats } from '../utils/ngram.util.js';
 import { wasteMinClicks } from '../utils/ai-raise.util.js';
 import { brandList, brandMatcher } from '../utils/branded-terms.util.js';
 import { matchGroupLabel, monthEnd, trendStart } from '../utils/search-insights.util.js';
@@ -69,6 +69,13 @@ export interface NgramResult {
   waste_min_clicks: number;
   /** Spend of the grams flagged wasted, by size (a term's spend shows in each of its grams). */
   wasted_spend: Record<'1' | '2' | '3', number>;
+  /**
+   * What the wasted grams cost together, each search term counted ONCE: the distinct terms
+   * that hold at least one wasted gram, with their spend. This is the money blocking all the
+   * wasted grams would have saved over the period (not a forecast); the per-size figure above
+   * overlaps and must not be read as a total.
+   */
+  wasted_terms: { terms: number; spend: number; clicks: number };
   grams: NgramView[];
   total_matching: number;
 }
@@ -101,6 +108,7 @@ export async function ngramInsights(
   const wasted_spend = { '1': 0, '2': 0, '3': 0 } as Record<'1' | '2' | '3', number>;
   for (const g of views) if (g.wasted) wasted_spend[String(g.size) as '1' | '2' | '3'] = round2(wasted_spend[String(g.size) as '1' | '2' | '3'] + g.spend);
 
+  const wastedTerms = termsWithAnyGram(rows, views.filter((g) => g.wasted));
   const needle = opts.contains?.trim().toLowerCase();
   const filtered = views.filter((g) => (!opts.onlyWasted || g.wasted) && (!needle || g.gram.includes(needle)) && g.terms >= (opts.onlyWasted ? minTerms : 1));
   const sortBy = opts.sortBy ?? (opts.onlyWasted ? 'wasted' : 'spend');
@@ -118,6 +126,7 @@ export async function ngramInsights(
     totals: { spend: round2(totals.spend), sales: round2(totals.sales), orders: totals.orders, clicks: totals.clicks },
     waste_min_clicks: minClicks,
     wasted_spend,
+    wasted_terms: { terms: wastedTerms.terms, spend: round2(wastedTerms.spend), clicks: wastedTerms.clicks },
     grams: filtered.slice(opts.offset, opts.offset + opts.limit),
     total_matching: filtered.length,
   };
@@ -296,4 +305,48 @@ export async function matchTypeCompare(
       spend_share: total > 0 ? round2((spend / total) * 100) : null,
     };
   });
+}
+
+// ─── What a set of negatives would have blocked (negative card) ─────────────
+
+export interface NegativeImpact {
+  from: string;
+  to: string;
+  /** Distinct search terms of the ad group the negatives match. */
+  terms: number;
+  spend: number;
+  sales: number;
+  orders: number;
+  clicks: number;
+}
+
+/**
+ * The 'negatives' card line: over the period, what the ad group's search terms that these
+ * negatives match cost and brought (each term once, however many negatives match it). Sponsored
+ * Products. A negative that matches terms with orders would also have stopped those sales, so
+ * the orders are part of the answer.
+ */
+export async function negativeImpact(
+  dbName: string, marketplaceId: string, per: Period,
+  q: { campaignId: string; adGroupId: string; negatives: readonly string[]; matchType: 'NEGATIVE_EXACT' | 'NEGATIVE_PHRASE'; spWindow?: AttributionWindow },
+): Promise<NegativeImpact> {
+  const term = normalizedSql('search_term');
+  const sp = spCols(q.spWindow);
+  const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+    `SELECT ${term} AS term, SUM(cost) AS spend, SUM(${sp.sales}) AS sales, SUM(${sp.orders}) AS orders, SUM(clicks) AS clicks
+       FROM sp_search_term_report
+      WHERE marketplace_id = ? AND campaign_id = ? AND ad_group_id = ? AND report_date BETWEEN ? AND ?
+        AND search_term IS NOT NULL AND search_term <> ''
+      GROUP BY ${term}`,
+    [marketplaceId, q.campaignId, q.adGroupId, per.from, per.to],
+  );
+  const out: NegativeImpact = { from: per.from, to: per.to, terms: 0, spend: 0, sales: 0, orders: 0, clicks: 0 };
+  for (const r of rows as RowDataPacket[]) {
+    const t = String(r['term'] ?? '');
+    if (!q.negatives.some((n) => termMatchesNegative(t, n, q.matchType))) continue;
+    out.terms++; out.spend += Number(r['spend'] ?? 0); out.sales += Number(r['sales'] ?? 0);
+    out.orders += Number(r['orders'] ?? 0); out.clicks += Number(r['clicks'] ?? 0);
+  }
+  out.spend = round2(out.spend); out.sales = round2(out.sales);
+  return out;
 }

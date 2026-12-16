@@ -87,3 +87,42 @@ export function aggregateNgrams(rows: readonly TermStats[], sizes: readonly numb
 export function isWastedGram(g: NgramStats, opts: { minTerms?: number; minClicks?: number; minSpend?: number } = {}): boolean {
   return g.orders === 0 && g.terms >= (opts.minTerms ?? 2) && g.clicks >= (opts.minClicks ?? 10) && g.spend >= (opts.minSpend ?? 0);
 }
+
+/**
+ * The distinct search terms that contain at least one of the given grams, with their summed
+ * spend and clicks. A term counts once however many of the grams it holds (the grams' own
+ * spend overlaps: a term adds to each of its words). ASIN terms are left out, as in the grams.
+ */
+export function termsWithAnyGram(
+  rows: readonly TermStats[], grams: ReadonlyArray<{ gram: string; size: number }>,
+): { terms: number; spend: number; clicks: number } {
+  const bySize = new Map<number, Set<string>>();
+  for (const g of grams) {
+    const set = bySize.get(g.size) ?? new Set<string>();
+    set.add(g.gram); bySize.set(g.size, set);
+  }
+  let terms = 0, spend = 0, clicks = 0;
+  for (const r of rows) {
+    if (isAsinTerm(r.term)) continue;
+    let hit = false;
+    for (const [size, set] of bySize) {
+      if (ngramsOf(r.term, size).some((x) => set.has(x))) { hit = true; break; }
+    }
+    if (hit) { terms++; spend += r.spend; clicks += r.clicks; }
+  }
+  return { terms, spend, clicks };
+}
+
+/**
+ * Would this negative keyword block this search term? Exact: the same words in the same order.
+ * Phrase: the negative's words appear one after the other inside the term (Amazon's rule).
+ */
+export function termMatchesNegative(term: string, negative: string, matchType: 'NEGATIVE_EXACT' | 'NEGATIVE_PHRASE'): boolean {
+  const t = wordsOf(term), n = wordsOf(negative);
+  if (!n.length || !t.length) return false;
+  if (matchType === 'NEGATIVE_EXACT') return t.length === n.length && t.every((w, i) => w === n[i]);
+  for (let i = 0; i + n.length <= t.length; i++) {
+    if (n.every((w, j) => t[i + j] === w)) return true;
+  }
+  return false;
+}

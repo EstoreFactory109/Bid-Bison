@@ -229,7 +229,10 @@ describe('phase 1: periods, exports', () => {
   it('every downloadable report is one the export endpoint knows', async () => {
     const { EXPORTS } = await import('../../services/bmate-tools.service.js');
     const src = (await import('node:fs')).readFileSync(new URL('../../services/report-export.service.ts', import.meta.url), 'utf8');
+    const routes = (await import('node:fs')).readFileSync(new URL('../../routes/report-export.routes.ts', import.meta.url), 'utf8');
     for (const [key, e] of Object.entries(EXPORTS)) {
+      // A computed report (a review, not a table dump) has its own route instead of a table entry.
+      if (e.computed) { expect(routes, key).toContain(`'/${e.slug}'`); continue; }
       expect(src, key).toContain(`'${e.slug}':`);
       expect(src, key).toContain(`'${e.table}'`);
     }
@@ -303,7 +306,7 @@ describe('using less AI', () => {
   it('sends the change tools only when a change may follow', async () => {
     const { wantsChange } = await import('../../services/bmate.service.js');
     for (const q of ['How is this month going?', 'Which keywords waste money?', 'Show the stock', 'Are there any alerts?']) expect(wantsChange(q), q).toBe(false);
-    for (const q of ['Lower the bids on wasting keywords', 'Pause TCYM Display', 'Give me an Excel of September', 'yes, do it', 'Create a new campaign', 'Throw away the Autopilot plan', 'Set up Autopilot']) expect(wantsChange(q), q).toBe(true);
+    for (const q of ['Lower the bids on wasting keywords', 'Pause TCYM Display', 'Give me an Excel of September', 'Give me a sheet of the search terms that sell', 'I want the harvesting review', 'yes, do it', 'Create a new campaign', 'Throw away the Autopilot plan', 'Set up Autopilot']) expect(wantsChange(q), q).toBe(true);
   });
 
   it('drops empty fields from tool results', async () => {

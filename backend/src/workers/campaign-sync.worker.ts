@@ -712,6 +712,16 @@ async function runCampaignSync(
               [placements.top, placements.rest, placements.product, nowSec, c.campaignId, data.marketplaceId, entry.adType],
             ).catch(() => { /* column not added yet on this tenant: next sync */ });
           }
+          // SP bidding strategy (dynamicBidding.strategy: LEGACY_FOR_SALES, AUTO_FOR_SALES, MANUAL),
+          // shown by B Mate's campaign settings. The column was never filled before.
+          const strategy = entry.adType === 'SPONSORED_PRODUCTS'
+            ? (raw['dynamicBidding'] as { strategy?: unknown } | undefined)?.strategy : undefined;
+          if (typeof strategy === 'string' && strategy) {
+            await pool.query(
+              `UPDATE all_campaign_list SET bid_strategy = ? WHERE campaign_id = ? AND marketplace_id = ? AND ad_type = ?`,
+              [strategy.slice(0, 100), c.campaignId, data.marketplaceId, entry.adType],
+            ).catch(() => { /* column not added yet on this tenant: next sync */ });
+          }
           // SP "Adjust reach on and off Amazon" (offAmazonSettings; '{}' = Amazon's default).
           if (entry.adType === 'SPONSORED_PRODUCTS' && raw['offAmazonSettings'] !== undefined) {
             const json = JSON.stringify(raw['offAmazonSettings'] ?? {});

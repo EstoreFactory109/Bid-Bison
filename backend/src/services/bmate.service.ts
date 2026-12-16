@@ -207,6 +207,7 @@ const PAGE_OF_TOOL: Record<string, { path: string; label: string }> = {
   budget_today: { path: '/campaign', label: 'Campaigns' },
   ppc_audit: { path: '/dashboard', label: 'Dashboard' },
   compare_periods: { path: '/dashboard', label: 'Dashboard' },
+  metric_trend: { path: '/dashboard', label: 'Dashboard' },
   profit_by_asin: { path: '/profit', label: 'Profit' },
   asin_sales_change: { path: '/product-list', label: 'Products' },
   hourly_performance: { path: '/automation/day-parting', label: 'Day parting' },
@@ -738,7 +739,7 @@ export function fitToolResult(v: unknown, max = MAX_TOOL_RESULT_CHARS): string {
  * the call: their descriptions are about 1,900 tokens on every call. Pure, for the tests.
  */
 export function wantsChange(text: string): boolean {
-  return /\b(lower|raise|increase|decrease|reduce|boost|cut|set|change|update|edit|rename|pause|stop|enable|disable|turn (on|off)|switch|resume|start|create|make|build|add|launch|apply|remove|delete|archive|block|negate|exclude|undo|revert|approve|discard|throw (it )?away|scrap|reject|decline|cancel|get rid of|drop|set ?up|setup|choose|pick|generate|plan now|new plan|export|download|excel|file|refresh|fetch|sync|mark|move|put|double|halve|fix|optimi[sz]e|improve|do it|go ahead|proceed|yes|continue|carry on|go on|keep going|the rest|resume)\b/i.test(text);
+  return /\b(lower|raise|increase|decrease|reduce|boost|cut|set|change|update|edit|rename|pause|stop|enable|disable|turn (on|off)|switch|resume|start|create|make|build|add|launch|apply|remove|delete|archive|block|negate|exclude|undo|revert|approve|discard|throw (it )?away|scrap|reject|decline|cancel|get rid of|drop|set ?up|setup|choose|pick|generate|plan now|new plan|export|download|excel|sheet|spreadsheet|xlsx|csv|harvest\w*|file|refresh|fetch|sync|mark|move|put|double|halve|fix|optimi[sz]e|improve|do it|go ahead|proceed|yes|continue|carry on|go on|keep going|the rest|resume)\b/i.test(text);
 }
 
 async function accountContext(userId: number, marketplaceId: string): Promise<{ ctx: ToolContext; sellerName: string }> {
