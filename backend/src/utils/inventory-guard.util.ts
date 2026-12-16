@@ -212,6 +212,27 @@ export function computeDaysOfStock(input: DaysOfStockInput): DaysOfStockResult {
     };
   }
 
+  // Every zero-sales day in the window is explained by ads this rule paused (or the product
+  // is too new to have any other day), so there is no demand to measure: a paused product with
+  // stock has unlimited cover and can be switched back on. Without this a product paused on a
+  // wrong zero (an FBM ad judged on the FBA report) never got its ads back: "0 usable sales
+  // days (minimum 3)" held it paused for ever (SCARLETEXBOX, 12 to 16 Dec 2026). An unpaused
+  // product has no paused days, so nothing new is ever paused on this path.
+  if (validDays < minValidDays && totalUnits === 0 && excludedPausedDays > 0) {
+    return {
+      ok: true,
+      daysRemaining: Number.POSITIVE_INFINITY,
+      infinite: true,
+      stockQty,
+      avgDailyUnits: 0,
+      totalUnits,
+      ...counts,
+      explain:
+        `${stockQty} units in stock${input.stockSource ? ` (${input.stockSource})` : ''} ` +
+        `with no sales over ${sample}, cover treated as unlimited`,
+    };
+  }
+
   if (validDays < minValidDays) {
     return {
       ok: false,

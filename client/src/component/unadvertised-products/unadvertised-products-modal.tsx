@@ -40,10 +40,10 @@ export interface Product {
 
 interface Loaded { scope: string; count: number; products: Product[]; stockAsOf: string | null; leftOutLowStock: number }
 
-/** "12 days of cover", "Low stock: 3 days of cover", "No sales in 30 days", or "" when not known. */
+/** "12 days of cover", "Low stock: 3 days of cover", "No sales in 30 days", or "not known yet" when there are too few sales. */
 export function coverText(p: Product): string {
   if (p.no_recent_sales) return "No sales in 30 days";
-  if (p.days_of_cover == null) return "";
+  if (p.days_of_cover == null) return "Days of cover not known yet (too few sales)";
   const days = `${p.days_of_cover} day${p.days_of_cover === 1 ? "" : "s"} of cover`;
   return p.low_stock ? `Low stock: ${days}` : days;
 }

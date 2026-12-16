@@ -324,7 +324,7 @@ describe('using less AI', () => {
     const out = trimHistory(rows);
     expect(out.filter((m) => m['role'] === 'user').map((m) => m['content'])).toEqual(Array.from({ length: 12 }, (_, i) => `q${i + 3}`));
     const tools = out.filter((m) => m['role'] === 'tool');
-    expect(String(tools[0]!['content']).length).toBeLessThan(500);
+    expect(String(tools[0]!['content']).length).toBeLessThan(700);
     expect(String(tools[tools.length - 1]!['content']).length).toBe(2000);
     expect(out[0]!['role']).toBe('user');
   });

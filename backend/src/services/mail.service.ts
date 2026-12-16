@@ -1243,7 +1243,7 @@ export async function sendAiFirstCheckEmail(
   const firstName = name.split(' ')[0] ?? name;
   const appBase = appUrl.replace(/\/dashboard\/?$/, '');
   const lines: string[] = [`looked at <b>${check.seen.toLocaleString('en-US')}</b> of your keywords`];
-  if (check.left_alone > 0) lines.push(`found <b>${check.left_alone.toLocaleString('en-US')}</b> already on track and left them alone on purpose`);
+  if (check.left_alone > 0) lines.push(`found <b>${check.left_alone.toLocaleString('en-US')}</b> that needed no change and left them alone on purpose`);
   if (check.adjusted > 0) lines.push(`adjusted <b>${check.adjusted.toLocaleString('en-US')}</b> bid${check.adjusted === 1 ? '' : 's'}`);
   if (check.measuring > 0) lines.push(`is still measuring <b>${check.measuring.toLocaleString('en-US')}</b>`);
   const body = `

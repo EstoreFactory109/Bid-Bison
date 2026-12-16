@@ -62,7 +62,7 @@ describe("AI Check Report", () => {
     fireEvent.click(await screen.findByText("Held back"));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Held back (46)")).toBeInTheDocument();
-    expect(within(dialog).getByText("On track (957)")).toBeInTheDocument();
+    expect(within(dialog).getByText("Nothing to change (957)")).toBeInTheDocument();
     expect(within(dialog).getByText("Your changes (345)")).toBeInTheDocument();
     expect(within(dialog).queryByText("old overlapping headline")).not.toBeInTheDocument();
     expect(await within(dialog).findByText("red mouse")).toBeInTheDocument();

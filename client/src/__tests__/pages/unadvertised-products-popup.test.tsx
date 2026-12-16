@@ -74,6 +74,6 @@ describe("stock but no campaign panel", () => {
     expect(coverText({ ...p, days_of_cover: 3, low_stock: true })).toBe("Low stock: 3 days of cover");
     expect(coverText({ ...p, days_of_cover: 1 })).toBe("1 day of cover");
     expect(coverText({ ...p, days_of_cover: null, no_recent_sales: true })).toBe("No sales in 30 days");
-    expect(coverText({ ...p, days_of_cover: null })).toBe("");
+    expect(coverText({ ...p, days_of_cover: null })).toBe("Days of cover not known yet (too few sales)");
   });
 });

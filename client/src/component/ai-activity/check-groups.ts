@@ -24,8 +24,8 @@ export interface CheckGroup {
 }
 
 export const CHECK_GROUPS: CheckGroup[] = [
-  { key: "on_track", label: "On track, left alone", tab: "On track", accent: "success", actions: [], always: true,
-    about: "These keywords were already on track, so the AI looked at them and left them alone on purpose." },
+  { key: "on_track", label: "Nothing to change, left alone", tab: "Nothing to change", accent: "success", actions: [], always: true,
+    about: "The AI looked at these keywords and no change was called for, so it left them alone. This includes keywords with too few clicks or no sales yet, which it does not judge until there is enough data." },
   { key: "raised", label: "Bids raised", tab: "Raised", accent: "primary", actions: ["raise"], always: true,
     about: "The AI did not raise any bids in this check." },
   { key: "lowered", label: "Bids lowered", tab: "Lowered", accent: "primary", actions: ["lower"], always: true,

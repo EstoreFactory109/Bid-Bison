@@ -200,6 +200,23 @@ describe('computeDaysOfStock, the cases that must never pause', () => {
     expect(r.excludedOutOfStockDays).toBe(3);
   });
 
+  it('treats a paused product with stock and no sales as unlimited cover, so its ads can resume', () => {
+    // Every zero day was an ads-paused day: nothing to measure (SCARLETEXBOX, Dec 2026).
+    const r = ok(computeDaysOfStock({
+      stockQty: 13,
+      dailyUnits: daysFrom([0, 0, 0, 0]),
+      pausedDates: new Set(['2026-01-01', '2026-01-02', '2026-01-03', '2026-01-04']),
+      windowDays: 4,
+    }));
+    expect(r.infinite).toBe(true);
+    expect(r.daysRemaining).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  it('still refuses to judge an unpaused product with no usable days', () => {
+    const r = skipped(computeDaysOfStock({ stockQty: 13, dailyUnits: daysFrom([0, 0]), windowDays: 14 }));
+    expect(r.reason).toBe('insufficient_history');
+  });
+
   it('honours a caller-supplied minimum', () => {
     const strict = skipped(computeDaysOfStock({ stockQty: 100, dailyUnits: daysFrom([10, 10, 10, 10]), minValidDays: 7 }));
     expect(strict.reason).toBe('insufficient_history');

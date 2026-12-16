@@ -800,7 +800,11 @@ export async function loadStockDaysByAsin(
       stockQty: s.qty, stockSource: s.source, dailyUnits: units.units.get(asin) ?? [],
       salesSource: units.sources.get(asin), outOfStockDates: oos.get(asin), windowDays: 30,
     });
-    out.set(asin, d.ok ? (d.infinite ? Infinity : d.daysRemaining) : s.qty <= 0 ? 0 : null);
+    // A product with stock and no sale at all in the window (new, or slow) has nothing to
+    // measure: unlimited cover, not "unknown". Some sales on too few days stay unknown.
+    const noSales = !(units.units.get(asin) ?? []).some((r) => Number(r.units) > 0);
+    const noDemand = !d.ok && d.reason === 'insufficient_history' && s.qty > 0 && noSales;
+    out.set(asin, d.ok ? (d.infinite ? Infinity : d.daysRemaining) : noDemand ? Infinity : s.qty <= 0 ? 0 : null);
   }
   return out;
 }
