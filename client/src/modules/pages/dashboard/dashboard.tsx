@@ -641,6 +641,14 @@ const Dashboard = () => {
                     startDate={all_filter?.start_date ? dayjs(all_filter.start_date).format("YYYY-MM-DD") : undefined}
                     endDate={all_filter?.end_date ? dayjs(all_filter.end_date).format("YYYY-MM-DD") : undefined}
                   />
+                  <span className="ms-2">
+                    <PpcAuditButton
+                      format="deck"
+                      marketplaceId={all_filter?.marketplace_id}
+                      startDate={all_filter?.start_date ? dayjs(all_filter.start_date).format("YYYY-MM-DD") : undefined}
+                      endDate={all_filter?.end_date ? dayjs(all_filter.end_date).format("YYYY-MM-DD") : undefined}
+                    />
+                  </span>
                 </div>}
                 <div className="position-relative">
                   {" "}

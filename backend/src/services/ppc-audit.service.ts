@@ -259,13 +259,23 @@ export function renderPpcAuditPdf(audit: PpcAudit, accountName: string): Promise
  * never kept (TtlCache).
  */
 const pdfCache = new TtlCache<Buffer>({ ttlMs: 30 * 60 * 1000, maxEntries: 200 });
+const auditCache = new TtlCache<PpcAudit>({ ttlMs: 30 * 60 * 1000, maxEntries: 100 });
+
+/** The audit itself, kept 30 minutes, so the PDF and the slide deck of one period share one read. */
+export function cachedPpcAudit(dbName: string, marketplaceId: string, per: AuditPeriod): Promise<PpcAudit> {
+  return auditCache.getOrLoad(`${dbName}:${marketplaceId}:${per.from}:${per.to}`, async () => {
+    const audit = await buildPpcAudit(dbName, marketplaceId, per);
+    if (audit.unavailable.length) noteIncomplete();
+    return audit;
+  });
+}
 
 export async function ppcAuditPdfForUser(userId: string, marketplaceId: string, per: AuditPeriod): Promise<Buffer | null> {
   const user = await userRepository.findById(userId);
   if (!user?.db_name) return null;
   const dbName = user.db_name;
   return pdfCache.getOrLoad(`${dbName}:${marketplaceId}:${per.from}:${per.to}`, async () => {
-    const audit = await buildPpcAudit(dbName, marketplaceId, per);
+    const audit = await cachedPpcAudit(dbName, marketplaceId, per);
     if (audit.unavailable.length) noteIncomplete();
     return renderPpcAuditPdf(audit, String(user.name ?? ''));
   });
