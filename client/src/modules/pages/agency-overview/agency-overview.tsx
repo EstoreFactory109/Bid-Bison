@@ -8,6 +8,7 @@ import { Alert, Segmented, Spin, Table, Tag } from "antd";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { httpClient } from "../../../core/api/httpClient";
 import { withAgencyToken } from "../../../core/auth/tokenStorage";
+import AskClients from "./lib/ask-clients";
 
 interface Kpi { spend: number; sales: number; orders: number; acos: number | null }
 interface Attention { kind: string; severity: "high" | "medium"; text: string }
@@ -114,6 +115,7 @@ export default function AgencyOverview() {
             {card("ACOS", pct(t!.now.acos), `before ${pct(t!.prior.acos)}`)}
             {card("NEED ATTENTION", `${data.clients_needing_attention} of ${data.clients_total}`, "clients")}
           </div>
+          <AskClients days={days} />
           <Table<ClientRow>
             rowKey="client_id"
             pagination={{ pageSize: 25, hideOnSinglePage: true }}
