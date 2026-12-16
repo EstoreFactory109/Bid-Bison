@@ -42,7 +42,7 @@ describe('updatePortfolioBudget', () => {
 
   it('removes the cap with NO_CAP and reads nothing first', async () => {
     await client.updatePortfolioBudget('7', { policy: 'NO_CAP' });
-    expect(sent).toEqual({ portfolioId: '7', budget: { policy: 'NO_CAP' } });
+    expect(sent).toEqual({ portfolioId: '7', budget: { policy: 'NO_CAP', amount: null, currencyCode: null, startDate: null, endDate: null } });
     expect((client as any).post).not.toHaveBeenCalled();
   });
 

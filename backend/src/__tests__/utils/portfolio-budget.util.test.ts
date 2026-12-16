@@ -26,7 +26,7 @@ describe('portfolioYmd', () => {
 describe('portfolioBudgetBody', () => {
   it('monthly: policy, amount, currency, no dates', () => {
     expect(portfolioBudgetBody({ amount: 500, currencyCode: 'GBP', policy: 'MONTHLY_RECURRING', startDate: '2026-12-01' }))
-      .toEqual({ ok: true, budget: { policy: 'MONTHLY_RECURRING', amount: 500, currencyCode: 'GBP' } });
+      .toEqual({ ok: true, budget: { policy: 'MONTHLY_RECURRING', amount: 500, currencyCode: 'GBP', startDate: null, endDate: null } });
   });
 
   it('date range: YYYY-MM-DD dates, never the old dateRange / YYYYMMDD', () => {
@@ -40,7 +40,7 @@ describe('portfolioBudgetBody', () => {
   });
 
   it('NO_CAP removes the cap and carries nothing else', () => {
-    expect(portfolioBudgetBody({ policy: 'NO_CAP', amount: 99, startDate: '2026-12-01' })).toEqual({ ok: true, budget: { policy: 'NO_CAP' } });
+    expect(portfolioBudgetBody({ policy: 'NO_CAP', amount: 99, startDate: '2026-12-01' })).toEqual({ ok: true, budget: { policy: 'NO_CAP', amount: null, currencyCode: null, startDate: null, endDate: null } });
   });
 
   it('says what is wrong in plain words', () => {

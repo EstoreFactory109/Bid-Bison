@@ -56,7 +56,12 @@ export function portfolioBudgetBody(
   const end = portfolioYmd(input.endDate);
   const policy: PortfolioPolicy = given ?? (start ? 'DATE_RANGE' : 'MONTHLY_RECURRING');
 
-  if (policy === 'NO_CAP') return { ok: true, budget: { policy } };
+  // Amazon keeps whatever an update leaves out (verified live, Dec 2026): NO_CAP while an amount or
+  // dates are still stored is refused ("policy is null but start/end date/amount are defined"), and a
+  // monthly cap that follows a date range keeps its old dates. So what must go is sent as null.
+  if (policy === 'NO_CAP') {
+    return { ok: true, budget: { policy, amount: null, currencyCode: null, startDate: null, endDate: null } };
+  }
 
   const amount = Number(input.amount);
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -71,7 +76,10 @@ export function portfolioBudgetBody(
     if (!start) return { ok: false, reason: 'A date range budget needs a start date.' };
     if (end && end < start) return { ok: false, reason: 'The budget end date is before its start date.' };
     budget['startDate'] = start;
-    if (end) budget['endDate'] = end;
+    budget['endDate'] = end ?? null;
+  } else {
+    budget['startDate'] = null;
+    budget['endDate'] = null;
   }
   return { ok: true, budget };
 }
