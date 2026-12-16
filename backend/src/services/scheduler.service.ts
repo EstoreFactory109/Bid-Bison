@@ -630,6 +630,21 @@ export async function scheduleAiWeeklyProgress(): Promise<void> {
     .catch((err: Error) => logger.warn(`scheduler: failed to register AI weekly progress report: ${err.message}`));
 }
 
+/**
+ * Hourly sweep for saved reports that are due (services/scheduled-report.service.ts). Each report
+ * has its own day, hour and time zone, so the sweep runs on UTC every hour at :10 and decides.
+ */
+async function scheduleReportsSweep(): Promise<void> {
+  await emailSequenceQueue
+    .add(
+      'scheduled-reports-sweep',
+      { type: 'scheduled-reports-sweep', userId: '0', email: '', name: '' },
+      { jobId: 'scheduled-reports-sweep', repeat: { pattern: '10 * * * *', tz: 'UTC' } },
+    )
+    .then(() => logger.info('scheduler: scheduled reports sweep registered (hourly)'))
+    .catch((err: Error) => logger.warn(`scheduler: failed to register scheduled reports sweep: ${err.message}`));
+}
+
 async function scheduleOpsDigest(): Promise<void> {
   const pattern = process.env['OPS_DIGEST_CRON'] ?? '59 23 * * *';
   const tz      = process.env['OPS_DIGEST_TZ']   ?? 'Asia/Kolkata';
@@ -799,6 +814,7 @@ export const schedulerService = {
     // that purge and lose it until the next restart.
     await scheduleOpsDigest();
     await scheduleAiWeeklyProgress();
+    await scheduleReportsSweep();
 
     logger.info('scheduler: all recurring jobs registered');
 

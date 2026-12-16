@@ -724,3 +724,37 @@ export const accountManagerInvites = mysqlTable('account_manager_invites', {
   uniqueIndex('uq-account_manager_invites-token').on(t.token_hash),
   index('idx-account_manager_invites-user').on(t.user_id),
 ]);
+
+/**
+ * Reports sent to an inbox on a schedule (services/scheduled-report.service.ts, list #93): the
+ * PPC audit of one account and marketplace as a PDF or a slide deck, every week or month.
+ * `slot_at` / `slot_attempts` / `claimed_at` make one send per slot even with two sweeps at once.
+ */
+export const scheduledReports = mysqlTable('scheduled_reports', {
+  id:             int('id').primaryKey().autoincrement(),
+  user_id:        int('user_id').notNull(),
+  marketplace_id: varchar('marketplace_id', { length: 20 }).notNull(),
+  name:           varchar('name', { length: 80 }).notNull().default(''),
+  kind:           varchar('kind', { length: 8 }).notNull().default('pdf'),
+  cadence:        varchar('cadence', { length: 8 }).notNull().default('weekly'),
+  weekday:        int('weekday'),
+  day_of_month:   int('day_of_month'),
+  send_hour:      int('send_hour').notNull().default(8),
+  timezone:       varchar('timezone', { length: 64 }).notNull().default('UTC'),
+  period_days:    int('period_days').notNull().default(7),
+  recipients:     text('recipients').notNull(),
+  enabled:        int('enabled').notNull().default(1),
+  created_by:     int('created_by'),
+  created_at:     bigint('created_at', { mode: 'number' }).notNull(),
+  updated_at:     bigint('updated_at', { mode: 'number' }).notNull(),
+  deleted_at:     bigint('deleted_at', { mode: 'number' }),
+  last_sent_at:   bigint('last_sent_at', { mode: 'number' }),
+  last_status:    varchar('last_status', { length: 16 }),
+  last_error:     varchar('last_error', { length: 300 }),
+  slot_at:        bigint('slot_at', { mode: 'number' }),
+  slot_attempts:  int('slot_attempts').notNull().default(0),
+  claimed_at:     bigint('claimed_at', { mode: 'number' }),
+}, (t) => [
+  index('idx-scheduled_reports-user').on(t.user_id, t.deleted_at),
+  index('idx-scheduled_reports-due').on(t.enabled, t.deleted_at),
+]);

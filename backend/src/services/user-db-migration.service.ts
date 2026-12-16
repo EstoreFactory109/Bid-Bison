@@ -6,7 +6,7 @@ import { pool } from '../config/db.js';
 import {
   users, subscriptionPlans, agencySellerMapping, emailClickEvents, agencyBroadcastStatus, subscriptionCancellations,
   subscriptionPauses, lifecycleFlowState, lifecycleEvents, lifecycleEmailLog, emailLogs, amsSubscriptions,
-  bmateConversations, bmateMessages, bmateActions, bmateTasks, bmateTaskSteps, bmateAdminSettings, keywordVolumeCache, accountNotices,
+  bmateConversations, bmateMessages, bmateActions, bmateTasks, bmateTaskSteps, bmateAdminSettings, keywordVolumeCache, accountNotices, scheduledReports,
   accountManagerAccounts, accountManagerInvites, userPageViews, userActivityStatus,
 } from '../db/schema.js';
 import { spAdvertisedProductReport } from '../migration/user_migrations/advertising/sp_advertised_product_report.js';
@@ -1050,6 +1050,7 @@ export const mainDbMigrationService = {
         bmateAdminSettings as unknown as DrizzleTable,
         keywordVolumeCache as unknown as DrizzleTable,
         accountNotices as unknown as DrizzleTable,
+        scheduledReports as unknown as DrizzleTable,
         accountManagerAccounts as unknown as DrizzleTable,
         accountManagerInvites as unknown as DrizzleTable,
         userPageViews as unknown as DrizzleTable,

@@ -3145,3 +3145,47 @@ export async function sendAccountManagerInviteEmail(input: {
     throw err;
   }
 }
+
+// ─── Scheduled reports (a saved PPC audit sent on a schedule, list #93) ──────
+
+export async function sendScheduledReportEmail(payload: {
+  to: string[];
+  account: string;
+  marketplace: string;
+  name: string;
+  period: { from: string; to: string };
+  schedule: string;
+  kindLabel: string;
+  attachment: { filename: string; content: Buffer; contentType: string };
+}): Promise<void> {
+  const title = payload.name || 'PPC audit';
+  const html = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>${escHtml(title)}</title></head>
+<body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:32px 16px;"><tr><td align="center">
+    <table cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
+      <tr><td style="background-color:#0F1923;padding:18px 32px;border-radius:12px 12px 0 0;font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td></tr>
+      <tr><td style="background-color:#FFFFFF;padding:32px;border-radius:0 0 12px 12px;">
+        <h1 style="margin:0 0 8px;font-size:20px;color:#0F1923;">${escHtml(title)}</h1>
+        <p style="margin:0 0 16px;font-size:14px;color:#64748B;line-height:1.6;">${escHtml(payload.account)}, ${escHtml(payload.marketplace)}<br>${escHtml(payload.period.from)} to ${escHtml(payload.period.to)}</p>
+        <p style="margin:0 0 16px;font-size:14px;color:#0F1923;line-height:1.6;">The latest PPC audit is attached as a ${escHtml(payload.kindLabel)}: spend and sales against the period before, wasted search terms, match types, budgets and what to do next.</p>
+        <p style="margin:0;font-size:12px;color:#64748B;line-height:1.6;">Sent ${escHtml(payload.schedule)}. To change or stop it, ask your Bid Bison contact.</p>
+      </td></tr>
+    </table>
+  </td></tr></table>
+</body></html>`;
+  try {
+    const info = await send({
+      from: `"Bid Bison" <${fromEmail}>`,
+      to: payload.to,
+      subject: `${title}: ${payload.account} (${payload.marketplace}), ${payload.period.from} to ${payload.period.to}`,
+      html,
+      attachments: [payload.attachment],
+      logAs: 'Scheduled report',
+    });
+    console.log(`[mail] scheduled report sent to ${payload.to.length} address(es), messageId: ${info.messageId}`);
+  } catch (err) {
+    console.error('[mail] Failed to send scheduled report:', err);
+    throw err;
+  }
+}
