@@ -1489,7 +1489,8 @@ async function executePortfolioBudgetRule(
           // client's date formatting produces a valid Amazon date (not "Mon Jul 20 2026 …").
           startDate: toYmd(port?.['start_date']),
           endDate: toYmd(port?.['end_date']),
-          policy: port?.['policy'] ? String(port['policy']) : 'dateRange',
+          // Left out when never stored: the client reads the policy and dates from Amazon.
+          policy: port?.['policy'] ? String(port['policy']) : undefined,
         });
         status = res.ok ? 'success' : 'failed';
         remark = res.ok ? undefined : res.reason;

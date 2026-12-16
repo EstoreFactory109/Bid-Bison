@@ -103,6 +103,23 @@ import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { negativeKey, negativeOriginRepository } from '../repositories/negative-origin.repository.js';
 import { originOf, type NegativeOrigin } from '../utils/negative-origin.util.js';
 
+import { normalizePortfolioPolicy, portfolioBudgetBody, portfolioYmd } from '../utils/portfolio-budget.util.js';
+
+/** The columns of campaign_portfolios that hold a cap, from the budget object sent to Amazon. */
+function storedBudget(budget: Record<string, unknown> | undefined, currency?: string): {
+  amount?: number; start_date?: string; end_date?: string; currency_code?: string; policy?: string;
+} {
+  if (!budget) return { currency_code: currency };
+  const noCap = budget['policy'] === 'NO_CAP';
+  return {
+    amount: noCap ? 0 : Number(budget['amount']),
+    start_date: portfolioYmd(budget['startDate']),
+    end_date: portfolioYmd(budget['endDate']),
+    currency_code: (budget['currencyCode'] as string | undefined) ?? currency,
+    policy: budget['policy'] as string | undefined,
+  };
+}
+
 async function requireDb(userId: string): Promise<{ dbName: string }> {
   return { dbName: await requireTenantDbName(userId) };
 }
@@ -5325,17 +5342,15 @@ export const advertisingService = {
   async createPortfolio(userId: string, body: CreatePortfolioRequest) {
     const { dbName } = await requireDb(userId);
     const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-    const toAmazonDate = (d?: string) => d ? d.replace(/-/g, '') : undefined;
     const payload: Record<string, unknown> = { name: body.name };
     if (body.state) payload['state'] = body.state;
-    if (body.amount !== undefined && body.policy !== 'NO_CAP') {
-      payload['budget'] = {
-        amount: Number(body.amount),
-        currencyCode: body.currency_code || 'USD',
-        startDate: toAmazonDate(body.start_date),
-        endDate: toAmazonDate(body.end_date),
-        policy: body.policy ?? 'dateRange',
-      };
+    if (body.amount !== undefined || body.policy) {
+      const built = portfolioBudgetBody({
+        amount: body.amount, currencyCode: body.currency_code, policy: body.policy,
+        startDate: body.start_date, endDate: body.end_date,
+      });
+      if (!built.ok) throw new Error(built.reason);
+      payload['budget'] = built.budget;
     }
     const raw = await client.createPortfolio(payload);
     // Amazon response: { portfolios: { success: [{ portfolioId }], error: [] } }
@@ -5348,10 +5363,7 @@ export const advertisingService = {
         portfolio_id: String(pid),
         name: body.name,
         state: body.state ?? 'ENABLED',
-        amount: body.amount ?? 0,
-        start_date: body.start_date ?? undefined,
-        end_date: body.end_date ?? undefined,
-        currency_code: body.currency_code ?? 'USD',
+        ...storedBudget(payload['budget'] as Record<string, unknown> | undefined, body.currency_code),
         marketplace_id: body.marketplace_id,
       });
     }
@@ -5361,17 +5373,31 @@ export const advertisingService = {
   async updatePortfolio(userId: string, body: UpdatePortfolioRequest) {
     const { dbName } = await requireDb(userId);
     const client = new AmazonAdvertisingClient(dbName, body.marketplace_id);
-    const toAmazonDate = (d?: string) => d ? d.replace(/-/g, '') : undefined;
     const payload: Record<string, unknown> = { portfolioId: body.portfolio_id, name: body.name };
     if (body.state) payload['state'] = body.state;
-    if (body.amount !== undefined && body.policy !== 'NO_CAP') {
-      payload['budget'] = {
-        amount: Number(body.amount),
-        currencyCode: body.currency_code || 'USD',
-        startDate: toAmazonDate(body.start_date),
-        endDate: toAmazonDate(body.end_date),
-        policy: body.policy ?? 'dateRange',
-      };
+    if (body.amount !== undefined || body.policy) {
+      // What is left out (policy, dates, currency) stays as Amazon holds it: a new amount alone
+      // changes only the amount, "No cap" (policy NO_CAP) removes the cap.
+      let input = {
+        amount: body.amount, currencyCode: body.currency_code, policy: body.policy,
+        startDate: body.start_date, endDate: body.end_date,
+      } as Parameters<typeof portfolioBudgetBody>[0];
+      const given = normalizePortfolioPolicy(body.policy);
+      if (given !== 'NO_CAP' && (!given || !body.currency_code || (given === 'DATE_RANGE' && !body.start_date))) {
+        const live = await client.getPortfolioBudget(body.portfolio_id).catch(() => undefined);
+        if (live) {
+          input = {
+            ...input,
+            policy: body.policy ?? live['policy'],
+            currencyCode: body.currency_code ?? (live['currencyCode'] as string | undefined),
+            startDate: body.start_date ?? live['startDate'],
+            endDate: body.end_date ?? live['endDate'],
+          };
+        }
+      }
+      const built = portfolioBudgetBody(input);
+      if (!built.ok) throw new Error(built.reason);
+      payload['budget'] = built.budget;
     }
     const before = payload['budget']
       ? await changeEventRepository.portfolio(dbName, body.marketplace_id, body.portfolio_id).catch(() => null)
@@ -5381,17 +5407,19 @@ export const advertisingService = {
       changeEventService.recordInBackground(dbName, [{
         marketplace_id: body.marketplace_id, entity_type: 'portfolio', entity_id: String(body.portfolio_id),
         entity_label: body.name ?? before?.name ?? null,
-        field: 'budget', old_value: before?.budget ?? null, new_value: Number(body.amount), source: 'you',
+        field: 'budget', old_value: before?.budget ?? null,
+        new_value: (payload['budget'] as Record<string, unknown>)['policy'] === 'NO_CAP' ? 0 : Number((payload['budget'] as Record<string, unknown>)['amount']),
+        source: 'you',
       }]);
     }
+    // Only a rename leaves the stored cap alone; a budget change writes what Amazon was sent.
     await advertisingRepository.upsertPortfolio(dbName, {
       portfolio_id: body.portfolio_id,
       name: body.name,
       state: body.state ?? 'ENABLED',
-      amount: body.amount ?? 0,
-      start_date: body.start_date ?? undefined,
-      end_date: body.end_date ?? undefined,
-      currency_code: body.currency_code ?? 'USD',
+      ...(payload['budget']
+        ? storedBudget(payload['budget'] as Record<string, unknown>, body.currency_code)
+        : await advertisingRepository.portfolioBudgetOf(dbName, body.portfolio_id)),
       marketplace_id: body.marketplace_id,
     });
     return result;

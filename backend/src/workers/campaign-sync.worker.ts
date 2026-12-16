@@ -18,6 +18,7 @@ import { checkSdBidControl } from '../services/sd-bid-control.service.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import { mapAmazonSbAd, summarizeSbAds } from '../utils/sb-creative.util.js';
 import type { CampaignSyncJobData, SbAdRecord } from '../types/advertising.types.js';
+import { portfolioYmd } from '../utils/portfolio-budget.util.js';
 import type { SbCampaignUpsertRow } from '../repositories/advertising.repository.js';
 
 interface AmazonCampaign {
@@ -518,6 +519,8 @@ async function syncPortfolios(
           amount:        budget['amount'] !== undefined ? Number(budget['amount']) : undefined,
           currency_code: budget['currencyCode'] as string | undefined,
           policy:        budget['policy'] as string | undefined,
+          start_date:    portfolioYmd(budget['startDate']),
+          end_date:      portfolioYmd(budget['endDate']),
           marketplace_id: marketplaceId,
         });
         saved++;

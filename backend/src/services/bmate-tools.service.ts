@@ -37,6 +37,7 @@ import { raceTimeout } from '../utils/timeout.util.js';
 import { describeEvent, describeForTool } from './bmate-describe.js';
 import { HISTORY_KINDS, isHistoryKind } from '../utils/history-kind.util.js';
 import { offAmazonReachOf } from '../utils/off-amazon.util.js';
+import { portfolioYmd } from '../utils/portfolio-budget.util.js';
 import { harvestReviewService } from './harvest-review.service.js';
 import { GRANULARITIES, MAX_BUCKETS, bucketCount, bucketSql, buildTrend, type Granularity, type RawBucket } from '../utils/metric-trend.util.js';
 import { sdAudienceItems } from '../utils/campaign-create.util.js';
@@ -1059,10 +1060,17 @@ export const BMATE_TOOLS: ToolDef[] = [
   },
   {
     kind: 'write', name: 'change_portfolio',
-    description: 'Propose renaming a portfolio or changing its monthly budget. Creates a confirmation card.',
+    description: 'Propose renaming a portfolio or changing its budget cap. Budget: monthly_budget (a monthly cap), or date_range_budget with budget_start_date and budget_end_date (YYYY-MM-DD), or remove_budget true (no cap, no limit). One budget change per call. Creates a confirmation card.',
     parameters: {
       type: 'object',
-      properties: { portfolio_id: { type: 'string' }, new_name: { type: 'string' }, monthly_budget: { type: 'number' } },
+      properties: {
+        portfolio_id: { type: 'string' }, new_name: { type: 'string' },
+        monthly_budget: { type: 'number', description: 'A monthly cap, in the account currency.' },
+        date_range_budget: { type: 'number', description: 'A cap for a date range. Needs budget_start_date and budget_end_date.' },
+        budget_start_date: { type: 'string', description: 'YYYY-MM-DD' },
+        budget_end_date: { type: 'string', description: 'YYYY-MM-DD' },
+        remove_budget: { type: 'boolean', description: 'True to take the budget cap off (no limit).' },
+      },
       required: ['portfolio_id'], additionalProperties: false,
     },
   },
@@ -3214,13 +3222,12 @@ export const bmateWriteTools: Record<string, {
       const body: Record<string, unknown> = { portfolio_id: String(a['portfolio_id']), name: String(a['new_name'] ?? pf['name'] ?? '').trim() };
       const parts: string[] = [];
       if (a['new_name']) parts.push(`rename to "${body['name']}"`);
-      if (a['monthly_budget'] != null) {
-        const amt = r2(Number(a['monthly_budget']));
-        if (!(amt >= 1)) throw new ToolRefused('A monthly budget must be at least 1.');
-        Object.assign(body, { amount: amt, policy: 'MONTHLY_RECURRING', currency_code: getMarketplaceById(ctx.marketplaceId)?.currency_code ?? undefined });
-        parts.push(`monthly budget ${money(ctx, amt)}`);
+      const change = portfolioBudgetChange(a, pf['budget'] as Record<string, unknown> | undefined, getMarketplaceById(ctx.marketplaceId)?.currency_code ?? undefined);
+      if (change) {
+        Object.assign(body, change.args);
+        parts.push(change.line(ctx));
       }
-      if (!parts.length) throw new ToolRefused('Say what to change: new_name or monthly_budget.');
+      if (!parts.length) throw new ToolRefused('Say what to change: new_name, monthly_budget, date_range_budget or remove_budget.');
       return { summary: `Portfolio "${pf['name']}": ${parts.join(', ')}`, args: body };
     },
     async execute(ctx, a) {
@@ -3880,6 +3887,42 @@ function adTypeOfCampaign(m: RowDataPacket | Record<string, unknown>): string {
 }
 
 /** Amazon's portfolio reply ({ portfolios: { success, error } }) as a mutation summary. */
+/**
+ * The budget part of a change_portfolio request: a monthly cap, a date-range cap or no cap.
+ * Pure apart from the money formatter, so the rules are testable. Null = no budget change asked.
+ */
+export function portfolioBudgetChange(
+  a: Record<string, unknown>,
+  current: Record<string, unknown> | undefined,
+  currencyCode: string | undefined,
+): { args: Record<string, unknown>; line: (ctx: ToolContext) => string } | null {
+  const asked = [a['monthly_budget'] != null, a['date_range_budget'] != null, a['remove_budget'] === true].filter(Boolean).length;
+  if (!asked) return null;
+  if (asked > 1) throw new ToolRefused('Ask for one budget change at a time: a monthly budget, a date range budget, or no budget.');
+  const had = current && current['policy'] && current['policy'] !== 'NO_CAP' && Number(current['amount']) > 0
+    ? `${current['policy'] === 'DATE_RANGE' ? 'date range' : 'monthly'} ${Number(current['amount'])}` : null;
+
+  if (a['remove_budget'] === true) {
+    if (!had) throw new ToolRefused('That portfolio has no budget cap to remove.');
+    return { args: { policy: 'NO_CAP' }, line: () => `remove its budget cap (was ${had}); it will have no spending limit` };
+  }
+  if (a['monthly_budget'] != null) {
+    const amt = r2(Number(a['monthly_budget']));
+    if (!(amt >= 1)) throw new ToolRefused('A monthly budget must be at least 1.');
+    return { args: { amount: amt, policy: 'MONTHLY_RECURRING', currency_code: currencyCode }, line: (ctx) => `monthly budget ${money(ctx, amt)}` };
+  }
+  const amt = r2(Number(a['date_range_budget']));
+  if (!(amt >= 1)) throw new ToolRefused('A date range budget must be at least 1.');
+  const start = portfolioYmd(a['budget_start_date']);
+  const end = portfolioYmd(a['budget_end_date']);
+  if (!start || !end) throw new ToolRefused('A date range budget needs a start date and an end date (YYYY-MM-DD).');
+  if (end < start) throw new ToolRefused('The end date is before the start date.');
+  return {
+    args: { amount: amt, policy: 'DATE_RANGE', start_date: start, end_date: end, currency_code: currencyCode },
+    line: (ctx) => `budget ${money(ctx, amt)} from ${start} to ${end}`,
+  };
+}
+
 export function portfolioOutcome(raw: unknown): { actions: Array<{ status: string; error: string | null }> } {
   const p = ((raw ?? {}) as Record<string, unknown>)['portfolios'] as Record<string, unknown> | undefined;
   const errs = ((p?.['error'] as Array<Record<string, unknown>>) ?? []);

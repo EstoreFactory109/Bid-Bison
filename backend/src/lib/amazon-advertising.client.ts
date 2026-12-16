@@ -4,6 +4,7 @@ import { toSdCampaignUpdate, toSpTargetType, toStCampaignUpdate } from '../utils
 import type { RowDataPacket } from 'mysql2/promise';
 import { getTenantPool } from './tenant-db.js';
 import { getBidLimits } from '../utils/bid-limits.util.js';
+import { normalizePortfolioPolicy, portfolioBudgetBody, portfolioYmd } from '../utils/portfolio-budget.util.js';
 import { logger } from '../utils/logger.js';
 import { AmazonAdsError, amazonRetryClock, retryDecision, UNKNOWN_OUTCOME_PREFIX } from '../utils/amazon-retry.util.js';
 import { capBidsForAmazon } from '../repositories/max-bid.repository.js';
@@ -2326,19 +2327,43 @@ export class AmazonAdvertisingClient {
   // Callers pass the portfolio's EXISTING policy/dates so only the cap amount changes. The response
   // wrapper { portfolios: { success:[{portfolioId}], error:[{description}] } } is not covered by
   // normalizeUpdateResponse (which keys on campaign/keyword/target), so parse it here.
+  /** The portfolio's budget as Amazon holds it now (undefined: not found, or no budget set). */
+  async getPortfolioBudget(portfolioId: string): Promise<Record<string, unknown> | undefined> {
+    const resp = await this.post<{ portfolios?: Array<Record<string, unknown>> }>(
+      '/portfolios/list', {}, 'application/vnd.portfolios.v3+json',
+    );
+    const p = (resp?.portfolios ?? []).find((x) => String(x?.['portfolioId']) === String(portfolioId));
+    const b = p?.['budget'];
+    return b && typeof b === 'object' ? (b as Record<string, unknown>) : undefined;
+  }
+
+  /**
+   * Sets a portfolio's cap. Amazon wants policy MONTHLY_RECURRING / DATE_RANGE / NO_CAP and
+   * YYYY-MM-DD dates (the old "dateRange" + YYYYMMDD was refused). What the caller leaves out
+   * (policy, dates, currency) is read from the portfolio on Amazon, so only the amount changes.
+   * policy NO_CAP removes the cap.
+   */
   async updatePortfolioBudget(
     portfolioId: string,
-    budget: { amount: number; currencyCode?: string; startDate?: string; endDate?: string; policy?: string },
+    budget: { amount?: number; currencyCode?: string; startDate?: string; endDate?: string; policy?: string },
   ): Promise<{ ok: boolean; portfolioId: string; reason?: string }> {
-    const toAmazonDate = (d?: string) => (d ? d.replace(/-/g, '') : undefined);
-    const budgetObj: Record<string, unknown> = {
-      amount: Number(budget.amount),
-      currencyCode: budget.currencyCode || 'USD',
-      policy: budget.policy ?? 'dateRange',
-    };
-    if (budget.startDate) budgetObj['startDate'] = toAmazonDate(budget.startDate);
-    if (budget.endDate) budgetObj['endDate'] = toAmazonDate(budget.endDate);
-    const raw = (await this.updatePortfolio({ portfolioId, budget: budgetObj })) as Record<string, unknown>;
+    let input = { ...budget };
+    const policy = normalizePortfolioPolicy(budget.policy);
+    if (policy !== 'NO_CAP' && (!policy || (policy === 'DATE_RANGE' && !portfolioYmd(budget.startDate)) || !budget.currencyCode)) {
+      const live = await this.getPortfolioBudget(portfolioId).catch(() => undefined);
+      if (live) {
+        input = {
+          ...input,
+          policy: budget.policy ?? (live['policy'] as string | undefined),
+          currencyCode: budget.currencyCode ?? (live['currencyCode'] as string | undefined),
+          startDate: portfolioYmd(budget.startDate) ?? portfolioYmd(live['startDate']),
+          endDate: portfolioYmd(budget.endDate) ?? portfolioYmd(live['endDate']),
+        };
+      }
+    }
+    const built = portfolioBudgetBody(input);
+    if (!built.ok) return { ok: false, portfolioId, reason: built.reason };
+    const raw = (await this.updatePortfolio({ portfolioId, budget: built.budget })) as Record<string, unknown>;
     const obj = raw?.['portfolios'] as Record<string, unknown> | undefined;
     const success = (obj?.['success'] as Record<string, unknown>[] | undefined) ?? [];
     const error = (obj?.['error'] as Record<string, unknown>[] | undefined) ?? [];

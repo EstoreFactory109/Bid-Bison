@@ -22,6 +22,7 @@ import { logger } from '../utils/logger.js';
 import { noteIncomplete } from '../utils/memory-cache.util.js';
 import { negateLogSql } from '../utils/harvest-log.util.js';
 import { reportAccessIssues } from '../utils/sp-report-access.util.js';
+import { portfolioYmd } from '../utils/portfolio-budget.util.js';
 import { daypartingRestoreService } from '../services/dayparting-restore.service.js';
 
 /**
@@ -4406,6 +4407,28 @@ export const advertisingRepository = {
   },
 
   // ── Wave 9: Portfolio upsert ──────────────────────────────────────────────
+
+  /** The stored cap columns of one portfolio, in the shape upsertPortfolio takes (a rename keeps them). */
+  async portfolioBudgetOf(dbName: string, portfolioId: string): Promise<{
+    in_budget?: number; amount?: number; start_date?: string; end_date?: string; currency_code?: string; policy?: string;
+  }> {
+    const pool = getTenantPool(dbName);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT in_budget, amount, start_date, end_date, currency_code, policy
+         FROM campaign_portfolios WHERE portfolio_id = ? ORDER BY updated_at DESC LIMIT 1`,
+      [portfolioId],
+    ).catch(() => [[] as RowDataPacket[], null] as const);
+    const r = (rows as RowDataPacket[])[0];
+    if (!r) return {};
+    return {
+      in_budget: r['in_budget'] == null ? undefined : Number(r['in_budget']),
+      amount: r['amount'] == null ? undefined : Number(r['amount']),
+      start_date: portfolioYmd(r['start_date']),
+      end_date: portfolioYmd(r['end_date']),
+      currency_code: (r['currency_code'] as string | null) ?? undefined,
+      policy: (r['policy'] as string | null) ?? undefined,
+    };
+  },
 
   async upsertPortfolio(
     dbName: string,
