@@ -280,7 +280,7 @@ export const lifecycleWeeklyService = {
         to: user.email,
         subject: report.subject,
         html: report.html,
-        fromName: 'Bid Bison',
+        fromName: 'eStore Factory',
         listUnsubUrl: weeklyUnsubscribeUrl(user.id),
         emailKey: report.sourceKey,
       });

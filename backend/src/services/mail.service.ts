@@ -19,6 +19,34 @@ const fromEmail = process.env['SUPPORT_EMAIL'] ?? smtpUser ?? 'no-reply@bidbison
 const appUrl    = process.env['APP_URL']  ?? 'https://members.bidbison.com/dashboard';
 const apiUrl    = process.env['API_URL']  ?? 'https://api.bidbison.com';
 
+// ─── Brand: every email is sent by eStore Factory ────────────────────────────
+//
+// Bid Bison is an eStore Factory product. Only the DISPLAY name of the sender
+// changes: the address (SUPPORT_EMAIL / SMTP_USER_NAME) and Reply-To stay as
+// they are. In the body the Bid Bison wordmark keeps its place and a small
+// "by eStore Factory" line sits directly under it (brandByline).
+
+/** Display name on the From line of every email. */
+export const FROM_NAME = 'eStore Factory';
+
+/** "Bid Bison by eStore Factory": the company line used in footers. */
+export const BRAND_NAME = 'Bid Bison by eStore Factory';
+
+/** `"eStore Factory" <address>`; a caller may pass another display name (the founder notes). */
+export function fromAddress(displayName: string = FROM_NAME): string {
+  return `"${displayName.replace(/["\\\r\n]/g, '')}" <${fromEmail}>`;
+}
+
+/**
+ * The small "by eStore Factory" line that goes directly under a Bid Bison
+ * wordmark. One markup for every header: 11px sans-serif, muted, letter-spaced.
+ * The default colour reads on the dark #0F1923 header every template uses; pass
+ * another for a light header.
+ */
+export function brandByline(color = '#94A3B8'): string {
+  return `<div style="margin-top:2px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:11px;font-weight:400;line-height:1.3;letter-spacing:1px;color:${color};">by eStore Factory</div>`;
+}
+
 export function unsubscribeUrl(userId: string | number): string {
   return `${apiUrl}/api/v1/unsubscribe?token=${generateUnsubscribeToken(userId)}`;
 }
@@ -172,7 +200,7 @@ export interface LifecycleMail {
   subject: string;
   /** Fully rendered template HTML (email-template.service). */
   html: string;
-  /** Display name: "Bid Bison", or "Jimi from BidBison" for the founder notes. */
+  /** Display name: "eStore Factory", or "Jimi from eStore Factory" for the founder notes. */
   fromName: string;
   replyTo?: string;
   /** Marketing and account emails carry List-Unsubscribe; transactional ones do not. */
@@ -190,7 +218,7 @@ export async function sendLifecycleEmail(mail: LifecycleMail): Promise<string> {
   if (configurationSet) headers['X-SES-CONFIGURATION-SET'] = configurationSet;
 
   const info = await send({
-    from:         `"${mail.fromName}" <${fromEmail}>`,
+    from:         fromAddress(mail.fromName),
     to:           mail.to,
     logAs:        lifecycleEmailName(mail.emailKey),
     subject:      mail.subject,
@@ -208,7 +236,7 @@ export async function sendLifecycleEmail(mail: LifecycleMail): Promise<string> {
 export async function sendOtpEmail(email: string, otp: string): Promise<void> {
   try {
     const info = await send({
-      from: `"Bid Bison" <${fromEmail}>`,
+      from: fromAddress(),
       to: email,
       logAs: 'OTP verification',
       subject: 'Your BidBison verification code',
@@ -240,7 +268,7 @@ function welcomeEmailHtml(name: string): string {
         <!-- Header -->
         <tr>
           <td style="background-color:#0F1923;padding:32px 40px;border-radius:12px 12px 0 0;text-align:center;">
-            <div style="font-family:Georgia,'Times New Roman',serif;font-size:30px;font-weight:bold;color:#E8A020;letter-spacing:-0.5px;">Bid Bison</div>
+            <div style="font-family:Georgia,'Times New Roman',serif;font-size:30px;font-weight:bold;color:#E8A020;letter-spacing:-0.5px;">Bid Bison</div>${brandByline()}
             <div style="margin-top:6px;font-size:12px;color:#94A3B8;letter-spacing:1px;">Amazon Advertising Intelligence</div>
           </td>
         </tr>
@@ -306,7 +334,7 @@ function welcomeEmailHtml(name: string): string {
               You received this because you signed up for Bid Bison.<br>
               Questions? Contact us at <a href="mailto:${fromEmail}" style="color:#E8A020;text-decoration:none;">${fromEmail}</a>
             </p>
-            <p style="margin:0;font-size:11px;color:#CBD5E1;">&#169; Bid Bison &#183; Amazon Advertising Intelligence</p>
+            <p style="margin:0;font-size:11px;color:#CBD5E1;">&#169; ${BRAND_NAME} &#183; Amazon Advertising Intelligence</p>
           </td>
         </tr>
 
@@ -335,7 +363,7 @@ function notifyEmailHtml(name: string, userEmail: string, phone: string, joinedA
           <td style="background-color:#0F1923;padding:22px 40px;border-radius:12px 12px 0 0;">
             <table width="100%" cellpadding="0" cellspacing="0">
               <tr>
-                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td>
+                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison${brandByline()}</td>
                 <td align="right" style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
               </tr>
             </table>
@@ -407,7 +435,7 @@ export async function sendWelcomeEmail(email: string, name: string): Promise<voi
   const firstName = name.split(' ')[0] ?? name;
   try {
     const info = await send({
-      from: `"Bid Bison" <${fromEmail}>`,
+      from: fromAddress(),
       to: email,
       logAs: 'Welcome',
       subject: `Welcome to Bid Bison, ${firstName}!`,
@@ -444,7 +472,7 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
           <td style="background-color:#0F1923;padding:22px 40px;border-radius:12px 12px 0 0;">
             <table width="100%" cellpadding="0" cellspacing="0">
               <tr>
-                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td>
+                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison${brandByline()}</td>
                 <td align="right" style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Support Request</td>
               </tr>
             </table>
@@ -487,7 +515,7 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
 </html>`;
     try {
       const info = await send({
-        from:    `"Bid Bison Support" <${fromEmail}>`,
+        from:    fromAddress(),
         to:      NOTIFY_EMAILS,
         replyTo: fromUserEmail,
         subject: `[Support] ${subject}`,
@@ -516,7 +544,7 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
         <!-- Header -->
         <tr>
           <td style="background-color:#0F1923;padding:32px 40px;border-radius:12px 12px 0 0;text-align:center;">
-            <div style="font-family:Georgia,'Times New Roman',serif;font-size:30px;font-weight:bold;color:#E8A020;letter-spacing:-0.5px;">Bid Bison</div>
+            <div style="font-family:Georgia,'Times New Roman',serif;font-size:30px;font-weight:bold;color:#E8A020;letter-spacing:-0.5px;">Bid Bison</div>${brandByline()}
             <div style="margin-top:6px;font-size:12px;color:#94A3B8;letter-spacing:1px;text-transform:uppercase;">Support</div>
           </td>
         </tr>
@@ -577,7 +605,7 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
               You received this because you submitted a support request on Bid Bison.<br>
               Questions? Contact us at <a href="mailto:${fromEmail}" style="color:#E8A020;text-decoration:none;">${fromEmail}</a>
             </p>
-            <p style="margin:0;font-size:11px;color:#CBD5E1;">&#169; Bid Bison &#183; Amazon Advertising Intelligence</p>
+            <p style="margin:0;font-size:11px;color:#CBD5E1;">&#169; ${BRAND_NAME} &#183; Amazon Advertising Intelligence</p>
           </td>
         </tr>
 
@@ -588,7 +616,7 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
 </html>`;
   try {
     const info = await send({
-      from:    `"Bid Bison Support" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      fromUserEmail,
       logAs:   'Support request received',
       subject: `We received your message: ${subject}`,
@@ -651,7 +679,7 @@ function accountConnectedEmailHtml(
           <td style="background-color:#0F1923;padding:22px 40px;border-radius:12px 12px 0 0;">
             <table width="100%" cellpadding="0" cellspacing="0">
               <tr>
-                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td>
+                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison${brandByline()}</td>
                 <td align="right" style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
               </tr>
             </table>
@@ -733,7 +761,7 @@ export async function sendAccountConnectedNotification(
   }) + ' IST';
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      NOTIFY_EMAILS,
       subject: `[${credentialType}] ${name} connected ${marketplace}, Bid Bison`,
       html:    accountConnectedEmailHtml(name, email, credentialType, marketplace, connectedAt, account),
@@ -771,7 +799,7 @@ function sequenceBase(title: string, body: string, unsubUrl?: string): string {
       <table cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
         <tr>
           <td style="background-color:#0F1923;padding:28px 40px;border-radius:12px 12px 0 0;text-align:center;">
-            <div style="font-family:Georgia,'Times New Roman',serif;font-size:28px;font-weight:bold;color:#E8A020;letter-spacing:-0.5px;">Bid Bison</div>
+            <div style="font-family:Georgia,'Times New Roman',serif;font-size:28px;font-weight:bold;color:#E8A020;letter-spacing:-0.5px;">Bid Bison</div>${brandByline()}
             <div style="margin-top:4px;font-size:11px;color:#94A3B8;letter-spacing:1px;">Amazon Advertising Intelligence</div>
           </td>
         </tr>
@@ -786,7 +814,7 @@ function sequenceBase(title: string, body: string, unsubUrl?: string): string {
             <p style="margin:0 0 4px;font-size:12px;color:#94A3B8;line-height:1.6;">
               Questions? Reply to this email or contact us at <a href="mailto:${fromEmail}" style="color:#E8A020;text-decoration:none;">${fromEmail}</a>
             </p>
-            <p style="margin:0;font-size:11px;color:#CBD5E1;">&#169; Bid Bison &#183; Amazon Advertising Intelligence</p>
+            <p style="margin:0;font-size:11px;color:#CBD5E1;">&#169; ${BRAND_NAME} &#183; Amazon Advertising Intelligence</p>
           </td>
         </tr>
       </table>
@@ -841,7 +869,7 @@ export async function sendWelcomeConnectedEmail(email: string, name: string, use
     ${demoBlock()}`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Welcome (connected)',
       subject:      `Welcome, ${firstName}, your Amazon accounts are connected!`,
@@ -881,7 +909,7 @@ export async function sendWelcomeNotConnectedEmail(email: string, name: string, 
     ${demoBlock()}`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Welcome (not connected)',
       subject:      `${firstName}, one step left, connect your Amazon accounts`,
@@ -926,7 +954,7 @@ export async function sendFollowUpEmail(email: string, name: string, num: 1 | 2 
     ${num === 3 ? demoBlock() : `<p style="margin:28px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Need help? <a href="${demoCalUrl}" style="color:#E8A020;text-decoration:none;">Book a setup call</a></p>`}`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   `Follow-up #${num}`,
       subject:      copy.subject,
@@ -967,7 +995,7 @@ export async function sendConnectNudgeEmail(email: string, name: string, userId:
     // direct response to the user's own signup action, so it belongs in the same
     // transactional class. The genuine marketing nudges keep their unsubscribe.
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Email 1 · Connect nudge',
       subject: `You're in. One step left to see BidBison actually work`,
@@ -1012,7 +1040,7 @@ export async function sendTrustObjectionEmail(
     <p style="margin:28px 0 0;font-size:13px;color:#94A3B8;text-align:center;">If something specific is holding you back, just reply and tell me. I read these.</p>`;
   try {
     const info = await send({
-      from:         `"Bid Bison" <${fromEmail}>`,
+      from:         fromAddress(),
       to:           email,
       logAs:        'Email 2 · Trust objection',
       subject:      `Quick question about connecting your account`,
@@ -1038,7 +1066,7 @@ export async function sendLiveCallOfferEmail(email: string, name: string, userId
     <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">No pressure if not, just wanted the door open.</p>`;
   try {
     const info = await send({
-      from:         `"Bid Bison" <${fromEmail}>`,
+      from:         fromAddress(),
       to:           email,
       logAs:        'Email 3 · Live call offer',
       subject:      `Want to walk through it live instead?`,
@@ -1065,7 +1093,7 @@ export async function sendFinalNudgeEmail(email: string, name: string, userId: s
     <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">If you want to tell me why you haven't yet, hit reply. Always looking to fix what's actually broken.</p>`;
   try {
     const info = await send({
-      from:         `"Bid Bison" <${fromEmail}>`,
+      from:         fromAddress(),
       to:           email,
       logAs:        'Email 4 · Final nudge',
       subject:      `Still want in? (closing this loop)`,
@@ -1113,7 +1141,7 @@ export async function sendConnectedInsightEmail(
     // Sent without List-Unsubscribe headers / unsubscribe banner so it reaches the
     // Primary inbox — this is the aha-moment email, so placement matters most here.
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Email 5 · Connected insight',
       subject: `Your account is connected. Here's what we found already`,
@@ -1137,7 +1165,7 @@ export async function sendInactiveLoginEmail(email: string, name: string, userId
     <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">If it's confusing, tell me where and I'll walk you through it directly.</p>`;
   try {
     const info = await send({
-      from:         `"Bid Bison" <${fromEmail}>`,
+      from:         fromAddress(),
       to:           email,
       logAs:        'Email 6 · Inactive login',
       subject:      `Did the numbers make sense?`,
@@ -1213,7 +1241,7 @@ export async function sendTrialEndingEmail(
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Trial ending',
       subject: hasPaymentMethod
@@ -1253,7 +1281,7 @@ export async function sendAiFirstCheckEmail(
     ${ctaButton('See the check report &#8594;', `${appBase}/dashboard`)}`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'AI first check',
       subject: 'Your AI just finished its first check',
@@ -1385,7 +1413,7 @@ export async function sendDataArrivedEmail(
     ${demoBlock()}`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Data arrived',
       subject:      `Your Amazon data is ready - ${firstName}, your dashboard is live!`,
@@ -1427,7 +1455,7 @@ export async function sendReconnectRequiredEmail(email: string, name: string, us
     ${demoBlock()}`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Reconnect required',
       subject:      `${firstName}, reconnect your Amazon account`,
@@ -1532,7 +1560,7 @@ export async function sendWeeklyPerformanceEmail(
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   WEEKLY_PERFORMANCE_EMAIL_NAME,
       subject:      `Your weekly Amazon advertising report - ${range}`,
@@ -1644,7 +1672,7 @@ export async function sendWeeklyReportEmail(
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   WEEKLY_REPORT_EMAIL_NAME,
       archiveLabel: analysis.salesChannel ? `${analysis.salesChannel} weekly report` : undefined,
@@ -1759,7 +1787,7 @@ export async function sendRecommendationAlertEmail(
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Recommendation alert',
       subject:      `${subjectParts.join(' & ')} in your account`,
@@ -1799,7 +1827,7 @@ export async function sendAlertEmail(
     </p>`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Alert',
       subject:      `${alertType}, review needed in your account`,
@@ -1837,7 +1865,7 @@ export async function sendAutopilotNoticeEmail(
     ${ctaButton('Open Autopilot &#8594;', `${appBaseUrl()}/automation/autopilot`)}`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   notice.logAs,
       subject: notice.subject,
@@ -1880,7 +1908,7 @@ export async function sendOtpReminderEmail(email: string, name: string, userId?:
     ${demoBlock()}`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'OTP reminder',
       subject:      `${firstName}, complete your Bid Bison signup`,
@@ -1920,7 +1948,7 @@ export async function sendAccessRevokedNotification(
        re-authorise. They have been emailed asking them to reconnect.</p>`;
   try {
     const info = await transporter.sendMail({
-      from: `"Bid Bison" <${fromEmail}>`,
+      from: fromAddress(),
       to: NOTIFY_EMAILS,
       subject,
       html,
@@ -1951,7 +1979,7 @@ export async function sendNewUserNotification(name: string, email: string, phone
   const phoneText = phone && phone.trim() ? phone.trim() : 'Not provided';
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      NOTIFY_EMAILS,
       subject: `New user joined Bid Bison - ${name} (${email})`,
       html:    notifyEmailHtml(name, email, phoneText, joinedAt),
@@ -1996,7 +2024,7 @@ export async function sendSubscriptionCancelledNotification(
   const reason = notice.reason?.trim() || 'Not provided';
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      NOTIFY_EMAILS,
       subject: `Subscription cancelled - ${notice.name} (${notice.email}) - ${reason}`,
       html:    cancellationEmailHtml(notice, reason, cancelledAt),
@@ -2060,7 +2088,7 @@ function cancellationEmailHtml(
           <td style="background-color:#0F1923;padding:22px 40px;border-radius:12px 12px 0 0;">
             <table width="100%" cellpadding="0" cellspacing="0">
               <tr>
-                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td>
+                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison${brandByline()}</td>
                 <td align="right" style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
               </tr>
             </table>
@@ -2170,7 +2198,7 @@ export async function sendSubscriptionPausedNotification(notice: SubscriptionPau
           <td style="background-color:#0F1923;padding:22px 40px;border-radius:12px 12px 0 0;">
             <table width="100%" cellpadding="0" cellspacing="0">
               <tr>
-                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td>
+                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison${brandByline()}</td>
                 <td align="right" style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
               </tr>
             </table>
@@ -2209,7 +2237,7 @@ export async function sendSubscriptionPausedNotification(notice: SubscriptionPau
 </html>`;
 
   const info = await send({
-    from:    `"Bid Bison" <${fromEmail}>`,
+    from:    fromAddress(),
     to:      NOTIFY_EMAILS,
     subject: `Subscription paused ${notice.durationDays} days - ${notice.name} (${notice.email}) - ${reason}`,
     html,
@@ -2227,7 +2255,7 @@ export async function sendNextStepAdminNotification(
 ): Promise<void> {
   try {
     await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      adminEmail,
       subject: `User email sent - ${userName}`,
       text:    `${userName} (${userEmail}): ${note}`,
@@ -2268,7 +2296,7 @@ function adminShell(opts: {
           <td style="background-color:#0F1923;padding:22px 40px;border-radius:12px 12px 0 0;">
             <table width="100%" cellpadding="0" cellspacing="0">
               <tr>
-                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td>
+                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison${brandByline()}</td>
                 <td align="right" style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
               </tr>
             </table>
@@ -2387,7 +2415,7 @@ export async function sendCardNotConnectedNotification(notice: CardNotConnectedN
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      NOTIFY_EMAILS,
       subject: `No card on file after ${notice.daysSinceSignup} days - ${notice.name} (${notice.email})`,
       html:    adminShell({
@@ -2461,7 +2489,7 @@ export async function sendCardConnectedNotification(notice: CardConnectedNotice)
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      NOTIFY_EMAILS,
       subject: `Card connected - ${notice.name} (${notice.email})`,
       html:    adminShell({
@@ -2586,7 +2614,7 @@ export async function sendOpsDailyDigest(payload: OpsDigestPayload): Promise<voi
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      NOTIFY_EMAILS,
       subject: `Daily follow-up list - ${totalNoAmazon} without Amazon, ${totalNoCard} without a card (${today})`,
       html:    adminShell({
@@ -2654,7 +2682,7 @@ export async function sendAiProgressReport(payload: {
     <p style="font-size:12px;color:#64748B;margin:0;">Every change with its reason and effect is in the attached PDF.</p>`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      NOTIFY_EMAILS,
       subject: `AI progress ${payload.from} to ${payload.to}: ${t.changes} changes; judged this week ${t.judged.lowered.worked + t.judged.raised.worked} worked, ${t.judged.lowered.worse + t.judged.raised.worse} worse${t.hurt.length ? `, ${t.hurt.length} account${t.hurt.length === 1 ? '' : 's'} hurt` : ''}`,
       html: adminShell({
@@ -2752,7 +2780,7 @@ export async function sendIntegrationCompleteEmail(
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Integration complete',
       subject:      `${firstName}, we have finished integrating your Amazon data`,
@@ -2883,7 +2911,7 @@ export async function sendAccountAtRiskNotification(notice: AccountAtRiskNotice)
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      NOTIFY_EMAILS,
       subject,
       html:    adminShell({
@@ -3083,7 +3111,7 @@ export async function sendAiWeeklySummaryEmail(
 
   try {
     const info = await send({
-      from: `"Bid Bison" <${fromEmail}>`,
+      from: fromAddress(),
       to: email,
       logAs: AI_WEEKLY_SUMMARY_EMAIL_NAME,
       subject: `Bid Bison made ${num(totalChanges)} changes for you this week`,
@@ -3123,7 +3151,7 @@ export async function sendAccountManagerInviteEmail(input: {
   expiresInDays: number;
 }): Promise<void> {
   const firstName = escapeHtml(input.name.split(' ')[0] || input.name);
-  const inviter = escapeHtml(input.inviterName || 'The Bid Bison team');
+  const inviter = escapeHtml(input.inviterName || 'The eStore Factory team');
   const body = `
     <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">You're invited as an Account Manager</h1>
     <p style="margin:0 0 16px;font-size:15px;color:#64748B;line-height:1.7;">Hi ${firstName}, ${inviter} has invited you to manage Amazon advertising accounts on Bid Bison.</p>
@@ -3133,7 +3161,7 @@ export async function sendAccountManagerInviteEmail(input: {
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      input.to,
       logAs:   'Account manager invite',
       subject: 'You have been invited to Bid Bison as an Account Manager',

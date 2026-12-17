@@ -168,7 +168,7 @@ describe('flow 1', () => {
     expect(mail['emailKey']).toBe('flow1_email01');
     expect(mail['to']).toBe('asha@example.com');
     expect(mail['subject']).toBe('Welcome to BidBison, one step left');
-    expect(mail['fromName']).toBe('Bid Bison');
+    expect(mail['fromName']).toBe('eStore Factory');
     expect(mail['listUnsubUrl']).toBe('https://api.bidbison.com/api/v1/unsubscribe?token=u7');
     expect(mail['html']).toContain('Welcome, Asha.');
     expect(mail['html']).toContain('token=7-connect-flow1_email01');
@@ -224,7 +224,7 @@ describe('flow 1', () => {
 
     const mail = sendLifecycle.mock.calls[0]![0] as Record<string, string>;
     expect(mail['emailKey']).toBe('flow1_email03');
-    expect(mail['fromName']).toBe('Jimi from BidBison');
+    expect(mail['fromName']).toBe('Jimi from eStore Factory');
     expect(mail['replyTo']).toBe('jimi@bidbison.com');
   });
 
@@ -501,7 +501,7 @@ describe('flow 2', () => {
     await lifecycleSweepService.processUser(flow2State({}), AUDIT + 11 * DAY);
     const mail = sendLifecycle.mock.calls[0]![0] as Record<string, string>;
     expect(mail['emailKey']).toBe('flow2_email06');
-    expect(mail['fromName']).toBe('Jimi from BidBison');
+    expect(mail['fromName']).toBe('Jimi from eStore Factory');
   });
 });
 
@@ -745,7 +745,7 @@ describe('flow 4', () => {
     repo.listRunLog.mockResolvedValue([...sentAt('01', '02'), logRow('flow4_email03a', { status: 'skipped' })]);
     await lifecycleSweepService.processUser(run({ reason: 'results', reason_at: reasonAt }), REQ + DAY);
     expect(mail()['emailKey']).toBe('flow4_email03b');
-    expect(mail()['fromName']).toBe('Jimi from BidBison');
+    expect(mail()['fromName']).toBe('Jimi from eStore Factory');
   });
 
   it('05 answers the reason they gave, and is skipped for "something else"', async () => {

@@ -132,9 +132,9 @@ function senderFor(email: LifecycleEmailDef): { fromName: string; replyTo?: stri
     // Signed by the founder: replies must reach a monitored inbox.
     // Default: the support inbox (SUPPORT_EMAIL), which is monitored.
     const replyTo = process.env['LIFECYCLE_JIMI_REPLY_TO']?.trim() || process.env['SUPPORT_EMAIL']?.trim() || undefined;
-    return { fromName: 'Jimi from BidBison', replyTo };
+    return { fromName: 'Jimi from eStore Factory', replyTo };
   }
-  return { fromName: 'Bid Bison' };
+  return { fromName: 'eStore Factory' };
 }
 
 export const lifecycleSweepService = {
