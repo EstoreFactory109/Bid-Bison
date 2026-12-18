@@ -65,4 +65,19 @@ describe('Ads rows for eStore Factory', () => {
     expect(rowParams[3]).toEqual([7]);
     expect(answer.rows).toEqual([{ date: '2026-12-10', keywordId: '55', campaignName: 'C' }]);
   });
+
+  it('search terms: read from the search-term table for the days of search-term events', async () => {
+    findBySfUserId.mockResolvedValue({ id: 1, db_name: 'esf_db_x' });
+    const st = { id: 9, event_date: '2026-12-10', event_status: 'DONE',
+      event_details: JSON.stringify({ campaign_type: 'sponsoredProducts', record_type: 'spSearchTerm', is_search_term: true, requested_at: SETTLED }) };
+    query.mockResolvedValueOnce([[st]]).mockResolvedValueOnce([[]])
+      .mockResolvedValueOnce([[{ _id: 1, date: '2026-12-10', searchTerm: 'red hat', cost: 1.25 }]]);
+    const answer = await esfAdsRowsService.adsRows(body({ reportTypeId: 'spSearchTerm', from: '2026-12-10', to: '2026-12-10' }));
+    expect(answer.days.done).toEqual(['2026-12-10']);
+    expect((query.mock.calls[1] as [string])[0]).toContain('`ad_group_name` IS NULL');
+    const [sql] = query.mock.calls[2] as [string, unknown[]];
+    expect(sql).toContain('FROM `sp_search_term_report`');
+    expect(sql).toContain('`search_term` AS `searchTerm`');
+    expect(answer.rows).toEqual([{ date: '2026-12-10', searchTerm: 'red hat', cost: 1.25 }]);
+  });
 });

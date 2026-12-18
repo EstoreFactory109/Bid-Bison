@@ -45,6 +45,14 @@ export const ADS_ROW_REPORTS: Record<string, { table: string; columns: string[];
       'sales7d', 'purchases7d', 'unitsSoldClicks7d', 'campaignId', 'adGroupId', 'adKeywordStatus'],
     required: ['campaignId', 'adGroupId', 'campaignName', 'adGroupName'],
   },
+  // SellerQI's search terms (GetSearchKeywords SHARED_COLUMNS). Bid Bison saves each day whole (deleteKeys: day, marketplace,
+  // profile), and its search-term events are told apart by their flag (isSearchTerm), as in SHAREABLE_ADS_REPORTS.
+  'SPONSORED_PRODUCTS/spSearchTerm': {
+    table: 'sp_search_term_report',
+    columns: ['date', 'campaignId', 'campaignName', 'adGroupId', 'adGroupName', 'searchTerm', 'keyword', 'impressions', 'clicks',
+      'cost', 'sales7d', 'purchases7d', 'unitsSoldClicks7d'],
+    required: ['campaignId', 'adGroupId', 'campaignName', 'adGroupName'],
+  },
   'SPONSORED_TELEVISION/stCampaigns': {
     table: 'st_campaigns_report',
     columns: ['date', 'campaignId', 'campaignName', 'campaignStatus', 'cost', 'impressions', 'clicks', 'sales', 'salesClicks',
