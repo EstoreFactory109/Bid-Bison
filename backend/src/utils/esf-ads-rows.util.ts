@@ -53,6 +53,13 @@ export const ADS_ROW_REPORTS: Record<string, { table: string; columns: string[];
       'cost', 'sales7d', 'purchases7d', 'unitsSoldClicks7d'],
     required: ['campaignId', 'adGroupId', 'campaignName', 'adGroupName'],
   },
+  // SellerQI's weekly targets snapshot (AdsTargets.js: spTargeting, 14 days summed per target). `required`: Bid Bison asked Amazon
+  // for keywordType only from central fetch step 2, and SellerQI tells product / auto targets from keywords by it.
+  'SPONSORED_PRODUCTS/spTargeting': {
+    table: 'sp_targeting_report',
+    columns: ['date', 'keywordId', 'keywordType', 'targeting', 'campaignId', 'adGroupId', 'clicks', 'cost', 'sales7d'],
+    required: ['keywordType'],
+  },
   'SPONSORED_TELEVISION/stCampaigns': {
     table: 'st_campaigns_report',
     columns: ['date', 'campaignId', 'campaignName', 'campaignStatus', 'cost', 'impressions', 'clicks', 'sales', 'salesClicks',

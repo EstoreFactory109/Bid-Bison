@@ -16,6 +16,8 @@ export const SHAREABLE_ADS_REPORTS: Record<string, { campaignTypes: string[]; re
   'SPONSORED_PRODUCTS/spKeywords': { campaignTypes: ['sponsoredProducts', 'SPONSORED_PRODUCTS'], recordTypes: ['keywords'] },
   // A search-term event is named by its flag (is_search_term), whatever its record_type says (ts_pipeline advRecordType).
   'SPONSORED_PRODUCTS/spSearchTerm': { campaignTypes: ['sponsoredProducts', 'SPONSORED_PRODUCTS'], recordTypes: ['search_term'] },
+  // SP targeting (sp_targeting_report; record_type 'targets'). A search-term event with that record type is told apart by its flag.
+  'SPONSORED_PRODUCTS/spTargeting': { campaignTypes: ['sponsoredProducts', 'SPONSORED_PRODUCTS'], recordTypes: ['targets', 'spTargeting'] },
 };
 
 /** A report is shared only when Bid Bison asked Amazon for it within this many hours (it re-downloads the last 30 days nightly). */

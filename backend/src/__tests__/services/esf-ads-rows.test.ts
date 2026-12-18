@@ -41,7 +41,7 @@ describe('Ads rows for eStore Factory', () => {
   });
 
   it('refuses a report it does not share, bad days, and an unknown person', async () => {
-    await expect(esfAdsRowsService.adsRows(body({ reportTypeId: 'spTargeting' }))).rejects.toMatchObject({ status: 400 });
+    await expect(esfAdsRowsService.adsRows(body({ reportTypeId: 'spPurchasedProduct' }))).rejects.toMatchObject({ status: 400 });
     await expect(esfAdsRowsService.adsRows(body({ from: '2026-12-10', to: '2026-12-01' }))).rejects.toMatchObject({ status: 400 });
     findBySfUserId.mockResolvedValue(undefined);
     await expect(esfAdsRowsService.adsRows(body())).rejects.toMatchObject({ status: 404 });
@@ -79,5 +79,23 @@ describe('Ads rows for eStore Factory', () => {
     expect(sql).toContain('FROM `sp_search_term_report`');
     expect(sql).toContain('`search_term` AS `searchTerm`');
     expect(answer.rows).toEqual([{ date: '2026-12-10', searchTerm: 'red hat', cost: 1.25 }]);
+  });
+
+  it('SP targeting: targets events only (not search terms), days saved without keywordType are missing', async () => {
+    findBySfUserId.mockResolvedValue({ id: 1, db_name: 'esf_db_x' });
+    const ev = (id: number, day: string, extra: Record<string, unknown> = {}) => ({ id, event_date: day, event_status: 'DONE',
+      event_details: JSON.stringify({ campaign_type: 'SPONSORED_PRODUCTS', record_type: 'targets', requested_at: SETTLED, ...extra }) });
+    query
+      .mockResolvedValueOnce([[ev(7, '2026-12-10'), ev(8, '2026-12-09'), ev(9, '2026-12-10', { is_search_term: true })]])
+      .mockResolvedValueOnce([[{ day: '2026-12-09' }]])
+      .mockResolvedValueOnce([[{ _id: 1, date: '2026-12-10', keywordId: '55', keywordType: 'TARGETING_EXPRESSION', targeting: 'asin="B0X"', cost: 2 }]]);
+    const answer = await esfAdsRowsService.adsRows(body({ reportTypeId: 'spTargeting' }));
+    expect(answer.days).toEqual({ done: ['2026-12-10'], noData: [], missing: ['2026-12-09'] });
+    expect((query.mock.calls[1] as [string])[0]).toContain('`keyword_type` IS NULL');
+    const [sql, params] = query.mock.calls[2] as [string, unknown[]];
+    expect(sql).toContain('FROM `sp_targeting_report`');
+    expect(sql).toContain('`keyword_type` AS `keywordType`');
+    expect(params[3]).toEqual([7]);
+    expect(answer.rows).toEqual([{ date: '2026-12-10', keywordId: '55', keywordType: 'TARGETING_EXPRESSION', targeting: 'asin="B0X"', cost: 2 }]);
   });
 });
