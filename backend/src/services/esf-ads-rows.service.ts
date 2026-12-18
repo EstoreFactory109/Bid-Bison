@@ -3,7 +3,7 @@ import { esfAccountRepository } from '../repositories/esf-account.repository.js'
 import { getTenantPool } from '../lib/tenant-db.js';
 import { InternalRequestError } from './internal-provisioning.service.js';
 import { daysBetween } from '../utils/esf-shared-ads.util.js';
-import { ADS_ROW_REPORTS, ADS_ROWS_MAX_LIMIT, pickAdsDays, selectList, type AdsDayEvent } from '../utils/esf-ads-rows.util.js';
+import { ADS_ROW_REPORTS, ADS_ROWS_MAX_LIMIT, lacksRequiredSql, pickAdsDays, selectList, type AdsDayEvent } from '../utils/esf-ads-rows.util.js';
 
 const UUIDISH = /^[A-Za-z0-9-]{8,64}$/;
 const PROFILE_RE = /^\d{1,20}$/;
@@ -47,6 +47,21 @@ async function adsRows(body: unknown): Promise<AdsRowsAnswer> {
     [profileId, from, to],
   );
   const days = pickAdsDays(events as AdsDayEvent[], key, from, to);
+  // A day whose rows lack a column SellerQI needs (saved before Bid Bison asked Amazon for it) is missing, never partial.
+  const lacks = lacksRequiredSql(report.required);
+  if (lacks && Object.keys(days.done).length) {
+    const [bad] = await pool.query<RowDataPacket[]>(
+      `SELECT DISTINCT DATE_FORMAT(report_date, '%Y-%m-%d') AS day FROM \`${report.table}\`
+        WHERE profile_id = ? AND report_date BETWEEN ? AND ? AND system_event_process_id IN (?) AND (${lacks})`,
+      [profileId, from, to, Object.values(days.done)],
+    );
+    for (const { day } of bad as { day: string }[]) {
+      if (days.done[day] === undefined) continue;
+      delete days.done[day];
+      days.missing.push(day);
+    }
+    days.missing.sort();
+  }
   const eventIds = Object.values(days.done);
   let rows: Record<string, unknown>[] = [];
   if (eventIds.length) {

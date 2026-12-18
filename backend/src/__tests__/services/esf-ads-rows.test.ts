@@ -41,9 +41,28 @@ describe('Ads rows for eStore Factory', () => {
   });
 
   it('refuses a report it does not share, bad days, and an unknown person', async () => {
-    await expect(esfAdsRowsService.adsRows(body({ reportTypeId: 'spKeywords' }))).rejects.toMatchObject({ status: 400 });
+    await expect(esfAdsRowsService.adsRows(body({ reportTypeId: 'spTargeting' }))).rejects.toMatchObject({ status: 400 });
     await expect(esfAdsRowsService.adsRows(body({ from: '2026-12-10', to: '2026-12-01' }))).rejects.toMatchObject({ status: 400 });
     findBySfUserId.mockResolvedValue(undefined);
     await expect(esfAdsRowsService.adsRows(body())).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('keywords: a day saved without campaign / ad group names is missing, never partial', async () => {
+    findBySfUserId.mockResolvedValue({ id: 1, db_name: 'esf_db_x' });
+    const kw = (id: number, day: string) => ({ id, event_date: day, event_status: 'DONE',
+      event_details: JSON.stringify({ campaign_type: 'sponsoredProducts', record_type: 'keywords', requested_at: SETTLED }) });
+    query
+      .mockResolvedValueOnce([[kw(7, '2026-12-10'), kw(8, '2026-12-09')]])
+      .mockResolvedValueOnce([[{ day: '2026-12-09' }]])
+      .mockResolvedValueOnce([[{ _id: 1, date: '2026-12-10', keywordId: '55', campaignName: 'C' }]]);
+    const answer = await esfAdsRowsService.adsRows(body({ reportTypeId: 'spKeywords' }));
+    expect(answer.days).toEqual({ done: ['2026-12-10'], noData: [], missing: ['2026-12-09'] });
+    const [badSql, badParams] = query.mock.calls[1] as [string, unknown[]];
+    expect(badSql).toContain('FROM `sp_keywords_report`');
+    expect(badSql).toContain('`campaign_id` IS NULL');
+    expect([...(badParams[3] as number[])].sort()).toEqual([7, 8]);
+    const [, rowParams] = query.mock.calls[2] as [string, unknown[]];
+    expect(rowParams[3]).toEqual([7]);
+    expect(answer.rows).toEqual([{ date: '2026-12-10', keywordId: '55', campaignName: 'C' }]);
   });
 });

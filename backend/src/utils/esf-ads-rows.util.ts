@@ -12,7 +12,7 @@
 import { SHAREABLE_ADS_REPORTS, dayOf, daysBetween, isSearchTerm, settledAt } from './esf-shared-ads.util.js';
 
 /** Amazon's adProduct/reportTypeId -> Bid Bison's table and the Amazon columns SellerQI asks for (GetPPCMetrics CAMPAIGN_TYPES). */
-export const ADS_ROW_REPORTS: Record<string, { table: string; columns: string[] }> = {
+export const ADS_ROW_REPORTS: Record<string, { table: string; columns: string[]; required?: string[] }> = {
   'SPONSORED_PRODUCTS/spCampaigns': {
     table: 'sp_campaigns_report',
     columns: ['date', 'campaignId', 'campaignName', 'campaignStatus', 'cost', 'impressions', 'clicks',
@@ -35,6 +35,15 @@ export const ADS_ROW_REPORTS: Record<string, { table: string; columns: string[] 
     columns: ['date', 'campaignId', 'campaignName', 'campaignStatus', 'cost', 'impressions', 'clicks', 'sales', 'salesClicks',
       'purchases', 'purchasesClicks', 'unitsSoldClicks', 'newToBrandSales', 'newToBrandPurchases', 'newToBrandUnitsSold',
       'detailPageViews'],
+  },
+  // SellerQI's keyword performance (GetWastedSpendKeywords SHARED_COLUMNS). `required`: Bid Bison asked Amazon for the
+  // campaign / ad group ids and names only from central fetch step 4 (SP_KEYWORDS_SHARED_EXTRA), so a day saved before
+  // has them empty: that day is `missing` and SellerQI keeps its own.
+  'SPONSORED_PRODUCTS/spKeywords': {
+    table: 'sp_keywords_report',
+    columns: ['date', 'keywordId', 'keyword', 'campaignName', 'adGroupName', 'matchType', 'impressions', 'clicks', 'cost',
+      'sales7d', 'purchases7d', 'unitsSoldClicks7d', 'campaignId', 'adGroupId', 'adKeywordStatus'],
+    required: ['campaignId', 'adGroupId', 'campaignName', 'adGroupName'],
   },
   'SPONSORED_TELEVISION/stCampaigns': {
     table: 'st_campaigns_report',
@@ -109,4 +118,10 @@ export function pickAdsDays(rows: AdsDayEvent[], key: string, from: string, to: 
     out.fetchedAt = Math.max(out.fetchedAt, hit.requestedAt);
   }
   return out;
+}
+
+/** WHERE part matching a row that lacks any required column (NULL or empty); null when the report has none. */
+export function lacksRequiredSql(required: string[] | undefined): string | null {
+  if (!required?.length) return null;
+  return required.map((c) => `\`${columnOf(c)}\` IS NULL OR \`${columnOf(c)}\` = ''`).join(' OR ');
 }
