@@ -19,7 +19,8 @@ import { gunzipSync } from 'node:zlib';
 import mysql from 'mysql2/promise';
 import { getMasterPool } from '../db/masterDb';
 import { connectUserDb } from '../db/userDb';
-import { saveSpApiReport, parseTsv } from '../savers/spApiSaver';
+import { saveSpApiReport, parseTsv, syncProductImagesAfterReport } from '../savers/spApiSaver';
+import { getSpCredentials, FETCH_ALLOWED_SQL } from '../db/queries';
 import { marketplaceDate } from '../utils/marketplaceTimezone';
 import { regionLabel } from '../utils/marketplaceRegion';
 import { isForeignSalesChannel } from '../utils/salesChannel';
@@ -45,6 +46,68 @@ export function fullMarketplaceDays(from: string, to: string, marketplaceId: str
   const startsDay = marketplaceDate(new Date(start - 1).toISOString(), marketplaceId) !== first;
   const endsDay = marketplaceDate(new Date(end + 1).toISOString(), marketplaceId) !== last;
   return days.filter((d, i) => (i > 0 || startsDay) && (i < days.length - 1 || endsDay));
+}
+
+/**
+ * The UTC days that lie wholly inside [from, to]. Bid Bison's orders event for day D asks Amazon for UTC day D
+ * (spApi.ts), so only those events may be closed by a file: a marketplace day is shifted by hours and would leave the
+ * orders of the event's other hours unfetched.
+ */
+export function fullUtcDays(from: string, to: string): string[] {
+  const start = Date.parse(from);
+  const end = Date.parse(to);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return [];
+  const days: string[] = [];
+  for (let t = Math.ceil(start / DAY_MS) * DAY_MS; t + DAY_MS - 1000 <= end; t += DAY_MS) days.push(new Date(t).toISOString().slice(0, 10));
+  return days;
+}
+
+/**
+ * The UTC days wholly covered by this file together with the other saved files of the same marketplace (SellerQI sends
+ * marketplace-day windows back to back, so a UTC day is usually split over two files), limited to days this file touches.
+ */
+export function coveredUtcDays(window: [string, string], others: Array<[string, string]>): string[] {
+  const spans = [window, ...others]
+    .map(([a, b]) => [Date.parse(a), Date.parse(b)] as [number, number])
+    .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b >= a)
+    .sort((x, y) => x[0] - y[0]);
+  const merged: Array<[number, number]> = [];
+  for (const [a, b] of spans) {
+    const last = merged[merged.length - 1];
+    if (last && a <= last[1] + 1000) last[1] = Math.max(last[1], b);
+    else merged.push([a, b]);
+  }
+  const from = Date.parse(window[0]);
+  const to = Date.parse(window[1]);
+  const out = new Set<string>();
+  for (const [a, b] of merged) {
+    for (const d of fullUtcDays(new Date(a).toISOString(), new Date(b).toISOString())) {
+      const start = Date.parse(`${d}T00:00:00Z`);
+      if (start <= to && start + DAY_MS > from) out.add(d);
+    }
+  }
+  return [...out].sort();
+}
+
+/**
+ * The file's text without the order lines of UTC days Bid Bison itself fetched AFTER the file was made: saving them
+ * would put older order statuses back over newer ones (save = replace by order). Header kept.
+ */
+export function withoutNewerDays(text: string, newerDays: Set<string>): { text: string; dropped: number } {
+  if (!newerDays.size) return { text, dropped: 0 };
+  const lines = text.split(/\r?\n/);
+  const header = (lines[0] ?? '').split('\t').map((h) => h.trim().toLowerCase());
+  const col = header.indexOf('purchase-date') >= 0 ? header.indexOf('purchase-date') : header.indexOf('purchase_date');
+  if (col < 0) return { text, dropped: 0 };
+  let dropped = 0;
+  const kept = [lines[0]];
+  for (const line of lines.slice(1)) {
+    if (!line) continue;
+    const t = Date.parse(line.split('\t')[col] ?? '');
+    if (Number.isFinite(t) && newerDays.has(new Date(t).toISOString().slice(0, 10))) { dropped++; continue; }
+    kept.push(line);
+  }
+  return { text: kept.join('\n') + '\n', dropped };
 }
 
 /** Units per marketplace day and ASIN of the file's lines for this marketplace (other stores' lines left out, as saveTsv does). */
@@ -82,7 +145,7 @@ export function compareDays(shared: Map<string, Map<string, number>>, own: Map<s
 
 interface SharedRow extends mysql.RowDataPacket {
   id: number; user_id: number; type?: string; db_name: string; document_id: string; marketplace_id: string; range_from: string; range_to: string;
-  path: string; token: string; gzip: number; attempts: number;
+  path: string; token: string; gzip: number; attempts: number; created_at?: number;
 }
 
 async function ownUnits(conn: mysql.Connection, marketplaceId: string, days: string[]): Promise<Map<string, Map<string, number>>> {
@@ -111,7 +174,20 @@ async function ownFetchedDays(conn: mysql.Connection, marketplaceId: string, day
   return new Set(rows.map((r) => String(r.d)));
 }
 
-/** Pending orders events of these days no longer need Amazon: the shared file covered them. */
+/** UTC days whose Bid Bison orders event finished with a report after `since` (unix seconds). */
+async function ownNewerDays(conn: mysql.Connection, marketplaceId: string, days: string[], since: number): Promise<Set<string>> {
+  if (!days.length) return new Set();
+  const [rows] = await conn.execute<mysql.RowDataPacket[]>(
+    `SELECT DISTINCT DATE_FORMAT(event_date, '%Y-%m-%d') AS d FROM system_event_processes
+     WHERE LOWER(event_name) = ? AND marketplace_id = ? AND event_status IN ('DONE', 'NO_DATA') AND updated_at > ?
+       AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) IS NOT NULL AND JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) <> ''
+       AND event_date IN (${days.map(() => '?').join(',')})`,
+    [ORDERS_EVENT, marketplaceId, since, ...days],
+  );
+  return new Set(rows.map((r) => String(r.d)));
+}
+
+/** Pending orders events of these (UTC) days no longer need Amazon: the shared file covered them. */
 async function closeOrdersEvents(conn: mysql.Connection, marketplaceId: string, days: string[]): Promise<number> {
   if (!days.length) return 0;
   const [res] = await conn.execute<mysql.ResultSetHeader>(
@@ -138,7 +214,7 @@ const defaultDeps: SharedDeps = {
 };
 
 /** One file -> [status, note]. */
-export async function handleSharedDocument(conn: mysql.Connection, row: SharedRow, bytes: Buffer, mode: Exclude<SharedOrdersMode, 'own'>): Promise<['done' | 'skipped', string]> {
+export async function handleSharedDocument(conn: mysql.Connection, row: SharedRow, bytes: Buffer, mode: Exclude<SharedOrdersMode, 'own'>, otherWindows: Array<[string, string]> = []): Promise<['done' | 'skipped', string]> {
   const text = (row.gzip ? gunzipSync(bytes) : bytes).toString('utf8');
   const rows = parseTsv(text);
   const days = fullMarketplaceDays(row.range_from, row.range_to, row.marketplace_id);
@@ -151,9 +227,17 @@ export async function handleSharedDocument(conn: mysql.Connection, row: SharedRo
     const sample = r.differ.slice(0, 5).map((x) => `${x.day} ${x.asin} shared ${x.shared} own ${x.own}`).join('; ');
     return ['done', `${checked.length} days compared, ${r.same} same, ${checked.length - r.same} differ${sample ? ` (${sample})` : ''}`];
   }
-  await saveSpApiReport(conn, ORDERS_REPORT, Buffer.from(text, 'utf8'), 0, row.marketplace_id, regionLabel(row.marketplace_id));
-  const closed = await closeOrdersEvents(conn, row.marketplace_id, days);
-  return ['done', `saved ${rows.length} order lines for ${days.length} days; ${closed} orders events no longer need Amazon`];
+  // Lines of days Bid Bison fetched itself after this file was made are left out (theirs are newer), and only the
+  // events of UTC days wholly inside the file are closed.
+  const utcDays = coveredUtcDays([row.range_from, row.range_to], otherWindows);
+  const lineDays = new Set(rows.map((r) => Date.parse(r.purchase_date ?? '')).filter(Number.isFinite).map((t) => new Date(t).toISOString().slice(0, 10)));
+  const newer = await ownNewerDays(conn, row.marketplace_id, [...new Set([...utcDays, ...lineDays])], Number(row.created_at) || 0);
+  const kept = withoutNewerDays(text, newer);
+  if (kept.dropped < rows.length) {
+    await saveSpApiReport(conn, ORDERS_REPORT, Buffer.from(kept.text, 'utf8'), 0, row.marketplace_id, regionLabel(row.marketplace_id));
+  }
+  const closed = await closeOrdersEvents(conn, row.marketplace_id, utcDays.filter((d) => !newer.has(d)));
+  return ['done', `saved ${rows.length - kept.dropped} order lines (${kept.dropped} left out: Bid Bison has newer); ${closed} orders events no longer need Amazon`];
 }
 
 export interface ListingsComparison { both: number; onlyShared: number; onlyOwn: number; priceDiffer: number; sample: string[] }
@@ -179,15 +263,40 @@ export function compareListings(shared: Record<string, string>[], own: Array<{ s
   return out;
 }
 
-/** Pending listings events up to the file's day no longer need Amazon: a newer snapshot is saved. */
-async function closeListingsEvents(conn: mysql.Connection, marketplaceId: string, day: string): Promise<number> {
+/**
+ * Pending listings events up to the file's day no longer need Amazon: a newer snapshot is saved under its own event.
+ * They end as NO_DATA, not DONE: they hold no rows, and the product count (sales-snapshot) reads the newest DONE
+ * listings runs, which must be runs that stored the catalog.
+ */
+async function closeListingsEvents(conn: mysql.Connection, marketplaceId: string, day: string, keepId: number): Promise<number> {
   const [res] = await conn.execute<mysql.ResultSetHeader>(
-    `UPDATE system_event_processes SET event_status = 'DONE', updated_at = UNIX_TIMESTAMP()
-     WHERE LOWER(event_name) = ? AND marketplace_id = ? AND event_status = 'PENDING' AND event_date <= ?
+    `UPDATE system_event_processes SET event_status = 'NO_DATA', updated_at = UNIX_TIMESTAMP()
+     WHERE LOWER(event_name) = ? AND marketplace_id = ? AND event_status = 'PENDING' AND event_date <= ? AND id <> ?
        AND (event_details IS NULL OR event_details = '' OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) IS NULL OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = '')`,
-    [LISTINGS_EVENT, marketplaceId, day],
+    [LISTINGS_EVENT, marketplaceId, day, keepId],
   );
   return res.affectedRows;
+}
+
+/**
+ * A real event row for a shared listings file, so its rows carry an event id like Bid Bison's own downloads: the latest
+ * snapshot pick (product-alert.util.ts), the product count and listing retention all key on that id, and id 0 made every
+ * shared copy ever saved look like one snapshot. Copies the newest listings event of the marketplace (its scheduler row,
+ * names, region), dated the file's day, DONE. null = the marketplace has no listings schedule: the file is not saved.
+ */
+export async function listingsEventFor(conn: mysql.Connection, marketplaceId: string, day: string, documentId: string): Promise<number | null> {
+  const [res] = await conn.execute<mysql.ResultSetHeader>(
+    `INSERT INTO system_event_processes
+       (user_data_scheduler_id, event_date, event_name, event_type, event_status, event_details, priority, retry_count,
+        marketplace, marketplace_id, region, profile_id, status, created_at, updated_at)
+     SELECT user_data_scheduler_id, ?, event_name, event_type, 'DONE', ?, priority, 0,
+            marketplace, marketplace_id, region, profile_id, status, UNIX_TIMESTAMP(), UNIX_TIMESTAMP()
+       FROM system_event_processes
+      WHERE LOWER(event_name) = ? AND marketplace_id = ?
+      ORDER BY id DESC LIMIT 1`,
+    [day, JSON.stringify({ source: 'esf_shared', document_id: documentId }), LISTINGS_EVENT, marketplaceId],
+  );
+  return res.affectedRows ? Number(res.insertId) : null;
 }
 
 /** One listings file -> [status, note]. */
@@ -203,10 +312,16 @@ export async function handleSharedListings(conn: mysql.Connection, row: SharedRo
     const r = compareListings(rows, own.map((o) => ({ sku: String(o.sku), price: o.price === null ? null : String(o.price) })));
     return ['done', `${r.both} SKUs in both, ${r.onlyShared} only in shared, ${r.onlyOwn} only in Bid Bison, ${r.priceDiffer} prices differ${r.sample.length ? ` (${r.sample.join('; ')})` : ''}`];
   }
-  await saveSpApiReport(conn, LISTINGS_REPORT, raw, 0, row.marketplace_id, regionLabel(row.marketplace_id));
   const day = marketplaceDate(row.range_to, row.marketplace_id) ?? row.range_to.slice(0, 10);
-  const closed = await closeListingsEvents(conn, row.marketplace_id, day);
-  return ['done', `saved ${rows.length} listings; ${closed} listings events no longer need Amazon`];
+  const eventId = await listingsEventFor(conn, row.marketplace_id, day, row.document_id);
+  if (eventId === null) return ['skipped', 'no listings schedule for this marketplace'];
+  await saveSpApiReport(conn, LISTINGS_REPORT, raw, eventId, row.marketplace_id, regionLabel(row.marketplace_id));
+  const closed = await closeListingsEvents(conn, row.marketplace_id, day, eventId);
+  // Same follow-up as Bid Bison's own listings download: fill missing pictures and titles. Best effort.
+  const creds = await getSpCredentials(conn, row.marketplace_id).catch(() => null);
+  if (creds) await syncProductImagesAfterReport(conn, creds, row.marketplace_id).catch((err) =>
+    logger.warn('shared listings image sync failed', { action: 'shared_listings', marketplaceId: row.marketplace_id, error: String(err) }));
+  return ['done', `saved ${rows.length} listings as event ${eventId}; ${closed} listings events no longer need Amazon`];
 }
 
 export async function runSharedDocuments(deps: SharedDeps = defaultDeps, pool: mysql.Pool = getMasterPool()): Promise<void> {
@@ -216,9 +331,10 @@ export async function runSharedDocuments(deps: SharedDeps = defaultDeps, pool: m
   if (!types.length || !base) return;
   await pool.execute(`DELETE FROM esf_shared_documents WHERE expires_at < UNIX_TIMESTAMP() - 7 * 86400`);
   const [rows] = await pool.execute<SharedRow[]>(
-    `SELECT d.id, d.user_id, d.type, u.db_name, d.document_id, d.marketplace_id, d.range_from, d.range_to, d.path, d.token, d.gzip, d.attempts
+    `SELECT d.id, d.user_id, d.type, u.db_name, d.document_id, d.marketplace_id, d.range_from, d.range_to, d.path, d.token, d.gzip, d.attempts, d.created_at
      FROM esf_shared_documents d JOIN users u ON u.id = d.user_id
      WHERE d.status = 'pending' AND d.type IN (${types.map(() => '?').join(',')}) AND d.expires_at > UNIX_TIMESTAMP() AND u.db_name IS NOT NULL AND u.db_name <> ''
+       AND ${FETCH_ALLOWED_SQL}
      ORDER BY d.range_to ASC, d.id ASC LIMIT ${BATCH}`,
     types,
   );
@@ -231,9 +347,17 @@ export async function runSharedDocuments(deps: SharedDeps = defaultDeps, pool: m
     try {
       const bytes = await deps.download(`${base}${row.path}`, row.token);
       conn = await deps.connect(row.db_name);
-      [status, note] = type === 'listings'
-        ? await handleSharedListings(conn, row, bytes, mode)
-        : await handleSharedDocument(conn, row, bytes, mode as Exclude<SharedOrdersMode, 'own'>);
+      if (type === 'listings') {
+        [status, note] = await handleSharedListings(conn, row, bytes, mode);
+      } else {
+        const [others] = await pool.execute<mysql.RowDataPacket[]>(
+          `SELECT range_from, range_to FROM esf_shared_documents
+            WHERE user_id = ? AND marketplace_id = ? AND type = 'orders' AND status = 'done' AND note LIKE 'saved %' AND id <> ?`,
+          [row.user_id, row.marketplace_id, row.id],
+        );
+        const windows = (Array.isArray(others) ? others : []).map((o) => [String(o.range_from), String(o.range_to)] as [string, string]);
+        [status, note] = await handleSharedDocument(conn, row, bytes, mode as Exclude<SharedOrdersMode, 'own'>, windows);
+      }
     } catch (err) {
       const code = (err as { status?: number }).status;
       const gone = code === 401 || code === 403 || code === 404 || code === 410;

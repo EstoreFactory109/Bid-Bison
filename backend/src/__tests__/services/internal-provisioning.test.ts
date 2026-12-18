@@ -107,12 +107,12 @@ describe('data-only push (central fetch)', () => {
     expect(result).toEqual({ appUserRef: '501', connected: [], skipped: [], dataOnly: true });
   });
 
-  it('never marks an existing account data-only', async () => {
+  it('never takes over an existing account found by email: refused, nothing linked or created', async () => {
     vi.mocked(repo.findBySfUserId).mockResolvedValue(undefined);
-    vi.mocked(repo.findByEmail).mockResolvedValue({ ...row, sf_user_id: null, stripe_status: null, stripe_renewal_date: null, data_only: 0 });
-    const result = await svc.provisionAccount(dataOnly());
+    vi.mocked(repo.findByEmail).mockResolvedValue({ ...row, sf_user_id: null, stripe_status: 'canceled', stripe_renewal_date: null, data_only: 0 });
+    await expect(svc.provisionAccount(dataOnly())).rejects.toMatchObject({ status: 409 });
     expect(repo.create).not.toHaveBeenCalled();
-    expect(result.dataOnly).toBeUndefined();
+    expect(repo.link).not.toHaveBeenCalled();
   });
 
   it('a real push (with billing) turns a data-only account into the person\'s own', async () => {
@@ -396,5 +396,15 @@ describe('pushed connections without full details (accounts SellerQI connected b
     });
     expect(profileDetails(amazonProfiles, '222')).toBeNull();
     expect(profileDetails(null as unknown as unknown[], '111')).toBeNull();
+  });
+});
+
+describe('connected emails on a repeated push', () => {
+  it('only marketplaces this push connected first, all on activation, none when unreadable', async () => {
+    const { connectedEmailMarkets } = await import('../../services/internal-provisioning.service.js');
+    expect(connectedEmailMarkets(['US', 'CA', 'US'], new Set(['US']), false)).toEqual(['CA']);
+    expect(connectedEmailMarkets(['US'], new Set(['US']), false)).toEqual([]);
+    expect(connectedEmailMarkets(['US', 'CA'], new Set(['US']), true)).toEqual(['US', 'CA']);
+    expect(connectedEmailMarkets(['US'], null, false)).toEqual([]);
   });
 });

@@ -214,6 +214,12 @@ async function findOrCreateUser(input: z.infer<typeof accountSchema>['data']['us
     if (byEmail.sf_user_id && byEmail.sf_user_id !== input.sfUserId) {
       throw new InternalRequestError(409, 'This email belongs to another eStore Factory account');
     }
+    // A data-only push only fetches data for eStore Factory. It never takes over someone's own Bid Bison account found by
+    // email (that would move their sign-in and billing to eStore Factory without a plan); the person is linked by the move
+    // (accounts/link) or by starting a plan.
+    if (dataOnly) {
+      throw new InternalRequestError(409, 'This email has its own Bid Bison account; a data-only push does not take it over');
+    }
     // Safety net behind eStore Factory's own check: never take over an account that Bid Bison is still billing itself.
     if (hasLiveSelfServe(byEmail)) {
       throw new InternalRequestError(409, 'This Bid Bison account still has its own subscription; it must end before eStore Factory can bill it');
@@ -224,6 +230,16 @@ async function findOrCreateUser(input: z.infer<typeof accountSchema>['data']['us
   }
   // Only a new row is ever data-only: an account that already exists here is someone's own.
   return esfAccountRepository.create({ ...input, phone: input.phone ?? null, dataOnly });
+}
+
+/**
+ * The marketplaces a push sends the "account connected" emails for: those connected for the first time by this push, or
+ * all of them when the push made a data-only account the person's own. `already` null (unreadable) = none.
+ */
+export function connectedEmailMarkets(pushed: string[], already: Set<string> | null, activated: boolean): string[] {
+  const markets = [...new Set(pushed)];
+  if (activated) return markets;
+  return already === null ? [] : markets.filter((m) => !already.has(m));
 }
 
 export type ProvisionResult = {
@@ -357,6 +373,21 @@ async function provisionAccount(body: unknown): Promise<ProvisionResult> {
     connected.push(sp.marketplaceId);
   }
 
+  // Marketplaces already connected to Ads before this push: a push repeats for the same account (token refresh, a new
+  // marketplace, the move), and only a newly connected marketplace gets the "account connected" emails. Unreadable =
+  // treated as all already connected (no emails), never as a reason to send them again.
+  const alreadyConnected = await (async () => {
+    try {
+      const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+        `SELECT DISTINCT marketplace_id FROM user_credentials
+          WHERE deleted_at IS NULL AND status = 1 AND credential_type = 'Advertising-API'`,
+      );
+      return new Set(rows.map((r) => String(r['marketplace_id'])));
+    } catch {
+      return null;
+    }
+  })();
+
   // Advertising: one profile per marketplace, built the way saveAdProfile builds it from Amazon's profile list.
   const adsProfiles: Array<{ marketplaceId: string; profileId: string }> = [];
   const primary = new Set(spApi.filter((s) => s.isPrimary).map((s) => s.marketplaceId));
@@ -405,7 +436,10 @@ async function provisionAccount(body: unknown): Promise<ProvisionResult> {
     void amsSubscriptionService.ensureForProfile(userId, dbName, p.marketplaceId, p.profileId)
       .catch((err: unknown) => logger.warn(`esf: AMS subscribe failed userId=${userId}: ${String(err)}`));
   }
-  for (const marketplaceId of dataOnly ? [] : new Set(adsProfiles.map((p) => p.marketplaceId))) {
+  // Emailed: marketplaces this push connected for the first time, or every one when this push made a data-only account
+  // the person's own (their Bid Bison start).
+  const newlyConnected = connectedEmailMarkets(adsProfiles.map((p) => p.marketplaceId), alreadyConnected, activated);
+  for (const marketplaceId of dataOnly ? [] : newlyConnected) {
     const mkt = getMarketplaceById(marketplaceId);
     await notifyAccountConnected(userId, dbName, 'eStore Factory', mkt?.name ?? marketplaceId, marketplaceId)
       .catch((err: unknown) => logger.warn(`esf: connect notification failed userId=${userId}: ${String(err)}`));

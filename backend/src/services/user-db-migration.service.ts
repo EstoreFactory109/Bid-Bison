@@ -7,7 +7,7 @@ import {
   users, subscriptionPlans, agencySellerMapping, emailClickEvents, agencyBroadcastStatus, subscriptionCancellations,
   subscriptionPauses, lifecycleFlowState, lifecycleEvents, lifecycleEmailLog, emailLogs, amsSubscriptions,
   bmateConversations, bmateMessages, bmateActions, bmateTasks, bmateTaskSteps, bmateAdminSettings, keywordVolumeCache, accountNotices,
-  accountManagerAccounts, accountManagerInvites, userPageViews, userActivityStatus, esfSharedDocuments,
+  accountManagerAccounts, accountManagerInvites, userPageViews, userActivityStatus, esfSharedDocuments, esfDataState,
 } from '../db/schema.js';
 import { spAdvertisedProductReport } from '../migration/user_migrations/advertising/sp_advertised_product_report.js';
 import { spTargetingReport } from '../migration/user_migrations/advertising/sp_targeting_report.js';
@@ -1055,6 +1055,7 @@ export const mainDbMigrationService = {
         userPageViews as unknown as DrizzleTable,
         userActivityStatus as unknown as DrizzleTable,
         esfSharedDocuments as unknown as DrizzleTable,
+        esfDataState as unknown as DrizzleTable,
       ];
       for (const table of mainTables) {
         await applyTable(connection, table);
