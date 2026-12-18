@@ -1,3 +1,4 @@
+import { esfDataStateService } from '../services/esf-data-state.service.js';
 import type { Request, Response } from 'express';
 import { InternalRequestError, internalProvisioningService } from '../services/internal-provisioning.service.js';
 import { firstFetchStatusService } from '../services/first-fetch-status.service.js';
@@ -98,6 +99,15 @@ export const internalController = {
       res.json({ data: await esfSharedDocumentsService.receive(req.body) });
     } catch (err) {
       fail(res, err, 'shared document');
+    }
+  },
+
+  /** The shared "data up to" day and windows for a seller's marketplace (services/esf-data-state.service.ts). */
+  async dataState(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await esfDataStateService.receive(req.body) });
+    } catch (err) {
+      fail(res, err, 'data state');
     }
   },
 

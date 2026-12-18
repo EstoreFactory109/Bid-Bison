@@ -758,3 +758,19 @@ export const esfSharedDocuments = mysqlTable('esf_shared_documents', {
   uniqueIndex('uq-esf_shared_documents-user-doc').on(t.user_id, t.document_id),
   index('idx-esf_shared_documents-status').on(t.status, t.created_at),
 ]);
+
+/**
+ * Central fetch: the last day all of a seller's data is complete for one marketplace, and the data windows, sent by eStore Factory
+ * (POST /internal/v1/data/state, `services/esf-data-state.service.ts`). One row per user and marketplace; read by `getDataThrough`.
+ */
+export const esfDataState = mysqlTable('esf_data_state', {
+  id:             int('id').primaryKey().autoincrement(),
+  user_id:        int('user_id').notNull(),
+  marketplace_id: varchar('marketplace_id', { length: 20 }).notNull(),
+  country:        varchar('country', { length: 8 }).notNull(),
+  through:        varchar('through', { length: 10 }).notNull(),
+  windows:        text('windows'),
+  updated_at:     bigint('updated_at', { mode: 'number' }).notNull(),
+}, (t) => [
+  uniqueIndex('uq-esf_data_state-user-mkt').on(t.user_id, t.marketplace_id),
+]);
