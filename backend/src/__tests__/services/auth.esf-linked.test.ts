@@ -1,7 +1,8 @@
 /**
  * A seller whose account is linked to eStore Factory (sf_user_id set) signs in there, not on Bid Bison's form:
  * login answers EsfSignInRequired (after the password check, so it never reveals a linked email) and forgot password
- * sends no Bid Bison code. A linked agency too. Staff, agency clients and unlinked accounts keep the form.
+ * sends no Bid Bison code. A linked agency too. Staff, agency clients and unlinked accounts keep the form, and their
+ * password reset code is still sent (from eStore Factory). The sign-up code is not: sign-up is on eStore Factory.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -42,6 +43,7 @@ const seller = (extra: Record<string, unknown> = {}) => ({
 });
 
 beforeEach(() => {
+  vi.clearAllMocks();
   isAgencyManaged.mockResolvedValue(false);
   setVerificationCode.mockResolvedValue(undefined);
   sendOtpEmail.mockResolvedValue(undefined);
@@ -92,13 +94,24 @@ describe('forgot password for accounts linked to eStore Factory', () => {
     expect(setVerificationCode).not.toHaveBeenCalled();
   });
 
-  it('sets a code for an unlinked seller but sends no email: password reset is on eStore Factory', async () => {
-    findByEmail.mockResolvedValue(seller({ sf_user_id: null }));
+  it.each([
+    ['an unlinked seller', { sf_user_id: null }],
+    ['the super admin (staff)', { user_type: 1 }],
+    ['a seller under an agency (parent)', { parent: 5 }],
+  ])('%s resets on Bid Bison\'s own page, so the code is still sent', async (_name, extra) => {
+    findByEmail.mockResolvedValue(seller(extra));
     const result = await authService.forgotPassword({ email: 'sam@example.com' });
     expect(result.message).toMatch(/If this email is registered/);
     expect(setVerificationCode).toHaveBeenCalledTimes(1);
-    expect(sendOtpEmail).not.toHaveBeenCalled();
-    expect(logAuthEmailSkipped).toHaveBeenCalledWith('password reset OTP email', 'sam@example.com');
+    expect(sendOtpEmail).toHaveBeenCalledTimes(1);
+    expect(sendOtpEmail.mock.calls[0]![0]).toBe('sam@example.com');
+  });
+
+  it('an agency client (mapping row) still gets the code', async () => {
+    findByEmail.mockResolvedValue(seller());
+    isAgencyManaged.mockResolvedValue(true);
+    await authService.forgotPassword({ email: 'sam@example.com' });
+    expect(sendOtpEmail).toHaveBeenCalledTimes(1);
   });
 
   it('a resend-code request answers as before but sends no email', async () => {

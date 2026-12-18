@@ -242,8 +242,9 @@ const skipped = (key: string, why: string) => items.push({ key, run: async () =>
 // Sign-in / account emails: sent by eStore Factory now (mail.service AUTH_EMAILS_HANDLED_BY_ESF).
 skipped('otp_signup', 'handled by eStore Factory (auth.service signup)');
 skipped('otp_resend', 'handled by eStore Factory (auth.service sendOtp)');
-skipped('password_reset_otp', 'handled by eStore Factory (auth.service forgotPassword)');
 skipped('otp_reminder', 'handled by eStore Factory (sendOtpReminderEmail returns early)');
+// Forgot password: a seller linked to eStore Factory gets no code; staff, agency clients and unlinked accounts still do.
+add('password_reset_otp', () => mail.sendOtpEmail(TEST_TO, '482913'));
 
 // To users
 // The admin "client invitation" still uses the OTP mail to deliver its link.

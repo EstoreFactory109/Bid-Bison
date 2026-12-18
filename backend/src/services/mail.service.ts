@@ -276,10 +276,13 @@ export async function sendLifecycleEmail(mail: LifecycleMail): Promise<string> {
 // ─── Sign-in / account emails: handled by eStore Factory ──────────────────────
 //
 // Sign-up, sign-in and password reset happen on eStore Factory, which sends its
-// own codes and links. Bid Bison no longer sends the sign-up code, the resend /
-// forgot-password code (auth.service) or the "verify your email" reminder
-// (email-sequence worker). The functions and their markup are kept; the call
-// sites check this switch. Flip it to false to send them again.
+// own codes and links. Bid Bison no longer sends the sign-up code, its resend
+// (auth.service) or the "verify your email" reminder (email-sequence worker).
+// The functions and their markup are kept; the call sites check this switch.
+// Flip it to false to send them again. The forgot-password code is not behind
+// this switch: a seller linked to eStore Factory gets none (signsInOnEsf), while
+// staff, agency clients and unlinked accounts reset on Bid Bison's own page and
+// still get theirs.
 export const AUTH_EMAILS_HANDLED_BY_ESF = true;
 
 /** The one log line every skipped sign-in / account email writes. */
@@ -290,9 +293,10 @@ export function logAuthEmailSkipped(kind: string, email: string): void {
 // ─── OTP email ────────────────────────────────────────────────────────────────
 
 /**
- * The one-time code email. Not sent for sign-up / forgot password any more
- * (AUTH_EMAILS_HANDLED_BY_ESF, checked in auth.service); the admin "client
- * invitation" (user-management.service) still uses it to deliver a link.
+ * The one-time code email. Not sent for sign-up any more (AUTH_EMAILS_HANDLED_BY_ESF,
+ * checked in auth.service), nor for the forgot password of a seller linked to eStore
+ * Factory; staff, agency clients and unlinked accounts still get their reset code. The
+ * admin "client invitation" (user-management.service) also uses it to deliver a link.
  */
 export async function sendOtpEmail(email: string, otp: string): Promise<void> {
   try {

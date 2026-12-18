@@ -329,15 +329,19 @@ export const authService = {
     const user = await userRepository.findByEmail(input.email);
     if (!user || !isEmailVerified(user)) return { message: GENERIC_MSG };
     // A linked seller's password lives on eStore Factory: no Bid Bison code (the page points them to eStore Factory's reset).
-    if (await signsInOnEsf(user)) return { message: GENERIC_MSG };
+    if (await signsInOnEsf(user)) {
+      logAuthEmailSkipped('password reset OTP email', input.email);
+      return { message: GENERIC_MSG };
+    }
 
+    // Everyone else (staff, agency clients, managed and not-yet-linked accounts) resets here, on Bid Bison's own page,
+    // so their code is still sent, from eStore Factory.
     const otp = generateOtp();
     const otpCode = parseOtpToInt(otp);
     if (otpCode === null) return { message: GENERIC_MSG };
 
     await userRepository.setVerificationCode(user.id, otpCode);
-    if (AUTH_EMAILS_HANDLED_BY_ESF) logAuthEmailSkipped('password reset OTP email', input.email);
-    else await sendOtpEmail(input.email, otp);
+    await sendOtpEmail(input.email, otp);
 
     return { message: GENERIC_MSG };
   },
