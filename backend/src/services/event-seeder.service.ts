@@ -739,6 +739,9 @@ export const eventSeederService = {
     // An empty Set means all_campaign_list has no rows yet (first onboarding),
     // so the gate is skipped and all ad types are allowed during the initial run.
     const adTypeCache = new Map<string, Set<string>>();
+    // An account linked to eStore Factory (users.sf_user_id) is never gated by ad type: SellerQI reads all its Ads days from
+    // here (central fetch), and an empty Sponsored Brands report is a measured zero for it, not a day to fetch again itself.
+    const esfLinked = !!(await userRepository.findFetchGateRow(userId).catch(() => undefined))?.sf_user_id;
     for (const cfg of configs) {
       if (cfg.event_type === ADV_REPORT && cfg.marketplace_id && !adTypeCache.has(cfg.marketplace_id)) {
         adTypeCache.set(
@@ -770,7 +773,7 @@ export const eventSeederService = {
       // Gate is bypassed when all_campaign_list is empty (first onboarding).
       if (cfg.event_type === ADV_REPORT) {
         const activeAdTypes = adTypeCache.get(cfg.marketplace_id) ?? new Set<string>();
-        if (activeAdTypes.size > 0) {
+        if (activeAdTypes.size > 0 && !esfLinked) {
           const details      = resolveAdvDetails(cfg.event_name, '', '');
           const campaignType = normAdType(String(details['campaign_type'] ?? ''));
           if (GATEABLE_CAMPAIGN_TYPES.has(campaignType) && !activeAdTypes.has(campaignType)) {

@@ -52,8 +52,15 @@ vi.mock('../../lib/queue.js', () => ({
   campaignSyncQueue: { add: vi.fn().mockResolvedValue({ id: 'job-mock' }) },
 }));
 
+// The seeder reads the user row (fetch gate, eStore Factory link). Stubbed so tests never reach the main DB:
+// undefined = no row, which the gate allows and which is not linked.
+vi.mock('../../repositories/user.repository.js', () => ({
+  userRepository: { findFetchGateRow: vi.fn() },
+}));
+
 import { buildDateRange, eventSeederService, isRestatementDay, refreshableDates, seedClock } from '../../services/event-seeder.service.js';
 import { campaignSyncQueue } from '../../lib/queue.js';
+import { userRepository } from '../../repositories/user.repository.js';
 import {
   eventSeederRepository,
   type DefaultSchedulerConfigRow,
@@ -73,6 +80,7 @@ beforeEach(() => {
   r.deactivatePreviousStatus.mockResolvedValue(undefined);
   r.getReconnectRequiredProfiles.mockResolvedValue(new Set<string>());
   vi.mocked(campaignSyncQueue.add).mockResolvedValue({ id: 'job-mock' } as never);
+  vi.mocked(userRepository.findFetchGateRow).mockResolvedValue(undefined as never);
 });
 
 const ORDERS = 'get_flat_file_all_orders_data_by_order_date_general';
@@ -648,6 +656,38 @@ describe('seedForUser, profiles Amazon no longer serves', () => {
     vi.mocked(eventSeederRepository).getReconnectRequiredProfiles.mockResolvedValue(new Set(['111']));
     await eventSeederService.seedForUser('187', 'esf_db_access_ok');
     expect(seededDates().length).toBeGreaterThanOrEqual(30);
+  });
+});
+
+describe('seedForUser, Sponsored Brands for accounts without SB campaigns', () => {
+  const sbCfg = cfg({ event_type: 'Advertising Report', event_name: 'SB Campaigns', update_daily_days: 30, profile_id: '333' });
+  const sbSeeded = () => vi.mocked(eventSeederRepository).getExistingEventDates.mock.calls.length;
+  const row = (sf_user_id: string | null) => ({
+    id: 187, user_type: 3, parent: 0, stripe_status: 'active', created_at: 1, db_name: 'esf_db_sb',
+    data_fetch_paused_at: null, agency_managed: 0, billing_owner: sf_user_id ? 'esf' : null, deleted_at: null, sf_user_id,
+  });
+
+  beforeEach(() => {
+    vi.mocked(eventSeederRepository).getActiveConfigs.mockResolvedValue([sbCfg]);
+    vi.mocked(eventSeederRepository).getActiveCampaignAdTypes.mockResolvedValue(new Set(['sponsoredproducts']));
+  });
+
+  it('skips SB for a Bid Bison-only account with campaigns but none of them SB', async () => {
+    vi.mocked(userRepository.findFetchGateRow).mockResolvedValue(row(null) as never);
+    await eventSeederService.seedForUser('187', 'esf_db_sb');
+    expect(sbSeeded()).toBe(0);
+  });
+
+  it('seeds SB for an account linked to eStore Factory, which reads every Ads day from here', async () => {
+    vi.mocked(userRepository.findFetchGateRow).mockResolvedValue(row('665f0c0ffee') as never);
+    await eventSeederService.seedForUser('187', 'esf_db_sb');
+    expect(sbSeeded()).toBeGreaterThan(0);
+  });
+
+  it('keeps the gate when the user row cannot be read', async () => {
+    vi.mocked(userRepository.findFetchGateRow).mockRejectedValue(new Error('db down'));
+    await eventSeederService.seedForUser('187', 'esf_db_sb');
+    expect(sbSeeded()).toBe(0);
   });
 });
 

@@ -214,6 +214,7 @@ export const userRepository = {
     data_only?: number | null;
     billing_owner?: string | null;
     deleted_at?: number | null;
+    sf_user_id?: string | null;
   } | undefined> {
     const n = parseUserId(id);
     if (n === null) return undefined;
@@ -229,6 +230,7 @@ export const userRepository = {
         data_only:            users.data_only,
         billing_owner:        users.billing_owner,
         deleted_at:           users.deleted_at,
+        sf_user_id:           users.sf_user_id,
         agency_managed: sql<number>`EXISTS (
           SELECT 1 FROM agency_seller_mapping m
            WHERE m.seller_id = ${users.id} AND m.agency_id <> 0
