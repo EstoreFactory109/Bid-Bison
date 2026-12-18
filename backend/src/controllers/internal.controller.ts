@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { InternalRequestError, internalProvisioningService } from '../services/internal-provisioning.service.js';
 import { firstFetchStatusService } from '../services/first-fetch-status.service.js';
+import { esfSharedDocumentsService } from '../services/esf-shared-documents.service.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -90,6 +91,15 @@ export const internalController = {
   },
 
   /** eStore Factory's end-to-end check (outbox -> worker -> signed call). */
+  /** A report eStore Factory already fetched from Amazon (services/esf-shared-documents.service.ts). Never log the body: it carries a download token. */
+  async sharedDocument(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await esfSharedDocumentsService.receive(req.body) });
+    } catch (err) {
+      fail(res, err, 'shared document');
+    }
+  },
+
   async ping(_req: Request, res: Response): Promise<void> {
     res.json({ data: { ok: true } });
   },

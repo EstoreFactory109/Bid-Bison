@@ -729,3 +729,32 @@ export const accountManagerInvites = mysqlTable('account_manager_invites', {
   uniqueIndex('uq-account_manager_invites-token').on(t.token_hash),
   index('idx-account_manager_invites-user').on(t.user_id),
 ]);
+
+/**
+ * Reports eStore Factory (SellerQI) already fetched from Amazon and shares (POST /internal/v1/data/documents), waiting for ts_pipeline
+ * (`crons/sharedDocuments.ts`), which, by BIDBISON_SHARED_ORDERS, compares them with what Bid Bison fetched or saves them instead.
+ * `token` is a 3-day download token for `<ESF_BASE_URL><path>`; rows are deleted 7 days after they expire.
+ */
+export const esfSharedDocuments = mysqlTable('esf_shared_documents', {
+  id:             int('id').primaryKey().autoincrement(),
+  user_id:        int('user_id').notNull(),
+  document_id:    varchar('document_id', { length: 24 }).notNull(),
+  type:           varchar('type', { length: 32 }).notNull(),
+  marketplace_id: varchar('marketplace_id', { length: 20 }).notNull(),
+  range_from:     varchar('range_from', { length: 40 }).notNull(),
+  range_to:       varchar('range_to', { length: 40 }).notNull(),
+  rows_count:     int('rows_count').notNull().default(0),
+  path:           varchar('path', { length: 255 }).notNull(),
+  token:          text('token').notNull(),
+  gzip:           boolean('gzip').notNull().default(true),
+  expires_at:     bigint('expires_at', { mode: 'number' }).notNull(),
+  /** pending | done | skipped | failed */
+  status:         varchar('status', { length: 16 }).notNull().default('pending'),
+  attempts:       int('attempts').notNull().default(0),
+  note:           text('note'),
+  created_at:     bigint('created_at', { mode: 'number' }).notNull(),
+  processed_at:   bigint('processed_at', { mode: 'number' }),
+}, (t) => [
+  uniqueIndex('uq-esf_shared_documents-user-doc').on(t.user_id, t.document_id),
+  index('idx-esf_shared_documents-status').on(t.status, t.created_at),
+]);

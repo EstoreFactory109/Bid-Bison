@@ -1,5 +1,6 @@
 import mysql from 'mysql2/promise';
 import { RETENTION_EDGE_DAYS, RETENTION_LIMITED_TYPES } from '../utils/advRetention';
+import { ORDERS_EVENT, sharedOrdersWaitSeconds } from '../utils/sharedOrders';
 import { UserRow, EventRow, ParsedEventDetails, SP_CREDENTIALS, ADV_CREDENTIALS, ADVERTISING_REPORT } from '../types';
 
 // ─── Master DB ───────────────────────────────────────────────────────────────
@@ -160,6 +161,15 @@ export async function getNewestAdvDays(conn: mysql.Connection, profileId: string
   return new Map((rows as mysql.RowDataPacket[]).filter((r) => r['d']).map((r) => [String(r['event_name']), String(r['d'])]));
 }
 
+/**
+ * BIDBISON_SHARED_ORDERS=shared: a new orders event waits SHARED_ORDERS_WAIT_HOURS for eStore Factory's shared file
+ * (crons/sharedDocuments.ts closes it when one covers its day); after that Amazon is asked as before. Empty otherwise.
+ */
+function sharedOrdersHoldSql(): string {
+  const wait = sharedOrdersWaitSeconds();
+  return wait > 0 ? ` AND NOT (LOWER(event_name) = '${ORDERS_EVENT}' AND COALESCE(created_at, 0) > UNIX_TIMESTAMP() - ${wait})` : '';
+}
+
 export async function getPhase1Events(
   conn: mysql.Connection,
   eventType: string,
@@ -185,7 +195,7 @@ export async function getPhase1Events(
       AND status       = 1
       AND retry_count  < 3
       AND (retry_count = 0 OR updated_at <= UNIX_TIMESTAMP() - retry_count * ${RETRY_BACKOFF_SECONDS})
-      AND ${NO_REPORT_ID_SQL}${profCond}
+      AND ${NO_REPORT_ID_SQL}${profCond}${sharedOrdersHoldSql()}
     ORDER BY priority ASC, ${RETENTION_EDGE_FIRST_SQL}, event_date DESC, id ASC
     LIMIT ${safeLimit}
   `, [eventType]);
