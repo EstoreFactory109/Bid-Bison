@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { pickSharedAdsReports, daysBetween } from '../../utils/esf-shared-ads.util.js';
+import { pickSharedAdsReports, daysBetween, settledAt } from '../../utils/esf-shared-ads.util.js';
 
 const NOW = 1_800_000_000;
 const ev = (day: string, status: string, d: Record<string, unknown>) => ({ event_date: day, event_status: status, event_details: JSON.stringify(d) });
@@ -34,8 +34,27 @@ describe('pickSharedAdsReports', () => {
   it('lists a multi-day report once with its range', () => {
     const d = { ...sp, report_id: 'chunk', requested_at: NOW, range_start: '2026-12-01', range_end: '2026-12-02' };
     const a = pickSharedAdsReports([ev('2026-12-01', 'DONE', d), ev('2026-12-02', 'DONE', d)], KEY, '2026-12-01', '2026-12-02', NOW);
-    expect(a.reports).toEqual([{ reportId: 'chunk', startDate: '2026-12-01', endDate: '2026-12-02', requestedAt: NOW }]);
+    expect(a.reports).toEqual([{ reportId: 'chunk', startDate: '2026-12-01', endDate: '2026-12-02', requestedAt: NOW, days: ['2026-12-01', '2026-12-02'] }]);
     expect(a.missing).toEqual([]);
+  });
+
+  it('names only the days each report was picked for, so overlapping reports never count a day twice', () => {
+    const chunk = { ...sp, report_id: 'chunk', requested_at: NOW - 3600, range_start: '2026-12-01', range_end: '2026-12-03' };
+    const rows = [
+      ev('2026-12-01', 'DONE', chunk), ev('2026-12-02', 'DONE', chunk), ev('2026-12-03', 'DONE', chunk),
+      ev('2026-12-03', 'DONE', { ...sp, report_id: 'day3', requested_at: NOW }),
+    ];
+    const a = pickSharedAdsReports(rows, KEY, '2026-12-01', '2026-12-03', NOW);
+    expect(a.reports.map((r) => [r.reportId, r.days])).toEqual([['chunk', ['2026-12-01', '2026-12-02']], ['day3', ['2026-12-03']]]);
+  });
+
+  it('does not share a report asked for before its day settled', () => {
+    const day = '2026-12-10';
+    const early = ev(day, 'DONE', { ...sp, report_id: 'early', requested_at: settledAt(day) - 1 });
+    const now = settledAt(day) + 3600;
+    expect(pickSharedAdsReports([early], KEY, day, day, now).missing).toEqual([day]);
+    const settled = ev(day, 'DONE', { ...sp, report_id: 'ok', requested_at: settledAt(day) });
+    expect(pickSharedAdsReports([early, settled], KEY, day, day, now).reports.map((r) => r.reportId)).toEqual(['ok']);
   });
 
   it('matches keywords, search terms and advertised products by their own record type', () => {

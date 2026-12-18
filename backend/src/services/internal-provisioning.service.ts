@@ -522,6 +522,24 @@ async function linkAccount(body: unknown): Promise<{ linked: boolean; already: b
   return { linked: result === 'linked', already: result === 'already' };
 }
 
+const closeSchema = z.object({ sfUserId: z.string().min(1).max(36) });
+
+/**
+ * eStore Factory deleted the person: stop fetching. Only a data-only account (central fetch, never a Bid Bison customer) is
+ * closed; a customer's own account is left alone. Takes the outbox wrapper ({ data }) or the bare body.
+ */
+async function closeAccount(body: unknown): Promise<{ closed: boolean; reason?: 'unknown' | 'customer' }> {
+  const raw = (body && typeof body === 'object' && 'data' in body) ? (body as { data: unknown }).data : body;
+  const parsed = closeSchema.safeParse(raw);
+  if (!parsed.success) throw new InternalRequestError(400, 'Invalid close request');
+  const row = await esfAccountRepository.findBySfUserId(parsed.data.sfUserId);
+  if (!row) return { closed: false, reason: 'unknown' };
+  if (Number(row.data_only ?? 0) !== 1) return { closed: false, reason: 'customer' };
+  const closed = await esfAccountRepository.closeDataOnly(row.id);
+  if (closed) logger.info(`esf: closed data-only userId=${row.id} (eStore Factory deleted the person)`);
+  return { closed: true };
+}
+
 const connectionsSchema = z.object({
   appUserRef: z.string().regex(/^\d{1,12}$/),
   sfUserId: z.string().min(1).max(36),
@@ -598,4 +616,4 @@ async function exportConnections(body: unknown): Promise<{ spApi: MovedSpConnect
   return connectionsOf(rows);
 }
 
-export const internalProvisioningService = { provisionAccount, applyBillingState, checkSelfServe, exportAccounts, linkAccount, exportConnections };
+export const internalProvisioningService = { provisionAccount, applyBillingState, checkSelfServe, exportAccounts, linkAccount, exportConnections, closeAccount };

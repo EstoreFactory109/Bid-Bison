@@ -108,6 +108,19 @@ async function convertDataOnly(id: number): Promise<boolean> {
   return (result as { affectedRows?: number }).affectedRows === 1;
 }
 
+/**
+ * eStore Factory deleted the person: a data-only account stops being fetched. Soft delete only (status 0, deleted_at), with
+ * stripe_status 'canceled' and data_only 0 so FETCH_ALLOWED_SQL / the data-fetch gate block it. Nothing is deleted.
+ * -> true when this call closed it.
+ */
+async function closeDataOnly(id: number): Promise<boolean> {
+  const now = Math.floor(Date.now() / 1000);
+  const [result] = await db.update(users)
+    .set({ data_only: 0, stripe_status: 'canceled', status: 0, deleted_at: now, updated_at: now })
+    .where(and(eq(users.id, id), eq(users.data_only, 1)));
+  return (result as { affectedRows?: number }).affectedRows === 1;
+}
+
 /** True for a data-only account (eStore Factory's central fetch): fetched, but not a Bid Bison customer. */
 async function isDataOnly(userId: string | number): Promise<boolean> {
   const id = parseUserId(userId);
@@ -189,4 +202,4 @@ async function linkOnly(id: number, email: string, sfUserId: string): Promise<Li
   return (result as { affectedRows?: number })?.affectedRows ? 'linked' : 'other_account';
 }
 
-export const esfAccountRepository = { findBySfUserId, findByEmail, link, linkOnly, listForMove, create, applyBilling, isEsfBilled, isEsfBilledCustomer, convertDataOnly, isDataOnly, anyDataOnlyEmail };
+export const esfAccountRepository = { findBySfUserId, findByEmail, link, linkOnly, listForMove, create, applyBilling, isEsfBilled, isEsfBilledCustomer, convertDataOnly, closeDataOnly, isDataOnly, anyDataOnlyEmail };

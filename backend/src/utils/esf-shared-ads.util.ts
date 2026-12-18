@@ -21,7 +21,19 @@ export const SHARED_ADS_MAX_AGE_HOURS = 36;
 export const SHARED_ADS_MAX_DAYS = 62;
 
 export type AdsEventRow = { event_date: string | Date; event_status: string; event_details: string | null };
-export type SharedAdsReport = { reportId: string; startDate: string; endDate: string; requestedAt: number };
+/** `days`: the days this report was picked for. A multi-day report may also hold days another report was picked for, so the
+ * reader keeps only these (no day counted twice). */
+export type SharedAdsReport = { reportId: string; startDate: string; endDate: string; requestedAt: number; days: string[] };
+
+/**
+ * A day's Ads numbers keep changing for a few hours after it ends in the profile's own time zone. Profile time zones run down
+ * to UTC-12, and Bid Bison waits ADV_REPORT_SETTLE_HOURS (3) on top: a report requested before day + 1, 15:00 UTC may hold a
+ * partial day and is not shared.
+ */
+export const SHARED_ADS_SETTLED_AFTER_HOURS = 24 + 12 + 3;
+export function settledAt(day: string): number {
+  return Math.floor(Date.parse(`${day}T00:00:00Z`) / 1000) + SHARED_ADS_SETTLED_AFTER_HOURS * 3600;
+}
 export type SharedAdsAnswer = { reports: SharedAdsReport[]; noData: string[]; missing: string[] };
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -72,6 +84,7 @@ export function pickSharedAdsReports(rows: AdsEventRow[], key: string, from: str
     const reportId = typeof details['report_id'] === 'string' ? details['report_id'] : '';
     if (requestedAt < oldest || !reportId) continue;
     const day = dayOf(row.event_date);
+    if (requestedAt < settledAt(day)) continue;
     const start = typeof details['range_start'] === 'string' && DAY_RE.test(details['range_start']) ? details['range_start'] : day;
     const end = typeof details['range_end'] === 'string' && DAY_RE.test(details['range_end']) ? details['range_end'] : day;
     const seen = best.get(day);
@@ -84,7 +97,9 @@ export function pickSharedAdsReports(rows: AdsEventRow[], key: string, from: str
     const hit = best.get(day);
     if (!hit) { missing.push(day); continue; }
     if (hit.status === 'NO_DATA') { noData.push(day); continue; }
-    if (!reports.has(hit.reportId)) reports.set(hit.reportId, { reportId: hit.reportId, startDate: hit.start, endDate: hit.end, requestedAt: hit.requestedAt });
+    const listed = reports.get(hit.reportId);
+    if (listed) listed.days.push(day);
+    else reports.set(hit.reportId, { reportId: hit.reportId, startDate: hit.start, endDate: hit.end, requestedAt: hit.requestedAt, days: [day] });
   }
   return { reports: [...reports.values()], noData, missing };
 }

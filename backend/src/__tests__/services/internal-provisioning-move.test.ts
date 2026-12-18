@@ -4,7 +4,7 @@
  */import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('../../repositories/esf-account.repository.js', () => ({
-  esfAccountRepository: { findBySfUserId: vi.fn(), findByEmail: vi.fn(), link: vi.fn(), linkOnly: vi.fn(), listForMove: vi.fn(), create: vi.fn(), applyBilling: vi.fn() },
+  esfAccountRepository: { findBySfUserId: vi.fn(), findByEmail: vi.fn(), link: vi.fn(), linkOnly: vi.fn(), listForMove: vi.fn(), create: vi.fn(), applyBilling: vi.fn(), closeDataOnly: vi.fn() },
 }));
 vi.mock('../../repositories/subscription.repository.js', () => ({
   subscriptionRepository: { getPlanByStripePrice: vi.fn(async () => ({ id: 7 })), upsertSubscription: vi.fn() },
@@ -171,5 +171,30 @@ describe('exportConnections (a moved customer\'s Amazon connections)', () => {
   it('no tenant DB = no connections', async () => {
     vi.mocked(repo.findBySfUserId).mockResolvedValue({ id: 10, db_name: null } as never);
     expect(await svc.exportConnections({ appUserRef: '10', sfUserId: 'sf-1' })).toEqual({ spApi: [], ads: [] });
+  });
+});
+
+describe('closeAccount', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('closes a data-only account eStore Factory deleted, from the outbox wrapper or a bare body', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ id: 20, data_only: 1 } as never);
+    vi.mocked(repo.closeDataOnly).mockResolvedValue(true);
+    await expect(svc.closeAccount({ id: 'm1', type: 'account.closed', data: { sfUserId: 'esf-u1' } })).resolves.toEqual({ closed: true });
+    expect(repo.findBySfUserId).toHaveBeenCalledWith('esf-u1');
+    expect(repo.closeDataOnly).toHaveBeenCalledWith(20);
+    await expect(svc.closeAccount({ sfUserId: 'esf-u1' })).resolves.toEqual({ closed: true });
+  });
+
+  it('leaves a customer\'s own account alone and answers for an unknown person', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValueOnce({ id: 21, data_only: 0 } as never);
+    await expect(svc.closeAccount({ sfUserId: 'esf-u2' })).resolves.toEqual({ closed: false, reason: 'customer' });
+    vi.mocked(repo.findBySfUserId).mockResolvedValueOnce(undefined);
+    await expect(svc.closeAccount({ sfUserId: 'esf-u3' })).resolves.toEqual({ closed: false, reason: 'unknown' });
+    expect(repo.closeDataOnly).not.toHaveBeenCalled();
+  });
+
+  it('refuses a body without a person', async () => {
+    await expect(svc.closeAccount({})).rejects.toBeInstanceOf(InternalRequestError);
   });
 });

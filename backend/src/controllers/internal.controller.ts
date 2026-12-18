@@ -83,6 +83,15 @@ export const internalController = {
     }
   },
 
+  /** eStore Factory deleted the person: a data-only account stops being fetched. */
+  async closeAccount(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await internalProvisioningService.closeAccount(req.body) });
+    } catch (err) {
+      fail(res, err, 'account close');
+    }
+  },
+
   /** A moved customer's Amazon connections. The answer carries refresh tokens: never logged. */
   async exportConnections(req: Request, res: Response): Promise<void> {
     try {
