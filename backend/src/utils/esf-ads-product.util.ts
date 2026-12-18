@@ -15,7 +15,7 @@
  */
 import { SHAREABLE_ADS_REPORTS, daysBetween, dayOf, isSearchTerm, settledAt } from './esf-shared-ads.util.js';
 
-export const PRODUCT_GROUP_KEYS = ['date', 'adType', 'asin', 'sku', 'campaignId', 'adGroupId'] as const;
+export const PRODUCT_GROUP_KEYS = ['date', 'adType', 'asin', 'sku', 'campaignId', 'campaignName', 'adGroupId'] as const;
 export type ProductGroupKey = (typeof PRODUCT_GROUP_KEYS)[number];
 export const PRODUCT_GROUPS_MAX = 50000;
 
@@ -154,7 +154,7 @@ export function productGroupsSql(spec: ProductGroupSpec, parts: { adType: 'SP' |
   const keys = spec.groupBy.map((k) => `BINARY \`${k}\``);
   const select = [
     ...spec.groupBy.map((k) => `MIN(\`${k}\`) AS \`${k}\``),
-    spec.groupBy.includes('campaignId') ? 'MIN(campaignName) AS campaignName' : null,
+    spec.groupBy.includes('campaignId') && !spec.groupBy.includes('campaignName') ? 'MIN(campaignName) AS campaignName' : null,
     spec.groupBy.includes('adGroupId') ? 'MIN(adGroupName) AS adGroupName' : null,
     spec.groupBy.includes('adType') ? null : 'MIN(adType) AS firstAdType',
     'SUM(spendC) AS spendC', 'SUM(salesC) AS salesC', 'SUM(purchases) AS purchases', 'SUM(units) AS unitsSoldClicks',

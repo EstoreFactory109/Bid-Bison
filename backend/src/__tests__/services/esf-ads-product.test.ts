@@ -56,6 +56,12 @@ describe('grouping', () => {
     expect(sql).toContain('BINARY asin IN (?)');
     expect(params).toEqual(['123', [D1], [1], '123', [D1], [2], ['B01'], 11]);
   });
+  it('grouped by campaign name too: the name is a key, never picked by MIN', () => {
+    const { sql } = productGroupsSql({ groupBy: ['campaignId', 'campaignName'] },
+      [{ adType: 'SP', days: [D1], ids: [1] }], '123', 10);
+    expect(sql).toContain('GROUP BY BINARY `campaignId`, BINARY `campaignName`');
+    expect(sql).not.toContain('MIN(campaignName)');
+  });
 });
 
 describe('POST /internal/v1/data/ads-product-groups', () => {
