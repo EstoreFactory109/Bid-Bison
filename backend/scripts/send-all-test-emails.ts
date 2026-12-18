@@ -1,12 +1,20 @@
 /**
- * Sends EVERY Bid Bison email, one by one, to ONE test address, so the new
- * "from eStore Factory" look can be checked in a real inbox.
+ * Sends EVERY Bid Bison email, one by one, to ONE test address, so the
+ * eStore Factory look (logo, red and white theme, From support@estorefactory.com,
+ * no product name) can be checked in a real inbox.
  *
  * Usage (from backend/):
  *   npx tsx scripts/send-all-test-emails.ts --dry              render everything, send nothing
  *   npx tsx scripts/send-all-test-emails.ts --send             send for real
  *   npx tsx scripts/send-all-test-emails.ts --send --only=otp,flow1   (key prefix filter)
  *   Options: --to=<address> (default ayanm102435@gmail.com)  --delay=<ms> (default 1500)
+ *            --out=<dir>  also write each email's HTML there (logo as a local file) for a browser preview
+ *
+ * Every message is also checked (dry or not): no product name (Bid Bison / SellerQI / Refunzo)
+ * in the subject, the visible HTML (href / src values and comments aside) or the plain text
+ * (URLs aside); an HTML email shows the eStore Factory logo (cid:esf-logo@estorefactory) and
+ * carries it as an inline attachment; From is an eStore Factory address. A failed check makes
+ * the row FAILED. Sign-in / account emails eStore Factory now sends are listed as SKIPPED.
  *   SMTP settings come from backend/.env (dotenv); set DOTENV_CONFIG_PATH to use another file.
  *
  * SAFETY
@@ -25,8 +33,9 @@
  */
 
 import 'dotenv/config';
-import { readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 import nodemailer from 'nodemailer';
 
@@ -42,6 +51,8 @@ const DRY = !SEND;
 const TEST_TO = (flag('to') || 'ayanm102435@gmail.com').trim().toLowerCase();
 const DELAY_MS = Number(flag('delay') || 1500);
 const ONLY = (flag('only') || '').split(',').map((s) => s.trim()).filter(Boolean);
+const OUT_DIR = flag('out') ? resolve(flag('out')!) : null;
+if (OUT_DIR) mkdirSync(OUT_DIR, { recursive: true });
 
 if (!args.includes('--dry') && !SEND) {
   console.error('Pass --dry (render only) or --send (send for real).');
@@ -66,6 +77,45 @@ let forceDry = false; // the start-up probe never sends
 const secrets = [process.env['SMTP_PASSWORD'], process.env['SMTP_USER_NAME']].filter((s): s is string => !!s);
 
 const scrub = (text: string): string => secrets.reduce((t, s) => t.split(s).join('***'), text);
+
+// ─── The eStore Factory checks every message must pass ───────────────────────
+
+const PRODUCT_NAME = /bid ?bison|seller ?qi|refunzo/i;
+const LOGO_SRC = 'cid:esf-logo@estorefactory';
+const LOGO_FILE = fileURLToPath(new URL('../assets/esf-logo.png', import.meta.url));
+
+/** What a reader sees of the HTML: no comments, no href / src values, no <head>. */
+function visibleHtml(html: string): string {
+  return html.replace(/<head[\s\S]*?<\/head>/gi, '').replace(/<!--[\s\S]*?-->/g, '').replace(/\s(href|src)="[^"]*"/gi, '');
+}
+
+function auditMessage(msg: nodemailer.SendMailOptions): string[] {
+  const problems: string[] = [];
+  const subject = String(msg.subject ?? '');
+  const html = msg.html ? String(msg.html) : '';
+  const text = msg.text ? String(msg.text) : '';
+  const from = typeof msg.from === 'string' ? msg.from : JSON.stringify(msg.from ?? '');
+  if (PRODUCT_NAME.test(subject)) problems.push(`subject names the product: "${subject}"`);
+  const seen = visibleHtml(html).match(new RegExp(`.{0,30}(${PRODUCT_NAME.source}).{0,30}`, 'i'));
+  if (seen) problems.push(`html names the product: "${seen[0]}"`);
+  const textHit = text.replace(/https?:\/\/\S+/g, '').match(new RegExp(`.{0,30}(${PRODUCT_NAME.source}).{0,30}`, 'i'));
+  if (textHit) problems.push(`text names the product: "${textHit[0]}"`);
+  if (!/@estorefactory\.com>?$/i.test(from.trim())) problems.push(`From is not an eStore Factory address: ${from}`);
+  if (html) {
+    if (!html.includes(LOGO_SRC)) problems.push('html has no eStore Factory logo');
+    const atts = (msg.attachments ?? []) as Array<{ cid?: string }>;
+    if (!atts.some((a) => a.cid === 'esf-logo@estorefactory')) problems.push('logo is not attached inline');
+    if (/>by eStore Factory</.test(html)) problems.push('old "by eStore Factory" byline');
+    if (/#E8A020|#E8A33D|#0F3D3E|Georgia/i.test(html)) problems.push('old Bid Bison colours / serif');
+  }
+  return problems;
+}
+
+function writePreview(msg: nodemailer.SendMailOptions) {
+  if (!OUT_DIR || !msg.html) return;
+  const name = `${String(current.n).padStart(2, '0')}-${current.key}${current.seq > 1 ? `-${current.seq}` : ''}.html`;
+  writeFileSync(join(OUT_DIR, name), String(msg.html).split(LOGO_SRC).join(pathToFileURL(LOGO_FILE).href));
+}
 
 /** Every mailbox in an address field, lower-cased. */
 function addressesOf(value: unknown): string[] {
@@ -105,6 +155,13 @@ const realCreateTransport = nodemailer.createTransport.bind(nodemailer);
     const safe = rewrite(msg);
     const from = typeof safe.from === 'string' ? safe.from : JSON.stringify(safe.from);
     const base = { from, subject: String(safe.subject ?? '') };
+    // Checked on the message as mail.service built it (subject before the [n/N] tag).
+    const problems = auditMessage(msg);
+    writePreview(msg);
+    if (problems.length) {
+      currentOutcomes.push({ ok: false, ...base, error: `CHECK: ${problems.join('; ')}` });
+      return { messageId: 'not-sent-check-failed', response: 'check failed' } as nodemailer.SentMessageInfo;
+    }
     if (DRY || forceDry) {
       currentOutcomes.push({ ok: true, ...base, response: 'dry run, not sent' });
       return { messageId: 'dry-run', response: 'dry run' } as nodemailer.SentMessageInfo;
@@ -167,12 +224,21 @@ const riskBase = {
 
 // ─── The email list ───────────────────────────────────────────────────────────
 
-interface Item { key: string; run: () => Promise<unknown> }
+interface Item { key: string; run: () => Promise<unknown>; skipped?: string }
 const items: Item[] = [];
 const add = (key: string, run: () => Promise<unknown>) => items.push({ key, run });
+/** An email Bid Bison no longer sends (eStore Factory does); listed so the table shows it. */
+const skipped = (key: string, why: string) => items.push({ key, run: async () => undefined, skipped: why });
+
+// Sign-in / account emails: sent by eStore Factory now (mail.service AUTH_EMAILS_HANDLED_BY_ESF).
+skipped('otp_signup', 'handled by eStore Factory (auth.service signup)');
+skipped('otp_resend', 'handled by eStore Factory (auth.service sendOtp)');
+skipped('password_reset_otp', 'handled by eStore Factory (auth.service forgotPassword)');
+skipped('otp_reminder', 'handled by eStore Factory (sendOtpReminderEmail returns early)');
 
 // To users
-add('otp', () => mail.sendOtpEmail(TEST_TO, '123456'));
+// The admin "client invitation" still uses the OTP mail to deliver its link.
+add('client_invitation_otp_mail', () => mail.sendOtpEmail(TEST_TO, 'https://members.bidbison.com/callback-ads?token=sample'));
 add('welcome', () => mail.sendWelcomeEmail(TEST_TO, NAME));
 add('welcome_connected', () => mail.sendWelcomeConnectedEmail(TEST_TO, NAME, UID));
 add('welcome_not_connected', () => mail.sendWelcomeNotConnectedEmail(TEST_TO, NAME, UID));
@@ -199,7 +265,6 @@ add('autopilot_notice', () => mail.sendAutopilotNoticeEmail(TEST_TO, NAME, {
   logAs: 'Autopilot notice (test)', subject: 'Autopilot paused your campaign', heading: 'Autopilot paused a campaign',
   paragraphs: ['Autopilot paused "Kitchen - Auto" because it spent $120 with no sales.', 'You can switch it back on any time.'],
 }, UID));
-add('otp_reminder', () => mail.sendOtpReminderEmail(TEST_TO, NAME, UID));
 add('integration_complete', () => mail.sendIntegrationCompleteEmail(TEST_TO, NAME, UID, { reports: 214, fromDate: '2026-01-01', toDate: '2026-11-15', marketplaces: 2 }));
 add('ai_weekly_summary', () => mail.sendAiWeeklySummaryEmail(TEST_TO, NAME, digest, UID));
 add('account_manager_invite', () => mail.sendAccountManagerInviteEmail({ to: TEST_TO, name: NAME, inviterName: '', link: 'https://members.bidbison.com/accept-invite?token=sample', expiresInDays: 7 }));
@@ -261,7 +326,7 @@ function sampleField(name: string, sourceKey: string): string {
     case 'retention_offer': return 'two months at half price';
     case 'case_quote': return 'It paid for itself in the first month.';
     case 'tip_title': return 'Use the Rule Book';
-    case 'tip_body': return 'Pick a preset in Rules and let BidBison manage the rest.';
+    case 'tip_body': return 'Pick a preset in Rules and let eStore Factory manage the rest.';
     case 'week_explanation': return 'Two campaigns had a higher cost per click this week.';
     case 'watch_title': return 'Kitchen - Auto';
     case 'watch_detail': return 'ACoS is 61% against a 30% target.';
@@ -281,7 +346,7 @@ function renderFile(file: string, sourceKey: string, prep?: (html: string) => st
   const tpl = prep ? { ...t, html: prep(t.html) } : t;
   const used = new Set([...templates.placeholdersIn(tpl.html.replace(/<!--[\s\S]*?-->/g, '')), ...templates.placeholdersIn(tpl.subject)]);
   const fields = Object.fromEntries([...used].map((n) => [n, sampleField(n, sourceKey)]));
-  const r = templates.renderTemplate(tpl, fields, { logoUrl: process.env['LIFECYCLE_LOGO_URL']?.trim() || undefined });
+  const r = templates.renderTemplate(tpl, fields);
   if (!r.ok) throw new Error(`template ${file} missing fields: ${r.missing.join(', ')}`);
   return r;
 }
@@ -327,6 +392,11 @@ async function runAll(): Promise<Row[]> {
   for (const [i, item] of selected.entries()) {
     current = { n: i + 1, total: selected.length, key: item.key, seq: 0 };
     currentOutcomes = [];
+    if (item.skipped) {
+      rows.push({ n: i + 1, key: item.key, status: 'SKIPPED', mails: 0, from: '', note: item.skipped });
+      console.log(`${String(i + 1).padStart(2)}/${selected.length} ${item.key.padEnd(40)} SKIPPED  ${item.skipped}`);
+      continue;
+    }
     let thrown: string | null = null;
     try {
       await item.run();

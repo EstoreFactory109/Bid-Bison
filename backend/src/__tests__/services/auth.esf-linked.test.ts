@@ -18,7 +18,10 @@ vi.mock('../../repositories/user.repository.js', () => ({
     stampLastActive: async () => undefined,
   },
 }));
+const logAuthEmailSkipped = vi.fn();
 vi.mock('../../services/mail.service.js', () => ({
+  AUTH_EMAILS_HANDLED_BY_ESF: true,
+  logAuthEmailSkipped: (...a: unknown[]) => logAuthEmailSkipped(...a),
   sendOtpEmail: (...a: unknown[]) => sendOtpEmail(...a),
   sendWelcomeEmail: async () => undefined,
   sendNewUserNotification: async () => undefined,
@@ -89,9 +92,20 @@ describe('forgot password for accounts linked to eStore Factory', () => {
     expect(setVerificationCode).not.toHaveBeenCalled();
   });
 
-  it('still sends the code to an unlinked seller', async () => {
+  it('sets a code for an unlinked seller but sends no email: password reset is on eStore Factory', async () => {
     findByEmail.mockResolvedValue(seller({ sf_user_id: null }));
-    await authService.forgotPassword({ email: 'sam@example.com' });
-    expect(sendOtpEmail).toHaveBeenCalledTimes(1);
+    const result = await authService.forgotPassword({ email: 'sam@example.com' });
+    expect(result.message).toMatch(/If this email is registered/);
+    expect(setVerificationCode).toHaveBeenCalledTimes(1);
+    expect(sendOtpEmail).not.toHaveBeenCalled();
+    expect(logAuthEmailSkipped).toHaveBeenCalledWith('password reset OTP email', 'sam@example.com');
+  });
+
+  it('a resend-code request answers as before but sends no email', async () => {
+    findByEmail.mockResolvedValue(seller({ sf_user_id: null }));
+    const result = await authService.sendOtp({ email: 'sam@example.com' });
+    expect(result.message).toMatch(/If this email is registered/);
+    expect(sendOtpEmail).not.toHaveBeenCalled();
+    expect(logAuthEmailSkipped).toHaveBeenCalledWith('OTP email (resend)', 'sam@example.com');
   });
 });

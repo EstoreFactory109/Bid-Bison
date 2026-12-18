@@ -17,7 +17,7 @@ vi.mock('../../services/email-log.service.js', async (orig) => ({
 }));
 
 process.env['NOTIFY_EMAILS'] = 'ops@bidbison.com';
-process.env['SUPPORT_EMAIL'] = 'no-reply@bidbison.com';
+process.env['SUPPORT_EMAIL'] = 'no-reply@bidbison.com'; // no longer used for From: ESF_FROM_EMAIL is
 
 const { sendOtpEmail, sendLifecycleEmail, sendCardNotConnectedNotification } =
   await import('../../services/mail.service.js');
@@ -32,12 +32,12 @@ describe('email logging', () => {
   it('records a user email under its name', async () => {
     await sendOtpEmail('jane@example.com', '123456');
     expect(record).toHaveBeenCalledWith(expect.objectContaining({
-      emailName: 'OTP verification', to: 'jane@example.com', subject: 'Your BidBison verification code', ok: true,
+      emailName: 'OTP verification', to: 'jane@example.com', subject: 'Your eStore Factory verification code', ok: true,
     }));
     // The whole email is kept, code included, so View shows exactly what the user got.
     const call = record.mock.calls[0]![0];
     expect(call.text).toContain('123456');
-    expect(String(call.from)).toBe('"eStore Factory" <no-reply@bidbison.com>');
+    expect(String(call.from)).toBe('"eStore Factory" <support@estorefactory.com>');
   });
 
   it('keeps the body of an ordinary user email, for the View button', async () => {

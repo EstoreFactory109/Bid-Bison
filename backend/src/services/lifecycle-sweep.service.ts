@@ -130,8 +130,8 @@ function precheck(user: User, email: LifecycleEmailDef): { kind: 'skipped' | 'he
 function senderFor(email: LifecycleEmailDef): { fromName: string; replyTo?: string } {
   if (email.sender === 'jimi') {
     // Signed by the founder: replies must reach a monitored inbox.
-    // Default: the support inbox (SUPPORT_EMAIL), which is monitored.
-    const replyTo = process.env['LIFECYCLE_JIMI_REPLY_TO']?.trim() || process.env['SUPPORT_EMAIL']?.trim() || undefined;
+    // Default (undefined): mail.service send() sets the eStore Factory support inbox (ESF_FROM_EMAIL).
+    const replyTo = process.env['LIFECYCLE_JIMI_REPLY_TO']?.trim() || undefined;
     return { fromName: 'Jimi from eStore Factory', replyTo };
   }
   return { fromName: 'eStore Factory' };
@@ -313,9 +313,8 @@ export const lifecycleSweepService = {
     const rendered = renderTemplate(variant ? { ...template, html: variant(template.html) } : template, fields, {
       utm: lifecycleUtm(email.key),
       skipUtmFor: [API_URL],
-      // Hosted logo for the email header (absolute https URL, ideally ~2x for
-      // retina at 32px high). Unset: the templates' text wordmark is used.
-      logoUrl: process.env['LIFECYCLE_LOGO_URL']?.trim() || undefined,
+      // The header logo is the eStore Factory logo already in every template
+      // (inline image, attached by mail.service send()); LIFECYCLE_LOGO_URL is no longer used.
     });
     if (!rendered.ok) return { kind: 'held', reason: `missing: ${rendered.missing.join(', ')}` };
     return { kind: 'send', subject: rendered.subject, html: rendered.html };

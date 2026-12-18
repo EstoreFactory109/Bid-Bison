@@ -21,13 +21,17 @@ vi.mock('../../repositories/user.repository.js', () => ({
     findById: (...a: unknown[]) => findById(...a),
     verifyUserEmail: (...a: unknown[]) => resolved(...a),
     clearVerificationCode: (...a: unknown[]) => resolved(...a),
+    upsertPendingSignup: async () => ({ id: 7 }),
   },
 }));
 vi.mock('../../services/db-provisioner.service.js', () => ({
   dbProvisionerService: { provisionUserDb: (...a: unknown[]) => resolved(...a) },
 }));
+const sendOtpEmail = vi.fn();
 vi.mock('../../services/mail.service.js', () => ({
-  sendOtpEmail: (...a: unknown[]) => resolved(...a),
+  AUTH_EMAILS_HANDLED_BY_ESF: true,
+  logAuthEmailSkipped: () => undefined,
+  sendOtpEmail: (...a: unknown[]) => sendOtpEmail(...a),
   sendWelcomeEmail: (...a: unknown[]) => resolved(...a),
   sendNewUserNotification: (...a: unknown[]) => resolved(...a),
 }));
@@ -83,5 +87,18 @@ describe('completeSignup lifecycle emails', () => {
 
     expect(queuedTypes()).toEqual(['card-not-connected']);
     expect(emit).toHaveBeenCalledWith(7, 'signed_up');
+  });
+});
+
+describe('signup while sign-in mails are handled by eStore Factory', () => {
+  it('answers as before but sends no code email and queues no otp-reminder', async () => {
+    findByEmail.mockResolvedValue(null);
+    const result = await authService.signup({
+      name: 'Asha Rao', first_name: 'Asha', last_name: 'Rao', email: 'asha@example.com', password: 'Secret123!',
+      contact_no: '+91 1', country_code: 'IN',
+    } as Parameters<typeof authService.signup>[0]);
+    expect(result).toEqual({ message: 'OTP sent successfully' });
+    expect(sendOtpEmail).not.toHaveBeenCalled();
+    expect(queuedTypes()).not.toContain('otp-reminder');
   });
 });

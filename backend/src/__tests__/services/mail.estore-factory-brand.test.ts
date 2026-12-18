@@ -1,9 +1,14 @@
 /**
- * Every Bid Bison email is sent FROM "eStore Factory", and the Bid Bison wordmark
- * in its header carries a small "by eStore Factory" line directly under it.
- *
- * Only the display name of the sender changes: the address (SUPPORT_EMAIL) and
- * Reply-To are driven by env vars and must stay as they were.
+ * Every Bid Bison email is an eStore Factory email (Dec 2026 decision):
+ *  - From "eStore Factory" <support@estorefactory.com> (ESF_FROM_EMAIL), Reply-To the same
+ *    unless a caller chose another (the support mail to the team replies to the customer);
+ *  - the eStore Factory logo in the header, sent as an inline (CID) attachment;
+ *  - red and white eStore Factory look, no Bid Bison wordmark / byline / gold / serif;
+ *  - the product name (Bid Bison, and the sister products SellerQI / Refunzo) appears
+ *    nowhere a reader can see it: subject, visible HTML, plain text (links may still point
+ *    at the product's hosts, so href / src values and URLs are left out of the check);
+ *  - sign-in / account emails (sign-up code, resend, password reset, verify reminder) are
+ *    not sent: eStore Factory sends them.
  */
 
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -22,17 +27,36 @@ vi.mock('../../services/email-log.service.js', async (orig) => ({
 }));
 
 process.env['NOTIFY_EMAILS'] = 'ops@bidbison.com';
+// The old product sender: must no longer be used for From.
 process.env['SUPPORT_EMAIL'] = 'no-reply@bidbison.com';
+delete process.env['ESF_FROM_EMAIL'];
 process.env['APP_URL'] = 'https://members.bidbison.com/dashboard';
 
 const mail = await import('../../services/mail.service.js');
 
-const FROM = '"eStore Factory" <no-reply@bidbison.com>';
-const BYLINE_RE = />by eStore Factory<\/div>/;
+const ESF = 'support@estorefactory.com';
+const FROM = `"eStore Factory" <${ESF}>`;
+const PRODUCT = /bid ?bison|seller ?qi|refunzo/i;
+const LOGO = 'cid:esf-logo@estorefactory';
 
-/** The wordmark, with the byline right behind it (inside the same header cell). */
-function expectBranded(html: string) {
-  expect(html).toMatch(/>Bid Bison(<\/div>|)<div[^>]*>by eStore Factory<\/div>/);
+/** What a reader sees of an HTML email: no head, comments, or href / src values. */
+const visible = (html: string) =>
+  html.replace(/<head[\s\S]*?<\/head>/gi, '').replace(/<!--[\s\S]*?-->/g, '').replace(/\s(href|src)="[^"]*"/gi, '');
+
+interface Sent { from: string; replyTo?: string; subject: string; html?: string; text?: string; attachments?: Array<{ cid?: string; contentDisposition?: string }> }
+const sent = () => sendMail.mock.calls.map((c) => c[0] as Sent);
+
+function expectEsfMail(m: Sent, label: string) {
+  expect(m.from, label).toBe(FROM);
+  expect(m.subject, label).not.toMatch(PRODUCT);
+  expect((m.text ?? '').replace(/https?:\/\/\S+/g, ''), `${label} text`).not.toMatch(PRODUCT);
+  if (m.html) {
+    expect(visible(m.html), `${label} html`).not.toMatch(PRODUCT);
+    expect(m.html, label).toContain(LOGO);
+    expect(m.attachments?.some((a) => a.cid === 'esf-logo@estorefactory' && a.contentDisposition === 'inline'), label).toBe(true);
+    expect(m.html, label).not.toMatch(/>by eStore Factory</);
+    expect(m.html, label).not.toMatch(/#E8A020|#E8A33D|#0F3D3E|Georgia/i);
+  }
 }
 
 beforeEach(() => {
@@ -40,113 +64,116 @@ beforeEach(() => {
   sendMail.mockResolvedValue({ messageId: 'msg-1', response: '250 OK' });
 });
 
-describe('From display name', () => {
-  it('fromAddress is eStore Factory on the unchanged address, with an override for the founder notes', () => {
+const NAME = 'Jane Seller';
+const TO = 'jane@example.com';
+
+/** One call per email mail.service sends (sign-in emails aside). */
+const calls: Array<[string, () => Promise<unknown>]> = [
+  ['client invitation (OTP mail)', () => mail.sendOtpEmail(TO, '123456')],
+  ['welcome', () => mail.sendWelcomeEmail(TO, NAME)],
+  ['welcome connected', () => mail.sendWelcomeConnectedEmail(TO, NAME, 7)],
+  ['welcome not connected', () => mail.sendWelcomeNotConnectedEmail(TO, NAME, 7)],
+  ['follow up 3', () => mail.sendFollowUpEmail(TO, NAME, 3, 7)],
+  ['connect nudge', () => mail.sendConnectNudgeEmail(TO, NAME, 7)],
+  ['final nudge', () => mail.sendFinalNudgeEmail(TO, NAME, 7)],
+  ['inactive login', () => mail.sendInactiveLoginEmail(TO, NAME, 7)],
+  ['trial ending', () => mail.sendTrialEndingEmail(TO, NAME, 3, false, { checks: 12, keywordsManaged: 340, currency: '$', savedAmount: 480, savedTerms: 22, foundKeywords: 9, successRate: 71 })],
+  ['reconnect', () => mail.sendReconnectRequiredEmail(TO, NAME, 7)],
+  ['weekly performance', () => mail.sendWeeklyPerformanceEmail(TO, NAME, { spend: 2030.25, sales: 8420.5, impressions: 184000, clicks: 2417 }, 7)],
+  ['alert', () => mail.sendAlertEmail(TO, NAME, 'budget', 'Campaign ran out of budget.', 7)],
+  ['integration complete', () => mail.sendIntegrationCompleteEmail(TO, NAME, 7, { reports: 214, fromDate: '2026-01-01', toDate: '2026-11-15', marketplaces: 2 })],
+  ['account manager invite', () => mail.sendAccountManagerInviteEmail({ to: 'am@example.com', name: 'Sam Manager', inviterName: '', link: 'https://x.test/invite', expiresInDays: 7 })],
+  ['support', () => mail.sendSupportEmail(TO, 'Help', 'It broke')],
+  ['team new user', () => mail.sendNewUserNotification(NAME, TO, '+1 555')],
+  ['team account connected', () => mail.sendAccountConnectedNotification(NAME, TO, 'SP-API', 'US')],
+  ['team access revoked', () => mail.sendAccessRevokedNotification(NAME, TO, 'Advertising API', 'ATVPDKIKX0DER')],
+  ['team paused', () => mail.sendSubscriptionPausedNotification({
+    name: NAME, email: TO, userId: 7, plan: 'Growth', durationDays: 30, resumesAt: 1_800_000_000, reason: null, pauseNumber: 1,
+  })],
+  ['team cancelled', () => mail.sendSubscriptionCancelledNotification({
+    name: NAME, email: TO, userId: 7, plan: 'Growth', reason: 'Too expensive', wasTrialing: false, immediate: false, accessEndsAt: '15 December 2026', price: 'USD 79.00 / month',
+  })],
+  ['team no card', () => mail.sendCardNotConnectedNotification({
+    name: NAME, email: TO, userId: 7, phone: 'Not provided', joinedAt: null, daysSinceSignup: 2, stripeStatus: null, amazonConnected: null,
+  })],
+  ['lifecycle', () => mail.sendLifecycleEmail({ to: TO, subject: 'Audit', html: `<img src="${LOGO}"><p>x</p>`, fromName: 'eStore Factory', emailKey: 'flow2_email01' })],
+];
+
+describe('sender', () => {
+  it('From is eStore Factory on support@estorefactory.com, whatever SUPPORT_EMAIL says', () => {
     expect(mail.FROM_NAME).toBe('eStore Factory');
+    expect(mail.ESF_FROM_EMAIL).toBe(ESF);
     expect(mail.fromAddress()).toBe(FROM);
-    expect(mail.fromAddress('Jimi from eStore Factory')).toBe('"Jimi from eStore Factory" <no-reply@bidbison.com>');
+    expect(mail.fromAddress('Jimi from eStore Factory')).toBe(`"Jimi from eStore Factory" <${ESF}>`);
     // A display name can never break out of the quotes.
-    expect(mail.fromAddress('A" <evil@x.com>\r\nBcc: z')).toBe('"A <evil@x.com>Bcc: z" <no-reply@bidbison.com>');
+    expect(mail.fromAddress('A" <evil@x.com>\r\nBcc: z')).toBe(`"A <evil@x.com>Bcc: z" <${ESF}>`);
   });
 
   it('every send in mail.service.ts takes its From from fromAddress()', () => {
     const src = readFileSync(fileURLToPath(new URL('../../services/mail.service.ts', import.meta.url)), 'utf8');
     expect(src).not.toMatch(/"Bid ?Bison( Support)?"\s*</);
+    expect(src).not.toMatch(/process\.env\['SUPPORT_EMAIL'\]/);
     const froms = [...src.matchAll(/^\s*from:\s*(.+?),?\s*$/gm)].map((m) => m[1]!);
     const sends = froms.filter((f) => !f.startsWith('string'));
     expect(sends.length).toBeGreaterThan(30);
     for (const f of sends) expect(f, f).toMatch(/^fromAddress\(.*\)$/);
   });
 
-  it('every header wordmark in mail.service.ts is followed by the byline helper', () => {
-    const src = readFileSync(fileURLToPath(new URL('../../services/mail.service.ts', import.meta.url)), 'utf8');
-    const wordmarks = [...src.matchAll(/font-family:Georgia[^"]*">Bid Bison(<\/div>|<\/td>)?(.{0,20})/g)];
-    expect(wordmarks.length).toBeGreaterThanOrEqual(9);
-    for (const m of wordmarks) expect(m[0], m[0]).toContain('${brandByline()}');
-  });
-
-  it('user and team emails are all sent as eStore Factory', async () => {
-    const calls: Array<() => Promise<unknown>> = [
-      () => mail.sendOtpEmail('jane@example.com', '123456'),
-      () => mail.sendWelcomeEmail('jane@example.com', 'Jane Seller'),
-      () => mail.sendSupportEmail('jane@example.com', 'Help', 'It broke'),
-      () => mail.sendAccountConnectedNotification('Jane Seller', 'jane@example.com', 'SP-API', 'US'),
-      () => mail.sendWelcomeConnectedEmail('jane@example.com', 'Jane Seller', 7),
-      () => mail.sendWelcomeNotConnectedEmail('jane@example.com', 'Jane Seller', 7),
-      () => mail.sendNewUserNotification('Jane Seller', 'jane@example.com', '+1 555'),
-      () => mail.sendSubscriptionPausedNotification({
-        name: 'Jane Seller', email: 'jane@example.com', userId: 7, plan: 'Growth', durationDays: 30,
-        resumesAt: 1_800_000_000, reason: null, pauseNumber: 1,
-      }),
-      () => mail.sendCardNotConnectedNotification({
-        name: 'Jane Seller', email: 'jane@example.com', userId: 7, phone: 'Not provided', joinedAt: null,
-        daysSinceSignup: 2, stripeStatus: null, amazonConnected: null,
-      }),
-      () => mail.sendAccountManagerInviteEmail({
-        to: 'am@example.com', name: 'Sam Manager', inviterName: '', link: 'https://x.test/invite', expiresInDays: 7,
-      }),
-      () => mail.sendLifecycleEmail({
-        to: 'jane@example.com', subject: 'Audit', html: '<p>x</p>', fromName: 'eStore Factory', emailKey: 'flow2_email01',
-      }),
-    ];
-    for (const send of calls) {
-      sendMail.mockClear();
-      await send();
-      expect(sendMail).toHaveBeenCalled();
-      for (const [msg] of sendMail.mock.calls) expect((msg as { from: string }).from).toBe(FROM);
-    }
-  });
-
-  it('the support confirmation and the team copy both come from eStore Factory', async () => {
-    await mail.sendSupportEmail('jane@example.com', 'Help', 'It broke');
+  it('Reply-To is the eStore Factory inbox, except the team copy of a support mail (the customer)', async () => {
+    await mail.sendSupportEmail(TO, 'Help', 'It broke');
     expect(sendMail).toHaveBeenCalledTimes(2);
-    for (const [msg] of sendMail.mock.calls) expect((msg as { from: string }).from).toBe(FROM);
-  });
-
-  it('Reply-To is left as the caller set it', async () => {
-    await mail.sendSupportEmail('jane@example.com', 'Help', 'It broke');
-    expect((sendMail.mock.calls[0]![0] as { replyTo: string }).replyTo).toBe('jane@example.com');
+    const replyTos = sent().map((m) => m.replyTo);
+    expect(replyTos).toContain(TO);
+    expect(replyTos).toContain(ESF);
+    sendMail.mockClear();
+    await mail.sendWelcomeEmail(TO, NAME);
+    expect(sent()[0]!.replyTo).toBe(ESF);
   });
 });
 
-describe('header, footer and sign-off', () => {
-  it('brandByline is one small muted line, and takes a colour for a light header', () => {
-    const dark = mail.brandByline();
-    expect(dark).toMatch(BYLINE_RE);
-    expect(dark).toContain('font-size:11px');
-    expect(dark).toContain('letter-spacing:1px');
-    expect(mail.brandByline('#475569')).toContain('color:#475569');
+describe('every email reads as an eStore Factory email', () => {
+  it.each(calls)('%s', async (label, run) => {
+    await run();
+    expect(sendMail, label).toHaveBeenCalled();
+    for (const m of sent()) expectEsfMail(m, label);
   });
 
-  it('the welcome email reads "Bid Bison by eStore Factory" in header and footer', async () => {
-    await mail.sendWelcomeEmail('jane@example.com', 'Jane Seller');
-    const html = String((sendMail.mock.calls[0]![0] as { html: string }).html);
-    expectBranded(html);
-    expect(html).toContain('&#169; Bid Bison by eStore Factory &#183; Amazon Advertising Intelligence');
-    expect(html).not.toContain('&#169; Bid Bison &#183;');
-    // The subject keeps the product name.
-    expect((sendMail.mock.calls[0]![0] as { subject: string }).subject).toBe('Welcome to Bid Bison, Jane!');
+  it('the welcome email: logo header, "© eStore Factory" footer, eStore Factory support address', async () => {
+    await mail.sendWelcomeEmail(TO, NAME);
+    const m = sent()[0]!;
+    expect(m.subject).toBe('Welcome to eStore Factory, Jane!');
+    expect(m.html).toContain(mail.esfLogoImg({ center: true }));
+    expect(m.html).toContain('&#169; eStore Factory');
+    expect(m.html).toContain(`mailto:${ESF}`);
+    expect(m.html).toContain('border-top:4px solid #B3261E');
+    expect(m.html).toContain('background-color:#B3261E;color:#FFFFFF'); // the red button
   });
 
-  it('sequence emails and team notifications carry the byline under the wordmark', async () => {
-    await mail.sendWelcomeConnectedEmail('jane@example.com', 'Jane Seller', 7);
-    expectBranded(String((sendMail.mock.calls[0]![0] as { html: string }).html));
+  it('the logo is attached once, inline, and only when the HTML shows it', async () => {
+    await mail.sendLifecycleEmail({ to: TO, subject: 'S', html: '<p>no logo here</p>', fromName: 'eStore Factory', emailKey: 'k' });
+    expect(sent()[0]!.attachments ?? []).toEqual([]);
     sendMail.mockClear();
-    await mail.sendCardNotConnectedNotification({
-      name: 'Jane Seller', email: 'jane@example.com', userId: 7, phone: 'Not provided', joinedAt: null,
-      daysSinceSignup: 2, stripeStatus: null, amazonConnected: null,
-    });
-    expectBranded(String((sendMail.mock.calls[0]![0] as { html: string }).html));
+    await mail.sendWelcomeEmail(TO, NAME);
+    const atts = sent()[0]!.attachments!;
+    expect(atts.filter((a) => a.cid === 'esf-logo@estorefactory')).toHaveLength(1);
+    expect(atts[0]).toMatchObject({ contentType: 'image/png', contentDisposition: 'inline' });
   });
 
-  it('the invite email is signed by the eStore Factory team when no inviter is named', async () => {
-    await mail.sendAccountManagerInviteEmail({
-      to: 'am@example.com', name: 'Sam Manager', inviterName: '', link: 'https://x.test/invite', expiresInDays: 7,
-    });
-    const m = sendMail.mock.calls[0]![0] as { html: string; subject: string };
-    expect(m.html).toContain('The eStore Factory team has invited you');
-    expect(m.html).not.toContain('The Bid Bison team');
-    expect(m.subject).toContain('Bid Bison');
+  it('mail.service.ts has no Bid Bison wordmark, byline helper or old palette left', () => {
+    const src = readFileSync(fileURLToPath(new URL('../../services/mail.service.ts', import.meta.url)), 'utf8');
+    expect(src).not.toMatch(/brandByline|Georgia|#E8A020|#0F1923/);
+    expect(src).not.toMatch(/>Bid ?Bison</);
+  });
+});
+
+describe('sign-in / account emails are left to eStore Factory', () => {
+  it('the switch is on', () => {
+    expect(mail.AUTH_EMAILS_HANDLED_BY_ESF).toBe(true);
+  });
+
+  it('the verify-your-email reminder sends nothing', async () => {
+    await mail.sendOtpReminderEmail(TO, NAME, 7);
+    expect(sendMail).not.toHaveBeenCalled();
   });
 });
 
@@ -155,36 +182,37 @@ describe('lifecycle HTML templates (backend/email-templates)', () => {
   const walk = (d: string): string[] =>
     readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : [join(d, f)]));
   const files = walk(dir).filter((f) => f.endsWith('.html'));
+  const subjectOf = (html: string) => html.match(/<!--\s*Subject:\s*([\s\S]*?)\s*-->/)?.[1] ?? '';
+  const preheaderOf = (html: string) => html.match(/<!--\s*Preheader:\s*([\s\S]*?)\s*-->/)?.[1] ?? '';
 
   it('finds the templates', () => {
     expect(files.length).toBeGreaterThan(30);
   });
 
-  it('a branded header has the wordmark with the byline directly under it', () => {
+  it('every full email shows the eStore Factory logo once; no wordmark, byline, gold or serif', () => {
     for (const f of files) {
       const html = readFileSync(f, 'utf8');
-      if (!html.includes('Swap this text wordmark')) continue;
-      expect(html, f).toMatch(/Bid<span[^>]*>Bison<\/span><\/span><div[^>]*>by eStore Factory<\/div><\/td>/);
-      expect(html.match(/by eStore Factory<\/div>/g)?.length, f).toBe(1);
+      expect(html, f).not.toMatch(/Bid<span|by eStore Factory<|#E8A33D|#0F3D3E|Georgia/);
+      if (f.includes('rotating-slots')) continue;
+      expect(html.match(/cid:esf-logo@estorefactory/g)?.length, f).toBe(1);
     }
   });
 
-  it('footers and sign-offs name eStore Factory, not the product team', () => {
+  it('no product name in subject, preheader or visible text (merge field names aside)', () => {
     for (const f of files) {
       const html = readFileSync(f, 'utf8');
-      expect(html, f).not.toContain('The BidBison team');
-      expect(html, f).not.toContain('From the BidBison team');
-      expect(html, f).not.toMatch(/Founder, BidBison<\/span>/);
-      expect(html, f).not.toMatch(/(^|\n)BidBison, AI bid automation/);
+      expect(subjectOf(html), f).not.toMatch(PRODUCT);
+      expect(preheaderOf(html), f).not.toMatch(PRODUCT);
+      expect(visible(html).replace(/\{\{\s*bidbison_yearly\s*\}\}/g, ''), f).not.toMatch(PRODUCT);
     }
   });
 
-  it('every email that has a footer line says BidBison by eStore Factory there', () => {
+  it('footers say "© eStore Factory", contact is the eStore Factory inbox, Jimi signs for eStore Factory', () => {
     for (const f of files) {
       const html = readFileSync(f, 'utf8');
-      if (html.includes('{{unsubscribe_url}}') && !f.includes('rotating-slots')) {
-        expect(html, f).toMatch(/BidBison by eStore Factory/);
-      }
+      if (html.includes('{{unsubscribe_url}}') && !f.includes('rotating-slots')) expect(html, f).toContain('&copy; eStore Factory');
+      expect(html, f).not.toContain('support@bidbison.com');
+      if (html.includes('Jimi<br>')) expect(html, f).toContain('Founder, eStore Factory');
     }
   });
 });

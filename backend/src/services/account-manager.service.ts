@@ -60,7 +60,7 @@ async function sendInvite(managerId: number, email: string, name: string, adminI
   await sendAccountManagerInviteEmail({
     to:            email,
     name,
-    inviterName:   admin?.name ? `${admin.name} from Bid Bison` : 'The Bid Bison team',
+    inviterName:   admin?.name ? `${admin.name} from eStore Factory` : 'The eStore Factory team',
     link:          `${appBaseUrl()}/accept-invite?token=${encodeURIComponent(token)}`,
     expiresInDays: INVITE_TTL_DAYS,
   });

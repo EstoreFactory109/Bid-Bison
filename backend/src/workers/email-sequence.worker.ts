@@ -35,6 +35,7 @@ import {
   sendAlertEmail,
   sendAutopilotNoticeEmail,
   sendOtpReminderEmail,
+  AUTH_EMAILS_HANDLED_BY_ESF,
   sendNextStepAdminNotification,
   sendCardNotConnectedNotification,
   sendIntegrationCompleteEmail,
@@ -568,6 +569,12 @@ async function processJob(job: Job<EmailJobData>): Promise<void> {
     }
 
     case 'otp-reminder': {
+      // Jobs queued before the switch: sign-up and verification are on eStore Factory now,
+      // so neither the reminder nor the team note about it goes out.
+      if (AUTH_EMAILS_HANDLED_BY_ESF) {
+        logger.info(`email-worker: skipping otp-reminder for userId=${userId} (handled by eStore Factory)`);
+        return;
+      }
       const user = await userRepository.findById(userId);
       if (user?.email_verify === 1) {
         logger.info(`email-worker: skipping otp-reminder for userId=${userId} (already verified)`);
