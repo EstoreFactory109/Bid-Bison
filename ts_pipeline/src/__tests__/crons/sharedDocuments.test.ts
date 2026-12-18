@@ -1,8 +1,8 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { gzipSync } from 'node:zlib';
 import type mysql from 'mysql2/promise';
-import { compareDays, fullMarketplaceDays, handleSharedDocument, runSharedDocuments, unitsByDay } from '../../crons/sharedDocuments';
-import { sharedOrdersWaitSeconds } from '../../utils/sharedOrders';
+import { compareDays, compareListings, fullMarketplaceDays, handleSharedDocument, handleSharedListings, runSharedDocuments, unitsByDay } from '../../crons/sharedDocuments';
+import { sharedHolds, sharedOrdersWaitSeconds } from '../../utils/sharedOrders';
 
 const US = 'ATVPDKIKX0DER';
 const HEAD = ['amazon-order-id', 'purchase-date', 'order-status', 'sales-channel', 'asin', 'quantity'].join('\t');
@@ -80,7 +80,7 @@ describe('shared orders files: handling', () => {
 });
 
 describe('shared orders files: the cron step', () => {
-  afterEach(() => { delete process.env.BIDBISON_SHARED_ORDERS; delete process.env.ESF_BASE_URL; delete process.env.SHARED_ORDERS_WAIT_HOURS; });
+  afterEach(() => { delete process.env.BIDBISON_SHARED_ORDERS; delete process.env.BIDBISON_SHARED_LISTINGS; delete process.env.ESF_BASE_URL; delete process.env.SHARED_ORDERS_WAIT_HOURS; });
   const poolWith = (rows: any[]) => {
     const updates: unknown[][] = [];
     const pool = { execute: async (q: string, p: unknown[] = []) => {
@@ -119,5 +119,73 @@ describe('shared orders files: the cron step', () => {
     expect(sharedOrdersWaitSeconds()).toBe(12 * 3600);
     process.env.SHARED_ORDERS_WAIT_HOURS = '2';
     expect(sharedOrdersWaitSeconds()).toBe(7200);
+  });
+});
+
+describe('shared listings files', () => {
+  afterEach(() => { delete process.env.BIDBISON_SHARED_ORDERS; delete process.env.BIDBISON_SHARED_LISTINGS; delete process.env.ESF_BASE_URL; });
+  const LHEAD = ['item-name', 'seller-sku', 'price', 'quantity', 'asin1', 'fulfillment-channel'].join('\t');
+  const listings = [LHEAD, ['Mug', 'SKU-1', '12.50', '3', 'B001', 'DEFAULT'].join('\t'), ['Cup', 'SKU-2', '8', '0', 'B002', 'AMAZON_NA'].join('\t')].join('\n');
+  const snap = { id: 9, user_id: 7, type: 'listings', db_name: 'esf_db_x', document_id: 'd'.repeat(24), marketplace_id: US,
+    range_from: '2026-03-02T13:00:00.000Z', range_to: '2026-03-02T13:00:00.000Z', path: '/p', token: 't', gzip: 1, attempts: 0 } as any;
+
+  it('compares SKUs and prices', () => {
+    const r = compareListings(
+      [{ seller_sku: 'A', price: '10' }, { seller_sku: 'B', price: '5' }, { seller_sku: 'C', price: '' }],
+      [{ sku: 'A', price: '10' }, { sku: 'B', price: '5.5' }, { sku: 'D', price: '1' }],
+    );
+    expect(r).toMatchObject({ both: 2, onlyShared: 1, onlyOwn: 1, priceDiffer: 1 });
+  });
+
+  it('compare: against product_report_data, nothing written', async () => {
+    const sql: string[] = [];
+    const conn = { execute: async (q: string) => { sql.push(q); return [[{ sku: 'SKU-1', price: 12.5 }, { sku: 'SKU-2', price: 8 }]]; } } as unknown as mysql.Connection;
+    const [status, note] = await handleSharedListings(conn, snap, gzipSync(Buffer.from(listings)), 'compare');
+    expect(status).toBe('done');
+    expect(note).toBe('2 SKUs in both, 0 only in shared, 0 only in Bid Bison, 0 prices differ');
+    expect(sql.every((q) => q.startsWith('SELECT'))).toBe(true);
+  });
+
+  it('shared: saves like Bid Bison\'s own listings report and closes pending listings events up to the file\'s day', async () => {
+    const sql: { q: string; p: unknown[] }[] = [];
+    const conn = {
+      execute: async (q: string, p: unknown[] = []) => {
+        sql.push({ q, p });
+        if (q.includes('information_schema')) return [['item_name', 'seller_sku', 'price', 'quantity', 'asin1', 'fulfillment_channel', 'marketplace_id', 'stock_quantity'].map((c) => ({ COLUMN_NAME: c }))];
+        if (q.startsWith('UPDATE system_event_processes')) return [{ affectedRows: 2 }];
+        return [[]];
+      },
+      query: async () => [[]],
+      beginTransaction: async () => undefined, commit: async () => undefined, rollback: async () => undefined,
+    } as unknown as mysql.Connection;
+    const [status, note] = await handleSharedListings(conn, snap, gzipSync(Buffer.from(listings)), 'shared');
+    expect(status).toBe('done');
+    expect(note).toBe('saved 2 listings; 2 listings events no longer need Amazon');
+    expect(sql.some((s) => s.q.includes('INSERT IGNORE INTO `product_report_data`'))).toBe(true);
+    const close = sql.find((s) => s.q.startsWith('UPDATE system_event_processes'))!;
+    expect(close.p).toEqual(['get_merchant_listings_all_data', US, '2026-03-02']);
+  });
+
+  it('the cron reads only the types switched on, and listings files go to the listings handler', async () => {
+    process.env.BIDBISON_SHARED_LISTINGS = 'compare';
+    process.env.ESF_BASE_URL = 'https://esf.example';
+    const selects: unknown[][] = [];
+    const updates: unknown[][] = [];
+    const pool = { execute: async (q: string, p: unknown[] = []) => {
+      if (q.startsWith('SELECT')) { selects.push(p); return [[snap]]; }
+      if (q.startsWith('UPDATE esf_shared_documents')) updates.push(p);
+      return [{}];
+    } } as unknown as mysql.Pool;
+    const conn = { execute: async () => [[]], end: async () => undefined } as unknown as mysql.Connection;
+    await runSharedDocuments({ download: async () => gzipSync(Buffer.from(listings)), connect: async () => conn }, pool);
+    expect(selects).toEqual([['listings']]);
+    expect(updates[0]![0]).toBe('done');
+    expect(String(updates[0]![1])).toContain('2 only in shared');
+  });
+
+  it('holds listings events only when listings are shared', () => {
+    expect(sharedHolds()).toEqual([]);
+    process.env.BIDBISON_SHARED_LISTINGS = 'shared';
+    expect(sharedHolds()).toEqual([{ event: 'get_merchant_listings_all_data', seconds: 12 * 3600 }]);
   });
 });

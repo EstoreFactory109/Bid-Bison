@@ -106,6 +106,26 @@ const SP_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: string
 /** Tenants whose queued events of retired reports were already switched off by this process. */
 const retiredClosed = new Set<string>();
 
+/**
+ * SP-API reports that are point-in-time snapshots (listings, FBA inventory): asking Amazon for
+ * a past date returns today's file again, so seeding 30 past days asked for the same file 31
+ * times per marketplace (central-fetch plan, Phase 3 step 2). With BIDBISON_SNAPSHOT_LATEST_ONLY=true
+ * they are seeded for yesterday only, on a new account and on every catch-up; nothing else changes.
+ * Unset = as before.
+ */
+export const SNAPSHOT_SP_REPORTS: ReadonlySet<string> = new Set([
+  'get_merchant_listings_all_data',
+  'get_afn_inventory_data',
+  'get_fba_myi_all_inventory_data',
+]);
+
+export const snapshotLatestOnly = (): boolean => (process.env.BIDBISON_SNAPSHOT_LATEST_ONLY ?? '').trim().toLowerCase() === 'true';
+
+const isLatestOnlySnapshot = (cfg: SchedulerConfig): boolean =>
+  snapshotLatestOnly()
+  && (cfg.event_type ?? '').trim() === SP_REPORT
+  && SNAPSHOT_SP_REPORTS.has((cfg.event_name ?? '').trim());
+
 const REFRESHABLE_SP_REPORTS: ReadonlySet<string> = new Set([
   'get_flat_file_all_orders_data_by_order_date_general',
 ]);
@@ -474,6 +494,9 @@ export function seedClock(
  * there is always at least one event row for the scheduler to drain.
  */
 export function buildDateRange(cfg: SchedulerConfig, today: string = utcToday(), weeklyKey?: string): string[] {
+  // A snapshot report says nothing about past days: yesterday only (see SNAPSHOT_SP_REPORTS).
+  if (isLatestOnlySnapshot(cfg)) return [isoDateDaysAgo(1, today)];
+
   const dates = new Set<string>();
 
   const prevActive  = (cfg.previous_status    ?? '').toLowerCase() === 'active';

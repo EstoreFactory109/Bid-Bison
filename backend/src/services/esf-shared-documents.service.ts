@@ -33,7 +33,7 @@ function messageOf(body: unknown): unknown {
   return body;
 }
 
-const USED_TYPES = new Set(['orders']);
+const USED_TYPES = new Set(['orders', 'listings']);
 
 export interface ReceiveResult { stored: boolean; reason?: string }
 

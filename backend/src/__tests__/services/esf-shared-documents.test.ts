@@ -28,6 +28,13 @@ describe('shared documents from eStore Factory', () => {
     expect(inserted[0]).toMatchObject({ user_id: 42, document_id: DOC, type: 'orders', marketplace_id: 'ATVPDKIKX0DER', rows_count: 12, status: 'pending' });
   });
 
+  it('keeps a listings file too, but not fees (Refunzo reads those)', async () => {
+    findBySfUserId.mockResolvedValue({ id: 42, db_name: 'esf_db_x' });
+    expect(await esfSharedDocumentsService.receive(message({ type: 'listings' }))).toEqual({ stored: true });
+    expect(inserted[0]).toMatchObject({ type: 'listings' });
+    expect((await esfSharedDocumentsService.receive(message({ type: 'fees' }))).reason).toBe('type fees is not used');
+  });
+
   it('answers without keeping what Bid Bison does not use', async () => {
     findBySfUserId.mockResolvedValue(undefined);
     expect(await esfSharedDocumentsService.receive(message())).toMatchObject({ stored: false });

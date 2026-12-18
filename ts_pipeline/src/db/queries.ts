@@ -1,6 +1,6 @@
 import mysql from 'mysql2/promise';
 import { RETENTION_EDGE_DAYS, RETENTION_LIMITED_TYPES } from '../utils/advRetention';
-import { ORDERS_EVENT, sharedOrdersWaitSeconds } from '../utils/sharedOrders';
+import { sharedHolds } from '../utils/sharedOrders';
 import { UserRow, EventRow, ParsedEventDetails, SP_CREDENTIALS, ADV_CREDENTIALS, ADVERTISING_REPORT } from '../types';
 
 // ─── Master DB ───────────────────────────────────────────────────────────────
@@ -166,8 +166,9 @@ export async function getNewestAdvDays(conn: mysql.Connection, profileId: string
  * (crons/sharedDocuments.ts closes it when one covers its day); after that Amazon is asked as before. Empty otherwise.
  */
 function sharedOrdersHoldSql(): string {
-  const wait = sharedOrdersWaitSeconds();
-  return wait > 0 ? ` AND NOT (LOWER(event_name) = '${ORDERS_EVENT}' AND COALESCE(created_at, 0) > UNIX_TIMESTAMP() - ${wait})` : '';
+  return sharedHolds()
+    .map((h) => ` AND NOT (LOWER(event_name) = '${h.event}' AND COALESCE(created_at, 0) > UNIX_TIMESTAMP() - ${h.seconds})`)
+    .join('');
 }
 
 export async function getPhase1Events(

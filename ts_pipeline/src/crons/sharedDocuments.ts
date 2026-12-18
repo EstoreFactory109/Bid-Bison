@@ -10,6 +10,10 @@
  *             pending orders events of those days are closed, so Amazon is not asked for them. The requester holds new orders
  *             events back SHARED_ORDERS_WAIT_HOURS (12) for a file to arrive, then asks Amazon as before.
  * Both apps count a day in the marketplace's own time zone (marketplaceDate), so the days line up.
+ *
+ * Listings files (GET_MERCHANT_LISTINGS_ALL_DATA, a snapshot), by BIDBISON_SHARED_LISTINGS:
+ *   compare - the file's SKUs and prices are compared with product_report_data (the row's note)
+ *   shared  - the file is saved like Bid Bison's own listings report, and pending listings events up to the file's day are closed
  */
 import { gunzipSync } from 'node:zlib';
 import mysql from 'mysql2/promise';
@@ -20,9 +24,10 @@ import { marketplaceDate } from '../utils/marketplaceTimezone';
 import { regionLabel } from '../utils/marketplaceRegion';
 import { isForeignSalesChannel } from '../utils/salesChannel';
 import { logger } from '../utils/logger';
-import { ORDERS_EVENT, sharedOrdersMode, type SharedOrdersMode } from '../utils/sharedOrders';
+import { LISTINGS_EVENT, ORDERS_EVENT, sharedListingsMode, sharedOrdersMode, type SharedMode, type SharedOrdersMode } from '../utils/sharedOrders';
 
 const ORDERS_REPORT = 'GET_FLAT_FILE_ALL_ORDERS_DATA_BY_ORDER_DATE_GENERAL';
+const LISTINGS_REPORT = 'GET_MERCHANT_LISTINGS_ALL_DATA';
 const MAX_ATTEMPTS = 3;
 const BATCH = 20;
 const DAY_MS = 86_400_000;
@@ -76,7 +81,7 @@ export function compareDays(shared: Map<string, Map<string, number>>, own: Map<s
 }
 
 interface SharedRow extends mysql.RowDataPacket {
-  id: number; user_id: number; db_name: string; document_id: string; marketplace_id: string; range_from: string; range_to: string;
+  id: number; user_id: number; type?: string; db_name: string; document_id: string; marketplace_id: string; range_from: string; range_to: string;
   path: string; token: string; gzip: number; attempts: number;
 }
 
@@ -151,25 +156,84 @@ export async function handleSharedDocument(conn: mysql.Connection, row: SharedRo
   return ['done', `saved ${rows.length} order lines for ${days.length} days; ${closed} orders events no longer need Amazon`];
 }
 
+export interface ListingsComparison { both: number; onlyShared: number; onlyOwn: number; priceDiffer: number; sample: string[] }
+
+/** SKUs and prices of a listings file against what product_report_data holds for the marketplace. */
+export function compareListings(shared: Record<string, string>[], own: Array<{ sku: string; price: string | null }>): ListingsComparison {
+  const a = new Map<string, string>();
+  for (const r of shared) if (r.seller_sku) a.set(r.seller_sku, r.price ?? '');
+  const b = new Map<string, string>();
+  for (const r of own) if (r.sku) b.set(r.sku, r.price ?? '');
+  const out: ListingsComparison = { both: 0, onlyShared: 0, onlyOwn: 0, priceDiffer: 0, sample: [] };
+  const num = (v: string) => (v === '' ? null : Number(v));
+  for (const [sku, price] of a) {
+    if (!b.has(sku)) { out.onlyShared++; if (out.sample.length < 5) out.sample.push(`${sku} only in shared`); continue; }
+    out.both++;
+    const x = num(price), y = num(b.get(sku) ?? '');
+    if (x !== y && !(x !== null && y !== null && Math.abs(x - y) < 0.005)) {
+      out.priceDiffer++;
+      if (out.sample.length < 5) out.sample.push(`${sku} price shared ${price || '-'} own ${b.get(sku) || '-'}`);
+    }
+  }
+  for (const sku of b.keys()) if (!a.has(sku)) { out.onlyOwn++; if (out.sample.length < 5) out.sample.push(`${sku} only in Bid Bison`); }
+  return out;
+}
+
+/** Pending listings events up to the file's day no longer need Amazon: a newer snapshot is saved. */
+async function closeListingsEvents(conn: mysql.Connection, marketplaceId: string, day: string): Promise<number> {
+  const [res] = await conn.execute<mysql.ResultSetHeader>(
+    `UPDATE system_event_processes SET event_status = 'DONE', updated_at = UNIX_TIMESTAMP()
+     WHERE LOWER(event_name) = ? AND marketplace_id = ? AND event_status = 'PENDING' AND event_date <= ?
+       AND (event_details IS NULL OR event_details = '' OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) IS NULL OR JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.report_id')) = '')`,
+    [LISTINGS_EVENT, marketplaceId, day],
+  );
+  return res.affectedRows;
+}
+
+/** One listings file -> [status, note]. */
+export async function handleSharedListings(conn: mysql.Connection, row: SharedRow, bytes: Buffer, mode: Exclude<SharedMode, 'own'>): Promise<['done' | 'skipped', string]> {
+  const raw = row.gzip ? gunzipSync(bytes) : bytes;
+  const rows = parseTsv(raw.toString('utf8'));
+  if (!rows.length) return ['skipped', 'empty file'];
+  if (mode === 'compare') {
+    const [own] = await conn.execute<mysql.RowDataPacket[]>(
+      'SELECT seller_sku AS sku, price FROM product_report_data WHERE marketplace_id = ? AND seller_sku IS NOT NULL AND seller_sku <> \'\'',
+      [row.marketplace_id],
+    );
+    const r = compareListings(rows, own.map((o) => ({ sku: String(o.sku), price: o.price === null ? null : String(o.price) })));
+    return ['done', `${r.both} SKUs in both, ${r.onlyShared} only in shared, ${r.onlyOwn} only in Bid Bison, ${r.priceDiffer} prices differ${r.sample.length ? ` (${r.sample.join('; ')})` : ''}`];
+  }
+  await saveSpApiReport(conn, LISTINGS_REPORT, raw, 0, row.marketplace_id, regionLabel(row.marketplace_id));
+  const day = marketplaceDate(row.range_to, row.marketplace_id) ?? row.range_to.slice(0, 10);
+  const closed = await closeListingsEvents(conn, row.marketplace_id, day);
+  return ['done', `saved ${rows.length} listings; ${closed} listings events no longer need Amazon`];
+}
+
 export async function runSharedDocuments(deps: SharedDeps = defaultDeps, pool: mysql.Pool = getMasterPool()): Promise<void> {
-  const mode = sharedOrdersMode();
+  const modes: Record<string, SharedMode> = { orders: sharedOrdersMode(), listings: sharedListingsMode() };
+  const types = Object.keys(modes).filter((t) => modes[t] !== 'own');
   const base = (process.env.ESF_BASE_URL ?? '').replace(/\/+$/, '');
-  if (mode === 'own' || !base) return;
+  if (!types.length || !base) return;
   await pool.execute(`DELETE FROM esf_shared_documents WHERE expires_at < UNIX_TIMESTAMP() - 7 * 86400`);
   const [rows] = await pool.execute<SharedRow[]>(
-    `SELECT d.id, d.user_id, u.db_name, d.document_id, d.marketplace_id, d.range_from, d.range_to, d.path, d.token, d.gzip, d.attempts
+    `SELECT d.id, d.user_id, d.type, u.db_name, d.document_id, d.marketplace_id, d.range_from, d.range_to, d.path, d.token, d.gzip, d.attempts
      FROM esf_shared_documents d JOIN users u ON u.id = d.user_id
-     WHERE d.status = 'pending' AND d.type = 'orders' AND d.expires_at > UNIX_TIMESTAMP() AND u.db_name IS NOT NULL AND u.db_name <> ''
+     WHERE d.status = 'pending' AND d.type IN (${types.map(() => '?').join(',')}) AND d.expires_at > UNIX_TIMESTAMP() AND u.db_name IS NOT NULL AND u.db_name <> ''
      ORDER BY d.range_to ASC, d.id ASC LIMIT ${BATCH}`,
+    types,
   );
   for (const row of rows) {
+    const type = row.type ?? 'orders';
+    const mode = modes[type] as Exclude<SharedMode, 'own'>;
     let status: 'done' | 'skipped' | 'failed' | 'pending' = 'pending';
     let note = '';
     let conn: mysql.Connection | null = null;
     try {
       const bytes = await deps.download(`${base}${row.path}`, row.token);
       conn = await deps.connect(row.db_name);
-      [status, note] = await handleSharedDocument(conn, row, bytes, mode);
+      [status, note] = type === 'listings'
+        ? await handleSharedListings(conn, row, bytes, mode)
+        : await handleSharedDocument(conn, row, bytes, mode as Exclude<SharedOrdersMode, 'own'>);
     } catch (err) {
       const code = (err as { status?: number }).status;
       const gone = code === 401 || code === 403 || code === 404 || code === 410;
@@ -182,6 +246,6 @@ export async function runSharedDocuments(deps: SharedDeps = defaultDeps, pool: m
       `UPDATE esf_shared_documents SET status = ?, note = ?, attempts = attempts + 1, processed_at = UNIX_TIMESTAMP() WHERE id = ?`,
       [status, note.slice(0, 2000), row.id],
     );
-    logger.info('shared orders file', { action: 'shared_orders', mode, userId: row.user_id, documentId: row.document_id, status, note });
+    logger.info('shared report file', { action: `shared_${type}`, mode, userId: row.user_id, documentId: row.document_id, status, note });
   }
 }

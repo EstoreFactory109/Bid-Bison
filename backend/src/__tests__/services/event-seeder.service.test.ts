@@ -650,3 +650,35 @@ describe('seedForUser, profiles Amazon no longer serves', () => {
     expect(seededDates().length).toBeGreaterThanOrEqual(30);
   });
 });
+
+describe('snapshot SP reports (BIDBISON_SNAPSHOT_LATEST_ONLY)', () => {
+  const sp = (event_name: string): SchedulerConfig =>
+    cfg({ event_type: 'SP API Report', event_name, previous_days: 30, previous_status: 'active', update_daily_days: 7, update_daily_status: 'active' });
+  const withSetting = (value: string | undefined) => {
+    const before = process.env.BIDBISON_SNAPSHOT_LATEST_ONLY;
+    if (value === undefined) delete process.env.BIDBISON_SNAPSHOT_LATEST_ONLY;
+    else process.env.BIDBISON_SNAPSHOT_LATEST_ONLY = value;
+    onTestFinished(() => {
+      if (before === undefined) delete process.env.BIDBISON_SNAPSHOT_LATEST_ONLY;
+      else process.env.BIDBISON_SNAPSHOT_LATEST_ONLY = before;
+    });
+  };
+
+  it('seeds yesterday only for listings and FBA inventory when on', () => {
+    withSetting('true');
+    for (const name of ['get_merchant_listings_all_data', 'get_afn_inventory_data', 'get_fba_myi_all_inventory_data']) {
+      expect(buildDateRange(sp(name), '2026-12-18')).toEqual(['2026-12-17']);
+    }
+  });
+
+  it('leaves the orders report and the advertising reports alone', () => {
+    withSetting('true');
+    expect(buildDateRange(sp('get_flat_file_all_orders_data_by_order_date_general'), '2026-12-18')).toHaveLength(30);
+    expect(buildDateRange(cfg({ event_type: 'Advertising Report', event_name: 'get_merchant_listings_all_data', update_daily_days: 30 }), '2026-12-18')).toHaveLength(30);
+  });
+
+  it('keeps the 30-day backfill when off', () => {
+    withSetting(undefined);
+    expect(buildDateRange(sp('get_merchant_listings_all_data'), '2026-12-18')).toHaveLength(30);
+  });
+});
