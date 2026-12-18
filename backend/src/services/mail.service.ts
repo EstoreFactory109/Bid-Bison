@@ -360,19 +360,19 @@ function welcomeEmailHtml(name: string): string {
             <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:36px;">
               <tr>
                 <td style="padding:14px 0;border-bottom:1px solid #F5F5F5;">
-                  <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">&#128202; Campaign Analytics</div>
+                  <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Campaign Analytics</div>
                   <div style="font-size:13px;color:#4B5563;line-height:1.5;">Track performance across Sponsored Products, Brands &amp; Display in one place.</div>
                 </td>
               </tr>
               <tr>
                 <td style="padding:14px 0;border-bottom:1px solid #F5F5F5;">
-                  <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">&#127919; Smart Bid Optimization</div>
+                  <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Smart Bid Optimization</div>
                   <div style="font-size:13px;color:#4B5563;line-height:1.5;">Automated rules to improve ROAS and eliminate wasted ad spend.</div>
                 </td>
               </tr>
               <tr>
                 <td style="padding:14px 0;">
-                  <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">&#128200; Daily Synced Data</div>
+                  <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Daily Synced Data</div>
                   <div style="font-size:13px;color:#4B5563;line-height:1.5;">Reports refreshed nightly from the Amazon Advertising API, always up to date.</div>
                 </td>
               </tr>
@@ -543,7 +543,7 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
           <td style="background-color:#FFFFFF;padding:40px;border-radius:0 0 12px 12px;">
             <table cellpadding="0" cellspacing="0" style="margin-bottom:22px;">
               <tr><td style="background-color:#FEF2F2;color:#B3261E;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
-                &#128172; New Support Message
+                New Support Message
               </td></tr>
             </table>
             <h1 style="margin:0 0 24px;font-size:20px;font-weight:700;color:#1F2937;">${safeSubject}</h1>
@@ -897,7 +897,7 @@ function demoBlock(userId?: string | number, sourceEmail?: string): string {
     : demoCalUrl;
   return `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #F8D3D0;border-radius:8px;background-color:#FEF2F2;margin-top:28px;">
   <tr><td style="padding:20px 24px;">
-    <div style="font-size:13px;font-weight:700;color:#B3261E;margin-bottom:6px;">&#128197; Book a 30-minute call</div>
+    <div style="font-size:13px;font-weight:700;color:#B3261E;margin-bottom:6px;">Book a 30-minute call</div>
     <p style="margin:0 0 14px;font-size:13px;color:#4B5563;line-height:1.6;">Want a walkthrough of the platform or help getting the most out of eStore Factory? Our team is available for a quick call.</p>
     <a href="${url}" style="display:inline-block;background-color:#B3261E;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:700;padding:10px 28px;border-radius:6px;">Schedule a Call</a>
   </td></tr>
@@ -914,15 +914,15 @@ export async function sendWelcomeConnectedEmail(email: string, name: string, use
     <hr style="border:none;border-top:1px solid #E5E7EB;margin:0 0 24px;">
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:32px;">
       <tr><td style="padding:12px 0;border-bottom:1px solid #F5F5F5;">
-        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">&#9989; Accounts linked</div>
+        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Accounts linked</div>
         <div style="font-size:13px;color:#4B5563;line-height:1.5;">Seller Central and Advertising API are both connected.</div>
       </td></tr>
       <tr><td style="padding:12px 0;border-bottom:1px solid #F5F5F5;">
-        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">&#128202; Data syncing now</div>
+        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Data syncing now</div>
         <div style="font-size:13px;color:#4B5563;line-height:1.5;">Your first full sync typically takes a few hours. Your dashboard will populate as data arrives.</div>
       </td></tr>
       <tr><td style="padding:12px 0;">
-        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">&#127919; Bid automation ready</div>
+        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Bid automation ready</div>
         <div style="font-size:13px;color:#4B5563;line-height:1.5;">Set up rules to automate bids and stop wasted ad spend, no coding required.</div>
       </td></tr>
     </table>
@@ -1181,7 +1181,7 @@ export async function sendConnectedInsightEmail(
   const insightBlock = insight
     ? `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:8px;margin-bottom:28px;">
         <tr><td style="padding:20px 24px;">
-          <div style="font-size:13px;font-weight:700;color:#1F2937;margin-bottom:6px;">&#128161; ${insight.headline}</div>
+          <div style="font-size:13px;font-weight:700;color:#1F2937;margin-bottom:6px;">${insight.headline}</div>
           <div style="font-size:13px;color:#4B5563;line-height:1.6;">${insight.detail}</div>
         </td></tr>
       </table>`
@@ -1447,15 +1447,15 @@ export async function sendDataArrivedEmail(
     </table>` : `
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:32px;">
       <tr><td style="padding:12px 0;border-bottom:1px solid #F5F5F5;">
-        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">&#128202; Campaign analytics</div>
+        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Campaign analytics</div>
         <div style="font-size:13px;color:#4B5563;line-height:1.5;">See impressions, clicks, spend, and ROAS across all your campaigns in one view.</div>
       </td></tr>
       <tr><td style="padding:12px 0;border-bottom:1px solid #F5F5F5;">
-        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">&#127919; Bid automation</div>
+        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Bid automation</div>
         <div style="font-size:13px;color:#4B5563;line-height:1.5;">Create rules to auto-adjust bids based on ACOS, conversion rate, or day-of-week performance.</div>
       </td></tr>
       <tr><td style="padding:12px 0;">
-        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">&#128200; Sales reporting</div>
+        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Sales reporting</div>
         <div style="font-size:13px;color:#4B5563;line-height:1.5;">Track organic vs. paid sales, orders, and revenue by marketplace from a single dashboard.</div>
       </td></tr>
     </table>`;
@@ -1463,7 +1463,7 @@ export async function sendDataArrivedEmail(
   const body = `
     <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding-bottom:24px;">
       <table cellpadding="0" cellspacing="0"><tr><td style="width:60px;height:60px;background-color:#DCFCE7;border-radius:50%;text-align:center;vertical-align:middle;">
-        <span style="font-size:28px;line-height:60px;">&#127881;</span>
+        <span style="font-size:28px;line-height:60px;color:#15803D;">&#10003;</span>
       </td></tr></table>
     </td></tr></table>
     <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#1F2937;text-align:center;">Your data has arrived, ${firstName}!</h1>
@@ -1613,7 +1613,7 @@ export async function sendWeeklyPerformanceEmail(
     ${ctaButton('View Full Dashboard &#8594;', appUrl)}
     <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #F8D3D0;border-radius:8px;background-color:#FEF2F2;margin-top:24px;">
       <tr><td style="padding:18px 24px;">
-        <div style="font-size:13px;font-weight:700;color:#B3261E;margin-bottom:6px;">&#128197; Want to improve these numbers?</div>
+        <div style="font-size:13px;font-weight:700;color:#B3261E;margin-bottom:6px;">Want to improve these numbers?</div>
         <p style="margin:0 0 14px;font-size:13px;color:#4B5563;line-height:1.6;">Our team is available for a 30-minute call to walk through your campaigns, reduce wasted spend, and improve your ROAS.</p>
         <a href="${bookCallUrl}" style="display:inline-block;background-color:#B3261E;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:700;padding:10px 28px;border-radius:6px;">Book a 30-Min Support Call &#8594;</a>
       </td></tr>
@@ -1651,19 +1651,19 @@ export async function sendWeeklyReportEmail(
   const fmt$ = (n: number) => sym + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   const salesLine = analysis.salesDirection === 'up'
-    ? `📈 <strong>Sales increased by ${Math.abs(analysis.salesChange).toFixed(1)}%</strong> compared to last week, great momentum!`
+    ? `<strong>Sales increased by ${Math.abs(analysis.salesChange).toFixed(1)}%</strong> compared to last week, great momentum!`
     : analysis.salesDirection === 'down'
-      ? `📉 <strong>Sales declined by ${Math.abs(analysis.salesChange).toFixed(1)}%</strong> compared to last week, review the action plan below.`
-      : `📊 <strong>Sales were flat</strong> compared to last week.`;
+      ? `<strong>Sales declined by ${Math.abs(analysis.salesChange).toFixed(1)}%</strong> compared to last week, review the action plan below.`
+      : `<strong>Sales were flat</strong> compared to last week.`;
 
   const acosLine = analysis.acosDirection === 'improved'
-    ? `✅ <strong>ACoS improved</strong> by ${Math.abs(analysis.acosChange).toFixed(2)}%, your ad spend is becoming more efficient.`
+    ? `<strong>ACoS improved</strong> by ${Math.abs(analysis.acosChange).toFixed(2)}%, your ad spend is becoming more efficient.`
     : analysis.acosDirection === 'worsened'
-      ? `⚠️ <strong>ACoS worsened</strong> by ${Math.abs(analysis.acosChange).toFixed(2)}%, ad spend efficiency needs attention.`
-      : `ℹ️ <strong>ACoS stayed consistent</strong> week over week.`;
+      ? `<strong>ACoS worsened</strong> by ${Math.abs(analysis.acosChange).toFixed(2)}%, ad spend efficiency needs attention.`
+      : `<strong>ACoS stayed consistent</strong> week over week.`;
 
   const roasLine = analysis.roas > 0
-    ? `💰 <strong>ROAS is ${analysis.roas.toFixed(2)}x</strong>, you're earning ${analysis.roas.toFixed(2)}x back for every ${sym}1 spent on ads.`
+    ? `<strong>ROAS is ${analysis.roas.toFixed(2)}x</strong>, you're earning ${analysis.roas.toFixed(2)}x back for every ${sym}1 spent on ads.`
     : '';
 
   const acosColor = analysis.acosDirection === 'improved' ? '#16A34A' : analysis.acosDirection === 'worsened' ? '#DC2626' : '#1F2937';
@@ -1727,7 +1727,7 @@ export async function sendWeeklyReportEmail(
       </td></tr>
     </table>
 
-    <p style="margin:0 0 20px;font-size:13px;color:#4B5563;">📎 <strong>Full report is attached</strong>, open the PDF for detailed weekly tables, campaign type breakdown, and keyword match type analysis.</p>
+    <p style="margin:0 0 20px;font-size:13px;color:#4B5563;"><strong>Full report is attached</strong>, open the PDF for detailed weekly tables, campaign type breakdown, and keyword match type analysis.</p>
 
     ${ctaButton('View Dashboard &#8594;', appUrl)}`;
 
@@ -1832,7 +1832,7 @@ export async function sendRecommendationAlertEmail(
     <table width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding-bottom:18px;">
       <table cellpadding="0" cellspacing="0">
         <tr><td style="background-color:#FEF2F2;color:#DC2626;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
-          &#9888; Recommendation Alerts
+          Recommendation Alerts
         </td></tr>
       </table>
     </td></tr></table>
@@ -1876,7 +1876,7 @@ export async function sendAlertEmail(
     <table width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding-bottom:20px;">
       <table cellpadding="0" cellspacing="0">
         <tr><td style="background-color:#FEF2F2;color:#DC2626;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
-          &#9888; ${alertType.replace(/</g, '&lt;').replace(/>/g, '&gt;')}
+          ${alertType.replace(/</g, '&lt;').replace(/>/g, '&gt;')}
         </td></tr>
       </table>
     </td></tr></table>
@@ -2276,7 +2276,7 @@ export async function sendSubscriptionPausedNotification(notice: SubscriptionPau
           <td style="background-color:#FFFFFF;padding:40px;border-radius:0 0 12px 12px;">
             <table cellpadding="0" cellspacing="0" style="margin-bottom:22px;">
               <tr><td style="background-color:#FDE7E5;color:#B3261E;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
-                &#10074;&#10074; Subscription Paused
+                Subscription Paused
               </td></tr>
             </table>
             <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#1F2937;">A customer paused instead of cancelling</h1>
@@ -2488,7 +2488,7 @@ export async function sendCardNotConnectedNotification(notice: CardNotConnectedN
       subject: `No card on file after ${notice.daysSinceSignup} days - ${notice.name} (${notice.email})`,
       html:    adminShell({
         title:      'No Card On File, eStore Factory',
-        badge:      '&#9888; No Card On File',
+        badge:      'No Card On File',
         badgeBg:    '#FDE7E5',
         badgeColor: '#B3261E',
         heading:    'This account still has no payment method',
@@ -2687,7 +2687,7 @@ export async function sendOpsDailyDigest(payload: OpsDigestPayload): Promise<voi
       subject: `Daily follow-up list - ${totalNoAmazon} without Amazon, ${totalNoCard} without a card (${today})`,
       html:    adminShell({
         title:      'Daily Follow-Up Digest, eStore Factory',
-        badge:      '&#128203; Daily Digest',
+        badge:      'Daily Digest',
         badgeBg:    '#FDE7E5',
         badgeColor: '#B3261E',
         heading:    `Accounts to chase &mdash; ${today}`,
@@ -2755,7 +2755,7 @@ export async function sendAiProgressReport(payload: {
       subject: `AI progress ${payload.from} to ${payload.to}: ${t.changes} changes; judged this week ${t.judged.lowered.worked + t.judged.raised.worked} worked, ${t.judged.lowered.worse + t.judged.raised.worse} worse${t.hurt.length ? `, ${t.hurt.length} account${t.hurt.length === 1 ? '' : 's'} hurt` : ''}`,
       html: adminShell({
         title:      'AI progress, eStore Factory',
-        badge:      '&#129302; AI progress',
+        badge:      'AI progress',
         badgeBg:    t.hurt.length ? '#FEE2E2' : '#DCFCE7',
         badgeColor: t.hurt.length ? '#991B1B' : '#166534',
         heading:    `AI progress, ${payload.from} to ${payload.to}`,
@@ -2822,7 +2822,7 @@ export async function sendIntegrationCompleteEmail(
   const body = `
     <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding-bottom:24px;">
       <table cellpadding="0" cellspacing="0"><tr><td style="width:60px;height:60px;background-color:#DCFCE7;border-radius:50%;text-align:center;vertical-align:middle;">
-        <span style="font-size:28px;line-height:60px;">&#9989;</span>
+        <span style="font-size:28px;line-height:60px;color:#15803D;">&#10003;</span>
       </td></tr></table>
     </td></tr></table>
     <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#1F2937;text-align:center;">${firstName}, your account is fully integrated</h1>
@@ -2831,15 +2831,15 @@ export async function sendIntegrationCompleteEmail(
     ${statsSection}
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:32px;">
       <tr><td style="padding:12px 0;border-bottom:1px solid #F5F5F5;">
-        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">&#128202; Full-history reporting</div>
+        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Full-history reporting</div>
         <div style="font-size:13px;color:#4B5563;line-height:1.5;">Trends, placements and search terms now cover your whole date range, not just the last few days.</div>
       </td></tr>
       <tr><td style="padding:12px 0;border-bottom:1px solid #F5F5F5;">
-        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">&#127919; Automation on real numbers</div>
+        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Automation on real numbers</div>
         <div style="font-size:13px;color:#4B5563;line-height:1.5;">Your rules and AI strategies now evaluate against a complete 30-day window, so bid changes are based on the full picture.</div>
       </td></tr>
       <tr><td style="padding:12px 0;">
-        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">&#128200; Organic vs paid</div>
+        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Organic vs paid</div>
         <div style="font-size:13px;color:#4B5563;line-height:1.5;">With order data integrated, TACoS and total-sales reporting are accurate.</div>
       </td></tr>
     </table>
@@ -2904,7 +2904,7 @@ const RISK_COPY: Record<
   { badge: string; badgeBg: string; badgeColor: string; heading: string; intro: string; what: string; nextStep: string }
 > = {
   trial_ended_no_card: {
-    badge:      '&#128274; Trial Ended &mdash; Account Locked',
+    badge:      'Trial Ended &mdash; Account Locked',
     badgeBg:    '#FEE2E2',
     badgeColor: '#991B1B',
     heading:    'A trial just ended with no card on file',
@@ -2913,7 +2913,7 @@ const RISK_COPY: Record<
     nextStep:   'Recovery call. Adding a card from the billing page resumes the subscription immediately and unlocks the account &mdash; no new checkout needed.',
   },
   payment_failed: {
-    badge:      '&#9888; Payment Failed',
+    badge:      'Payment Failed',
     badgeBg:    '#FDE7E5',
     badgeColor: '#B3261E',
     heading:    'A renewal payment failed',
@@ -3065,41 +3065,37 @@ export async function sendAiWeeklySummaryEmail(
   const range = `${fmtDay(digest.week_start)} &ndash; ${fmtDay(digest.week_end)} ${digest.week_end.slice(0, 4)}`;
 
   /** One line of the summary, rendered only when it has something to say. */
-  const line = (icon: string, text: string): string =>
+  const line = (text: string): string =>
     `<tr><td style="padding:9px 0;border-bottom:1px solid #F3F4F6;font-size:14px;color:#374151;line-height:1.6;">
-       <span style="display:inline-block;width:22px;">${icon}</span>${text}
+       <span style="display:inline-block;width:16px;color:#B3261E;">&bull;</span>${text}
      </td></tr>`;
 
   const lines: string[] = [];
 
   if (digest.bid_changes > 0) {
-    lines.push(line('&#128201;',
-      `<strong>${num(digest.bid_changes)} bid changes</strong> across ${num(digest.campaigns_touched)} targets` +
+    lines.push(line(`<strong>${num(digest.bid_changes)} bid changes</strong> across ${num(digest.campaigns_touched)} targets` +
       ` &mdash; ${num(digest.bids_raised)} raised, ${num(digest.bids_lowered)} lowered.`));
   }
   if (digest.keywords_added > 0) {
-    lines.push(line('&#10133;',
-      `<strong>${num(digest.keywords_added)} new keyword${digest.keywords_added === 1 ? '' : 's'}</strong>` +
+    lines.push(line(`<strong>${num(digest.keywords_added)} new keyword${digest.keywords_added === 1 ? '' : 's'}</strong>` +
       ` promoted from search terms that were already converting.`));
   }
   if (digest.keywords_negated > 0) {
-    lines.push(line('&#128683;',
-      `<strong>${num(digest.keywords_negated)} search term${digest.keywords_negated === 1 ? '' : 's'} blocked</strong>` +
+    lines.push(line(`<strong>${num(digest.keywords_negated)} search term${digest.keywords_negated === 1 ? '' : 's'} blocked</strong>` +
       ` for taking clicks without a sale.`));
   }
   if (digest.products_paused > 0 || digest.products_resumed > 0) {
     const bits: string[] = [];
     if (digest.products_paused > 0) bits.push(`${num(digest.products_paused)} paused on low stock`);
     if (digest.products_resumed > 0) bits.push(`${num(digest.products_resumed)} back on after restock`);
-    lines.push(line('&#128230;', `<strong>Stock guard:</strong> ${bits.join(', ')}.`));
+    lines.push(line(`<strong>Stock guard:</strong> ${bits.join(', ')}.`));
   }
   const harvestCampaigns = digest.harvest_campaigns ?? [];
   if (harvestCampaigns.length) {
     const shown = harvestCampaigns.slice(0, 3)
       .map((c) => `&ldquo;${escapeHtml(c.name)}&rdquo; (${money(c.budget)}/day)`).join(', ');
     const more = harvestCampaigns.length > 3 ? ` and ${num(harvestCampaigns.length - 3)} more` : '';
-    lines.push(line('&#127793;',
-      `<strong>${num(harvestCampaigns.length)} harvest campaign${harvestCampaigns.length === 1 ? '' : 's'} created</strong>` +
+    lines.push(line(`<strong>${num(harvestCampaigns.length)} harvest campaign${harvestCampaigns.length === 1 ? '' : 's'} created</strong>` +
       ` for search terms that sold in automatic campaigns: ${shown}${more}.`));
   }
 

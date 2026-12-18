@@ -82,6 +82,12 @@ const scrub = (text: string): string => secrets.reduce((t, s) => t.split(s).join
 
 const PRODUCT_NAME = /bid ?bison|seller ?qi|refunzo/i;
 const LOGO_SRC = 'cid:esf-logo@estorefactory';
+/** Emoji (literal, or as a decimal / hex HTML entity) and the variation selector. Mails are plain and professional: none allowed. */
+const EMOJI = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{26FF}\u{2705}\u{2728}\u{274C}\u{2B50}\u{FE0F}]/u;
+const EMOJI_ENTITY = /&#(?:x([0-9a-f]+)|(\d+));/gi;
+const hasEmoji = (s: string): boolean =>
+  EMOJI.test(s) ||
+  [...s.matchAll(EMOJI_ENTITY)].some((m) => EMOJI.test(String.fromCodePoint(m[1] ? parseInt(m[1], 16) : Number(m[2]))));
 const LOGO_FILE = fileURLToPath(new URL('../assets/esf-logo.png', import.meta.url));
 
 /** What a reader sees of the HTML: no comments, no href / src values, no <head>. */
@@ -96,6 +102,9 @@ function auditMessage(msg: nodemailer.SendMailOptions): string[] {
   const text = msg.text ? String(msg.text) : '';
   const from = typeof msg.from === 'string' ? msg.from : JSON.stringify(msg.from ?? '');
   if (PRODUCT_NAME.test(subject)) problems.push(`subject names the product: "${subject}"`);
+  if (hasEmoji(subject)) problems.push(`subject has an emoji: "${subject}"`);
+  if (hasEmoji(html)) problems.push('html has an emoji');
+  if (hasEmoji(text)) problems.push('text has an emoji');
   const seen = visibleHtml(html).match(new RegExp(`.{0,30}(${PRODUCT_NAME.source}).{0,30}`, 'i'));
   if (seen) problems.push(`html names the product: "${seen[0]}"`);
   const textHit = text.replace(/https?:\/\/\S+/g, '').match(new RegExp(`.{0,30}(${PRODUCT_NAME.source}).{0,30}`, 'i'));

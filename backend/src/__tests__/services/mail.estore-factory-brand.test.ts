@@ -38,6 +38,11 @@ const ESF = 'support@estorefactory.com';
 const FROM = `"eStore Factory" <${ESF}>`;
 const PRODUCT = /bid ?bison|seller ?qi|refunzo/i;
 const LOGO = 'cid:esf-logo@estorefactory';
+/** Emoji (literal, or as a decimal / hex HTML entity) and the variation selector: mails stay plain and professional. */
+const EMOJI = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{26FF}\u{2705}\u{2728}\u{274C}\u{2B50}\u{FE0F}]/u;
+const hasEmoji = (s: string) =>
+  EMOJI.test(s) ||
+  [...s.matchAll(/&#(?:x([0-9a-f]+)|(\d+));/gi)].some((m) => EMOJI.test(String.fromCodePoint(m[1] ? parseInt(m[1], 16) : Number(m[2]))));
 
 /** What a reader sees of an HTML email: no head, comments, or href / src values. */
 const visible = (html: string) =>
@@ -49,6 +54,9 @@ const sent = () => sendMail.mock.calls.map((c) => c[0] as Sent);
 function expectEsfMail(m: Sent, label: string) {
   expect(m.from, label).toBe(FROM);
   expect(m.subject, label).not.toMatch(PRODUCT);
+  expect(hasEmoji(m.subject), `${label} subject has an emoji`).toBe(false);
+  expect(hasEmoji(m.text ?? ''), `${label} text has an emoji`).toBe(false);
+  expect(hasEmoji(m.html ?? ''), `${label} html has an emoji`).toBe(false);
   expect((m.text ?? '').replace(/https?:\/\/\S+/g, ''), `${label} text`).not.toMatch(PRODUCT);
   if (m.html) {
     expect(visible(m.html), `${label} html`).not.toMatch(PRODUCT);
