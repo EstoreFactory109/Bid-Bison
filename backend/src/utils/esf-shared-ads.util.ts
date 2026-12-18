@@ -1,0 +1,85 @@
+/**
+ * Central fetch, Phase 3 step 4: Bid Bison owns the Ads reports. eStore Factory (SellerQI) asks which Ads campaign
+ * reports Bid Bison already has for a profile and a range of days (POST /internal/v1/data/ads-reports), and downloads
+ * them from Amazon itself by report id (the same Ads app, so its own token reads them). Pure rules, no I/O.
+ */
+
+/** The Ads reports SellerQI can take from Bid Bison: Amazon's adProduct + reportTypeId -> how Bid Bison's events name it. */
+export const SHAREABLE_ADS_REPORTS: Record<string, { campaignTypes: string[]; recordTypes: string[] }> = {
+  'SPONSORED_PRODUCTS/spCampaigns': { campaignTypes: ['sponsoredProducts', 'SPONSORED_PRODUCTS'], recordTypes: ['spCampaigns', 'campaigns'] },
+  'SPONSORED_BRANDS/sbCampaigns': { campaignTypes: ['sponsoredBrands', 'SPONSORED_BRANDS'], recordTypes: ['sbCampaigns', 'campaigns'] },
+  'SPONSORED_DISPLAY/sdCampaigns': { campaignTypes: ['sponsoredDisplay', 'SPONSORED_DISPLAY'], recordTypes: ['sdCampaigns', 'campaigns'] },
+  'SPONSORED_TELEVISION/stCampaigns': { campaignTypes: ['sponsoredTelevision', 'SPONSORED_TV', 'SPONSORED_TELEVISION'], recordTypes: ['stCampaigns', 'campaigns'] },
+};
+
+/** A report is shared only when Bid Bison asked Amazon for it within this many hours (it re-downloads the last 30 days nightly). */
+export const SHARED_ADS_MAX_AGE_HOURS = 36;
+export const SHARED_ADS_MAX_DAYS = 62;
+
+export type AdsEventRow = { event_date: string | Date; event_status: string; event_details: string | null };
+export type SharedAdsReport = { reportId: string; startDate: string; endDate: string; requestedAt: number };
+export type SharedAdsAnswer = { reports: SharedAdsReport[]; noData: string[]; missing: string[] };
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function dayOf(value: string | Date): string {
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  return String(value).slice(0, 10);
+}
+
+export function daysBetween(from: string, to: string): string[] {
+  if (!DAY_RE.test(from) || !DAY_RE.test(to) || from > to) return [];
+  const out: string[] = [];
+  for (let d = new Date(`${from}T00:00:00Z`); ; d = new Date(d.getTime() + 86400000)) {
+    const day = d.toISOString().slice(0, 10);
+    if (day > to) break;
+    out.push(day);
+    if (out.length > SHARED_ADS_MAX_DAYS) return [];
+  }
+  return out;
+}
+
+function isSearchTerm(details: Record<string, unknown>): boolean {
+  const v = details['is_search_term'];
+  return v === true || v === 1 || v === 'true' || v === '1';
+}
+
+/**
+ * For every day of [from, to]: the newest finished event of this report kind. A day is `noData` when Amazon's report
+ * for it was empty, `missing` when Bid Bison has no fresh finished report for it (SellerQI then asks Amazon itself).
+ * A multi-day report (range_start / range_end) is listed once.
+ */
+export function pickSharedAdsReports(rows: AdsEventRow[], key: string, from: string, to: string, nowSec: number,
+  maxAgeHours = SHARED_ADS_MAX_AGE_HOURS): SharedAdsAnswer {
+  const kind = SHAREABLE_ADS_REPORTS[key];
+  const days = daysBetween(from, to);
+  if (!kind || !days.length) return { reports: [], noData: [], missing: days };
+  const oldest = nowSec - maxAgeHours * 3600;
+  const best = new Map<string, { status: string; reportId: string; start: string; end: string; requestedAt: number }>();
+  for (const row of rows) {
+    if (row.event_status !== 'DONE' && row.event_status !== 'NO_DATA') continue;
+    let details: Record<string, unknown>;
+    try { details = JSON.parse(row.event_details ?? '{}') as Record<string, unknown>; } catch { continue; }
+    if (!details || typeof details !== 'object' || isSearchTerm(details)) continue;
+    if (!kind.campaignTypes.includes(String(details['campaign_type'] ?? ''))) continue;
+    if (!kind.recordTypes.includes(String(details['record_type'] ?? ''))) continue;
+    const requestedAt = Number(details['requested_at']) || 0;
+    const reportId = typeof details['report_id'] === 'string' ? details['report_id'] : '';
+    if (requestedAt < oldest || !reportId) continue;
+    const day = dayOf(row.event_date);
+    const start = typeof details['range_start'] === 'string' && DAY_RE.test(details['range_start']) ? details['range_start'] : day;
+    const end = typeof details['range_end'] === 'string' && DAY_RE.test(details['range_end']) ? details['range_end'] : day;
+    const seen = best.get(day);
+    if (!seen || requestedAt > seen.requestedAt) best.set(day, { status: row.event_status, reportId, start, end, requestedAt });
+  }
+  const reports = new Map<string, SharedAdsReport>();
+  const noData: string[] = [];
+  const missing: string[] = [];
+  for (const day of days) {
+    const hit = best.get(day);
+    if (!hit) { missing.push(day); continue; }
+    if (hit.status === 'NO_DATA') { noData.push(day); continue; }
+    if (!reports.has(hit.reportId)) reports.set(hit.reportId, { reportId: hit.reportId, startDate: hit.start, endDate: hit.end, requestedAt: hit.requestedAt });
+  }
+  return { reports: [...reports.values()], noData, missing };
+}

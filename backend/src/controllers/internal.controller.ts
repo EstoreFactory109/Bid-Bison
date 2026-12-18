@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { InternalRequestError, internalProvisioningService } from '../services/internal-provisioning.service.js';
 import { firstFetchStatusService } from '../services/first-fetch-status.service.js';
 import { esfSharedDocumentsService } from '../services/esf-shared-documents.service.js';
+import { esfSharedAdsService } from '../services/esf-shared-ads.service.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -97,6 +98,15 @@ export const internalController = {
       res.json({ data: await esfSharedDocumentsService.receive(req.body) });
     } catch (err) {
       fail(res, err, 'shared document');
+    }
+  },
+
+  /** The Ads campaign reports Bid Bison already has for a profile and days (services/esf-shared-ads.service.ts). Read only. */
+  async adsReports(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await esfSharedAdsService.adsReports(req.body) });
+    } catch (err) {
+      fail(res, err, 'shared ads reports');
     }
   },
 

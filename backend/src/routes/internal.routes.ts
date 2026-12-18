@@ -25,6 +25,7 @@ router.post('/accounts/link', requireEsf('accounts:write'), internalController.l
 router.post('/accounts/connections', requireEsf('accounts:export'), internalController.exportConnections);
 router.post('/accounts', requireEsf('accounts:write'), internalController.provisionAccount);
 router.post('/billing-state', requireEsf('billing:write'), internalController.billingState);
+router.post('/data/ads-reports', requireEsf('data:read'), internalController.adsReports);
 router.post('/data/documents', requireEsf('data:write'), internalController.sharedDocument);
 router.post('/ping', requireEsf('system:ping'), internalController.ping);
 
