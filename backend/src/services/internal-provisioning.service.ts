@@ -77,7 +77,11 @@ const accountSchema = z.object({
       lastName: z.string().max(255).default(''),
       phone: z.string().max(50).nullable().optional(),
     }),
-    billing: billingSchema,
+    // Missing only on a data-only push (central fetch): the person has no Bid Bison plan.
+    billing: billingSchema.optional(),
+    // Central fetch: fetch this person's Ads for eStore Factory, but they are not a Bid Bison customer (no plan, no
+    // emails, not in the admin lists). A later push without it makes the account their own.
+    dataOnly: z.boolean().optional(),
     amazon: z.object({
       spApi: z.array(z.object({
         country: z.string().max(8),
@@ -202,7 +206,7 @@ async function checkSelfServe(body: unknown): Promise<SelfServeCheck> {
   return { selfServe: true, status: byEmail.stripe_status!, renewalDate: byEmail.stripe_renewal_date ?? null };
 }
 
-async function findOrCreateUser(input: z.infer<typeof accountSchema>['data']['user']): Promise<EsfUserRow> {
+async function findOrCreateUser(input: z.infer<typeof accountSchema>['data']['user'], dataOnly = false): Promise<EsfUserRow> {
   const bySf = await esfAccountRepository.findBySfUserId(input.sfUserId);
   if (bySf) return bySf;
   const byEmail = await esfAccountRepository.findByEmail(input.email);
@@ -218,10 +222,14 @@ async function findOrCreateUser(input: z.infer<typeof accountSchema>['data']['us
     logger.info(`esf: linked existing userId=${byEmail.id} to an eStore Factory account`);
     return { ...byEmail, billing_owner: 'esf' };
   }
-  return esfAccountRepository.create({ ...input, phone: input.phone ?? null });
+  // Only a new row is ever data-only: an account that already exists here is someone's own.
+  return esfAccountRepository.create({ ...input, phone: input.phone ?? null, dataOnly });
 }
 
-export type ProvisionResult = { appUserRef: string; connected: string[]; skipped: Array<{ marketplaceId: string; reason: string }> };
+export type ProvisionResult = {
+  appUserRef: string; connected: string[]; skipped: Array<{ marketplaceId: string; reason: string }>;
+  dataOnly?: boolean; activated?: boolean;
+};
 
 type PushedAd = z.infer<typeof accountSchema>['data']['amazon']['ads'][number];
 
@@ -281,8 +289,20 @@ export function profileDetails(list: unknown[], profileId: string): {
 
 async function provisionAccount(body: unknown): Promise<ProvisionResult> {
   const { data } = parse(accountSchema, body);
-  let user = await findOrCreateUser(data.user);
+  const wantsDataOnly = data.dataOnly === true;
+  if (!wantsDataOnly && !data.billing) throw new InternalRequestError(400, 'billing is required');
+  let user = await findOrCreateUser(data.user, wantsDataOnly);
   const userId = String(user.id);
+  // A data-only account getting a real push (the person picked Bid Bison): it becomes their own, with emails and lists.
+  const activated = !wantsDataOnly && Number(user.data_only) === 1 && await esfAccountRepository.convertDataOnly(user.id);
+  if (activated) { user = { ...user, data_only: 0 }; logger.info(`esf: data-only userId=${userId} is now a customer account`); }
+  const dataOnly = Number(user.data_only) === 1;
+
+  // Data-only with no Ads to fetch: nothing to do yet, and no tenant DB is made for it.
+  if (dataOnly && !user.db_name && data.amazon.ads.length === 0) {
+    logger.info(`esf: data-only userId=${userId} has no Ads yet; account kept without a database`);
+    return { appUserRef: userId, connected: [], skipped: [], dataOnly: true };
+  }
 
   // The tenant DB, as at sign-up. Idempotent: an existing DB is left as it is.
   if (!user.db_name) {
@@ -293,8 +313,8 @@ async function provisionAccount(body: unknown): Promise<ProvisionResult> {
   assertSafeDbName(user.db_name);
   const dbName = user.db_name;
 
-  // The plan first: the marketplace cap below reads it.
-  await applyBilling(user, data.billing);
+  // The plan first: the marketplace cap below reads it. A data-only push has none (no cap: see assertCanConnectMarketplace).
+  if (data.billing) await applyBilling(user, data.billing);
 
   const cfg = await amazonAppConfig(dbName);
   const connected: string[] = [];
@@ -385,7 +405,7 @@ async function provisionAccount(body: unknown): Promise<ProvisionResult> {
     void amsSubscriptionService.ensureForProfile(userId, dbName, p.marketplaceId, p.profileId)
       .catch((err: unknown) => logger.warn(`esf: AMS subscribe failed userId=${userId}: ${String(err)}`));
   }
-  for (const marketplaceId of new Set(adsProfiles.map((p) => p.marketplaceId))) {
+  for (const marketplaceId of dataOnly ? [] : new Set(adsProfiles.map((p) => p.marketplaceId))) {
     const mkt = getMarketplaceById(marketplaceId);
     await notifyAccountConnected(userId, dbName, 'eStore Factory', mkt?.name ?? marketplaceId, marketplaceId)
       .catch((err: unknown) => logger.warn(`esf: connect notification failed userId=${userId}: ${String(err)}`));
@@ -393,7 +413,7 @@ async function provisionAccount(body: unknown): Promise<ProvisionResult> {
   await refreshBrandNames(userId, dbName);
 
   logger.info(`esf: account ready userId=${userId} sp=${connected.length} ads=${adsProfiles.length} skipped=${skipped.length}`);
-  return { appUserRef: userId, connected, skipped };
+  return { appUserRef: userId, connected, skipped, ...(dataOnly ? { dataOnly: true } : {}), ...(activated ? { activated: true } : {}) };
 }
 
 async function applyBillingState(body: unknown): Promise<{ applied: boolean }> {
@@ -401,6 +421,8 @@ async function applyBillingState(body: unknown): Promise<{ applied: boolean }> {
   const user = await esfAccountRepository.findBySfUserId(data.sfUserId);
   // The account message has not arrived yet (it is sent first, but may still be retrying). 425 = eStore Factory tries again.
   if (!user) throw new InternalRequestError(425, 'Account not set up yet');
+  // A data-only account has no Bid Bison plan; its billing arrives with the push that makes it the person's own.
+  if (Number(user.data_only) === 1) return { applied: false };
   return { applied: await applyBilling(user, data.billing) };
 }
 

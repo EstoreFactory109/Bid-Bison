@@ -83,6 +83,13 @@ beforeEach(() => {
   r.deactivatePreviousStatus.mockResolvedValue(undefined);
 });
 
+describe('isFetchAllowedRow, a data-only account (central fetch)', () => {
+  it('is always fetched, with no card and long past 30 days', () => {
+    expect(isFetchAllowedRow(seller({ created_at: NOW - 400 * DAY, data_only: 1 }), NOW)).toBe(true);
+    expect(isFetchAllowedRow(seller({ created_at: NOW - 400 * DAY, data_only: 0 }), NOW)).toBe(false);
+  });
+});
+
 describe('isFetchAllowedRow, a seller with no card', () => {
   it('fetches normally inside the first 30 days', () => {
     expect(isFetchAllowedRow(seller({ created_at: NOW - 29 * DAY }), NOW)).toBe(true);

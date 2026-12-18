@@ -179,6 +179,11 @@ export const users = mysqlTable('users', {
   sf_user_id: varchar('sf_user_id', { length: 36 }),
   billing_owner: varchar('billing_owner', { length: 16 }),
   esf_billing_seq: bigint('esf_billing_seq', { mode: 'number' }),
+  // eStore Factory's central fetch: 1 = held only so Bid Bison fetches this person's Ads data for eStore Factory. Fetched
+  // like a customer, but not one: no e-mails, no Amazon changes, no sign-in, not listed. Cleared (and the time kept in
+  // data_only_converted_at) when a live plan arrives for them.
+  data_only: int('data_only').notNull().default(0),
+  data_only_converted_at: bigint('data_only_converted_at', { mode: 'number' }),
 }, (t) => ({
   // Covers the most common admin-list query: WHERE deleted_at IS NULL ORDER BY updated_at
   idxDeletedUpdated: index('idx_users_deleted_updated').on(t.deleted_at, t.updated_at),

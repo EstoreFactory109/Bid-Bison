@@ -79,6 +79,9 @@ async function notifyAccountConnected(
   marketplace: string,
   marketplaceId: string,
 ): Promise<void> {
+  // A data-only account (eStore Factory's central fetch) is not a Bid Bison customer: no emails, no team alerts.
+  const { esfAccountRepository } = await import('../repositories/esf-account.repository.js');
+  if (await esfAccountRepository.isDataOnly(userId).catch(() => false)) return;
   // Only act when BOTH credential types are present
   const rows = await userSettingRepository.listCredentials(dbName);
   if (!credentialsFullyConnected(rows)) return;

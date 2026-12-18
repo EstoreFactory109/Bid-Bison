@@ -17,7 +17,8 @@ import { UserRow, EventRow, ParsedEventDetails, SP_CREDENTIALS, ADV_CREDENTIALS,
  * stops at once.
  */
 export const FETCH_ALLOWED_SQL = `(
-      users.user_type NOT IN (3, 4)
+      COALESCE(users.data_only, 0) = 1
+      OR users.user_type NOT IN (3, 4)
       OR COALESCE(users.parent, 0) <> 0
       OR EXISTS (SELECT 1 FROM agency_seller_mapping m
                   WHERE m.seller_id = users.id AND m.agency_id <> 0)

@@ -9,6 +9,7 @@ import {
   AI_WEEKLY_SUMMARY_EMAIL_NAME,
 } from './drive-archive.service.js';
 import { escapeHtml as escHtml } from '../utils/html.util.js';
+import { logger } from '../utils/logger.js';
 
 const smtpHost     = process.env['SMTP_HOST']          ?? 'email-smtp.us-east-1.amazonaws.com';
 const demoCalUrl   = process.env['DEMO_CALENDAR_URL']  ?? 'https://calendly.com/bidbison-support/30min';
@@ -93,6 +94,22 @@ interface MailOptions extends nodemailer.SendMailOptions {
  *  2. Adds RFC 8058 List-Unsubscribe headers for user-facing emails,
  *     as required by Gmail / Yahoo bulk-sender policy (Feb 2024).
  */
+function addressesOf(to: unknown): string[] {
+  const list = Array.isArray(to) ? to : [to];
+  return list.flatMap((t) => {
+    if (!t) return [];
+    if (typeof t === 'object' && 'address' in (t as object)) return [String((t as { address: string }).address)];
+    return String(t).split(',').map((x) => (x.match(/<([^>]+)>/)?.[1] ?? x).trim());
+  }).filter(Boolean);
+}
+
+async function recipientIsDataOnly(to: unknown): Promise<boolean> {
+  try {
+    const { esfAccountRepository } = await import('../repositories/esf-account.repository.js');
+    return await esfAccountRepository.anyDataOnlyEmail(addressesOf(to));
+  } catch { return false; }
+}
+
 async function send(opts: MailOptions): Promise<nodemailer.SentMessageInfo> {
   const { listUnsubUrl, logAs, archiveLabel, ...base } = opts;
 
@@ -109,6 +126,12 @@ async function send(opts: MailOptions): Promise<nodemailer.SentMessageInfo> {
   }
 
   if (!logAs) return transporter.sendMail(base);
+
+  // Backstop: a data-only account (eStore Factory's central fetch) is not a Bid Bison customer and never gets an email.
+  if (await recipientIsDataOnly(base.to)) {
+    logger.info(`mail: "${logAs}" not sent, recipient is a data-only account`);
+    return { accepted: [], rejected: [], messageId: '', skipped: 'data_only' } as unknown as nodemailer.SentMessageInfo;
+  }
 
   // Admin Email Logs: one row per user email, sent or failed.
   try {

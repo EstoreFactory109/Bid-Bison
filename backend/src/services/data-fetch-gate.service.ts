@@ -68,10 +68,13 @@ export interface FetchGateRow {
   stripe_status: string | null;
   created_at: number | null;
   agency_managed: number | boolean | null;
+  /** eStore Factory's central fetch (users.data_only): always fetched, never billed here. */
+  data_only?: number | null;
 }
 
 /** Pure rule — the unit-testable core of everything below. */
 export function isFetchAllowedRow(row: FetchGateRow, nowSec = Math.floor(Date.now() / 1000)): boolean {
+  if (Number(row.data_only ?? 0) === 1) return true;
   if (row.user_type !== USER_TYPE.ROLE_SELLER && row.user_type !== USER_TYPE.ROLE_ORGANIZATION) return true;
   if (Number(row.parent ?? 0) !== 0 || Boolean(Number(row.agency_managed ?? 0))) return true;
   const status = String(row.stripe_status ?? '').toLowerCase();

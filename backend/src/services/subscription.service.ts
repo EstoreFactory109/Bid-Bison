@@ -880,6 +880,9 @@ async function getMarketplaceAllowance(
  * — reconnecting an existing one is always allowed.
  */
 async function assertCanConnectMarketplace(userId: string, dbName: string): Promise<void> {
+  // A data-only account (eStore Factory's central fetch) has no plan: every marketplace is fetched for eStore Factory.
+  const { esfAccountRepository } = await import('../repositories/esf-account.repository.js');
+  if (await esfAccountRepository.isDataOnly(userId).catch(() => false)) return;
   // Agency-managed clients are billed outside Stripe, so a per-tier cap is
   // meaningless for them — exactly as they are exempt from the subscription
   // lockout. Checked structurally rather than via their provisioned plan, so it
