@@ -4,6 +4,7 @@ import { InternalRequestError, internalProvisioningService } from '../services/i
 import { firstFetchStatusService } from '../services/first-fetch-status.service.js';
 import { esfSharedDocumentsService } from '../services/esf-shared-documents.service.js';
 import { esfSharedAdsService } from '../services/esf-shared-ads.service.js';
+import { esfAdsRowsService } from '../services/esf-ads-rows.service.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -126,6 +127,15 @@ export const internalController = {
       res.json({ data: await esfSharedAdsService.adsReports(req.body) });
     } catch (err) {
       fail(res, err, 'shared ads reports');
+    }
+  },
+
+  /** The Ads rows Bid Bison stored, for eStore Factory to read instead of fetching them again (services/esf-ads-rows.service.ts). Read only. */
+  async adsRows(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await esfAdsRowsService.adsRows(req.body) });
+    } catch (err) {
+      fail(res, err, 'ads rows');
     }
   },
 

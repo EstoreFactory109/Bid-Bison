@@ -1,0 +1,49 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const findBySfUserId = vi.fn();
+vi.mock('../../repositories/esf-account.repository.js', () => ({ esfAccountRepository: { findBySfUserId: (...a: unknown[]) => findBySfUserId(...a) } }));
+const query = vi.fn();
+vi.mock('../../lib/tenant-db.js', () => ({ getTenantPool: () => ({ query: (...a: unknown[]) => query(...a) }) }));
+
+import { esfAdsRowsService } from '../../services/esf-ads-rows.service.js';
+
+const SF = '0f3c2b9e-1a2b-4c3d-8e9f-0123456789ab';
+const body = (over: Record<string, unknown> = {}) => ({ sfUserId: SF, profileId: '123', adProduct: 'SPONSORED_PRODUCTS', reportTypeId: 'spCampaigns', from: '2026-12-09', to: '2026-12-10', ...over });
+const SETTLED = Date.parse('2026-12-12T00:00:00Z') / 1000;
+const event = (id: number, day: string, status = 'DONE') =>
+  ({ id, event_date: day, event_status: status, event_details: JSON.stringify({ campaign_type: 'sponsoredProducts', record_type: 'spCampaigns', requested_at: SETTLED }) });
+
+describe('Ads rows for eStore Factory', () => {
+  beforeEach(() => { findBySfUserId.mockReset(); query.mockReset(); });
+
+  it('answers only the rows of the newest report of each done day, paged by id', async () => {
+    findBySfUserId.mockResolvedValue({ id: 1, db_name: 'esf_db_x' });
+    query
+      .mockResolvedValueOnce([[event(7, '2026-12-10'), event(8, '2026-12-09', 'NO_DATA')]])
+      .mockResolvedValueOnce([[{ _id: 11, date: '2026-12-10', cost: 1.5 }, { _id: 12, date: '2026-12-10', cost: 2 }, { _id: 13, date: '2026-12-10', cost: 3 }]]);
+    const answer = await esfAdsRowsService.adsRows(body({ limit: 2 }));
+    expect(answer.days).toEqual({ done: ['2026-12-10'], noData: ['2026-12-09'], missing: [] });
+    expect(answer.rows).toEqual([{ date: '2026-12-10', cost: 1.5 }, { date: '2026-12-10', cost: 2 }]);
+    expect(answer.next).toBe(12);
+    expect(answer.fetchedAt).toBe(SETTLED);
+    const [sql, params] = query.mock.calls[1] as [string, unknown[]];
+    expect(sql).toContain('FROM `sp_campaigns_report`');
+    expect(sql).toContain('system_event_process_id IN (?)');
+    expect(params).toEqual(['123', '2026-12-09', '2026-12-10', [7], 0, 3]);
+  });
+
+  it('asks no rows when no day is done', async () => {
+    findBySfUserId.mockResolvedValue({ id: 1, db_name: 'esf_db_x' });
+    query.mockResolvedValueOnce([[]]);
+    const answer = await esfAdsRowsService.adsRows(body());
+    expect(answer).toMatchObject({ rows: [], next: null, days: { missing: ['2026-12-09', '2026-12-10'] } });
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a report it does not share, bad days, and an unknown person', async () => {
+    await expect(esfAdsRowsService.adsRows(body({ reportTypeId: 'spKeywords' }))).rejects.toMatchObject({ status: 400 });
+    await expect(esfAdsRowsService.adsRows(body({ from: '2026-12-10', to: '2026-12-01' }))).rejects.toMatchObject({ status: 400 });
+    findBySfUserId.mockResolvedValue(undefined);
+    await expect(esfAdsRowsService.adsRows(body())).rejects.toMatchObject({ status: 404 });
+  });
+});

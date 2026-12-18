@@ -55,7 +55,7 @@ export function daysBetween(from: string, to: string): string[] {
   return out;
 }
 
-function isSearchTerm(details: Record<string, unknown>): boolean {
+export function isSearchTerm(details: Record<string, unknown>): boolean {
   const v = details['is_search_term'];
   return v === true || v === 1 || v === 'true' || v === '1';
 }
