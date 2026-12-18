@@ -70,11 +70,17 @@ export interface FetchGateRow {
   agency_managed: number | boolean | null;
   /** eStore Factory's central fetch (users.data_only): always fetched, never billed here. */
   data_only?: number | null;
+  /** 'esf' = eStore Factory bills this account; with deleted_at it decides the central-fetch rule below. */
+  billing_owner?: string | null;
+  deleted_at?: number | null;
 }
 
 /** Pure rule — the unit-testable core of everything below. */
 export function isFetchAllowedRow(row: FetchGateRow, nowSec = Math.floor(Date.now() / 1000)): boolean {
   if (Number(row.data_only ?? 0) === 1) return true;
+  // Central fetch: eStore Factory's dashboard (free, every customer) reads this account's Ads from Bid Bison, so an account
+  // eStore Factory bills is fetched whatever its Bid Bison plan says, until it is deleted. FETCH_ALLOWED_SQL matches.
+  if (row.billing_owner === 'esf' && !Number(row.deleted_at ?? 0)) return true;
   if (row.user_type !== USER_TYPE.ROLE_SELLER && row.user_type !== USER_TYPE.ROLE_ORGANIZATION) return true;
   if (Number(row.parent ?? 0) !== 0 || Boolean(Number(row.agency_managed ?? 0))) return true;
   const status = String(row.stripe_status ?? '').toLowerCase();

@@ -212,6 +212,8 @@ export const userRepository = {
     data_fetch_paused_at: number | null;
     agency_managed: number | boolean | null;
     data_only?: number | null;
+    billing_owner?: string | null;
+    deleted_at?: number | null;
   } | undefined> {
     const n = parseUserId(id);
     if (n === null) return undefined;
@@ -225,6 +227,8 @@ export const userRepository = {
         db_name:              users.db_name,
         data_fetch_paused_at: users.data_fetch_paused_at,
         data_only:            users.data_only,
+        billing_owner:        users.billing_owner,
+        deleted_at:           users.deleted_at,
         agency_managed: sql<number>`EXISTS (
           SELECT 1 FROM agency_seller_mapping m
            WHERE m.seller_id = ${users.id} AND m.agency_id <> 0

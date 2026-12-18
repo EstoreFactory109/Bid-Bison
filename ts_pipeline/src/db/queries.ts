@@ -19,6 +19,7 @@ import { UserRow, EventRow, ParsedEventDetails, SP_CREDENTIALS, ADV_CREDENTIALS,
  */
 export const FETCH_ALLOWED_SQL = `(
       COALESCE(users.data_only, 0) = 1
+      OR (users.billing_owner = 'esf' AND COALESCE(users.deleted_at, 0) = 0)
       OR users.user_type NOT IN (3, 4)
       OR COALESCE(users.parent, 0) <> 0
       OR EXISTS (SELECT 1 FROM agency_seller_mapping m

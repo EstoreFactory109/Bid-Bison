@@ -90,6 +90,18 @@ describe('isFetchAllowedRow, a data-only account (central fetch)', () => {
   });
 });
 
+describe('isFetchAllowedRow, an account eStore Factory bills (central fetch)', () => {
+  it('is fetched after its Bid Bison plan ended, until it is deleted', () => {
+    expect(isFetchAllowedRow(seller({ created_at: NOW - 400 * DAY, stripe_status: 'canceled', billing_owner: 'esf' }), NOW)).toBe(true);
+    expect(isFetchAllowedRow(seller({ created_at: NOW - 400 * DAY, stripe_status: 'canceled', billing_owner: 'esf', deleted_at: NOW - DAY }), NOW)).toBe(false);
+  });
+
+  it('a moved account still billed by Bid Bison keeps the usual rule', () => {
+    expect(isFetchAllowedRow(seller({ created_at: NOW - 400 * DAY, stripe_status: 'canceled', billing_owner: 'bidbison' }), NOW)).toBe(false);
+    expect(isFetchAllowedRow(seller({ created_at: NOW - 400 * DAY, stripe_status: 'canceled', billing_owner: null }), NOW)).toBe(false);
+  });
+});
+
 describe('isFetchAllowedRow, a seller with no card', () => {
   it('fetches normally inside the first 30 days', () => {
     expect(isFetchAllowedRow(seller({ created_at: NOW - 29 * DAY }), NOW)).toBe(true);
