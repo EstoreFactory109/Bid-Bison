@@ -39,6 +39,10 @@ COPY --from=builder /app/dist ./dist
 # non-TS files into dist), resolved relative to dist/ as ../email-templates.
 COPY --from=builder /app/email-templates ./email-templates
 
+# The eStore Factory logo every email carries as an inline image (mail.service.ts,
+# resolved from dist/services as ../../assets/esf-logo.png).
+COPY --from=builder /app/assets ./assets
+
 EXPOSE 3000
 
 # Healthcheck so Docker / Compose knows when the API is accepting requests

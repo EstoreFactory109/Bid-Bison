@@ -132,7 +132,7 @@ describe('the good-week report', () => {
     await lifecycleWeeklyService.run(MONDAY_9AM);
 
     const mail = sent()!;
-    expect(mail['subject']).toBe('Last week BidBison saved you $150');
+    expect(mail['subject']).toBe('Last week eStore Factory saved you $150');
     for (const text of ['5 Oct', '11 Oct', '$1,000', '$3,000', '33.3%', '▲ 7%', '▼ 7%', '>12<', '>30<']) {
       expect(mail['html'], text).toContain(text);
     }
@@ -149,7 +149,7 @@ describe('the good-week report', () => {
     const mail = sent()!;
     // 5 keywords paused last week → the negatives tip.
     expect(mail['html']).toContain('Turn paused keywords into negatives');
-    expect(mail['html']).toContain('BidBison paused 5 keywords');
+    expect(mail['html']).toContain('eStore Factory paused 5 keywords');
     expect(mail['emailKey']).toBe('flow5_weekly_slot1');
     expect(mail['html']).toContain('token=7-dashboard-flow5_weekly_slot1');
   });
@@ -188,8 +188,8 @@ describe('the tough-week report', () => {
     weekData({ now: { spend: 1000, sales: 2500, clicks: 500, acos: 40 }, before: { spend: 900, sales: 3000, clicks: 600, acos: 30 } });
     await lifecycleWeeklyService.run(MONDAY_9AM);
     const mail = sent()!;
-    expect(mail['subject']).toBe("Your weekly BidBison report: a tougher week, and what's next");
-    expect(mail['html']).toContain('Clicks cost 33% more across your account than the week before, which pushed ACoS up to 40.0%. BidBison made 42 bid changes in response.');
+    expect(mail['subject']).toBe("Your weekly eStore Factory report: a tougher week, and what's next");
+    expect(mail['html']).toContain('Clicks cost 33% more across your account than the week before, which pushed ACoS up to 40.0%. eStore Factory made 42 bid changes in response.');
   });
 
   it('is used when ad sales fell more than 10%', async () => {

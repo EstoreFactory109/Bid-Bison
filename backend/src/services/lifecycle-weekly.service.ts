@@ -92,7 +92,7 @@ const EVERGREEN_TIPS: Tip[] = [
   {
     key: 'rule_book',
     title: 'Write a rule of your own',
-    body: 'The Rule Book lets you set your own conditions, for example, lower bids on any keyword above your break-even ACoS, and BidBison runs it on schedule.',
+    body: 'The Rule Book lets you set your own conditions, for example, lower bids on any keyword above your break-even ACoS, and eStore Factory runs it on schedule.',
   },
 ];
 
@@ -108,28 +108,28 @@ export function chooseTip(c: TipContext): Tip {
     fitting.push({
       key: 'campaign_target',
       title: `Give ${c.watchCampaign} its own target`,
-      body: 'One target can be too tight for some campaigns and too loose for others. Set a target ACoS for this campaign in AI Strategies so BidBison bids it on its own terms.',
+      body: 'One target can be too tight for some campaigns and too loose for others. Set a target ACoS for this campaign in AI Strategies so eStore Factory bids it on its own terms.',
     });
   }
   if (c.cpcChange !== null && c.cpcChange > 5) {
     fitting.push({
       key: 'bid_ceiling',
       title: 'Put a ceiling on bids',
-      body: `Clicks cost ${Math.round(c.cpcChange)}% more last week. A bid ceiling on your AI Strategy caps how high BidBison will go while prices are up.`,
+      body: `Clicks cost ${Math.round(c.cpcChange)}% more last week. A bid ceiling on your AI Strategy caps how high eStore Factory will go while prices are up.`,
     });
   }
   if (c.paused > 0) {
     fitting.push({
       key: 'negatives',
       title: 'Turn paused keywords into negatives',
-      body: `BidBison paused ${formatCount(c.paused)} keywords that spent without selling. If a search term keeps wasting spend, add it under Manage Negatives so it stops matching altogether.`,
+      body: `eStore Factory paused ${formatCount(c.paused)} keywords that spent without selling. If a search term keeps wasting spend, add it under Manage Negatives so it stops matching altogether.`,
     });
   }
   if (c.harvested > 0) {
     fitting.push({
       key: 'harvested_terms',
       title: 'Look over your new keywords',
-      body: `BidBison picked up ${formatCount(c.harvested)} converting search terms last week. Check their bids in Keyword Targeting so they have room to grow.`,
+      body: `eStore Factory picked up ${formatCount(c.harvested)} converting search terms last week. Check their bids in Keyword Targeting so they have room to grow.`,
     });
   }
 
@@ -179,7 +179,7 @@ export function weekExplanation(w: {
   acosChange: number | null; salesChange: number | null; spendChange: number | null; cpcChange: number | null;
   bidChanges: number; saved: number | null;
 }): string | null {
-  const did = w.bidChanges > 0 ? ` BidBison made ${formatCount(w.bidChanges)} bid changes in response.` : '';
+  const did = w.bidChanges > 0 ? ` eStore Factory made ${formatCount(w.bidChanges)} bid changes in response.` : '';
   const spend = describeChange(w.spendChange);
   if (w.acosChange !== null && w.acosChange > WEEKLY_REPORT.toughWeekPercent && w.acosNow !== null) {
     if (w.cpcChange !== null && w.cpcChange > 5) {
@@ -280,7 +280,7 @@ export const lifecycleWeeklyService = {
         to: user.email,
         subject: report.subject,
         html: report.html,
-        fromName: 'Bid Bison',
+        fromName: 'eStore Factory',
         listUnsubUrl: weeklyUnsubscribeUrl(user.id),
         emailKey: report.sourceKey,
       });
@@ -386,7 +386,6 @@ export const lifecycleWeeklyService = {
     const rendered = renderTemplate({ ...template, html }, fields, {
       utm: lifecycleUtm(sourceKey),
       skipUtmFor: [API_URL],
-      logoUrl: process.env['LIFECYCLE_LOGO_URL']?.trim() || undefined,
     });
     if (!rendered.ok) return { kind: 'held', reason: `missing: ${rendered.missing.join(', ')}` };
     return { kind: 'send', subject: rendered.subject, html: rendered.html, sourceKey, tipKey: slot === 1 ? tip.key : null };

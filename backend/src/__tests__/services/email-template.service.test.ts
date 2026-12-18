@@ -13,7 +13,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { loadTemplate, placeholdersIn, renderTemplate } from '../../services/email-template.service.js';
+import { ESF_LOGO_IMG, loadTemplate, placeholdersIn, renderTemplate } from '../../services/email-template.service.js';
 import { LIFECYCLE_FLOWS } from '../../config/lifecycle-flows.js';
 
 const TEMPLATES_DIR = fileURLToPath(new URL('../../../email-templates/', import.meta.url));
@@ -73,7 +73,7 @@ describe('renderTemplate', () => {
     const r = renderTemplate(loadTemplate('flow-1/01-welcome-connect.html'), FLOW1_FIELDS);
     if (!r.ok) throw new Error(`missing ${r.missing.join(', ')}`);
 
-    expect(r.subject).toBe('Welcome to BidBison, one step left');
+    expect(r.subject).toBe('Welcome to eStore Factory, one step left');
     expect(r.html).toContain('Welcome, Asha. One step left.');
     expect(r.html).toContain('href="https://video.example.com/setup"');
     expect(r.html).not.toMatch(/\{\{/);
@@ -114,25 +114,27 @@ describe('renderTemplate', () => {
     expect(r).toEqual({ ok: true, subject: 'kids & "toys" spent $40', html: '<p>kids &amp; &quot;toys&quot;</p>' });
   });
 
-  it('swaps the header wordmark for the logo when a logo URL is given', () => {
-    const t = loadTemplate('flow-1/01-welcome-connect.html');
-
-    const plain = renderTemplate(t, FLOW1_FIELDS);
-    if (!plain.ok) throw new Error('render failed');
-    expect(plain.html).toContain('Bid<span style="color:#E8A33D;">Bison</span>');
-    expect(plain.html).not.toContain('<img');
-
-    const branded = renderTemplate(t, FLOW1_FIELDS, { logoUrl: 'https://cdn.example.com/logo.png?v=1&x=2' });
-    if (!branded.ok) throw new Error('render failed');
-    expect(branded.html).not.toContain('Bid<span style="color:#E8A33D;">Bison</span>');
-    expect(branded.html).toContain('<img src="https://cdn.example.com/logo.png?v=1&amp;x=2" alt="BidBison" height="32"');
+  it('shows the eStore Factory logo (inline image) in the header, never the old wordmark', () => {
+    const r = renderTemplate(loadTemplate('flow-1/01-welcome-connect.html'), FLOW1_FIELDS);
+    if (!r.ok) throw new Error('render failed');
+    expect(r.html).toContain(ESF_LOGO_IMG);
+    expect(r.html).toContain('src="cid:esf-logo@estorefactory"');
+    expect(r.html).not.toContain('Bison</span>');
   });
 
-  it('every branded template has exactly one wordmark to swap', () => {
+  it('swaps an old Bid Bison wordmark (and its byline) for the eStore Factory logo', () => {
+    const old = '<td><!-- Swap this text wordmark for your logo image (max height 32px) -->\n'
+      + '<span style="color:#fff;">Bid<span style="color:#E8A33D;">Bison</span></span><div style="x">by eStore Factory</div></td>';
+    const r = renderTemplate({ file: 't', subject: 's', preheader: '', html: old }, {});
+    expect(r).toEqual({ ok: true, subject: 's', html: `<td>${ESF_LOGO_IMG}</td>` });
+  });
+
+  it('every template with a header carries exactly one eStore Factory logo', () => {
     for (const file of allTemplates()) {
       const html = readFileSync(join(TEMPLATES_DIR, file), 'utf8');
-      const marks = html.match(/Bid<span style="color:#E8A33D;">Bison<\/span><\/span>/g)?.length ?? 0;
-      if (html.includes('Swap this text wordmark')) expect(marks, file).toBe(1);
+      if (file.includes('rotating-slots')) continue;
+      expect(html.match(/cid:esf-logo@estorefactory/g)?.length, file).toBe(1);
+      expect(html, file).not.toContain('Swap this text wordmark');
     }
   });
 
@@ -148,6 +150,6 @@ describe('renderTemplate', () => {
     );
     expect(r.html).toContain('href="https://api.bidbison.com/api/v1/email-track/click?token=abc.def"');
     expect(r.html).toContain('href="https://api.bidbison.com/api/v1/unsubscribe?token=u1"');
-    expect(r.html).toContain('href="mailto:support@bidbison.com"');
+    expect(r.html).toContain('href="mailto:support@estorefactory.com"');
   });
 });

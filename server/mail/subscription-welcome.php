@@ -16,7 +16,7 @@
 ?>
 
 <div class="greeting">
-    Hello <?= htmlspecialchars($user_name) ?>! 👋
+    Hello <?= htmlspecialchars($user_name) ?>!
 </div>
 
 <div class="message">
