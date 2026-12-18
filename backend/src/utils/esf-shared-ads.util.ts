@@ -11,6 +11,8 @@ export const SHAREABLE_ADS_REPORTS: Record<string, { campaignTypes: string[]; re
   'SPONSORED_DISPLAY/sdCampaigns': { campaignTypes: ['sponsoredDisplay', 'SPONSORED_DISPLAY'], recordTypes: ['sdCampaigns', 'campaigns'] },
   'SPONSORED_TELEVISION/stCampaigns': { campaignTypes: ['sponsoredTelevision', 'SPONSORED_TV', 'SPONSORED_TELEVISION'], recordTypes: ['stCampaigns', 'campaigns'] },
   'SPONSORED_PRODUCTS/spAdvertisedProduct': { campaignTypes: ['sponsoredProducts', 'SPONSORED_PRODUCTS'], recordTypes: ['spAdvertisedProduct', 'product_ads', 'asins'] },
+  // SD advertised products: Bid Bison's SD `asins` report (sd_asins_report) is sdAdvertisedProduct; its metrics columns came with central fetch step 2.
+  'SPONSORED_DISPLAY/sdAdvertisedProduct': { campaignTypes: ['sponsoredDisplay', 'SPONSORED_DISPLAY'], recordTypes: ['asins', 'sdAdvertisedProduct'] },
   'SPONSORED_PRODUCTS/spKeywords': { campaignTypes: ['sponsoredProducts', 'SPONSORED_PRODUCTS'], recordTypes: ['keywords'] },
   // A search-term event is named by its flag (is_search_term), whatever its record_type says (ts_pipeline advRecordType).
   'SPONSORED_PRODUCTS/spSearchTerm': { campaignTypes: ['sponsoredProducts', 'SPONSORED_PRODUCTS'], recordTypes: ['search_term'] },

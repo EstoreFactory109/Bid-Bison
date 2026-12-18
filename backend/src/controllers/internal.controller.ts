@@ -5,6 +5,7 @@ import { firstFetchStatusService } from '../services/first-fetch-status.service.
 import { esfSharedDocumentsService } from '../services/esf-shared-documents.service.js';
 import { esfSharedAdsService } from '../services/esf-shared-ads.service.js';
 import { esfAdsRowsService } from '../services/esf-ads-rows.service.js';
+import { esfAdsProductService } from '../services/esf-ads-product.service.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -136,6 +137,15 @@ export const internalController = {
       res.json({ data: await esfAdsRowsService.adsRows(req.body) });
     } catch (err) {
       fail(res, err, 'ads rows');
+    }
+  },
+
+  /** Per-product Ads numbers summed by the keys asked, for eStore Factory (services/esf-ads-product.service.ts). Read only. */
+  async adsProductGroups(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await esfAdsProductService.productGroups(req.body) });
+    } catch (err) {
+      fail(res, err, 'ads product groups');
     }
   },
 

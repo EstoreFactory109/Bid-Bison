@@ -42,7 +42,7 @@ async function adsRows(body: unknown): Promise<AdsRowsAnswer> {
 
   const pool = getTenantPool(user.db_name);
   const [events] = await pool.query<RowDataPacket[]>(
-    `SELECT id, event_date, event_status, event_details FROM system_event_processes
+    `SELECT id, DATE_FORMAT(event_date, '%Y-%m-%d') AS event_date, event_status, event_details FROM system_event_processes
       WHERE profile_id = ? AND event_date BETWEEN ? AND ? AND event_status IN ('DONE', 'NO_DATA')`,
     [profileId, from, to],
   );
