@@ -44,6 +44,7 @@ const SP_METRICS_NO_RATES = SP_METRICS.filter(m => m !== 'costPerClick' && m !==
 // backend utils/esf-shared-ads.util.ts). Extra columns only: Bid Bison's savers ignore what they do not map.
 const SB_SHARED_EXTRA = ['detailPageViews', 'brandedSearches'];
 const SD_SHARED_EXTRA = ['unitsSoldClicks'];
+const SP_KEYWORDS_SHARED_EXTRA = ['campaignId', 'campaignName', 'adGroupId', 'adGroupName'];
 
 interface ReportConfig { groupBy: string[]; reportTypeId: string; columns: string[] }
 
@@ -65,7 +66,7 @@ const REPORT_CONFIGS: Record<string, ReportConfig> = {
   'SPONSORED_PRODUCTS/spCampaigns':          { groupBy:['campaign'],       reportTypeId:'spCampaigns',         columns:[...SP_DIMS,...SP_METRICS] },
   'SPONSORED_PRODUCTS/campaigns':            { groupBy:['campaign'],       reportTypeId:'spCampaigns',         columns:[...SP_DIMS,...SP_METRICS] },
   'SPONSORED_PRODUCTS/adGroups':             { groupBy:['adGroup'],        reportTypeId:'spAdGroups',          columns:[...SP_DIMS_BASIC,'adGroupName','adGroupId','adStatus',...SP_METRICS] },
-  'SPONSORED_PRODUCTS/keywords':             { groupBy:['adGroup'],        reportTypeId:'spKeywords',          columns:['date','keywordId','keyword','matchType','keywordBid','adKeywordStatus',...SP_METRICS_NO_RATES] },
+  'SPONSORED_PRODUCTS/keywords':             { groupBy:['adGroup'],        reportTypeId:'spKeywords',          columns:['date','keywordId','keyword','matchType','keywordBid','adKeywordStatus',...SP_KEYWORDS_SHARED_EXTRA,...SP_METRICS_NO_RATES] },
   'SPONSORED_PRODUCTS/spSearchTerm':         { groupBy:['searchTerm'],     reportTypeId:'spSearchTerm',        columns:[...SP_DIMS_BASIC,'portfolioId','adGroupName','adGroupId','keywordId','keyword','matchType','keywordType','searchTerm','adKeywordStatus',...SP_METRICS] },
   'SPONSORED_PRODUCTS/search_term':          { groupBy:['searchTerm'],     reportTypeId:'spSearchTerm',        columns:[...SP_DIMS_BASIC,'portfolioId','adGroupName','adGroupId','keywordId','keyword','matchType','keywordType','searchTerm','adKeywordStatus',...SP_METRICS] },
   'SPONSORED_PRODUCTS/spTargeting':          { groupBy:['targeting'],      reportTypeId:'spTargeting',         columns:[...SP_DIMS_BASIC,'adGroupName','adGroupId','keywordId','matchType','targeting','topOfSearchImpressionShare','adKeywordStatus',...SP_METRICS] },

@@ -38,8 +38,21 @@ describe('pickSharedAdsReports', () => {
     expect(a.missing).toEqual([]);
   });
 
+  it('matches keywords, search terms and advertised products by their own record type', () => {
+    const rows = [
+      ev('2026-12-01', 'DONE', { campaign_type: 'sponsoredProducts', record_type: 'keywords', report_id: 'kw', requested_at: NOW }),
+      ev('2026-12-01', 'DONE', { ...sp, is_search_term: 1, report_id: 'st', requested_at: NOW }),
+      ev('2026-12-01', 'DONE', { campaign_type: 'sponsoredProducts', record_type: 'product_ads', report_id: 'pa', requested_at: NOW }),
+    ];
+    const ids = (key: string) => pickSharedAdsReports(rows, key, '2026-12-01', '2026-12-01', NOW).reports.map((r) => r.reportId);
+    expect(ids('SPONSORED_PRODUCTS/spKeywords')).toEqual(['kw']);
+    expect(ids('SPONSORED_PRODUCTS/spSearchTerm')).toEqual(['st']);
+    expect(ids('SPONSORED_PRODUCTS/spAdvertisedProduct')).toEqual(['pa']);
+    expect(ids(KEY)).toEqual([]);
+  });
+
   it('refuses an unknown report kind or a bad range', () => {
-    expect(pickSharedAdsReports([], 'SPONSORED_PRODUCTS/spKeywords', '2026-12-01', '2026-12-01', NOW).reports).toEqual([]);
+    expect(pickSharedAdsReports([], 'SPONSORED_DISPLAY/sdAdvertisedProduct', '2026-12-01', '2026-12-01', NOW).reports).toEqual([]);
     expect(daysBetween('2026-12-02', '2026-12-01')).toEqual([]);
     expect(daysBetween('2026-10-01', '2026-12-31')).toEqual([]);
     expect(daysBetween('2026-12-30', '2027-01-02')).toHaveLength(4);

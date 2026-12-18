@@ -1,15 +1,19 @@
 /**
- * Central fetch, Phase 3 step 4: Bid Bison owns the Ads reports. eStore Factory (SellerQI) asks which Ads campaign
+ * Central fetch, Phase 3 step 4: Bid Bison owns the Ads reports. eStore Factory (SellerQI) asks which daily Ads
  * reports Bid Bison already has for a profile and a range of days (POST /internal/v1/data/ads-reports), and downloads
  * them from Amazon itself by report id (the same Ads app, so its own token reads them). Pure rules, no I/O.
  */
 
-/** The Ads reports SellerQI can take from Bid Bison: Amazon's adProduct + reportTypeId -> how Bid Bison's events name it. */
+/** The daily Ads reports SellerQI can take from Bid Bison: Amazon's adProduct + reportTypeId -> how Bid Bison's events name it. */
 export const SHAREABLE_ADS_REPORTS: Record<string, { campaignTypes: string[]; recordTypes: string[] }> = {
   'SPONSORED_PRODUCTS/spCampaigns': { campaignTypes: ['sponsoredProducts', 'SPONSORED_PRODUCTS'], recordTypes: ['spCampaigns', 'campaigns'] },
   'SPONSORED_BRANDS/sbCampaigns': { campaignTypes: ['sponsoredBrands', 'SPONSORED_BRANDS'], recordTypes: ['sbCampaigns', 'campaigns'] },
   'SPONSORED_DISPLAY/sdCampaigns': { campaignTypes: ['sponsoredDisplay', 'SPONSORED_DISPLAY'], recordTypes: ['sdCampaigns', 'campaigns'] },
   'SPONSORED_TELEVISION/stCampaigns': { campaignTypes: ['sponsoredTelevision', 'SPONSORED_TV', 'SPONSORED_TELEVISION'], recordTypes: ['stCampaigns', 'campaigns'] },
+  'SPONSORED_PRODUCTS/spAdvertisedProduct': { campaignTypes: ['sponsoredProducts', 'SPONSORED_PRODUCTS'], recordTypes: ['spAdvertisedProduct', 'product_ads', 'asins'] },
+  'SPONSORED_PRODUCTS/spKeywords': { campaignTypes: ['sponsoredProducts', 'SPONSORED_PRODUCTS'], recordTypes: ['keywords'] },
+  // A search-term event is named by its flag (is_search_term), whatever its record_type says (ts_pipeline advRecordType).
+  'SPONSORED_PRODUCTS/spSearchTerm': { campaignTypes: ['sponsoredProducts', 'SPONSORED_PRODUCTS'], recordTypes: ['search_term'] },
 };
 
 /** A report is shared only when Bid Bison asked Amazon for it within this many hours (it re-downloads the last 30 days nightly). */
@@ -60,9 +64,10 @@ export function pickSharedAdsReports(rows: AdsEventRow[], key: string, from: str
     if (row.event_status !== 'DONE' && row.event_status !== 'NO_DATA') continue;
     let details: Record<string, unknown>;
     try { details = JSON.parse(row.event_details ?? '{}') as Record<string, unknown>; } catch { continue; }
-    if (!details || typeof details !== 'object' || isSearchTerm(details)) continue;
+    if (!details || typeof details !== 'object') continue;
     if (!kind.campaignTypes.includes(String(details['campaign_type'] ?? ''))) continue;
-    if (!kind.recordTypes.includes(String(details['record_type'] ?? ''))) continue;
+    const recordType = isSearchTerm(details) ? 'search_term' : String(details['record_type'] ?? '');
+    if (!kind.recordTypes.includes(recordType)) continue;
     const requestedAt = Number(details['requested_at']) || 0;
     const reportId = typeof details['report_id'] === 'string' ? details['report_id'] : '';
     if (requestedAt < oldest || !reportId) continue;
