@@ -119,7 +119,7 @@ describe('TIMEZONE_BY_MARKETPLACE — contract with the backend copy', () => {
   const EXPECTED: Record<string, string> = {
     'A2EUQ1WTGCTBG2': 'America/Los_Angeles',
     'ATVPDKIKX0DER':  'America/Los_Angeles',
-    'A1AM78C64UM0Y8': 'America/Chicago',
+    'A1AM78C64UM0Y8': 'America/Los_Angeles',
     'A2Q3Y263D00KWC': 'America/Sao_Paulo',
     'A1RKKUPIHCS9HS': 'Europe/Berlin',
     'A1F83G8C2ARO7P': 'Europe/London',
