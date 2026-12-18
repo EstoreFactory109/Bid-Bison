@@ -174,14 +174,18 @@ describe('every email reads as an eStore Factory email', () => {
   });
 });
 
-describe('sign-in / account emails are left to eStore Factory', () => {
-  it('the switch is on', () => {
-    expect(mail.AUTH_EMAILS_HANDLED_BY_ESF).toBe(true);
+describe('sign-in / account emails are sent by Bid Bison, as eStore Factory', () => {
+  it('the switch is off, so a direct sign-up gets its mails', () => {
+    expect(mail.AUTH_EMAILS_HANDLED_BY_ESF).toBe(false);
   });
 
-  it('the verify-your-email reminder sends nothing', async () => {
+  it('the sign-up code and the verify-your-email reminder go out from eStore Factory', async () => {
+    await mail.sendOtpEmail(TO, '482913');
     await mail.sendOtpReminderEmail(TO, NAME, 7);
-    expect(sendMail).not.toHaveBeenCalled();
+    expect(sendMail).toHaveBeenCalledTimes(2);
+    expectEsfMail(sent()[0]!, 'sign-up code');
+    expectEsfMail(sent()[1]!, 'otp reminder');
+    expect(sent()[0]!.text).toContain('482913');
   });
 });
 

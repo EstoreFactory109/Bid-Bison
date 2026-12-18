@@ -273,17 +273,16 @@ export async function sendLifecycleEmail(mail: LifecycleMail): Promise<string> {
   return String(info.messageId ?? '');
 }
 
-// ─── Sign-in / account emails: handled by eStore Factory ──────────────────────
+// ─── Sign-in / account emails ─────────────────────────────────────────────────
 //
-// Sign-up, sign-in and password reset happen on eStore Factory, which sends its
-// own codes and links. Bid Bison no longer sends the sign-up code, its resend
-// (auth.service) or the "verify your email" reminder (email-sequence worker).
-// The functions and their markup are kept; the call sites check this switch.
-// Flip it to false to send them again. The forgot-password code is not behind
-// this switch: a seller linked to eStore Factory gets none (signsInOnEsf), while
-// staff, agency clients and unlinked accounts reset on Bid Bison's own page and
-// still get theirs.
-export const AUTH_EMAILS_HANDLED_BY_ESF = true;
+// Off: Bid Bison sends the sign-up code, its resend (auth.service) and the
+// "verify your email" reminder (email-sequence worker) itself, branded as
+// eStore Factory, so anyone who signs up on Bid Bison directly gets them.
+// true leaves them to eStore Factory (the call sites log and skip). The
+// forgot-password code is not behind this switch: a seller linked to eStore
+// Factory gets none (signsInOnEsf, their password is on eStore Factory), every
+// other account gets theirs.
+export const AUTH_EMAILS_HANDLED_BY_ESF = false;
 
 /** The one log line every skipped sign-in / account email writes. */
 export function logAuthEmailSkipped(kind: string, email: string): void {
@@ -293,10 +292,9 @@ export function logAuthEmailSkipped(kind: string, email: string): void {
 // ─── OTP email ────────────────────────────────────────────────────────────────
 
 /**
- * The one-time code email. Not sent for sign-up any more (AUTH_EMAILS_HANDLED_BY_ESF,
- * checked in auth.service), nor for the forgot password of a seller linked to eStore
- * Factory; staff, agency clients and unlinked accounts still get their reset code. The
- * admin "client invitation" (user-management.service) also uses it to deliver a link.
+ * The one-time code email: sign-up code and its resend (unless AUTH_EMAILS_HANDLED_BY_ESF),
+ * and the forgot-password code of every account not linked to eStore Factory. The admin
+ * "client invitation" (user-management.service) also uses it to deliver a link.
  */
 export async function sendOtpEmail(email: string, otp: string): Promise<void> {
   try {

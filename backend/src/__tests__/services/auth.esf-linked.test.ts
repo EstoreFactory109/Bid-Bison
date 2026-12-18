@@ -2,7 +2,7 @@
  * A seller whose account is linked to eStore Factory (sf_user_id set) signs in there, not on Bid Bison's form:
  * login answers EsfSignInRequired (after the password check, so it never reveals a linked email) and forgot password
  * sends no Bid Bison code. A linked agency too. Staff, agency clients and unlinked accounts keep the form, and their
- * password reset code is still sent (from eStore Factory). The sign-up code is not: sign-up is on eStore Factory.
+ * password reset code and any resend code are sent (from eStore Factory).
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,7 +21,7 @@ vi.mock('../../repositories/user.repository.js', () => ({
 }));
 const logAuthEmailSkipped = vi.fn();
 vi.mock('../../services/mail.service.js', () => ({
-  AUTH_EMAILS_HANDLED_BY_ESF: true,
+  AUTH_EMAILS_HANDLED_BY_ESF: false,
   logAuthEmailSkipped: (...a: unknown[]) => logAuthEmailSkipped(...a),
   sendOtpEmail: (...a: unknown[]) => sendOtpEmail(...a),
   sendWelcomeEmail: async () => undefined,
@@ -114,11 +114,11 @@ describe('forgot password for accounts linked to eStore Factory', () => {
     expect(sendOtpEmail).toHaveBeenCalledTimes(1);
   });
 
-  it('a resend-code request answers as before but sends no email', async () => {
+  it('a resend-code request sends the code again', async () => {
     findByEmail.mockResolvedValue(seller({ sf_user_id: null }));
     const result = await authService.sendOtp({ email: 'sam@example.com' });
     expect(result.message).toMatch(/If this email is registered/);
-    expect(sendOtpEmail).not.toHaveBeenCalled();
-    expect(logAuthEmailSkipped).toHaveBeenCalledWith('OTP email (resend)', 'sam@example.com');
+    expect(sendOtpEmail).toHaveBeenCalledTimes(1);
+    expect(logAuthEmailSkipped).not.toHaveBeenCalled();
   });
 });

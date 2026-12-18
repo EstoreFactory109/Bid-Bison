@@ -29,7 +29,7 @@ vi.mock('../../services/db-provisioner.service.js', () => ({
 }));
 const sendOtpEmail = vi.fn();
 vi.mock('../../services/mail.service.js', () => ({
-  AUTH_EMAILS_HANDLED_BY_ESF: true,
+  AUTH_EMAILS_HANDLED_BY_ESF: false,
   logAuthEmailSkipped: () => undefined,
   sendOtpEmail: (...a: unknown[]) => sendOtpEmail(...a),
   sendWelcomeEmail: (...a: unknown[]) => resolved(...a),
@@ -90,15 +90,18 @@ describe('completeSignup lifecycle emails', () => {
   });
 });
 
-describe('signup while sign-in mails are handled by eStore Factory', () => {
-  it('answers as before but sends no code email and queues no otp-reminder', async () => {
+describe('signup on Bid Bison directly', () => {
+  it('a direct sign-up gets its code email and queues the otp-reminder', async () => {
     findByEmail.mockResolvedValue(null);
+    sendOtpEmail.mockClear();
+    queueAdd.mockClear();
     const result = await authService.signup({
       name: 'Asha Rao', first_name: 'Asha', last_name: 'Rao', email: 'asha@example.com', password: 'Secret123!',
       contact_no: '+91 1', country_code: 'IN',
     } as Parameters<typeof authService.signup>[0]);
     expect(result).toEqual({ message: 'OTP sent successfully' });
-    expect(sendOtpEmail).not.toHaveBeenCalled();
-    expect(queuedTypes()).not.toContain('otp-reminder');
+    expect(sendOtpEmail).toHaveBeenCalledTimes(1);
+    expect(sendOtpEmail.mock.calls[0]![0]).toBe('asha@example.com');
+    expect(queuedTypes()).toContain('otp-reminder');
   });
 });

@@ -236,15 +236,11 @@ const riskBase = {
 interface Item { key: string; run: () => Promise<unknown>; skipped?: string }
 const items: Item[] = [];
 const add = (key: string, run: () => Promise<unknown>) => items.push({ key, run });
-/** An email Bid Bison no longer sends (eStore Factory does); listed so the table shows it. */
-const skipped = (key: string, why: string) => items.push({ key, run: async () => undefined, skipped: why });
 
-// Sign-in / account emails: sent by eStore Factory now (mail.service AUTH_EMAILS_HANDLED_BY_ESF).
-skipped('otp_signup', 'handled by eStore Factory (auth.service signup)');
-skipped('otp_resend', 'handled by eStore Factory (auth.service sendOtp)');
-skipped('otp_reminder', 'handled by eStore Factory (sendOtpReminderEmail returns early)');
-// Forgot password: a seller linked to eStore Factory gets no code; staff, agency clients and unlinked accounts still do.
-add('password_reset_otp', () => mail.sendOtpEmail(TEST_TO, '482913'));
+// Sign-in / account emails: sent by Bid Bison (mail.service AUTH_EMAILS_HANDLED_BY_ESF is off).
+// Sign-up code, its resend and the forgot-password code are the same OTP mail.
+add('otp_signup_resend_password_reset', () => mail.sendOtpEmail(TEST_TO, '482913'));
+add('otp_reminder', () => mail.sendOtpReminderEmail(TEST_TO, NAME, UID));
 
 // To users
 // The admin "client invitation" still uses the OTP mail to deliver its link.
