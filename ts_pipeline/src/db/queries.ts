@@ -10,8 +10,9 @@ import { UserRow, EventRow, ParsedEventDetails, SP_CREDENTIALS, ADV_CREDENTIALS,
  * isReportFetchAllowedRow in backend/src/services/data-fetch-gate.service.ts, which
  * this package cannot import. Keep the two in sync. (This package only downloads
  * reports; workers that act on Amazon use the narrower isFetchAllowedRow.)
- * An account linked to eStore Factory (sf_user_id) is fetched whatever its Bid Bison
- * plan says, until deleted or closed: SellerQI reads its Ads from Bid Bison.
+ * An account eStore Factory serves (esf_served_at) is fetched whatever its Bid Bison
+ * plan says, until deleted or closed: SellerQI reads its Ads from Bid Bison. Being
+ * linked alone (sf_user_id) is not enough.
  *
  * A seller (3) or organization (4) with no live card-backed subscription gets 30
  * days of fetching from signup, then nothing until a card is added. Admins,
@@ -23,7 +24,7 @@ import { UserRow, EventRow, ParsedEventDetails, SP_CREDENTIALS, ADV_CREDENTIALS,
 export const FETCH_ALLOWED_SQL = `(
       COALESCE(users.data_only, 0) = 1
       OR (users.billing_owner = 'esf' AND COALESCE(users.deleted_at, 0) = 0)
-      OR (COALESCE(users.sf_user_id, '') <> '' AND COALESCE(users.deleted_at, 0) = 0)
+      OR (COALESCE(users.esf_served_at, 0) > 0 AND COALESCE(users.deleted_at, 0) = 0)
       OR users.user_type NOT IN (3, 4)
       OR COALESCE(users.parent, 0) <> 0
       OR EXISTS (SELECT 1 FROM agency_seller_mapping m

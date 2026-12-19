@@ -540,6 +540,29 @@ async function closeAccount(body: unknown): Promise<{ closed: boolean; reason?: 
   return { closed: true };
 }
 
+const servedSchema = z.object({ sfUserId: z.string().min(1).max(36), served: z.boolean() });
+
+/**
+ * eStore Factory starts (served true) or stops serving a linked account: its SellerQI user is Pro with a working Ads
+ * connection, so SellerQI reads its Ads from Bid Bison. While served, its reports are fetched whatever its Bid Bison plan
+ * says (isReportFetchAllowedRow); a paused account is re-opened with the 60-day back-fill (reconcileFetchState), and one
+ * that loses the mark and has no live plan of its own is paused again. Run in the background: the answer never waits on
+ * the seeding. An unknown person is not an error (nothing to do), so eStore Factory's outbox does not retry it.
+ * Takes the outbox wrapper ({ data }) or the bare body.
+ */
+async function setServed(body: unknown): Promise<{ applied: boolean; changed?: boolean; reason?: 'unknown' }> {
+  const raw = (body && typeof body === 'object' && 'data' in body) ? (body as { data: unknown }).data : body;
+  const parsed = servedSchema.safeParse(raw);
+  if (!parsed.success) throw new InternalRequestError(400, 'Invalid served request');
+  const row = await esfAccountRepository.findBySfUserId(parsed.data.sfUserId);
+  if (!row) return { applied: false, reason: 'unknown' };
+  const changed = await esfAccountRepository.setServed(row.id, parsed.data.served);
+  if (changed) logger.info(`esf: userId=${row.id} ${parsed.data.served ? 'is now' : 'is no longer'} served by eStore Factory`);
+  void eventSeederService.reconcileFetchState(String(row.id))
+    .catch((err) => logger.warn(`esf: fetch state not updated userId=${row.id}: ${String(err)}`));
+  return { applied: true, changed };
+}
+
 const connectionsSchema = z.object({
   appUserRef: z.string().regex(/^\d{1,12}$/),
   sfUserId: z.string().min(1).max(36),
@@ -616,4 +639,4 @@ async function exportConnections(body: unknown): Promise<{ spApi: MovedSpConnect
   return connectionsOf(rows);
 }
 
-export const internalProvisioningService = { provisionAccount, applyBillingState, checkSelfServe, exportAccounts, linkAccount, exportConnections, closeAccount };
+export const internalProvisioningService = { provisionAccount, applyBillingState, checkSelfServe, exportAccounts, linkAccount, exportConnections, closeAccount, setServed };

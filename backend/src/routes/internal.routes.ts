@@ -23,6 +23,7 @@ router.post('/accounts/data-status', requireEsf('accounts:read'), internalContro
 router.post('/accounts/export', requireEsf('accounts:export'), internalController.exportAccounts);
 router.post('/accounts/link', requireEsf('accounts:write'), internalController.linkAccount);
 router.post('/accounts/close', requireEsf('accounts:write'), internalController.closeAccount);
+router.post('/accounts/served', requireEsf('accounts:write'), internalController.setServed);
 router.post('/accounts/connections', requireEsf('accounts:export'), internalController.exportConnections);
 router.post('/accounts', requireEsf('accounts:write'), internalController.provisionAccount);
 router.post('/billing-state', requireEsf('billing:write'), internalController.billingState);

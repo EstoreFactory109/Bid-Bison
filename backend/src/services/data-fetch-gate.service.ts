@@ -75,18 +75,22 @@ export interface FetchGateRow {
   deleted_at?: number | null;
   /** Set when the account is linked to eStore Factory (its SellerQI user id). */
   sf_user_id?: string | null;
+  /** Set while eStore Factory serves this account (SellerQI reads its Ads from Bid Bison): users.esf_served_at. */
+  esf_served_at?: number | null;
 }
 
 /**
- * Report downloads only (event seeding and the ts_pipeline report crons, FETCH_ALLOWED_SQL): an account linked to eStore Factory
- * is fetched whatever its Bid Bison plan says, until it is deleted or closed (deleted_at), because SellerQI reads its Ads from
- * Bid Bison (central fetch). Found in the Step 4 check (Dec 2026): account 192, a moved customer whose Bid Bison plan was
- * cancelled, stopped being fetched on 16 Dec and SellerQI would have shown its Ads numbers frozen there.
+ * Report downloads only (event seeding and the ts_pipeline report crons, FETCH_ALLOWED_SQL): an account eStore Factory SERVES
+ * (users.esf_served_at, set by POST /internal/v1/accounts/served) is fetched whatever its Bid Bison plan says, until it is
+ * deleted or closed, because SellerQI reads its Ads from Bid Bison (central fetch). Found in the Step 4 check (Dec 2026):
+ * account 192, a moved customer whose Bid Bison plan was cancelled, stopped being fetched on 16 Dec.
+ * Being linked alone (sf_user_id) is not enough: 262 linked accounts nobody uses (unpaid, no data in SellerQI) would have
+ * started a 60-day re-download each (one-time cleanup of existing accounts, Dec 2026).
  * Workers that change things on Amazon (rules, Autopilot, day-parting, harvesting) keep isFetchAllowedRow: a cancelled
  * Bid Bison plan never starts acting on the account again.
  */
 export function isReportFetchAllowedRow(row: FetchGateRow, nowSec = Math.floor(Date.now() / 1000)): boolean {
-  if (String(row.sf_user_id ?? '').trim() && !Number(row.deleted_at ?? 0)) return true;
+  if (Number(row.esf_served_at ?? 0) > 0 && !Number(row.deleted_at ?? 0)) return true;
   return isFetchAllowedRow(row, nowSec);
 }
 

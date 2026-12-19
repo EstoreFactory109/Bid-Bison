@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { db } from '../config/db.js';
 import { users } from '../db/schema.js';
 import { USER_TYPE } from '../constants/user-types.js';
@@ -121,6 +121,18 @@ async function closeDataOnly(id: number): Promise<boolean> {
   return (result as { affectedRows?: number }).affectedRows === 1;
 }
 
+/**
+ * eStore Factory starts or stops serving this account (users.esf_served_at). While set, its reports are fetched whatever its
+ * Bid Bison plan says (isReportFetchAllowedRow). updated_at is left alone (it orders the admin list and the report crons).
+ * -> true when this call changed it.
+ */
+async function setServed(id: number, served: boolean): Promise<boolean> {
+  const [result] = await db.update(users)
+    .set({ esf_served_at: served ? Math.floor(Date.now() / 1000) : null })
+    .where(and(eq(users.id, id), served ? isNull(users.esf_served_at) : isNotNull(users.esf_served_at)));
+  return (result as { affectedRows?: number }).affectedRows === 1;
+}
+
 /** True for a data-only account (eStore Factory's central fetch): fetched, but not a Bid Bison customer. */
 async function isDataOnly(userId: string | number): Promise<boolean> {
   const id = parseUserId(userId);
@@ -202,4 +214,4 @@ async function linkOnly(id: number, email: string, sfUserId: string): Promise<Li
   return (result as { affectedRows?: number })?.affectedRows ? 'linked' : 'other_account';
 }
 
-export const esfAccountRepository = { findBySfUserId, findByEmail, link, linkOnly, listForMove, create, applyBilling, isEsfBilled, isEsfBilledCustomer, convertDataOnly, closeDataOnly, isDataOnly, anyDataOnlyEmail };
+export const esfAccountRepository = { findBySfUserId, findByEmail, link, linkOnly, listForMove, create, applyBilling, isEsfBilled, isEsfBilledCustomer, convertDataOnly, closeDataOnly, setServed, isDataOnly, anyDataOnlyEmail };

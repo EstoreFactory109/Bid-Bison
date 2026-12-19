@@ -4,7 +4,7 @@
  */import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('../../repositories/esf-account.repository.js', () => ({
-  esfAccountRepository: { findBySfUserId: vi.fn(), findByEmail: vi.fn(), link: vi.fn(), linkOnly: vi.fn(), listForMove: vi.fn(), create: vi.fn(), applyBilling: vi.fn(), closeDataOnly: vi.fn() },
+  esfAccountRepository: { findBySfUserId: vi.fn(), findByEmail: vi.fn(), link: vi.fn(), linkOnly: vi.fn(), listForMove: vi.fn(), create: vi.fn(), applyBilling: vi.fn(), closeDataOnly: vi.fn(), setServed: vi.fn() },
 }));
 vi.mock('../../repositories/subscription.repository.js', () => ({
   subscriptionRepository: { getPlanByStripePrice: vi.fn(async () => ({ id: 7 })), upsertSubscription: vi.fn() },
@@ -196,5 +196,41 @@ describe('closeAccount', () => {
 
   it('refuses a body without a person', async () => {
     await expect(svc.closeAccount({})).rejects.toBeInstanceOf(InternalRequestError);
+  });
+});
+
+const { eventSeederService } = await import('../../services/event-seeder.service.js');
+
+describe('setServed (eStore Factory starts or stops serving a linked account)', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('sets the mark and re-checks the fetch state, from the outbox wrapper or a bare body', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ id: 30 } as never);
+    vi.mocked(repo.setServed).mockResolvedValue(true);
+    await expect(svc.setServed({ id: 'm1', type: 'account.served', data: { sfUserId: 'esf-u1', served: true } }))
+      .resolves.toEqual({ applied: true, changed: true });
+    expect(repo.setServed).toHaveBeenCalledWith(30, true);
+    expect(eventSeederService.reconcileFetchState).toHaveBeenCalledWith('30');
+    await expect(svc.setServed({ sfUserId: 'esf-u1', served: false })).resolves.toEqual({ applied: true, changed: true });
+    expect(repo.setServed).toHaveBeenLastCalledWith(30, false);
+  });
+
+  it('answers for an unknown person without error (the outbox does not retry it)', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue(undefined);
+    await expect(svc.setServed({ sfUserId: 'esf-u9', served: true })).resolves.toEqual({ applied: false, reason: 'unknown' });
+    expect(repo.setServed).not.toHaveBeenCalled();
+    expect(eventSeederService.reconcileFetchState).not.toHaveBeenCalled();
+  });
+
+  it('a failed fetch-state check never fails the answer', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ id: 31 } as never);
+    vi.mocked(repo.setServed).mockResolvedValue(false);
+    vi.mocked(eventSeederService.reconcileFetchState).mockRejectedValueOnce(new Error('db down'));
+    await expect(svc.setServed({ sfUserId: 'esf-u2', served: true })).resolves.toEqual({ applied: true, changed: false });
+  });
+
+  it('refuses a body without a person or a served flag', async () => {
+    await expect(svc.setServed({ sfUserId: 'esf-u1' })).rejects.toBeInstanceOf(InternalRequestError);
+    await expect(svc.setServed({ served: true })).rejects.toBeInstanceOf(InternalRequestError);
   });
 });

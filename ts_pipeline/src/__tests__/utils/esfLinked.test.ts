@@ -7,7 +7,7 @@ const poolOf = (ids: number[], calls: { n: number }) => () => ({
   execute: async () => { calls.n++; return [ids.map((id) => ({ id }))]; },
 }) as unknown as mysql.Pool;
 
-describe('accounts linked to eStore Factory', () => {
+describe('accounts eStore Factory shares files for (data-only or served)', () => {
   afterEach(() => { delete process.env.BIDBISON_SHARED_ORDERS; resetEsfLinkedCache(); });
 
   it('reads nothing while no shared-file wait is on', async () => {
@@ -24,6 +24,16 @@ describe('accounts linked to eStore Factory', () => {
     expect(calls.n).toBe(1);
     await isEsfLinked(8, poolOf([7], calls), 1_000 + 5 * 60_000);
     expect(calls.n).toBe(2);
+  });
+
+  it('asks only for data-only and served accounts, never every linked one', async () => {
+    process.env.BIDBISON_SHARED_ORDERS = 'shared';
+    let query = '';
+    const pool = () => ({ execute: async (q: string) => { query = q; return [[]]; } }) as unknown as mysql.Pool;
+    await isEsfLinked(7, pool);
+    expect(query).toContain('COALESCE(data_only, 0) = 1');
+    expect(query).toContain('COALESCE(esf_served_at, 0) > 0');
+    expect(query).not.toContain('sf_user_id');
   });
 
   it('a failed read means not linked (no wait)', async () => {

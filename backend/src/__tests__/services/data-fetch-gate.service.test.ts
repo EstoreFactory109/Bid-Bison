@@ -291,31 +291,35 @@ describe('seeding a paused account', () => {
   });
 });
 
-describe('isReportFetchAllowedRow, an account linked to eStore Factory (central fetch, Step 4 finding)', () => {
-  const cancelled = { created_at: NOW - 400 * DAY, stripe_status: 'canceled' };
-  it('reports are fetched for a linked account whose Bid Bison plan was cancelled', () => {
-    expect(isReportFetchAllowedRow(seller({ ...cancelled, sf_user_id: '6b2185a7b8114d3d5a75507c' }), NOW)).toBe(true);
+describe('isReportFetchAllowedRow, an account eStore Factory serves (central fetch, existing-accounts cleanup)', () => {
+  const cancelled = { created_at: NOW - 400 * DAY, stripe_status: 'canceled', sf_user_id: '6b2185a7b8114d3d5a75507c' };
+  it('reports are fetched for a served account whose Bid Bison plan was cancelled', () => {
+    expect(isReportFetchAllowedRow(seller({ ...cancelled, esf_served_at: NOW - DAY }), NOW)).toBe(true);
   });
-  it('workers that act on Amazon stay off for it (rules, Autopilot, day-parting use isFetchAllowedRow)', () => {
-    expect(isFetchAllowedRow(seller({ ...cancelled, sf_user_id: '6b2185a7b8114d3d5a75507c' }), NOW)).toBe(false);
+  it('a linked account eStore Factory does not serve keeps the plan rule (the 262 stay stopped)', () => {
+    expect(isReportFetchAllowedRow(seller(cancelled), NOW)).toBe(false);
+    expect(isReportFetchAllowedRow(seller({ ...cancelled, esf_served_at: null }), NOW)).toBe(false);
+    expect(isReportFetchAllowedRow(seller({ ...cancelled, esf_served_at: 0 }), NOW)).toBe(false);
   });
-  it('a deleted or closed linked account is not fetched', () => {
-    expect(isReportFetchAllowedRow(seller({ ...cancelled, sf_user_id: '6b2185a7b8114d3d5a75507c', deleted_at: NOW - DAY }), NOW)).toBe(false);
+  it('workers that act on Amazon stay off for a served account (rules, Autopilot, day-parting use isFetchAllowedRow)', () => {
+    expect(isFetchAllowedRow(seller({ ...cancelled, esf_served_at: NOW - DAY }), NOW)).toBe(false);
   });
-  it('an unlinked account keeps the old rule', () => {
-    expect(isReportFetchAllowedRow(seller({ ...cancelled, sf_user_id: '' }), NOW)).toBe(false);
-    expect(isReportFetchAllowedRow(seller({ ...cancelled, sf_user_id: null }), NOW)).toBe(false);
-    expect(isReportFetchAllowedRow(seller({ created_at: NOW - 400 * DAY, stripe_status: 'active' }), NOW)).toBe(true);
+  it('a deleted or closed served account is not fetched', () => {
+    expect(isReportFetchAllowedRow(seller({ ...cancelled, esf_served_at: NOW - DAY, deleted_at: NOW - DAY }), NOW)).toBe(false);
+  });
+  it('a paying linked account is fetched as before, served or not', () => {
+    expect(isReportFetchAllowedRow(seller({ ...cancelled, stripe_status: 'active' }), NOW)).toBe(true);
+    expect(isReportFetchAllowedRow(seller({ ...cancelled, stripe_status: 'trialing' }), NOW)).toBe(true);
   });
 });
 
-describe('seedAll: a linked account with a cancelled Bid Bison plan is still seeded (reports only)', () => {
+describe('seedAll: a served account with a cancelled Bid Bison plan is still seeded (reports only)', () => {
   it('is seeded and never marked paused', async () => {
     vi.mocked(userRepository.findActiveWithDb).mockResolvedValue([
       { id: 192, db_name: 'esf_db_abc_linked', email: 'l@x.com', name: 'L' },
     ]);
     vi.mocked(userRepository.findFetchGateRow).mockResolvedValue(
-      gateRow({ id: 192, db_name: 'esf_db_abc_linked', stripe_status: 'canceled', sf_user_id: '6b2185a7b8114d3d5a75507c' }),
+      gateRow({ id: 192, db_name: 'esf_db_abc_linked', stripe_status: 'canceled', sf_user_id: '6b2185a7b8114d3d5a75507c', esf_served_at: NOW }),
     );
     await eventSeederService.seedAll();
     const seeded = vi.mocked(eventSeederRepository.getActiveConfigs).mock.calls.map((c) => c[0]);

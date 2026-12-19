@@ -94,6 +94,15 @@ export const internalController = {
     }
   },
 
+  /** eStore Factory starts or stops serving a linked account (users.esf_served_at). */
+  async setServed(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await internalProvisioningService.setServed(req.body) });
+    } catch (err) {
+      fail(res, err, 'served mark');
+    }
+  },
+
   /** A moved customer's Amazon connections. The answer carries refresh tokens: never logged. */
   async exportConnections(req: Request, res: Response): Promise<void> {
     try {

@@ -184,6 +184,10 @@ export const users = mysqlTable('users', {
   // data_only_converted_at) when a live plan arrives for them.
   data_only: int('data_only').notNull().default(0),
   data_only_converted_at: bigint('data_only_converted_at', { mode: 'number' }),
+  // eStore Factory serves this linked account (Unix seconds, null = not served): its SellerQI user is Pro with a working
+  // Ads connection, so SellerQI reads its Ads from Bid Bison and its reports are fetched whatever its Bid Bison plan says.
+  // Set and cleared by POST /internal/v1/accounts/served (one-time cleanup of existing accounts, Dec 2026).
+  esf_served_at: bigint('esf_served_at', { mode: 'number' }),
 }, (t) => ({
   // Covers the most common admin-list query: WHERE deleted_at IS NULL ORDER BY updated_at
   idxDeletedUpdated: index('idx_users_deleted_updated').on(t.deleted_at, t.updated_at),
