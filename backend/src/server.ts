@@ -3,7 +3,7 @@ import app from './app/app.js';
 import { logger } from './utils/logger.js';
 import { schedulerService } from './services/scheduler.service.js';
 import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService, appliedRuleLogTimeBackfillService, dayPartingBroadcastMarkerBackfillService, dayPartingBidStateBackfillService, inventoryGuardStateBackfillService, autopilotSchemaBackfillService, migrationReconcileService } from './services/user-db-migration.service.js';
-import { aiStrategyReportBackfillService, refreshWindowBackfillService } from './services/event-seeder.service.js';
+import { aiStrategyReportBackfillService, refreshWindowBackfillService, returnsReportBackfillService } from './services/event-seeder.service.js';
 import { integrationCompleteEmailService } from './services/integration-complete-email.service.js';
 import { paymentStatusService } from './services/payment-status.service.js';
 import { getEnvPlans } from './lib/stripe-plans.js';
@@ -210,6 +210,9 @@ mainDbMigrationService.syncSchema()
             }
           };
           void runBackfill();
+          // FBA returns report for accounts connected before it existed; off unless RETURNS_REPORT_BACKFILL=true.
+          void returnsReportBackfillService.ensureForAllTenants()
+            .catch((err: Error) => logger.error(`returns report backfill failed: ${err.message}`));
           // Daily self-heal (idempotent: insertDefaultSchedulerConfigs dedupes existing rows).
           setInterval(() => { void runBackfill(); }, 24 * 60 * 60 * 1000).unref();
         });

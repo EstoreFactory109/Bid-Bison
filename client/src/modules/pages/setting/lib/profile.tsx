@@ -8,6 +8,7 @@ import {
   safeJsonParse,
 } from "../../../../config";
 import { Select } from "antd";
+import AgencyBrandingCard from "./agency-branding-card";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 
 /* ─── Scoped styles ────────────────────────────────────────────────────────── */
@@ -348,6 +349,7 @@ const ProfileOuter = styled.div`
 
 /* ─── Component ────────────────────────────────────────────────────────────── */
 const Profile = () => {
+  const isAgencyUser = localStorage.getItem("user_type") === "2";
   const contextValue = useContext(GlobalContext);
   const userData = (safeJsonParse(contextValue?.data?.user_data) ?? {});
 
@@ -699,6 +701,7 @@ const Profile = () => {
         </form>
       </div>
 
+      {isAgencyUser && <AgencyBrandingCard />}
       {/* Primary Marketplace card hidden */}
     </ProfileOuter>
   );

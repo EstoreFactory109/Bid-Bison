@@ -40,6 +40,8 @@ import { offAmazonReachOf } from '../utils/off-amazon.util.js';
 import { portfolioYmd } from '../utils/portfolio-budget.util.js';
 import { contentFacts, termCoverage } from '../utils/listing-content.util.js';
 import { listingContentService } from './listing-content.service.js';
+import { returnsService } from './returns.service.js';
+import { marketIntelService, MARKET_MAX_ASINS } from './market-intel.service.js';
 import { harvestReviewService } from './harvest-review.service.js';
 import { GRANULARITIES, MAX_BUCKETS, bucketCount, bucketSql, buildTrend, type Granularity, type RawBucket } from '../utils/metric-trend.util.js';
 import { sdAudienceItems } from '../utils/campaign-create.util.js';
@@ -947,6 +949,31 @@ export const BMATE_TOOLS: ToolDef[] = [
         skus: { type: 'array', items: { type: 'string' }, maxItems: 10 },
         asins: { type: 'array', items: { type: 'string' }, maxItems: 10 },
         check_terms: { type: 'array', items: { type: 'string' }, maxItems: 30, description: 'Search terms to look for in the listing.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'asin_market',
+    description: 'Live prices, offers and Best Sellers Rank for up to 20 ASINs, the seller\'s own or ANY competitor\'s (read from Amazon, read only): who holds the Buy Box and at what price, the lowest new price, how many offers there are, each offer\'s seller, price and fulfilment (Amazon or merchant), the list price, the product title and brand, and the Best Sellers Rank by category. Where the seller has an offer it says whether that offer holds the Buy Box and how far its price is from the Buy Box price. Use it for "who is winning the Buy Box on X", "what do competitors charge", "what is the rank of these ASINs". It gives the state right now, not price history. Seller names are not available, only seller ids.',
+    parameters: {
+      type: 'object',
+      properties: {
+        asins: { type: 'array', items: { type: 'string' }, maxItems: 20 },
+        asin: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    kind: 'read', name: 'returns_report',
+    description: 'FBA customer returns (Amazon-fulfilled orders only; merchant-fulfilled returns are not in this report): units returned, the return rate against units sold in the same period, the top reasons customers gave (defective, not compatible, ordered the wrong item, and so on) and how many came back resellable, per product and for the account. Products come with the high-return ones first (marked at 10%+ of 20+ units sold, 3+ returned), then by units returned. Pass asin for one product. It says for how many days the returns report was read, so a missing figure is never read as no returns. Customer comments and names are not stored.',
+    parameters: {
+      type: 'object',
+      properties: {
+        days: daysParam, start_date: startDateParam, end_date: endDateParam,
+        asin: { type: 'string', description: 'One product (10 characters).' },
+        limit: { type: 'integer', minimum: 1, maximum: 25, description: 'Products to list, default 15.' },
       },
       additionalProperties: false,
     },
@@ -2185,6 +2212,33 @@ export const bmateReadTools: Record<string, (ctx: ToolContext, a: Record<string,
         };
       }),
     };
+  },
+
+  async asin_market(ctx, a) {
+    const raw = [...(Array.isArray(a['asins']) ? a['asins'] : []), ...(a['asin'] ? [a['asin']] : [])]
+      .map((x) => String(x ?? '').trim().toUpperCase()).filter(Boolean);
+    const asins = [...new Set(raw)];
+    if (!asins.length) throw new ToolRefused('Give at least one ASIN.');
+    const bad = asins.filter((x) => !/^[A-Z0-9]{10}$/.test(x));
+    if (bad.length) throw new ToolRefused(`These are not ASINs (10 letters and digits): ${bad.slice(0, 5).join(', ')}.`);
+    let res;
+    try { res = await marketIntelService.read(ctx.dbName, ctx.marketplaceId, asins.slice(0, MARKET_MAX_ASINS)); }
+    catch (err) { throw new ToolRefused(err instanceof Error ? err.message : 'The market read failed.'); }
+    return {
+      as_of: 'now (live from Amazon, kept up to 10 minutes)',
+      ...(asins.length > MARKET_MAX_ASINS ? { cut: `Only the first ${MARKET_MAX_ASINS} of ${asins.length} ASINs were read.` } : {}),
+      ...(res.problems.length ? { not_read: res.problems } : {}),
+      note: 'New-condition offers for consumers. Seller ids are Amazon ids, not names. An ASIN with "no_buyable_offers" has nobody selling it new right now, which also happens for parent ASINs.',
+      products: res.rows,
+    };
+  },
+
+  async returns_report(ctx, a) {
+    const per = periodOf(a);
+    const asin = a['asin'] ? String(a['asin']).trim().toUpperCase() : undefined;
+    if (asin && !/^[A-Z0-9]{10}$/.test(asin)) throw new ToolRefused('That is not an ASIN (10 letters and digits).');
+    const r = await returnsService.report(ctx.dbName, ctx.marketplaceId, { from: per.from, to: per.to }, { asin, limit: clampInt(a['limit'], 1, 25, 15) });
+    return { period: per.label, ...r };
   },
 
   async list_portfolios(ctx) {

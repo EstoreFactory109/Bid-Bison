@@ -15,6 +15,8 @@ import { periodDays, priorPeriod } from '../utils/period-compare.util.js';
 import { round2 } from '../utils/number.util.js';
 import { logger } from '../utils/logger.js';
 import { TtlCache, noteIncomplete } from '../utils/memory-cache.util.js';
+import { DEFAULT_BRANDING, type Branding } from '../utils/branding.util.js';
+import { agencyBrandingService } from './agency-branding.service.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { adTotals } from './autopilot-insights.service.js';
 import { flattenBuckets, sumKpi } from './autopilot.service.js';
@@ -171,7 +173,12 @@ const SEVERITY_LABEL: Record<AuditFinding['severity'], string> = { high: 'HIGH',
 const SEVERITY_COLOR: Record<AuditFinding['severity'], string> = { high: '#B91C1C', medium: '#B45309', info: '#475569' };
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-function pdfDoc(a: PpcAudit, accountName: string): any {
+function pdfDoc(a: PpcAudit, accountName: string, brand: Branding | null = null): any {
+  const look = brand ?? { ...DEFAULT_BRANDING, version: 0 };
+  const sec = (text: string): any[] => {
+    const [title, rule] = sectionTitle(text);
+    return [{ ...title, color: look.primary }, { ...rule, canvas: rule.canvas.map((c: any) => ({ ...c, lineColor: look.accent })) }];
+  };
   const money = makeCurrencyFmt(a.currency, getMarketplaceById(a.marketplace_id)?.currency_code ?? '');
   const pct = (n: number | null): string => (n == null ? 'n/a' : `${n}%`);
   const note = (text: string): any => ({ text, fontSize: 8, color: '#64748B', margin: [0, 2, 0, 6] });
@@ -186,10 +193,12 @@ function pdfDoc(a: PpcAudit, accountName: string): any {
   return {
     pageSize: 'A4', pageMargins: [30, 40, 30, 40], defaultStyle: { font: 'Roboto', fontSize: 9 },
     info: { title: `PPC audit ${a.period.from} to ${a.period.to}` },
-    footer: (page: number, pages: number): any => ({ text: `Bid Bison PPC audit, ${a.period.from} to ${a.period.to}. Page ${page} of ${pages}`, fontSize: 7, color: '#94A3B8', alignment: 'center', margin: [0, 15, 0, 0] }),
+    footer: (page: number, pages: number): any => ({ text: `${look.name} PPC audit, ${a.period.from} to ${a.period.to}. Page ${page} of ${pages}`, fontSize: 7, color: '#94A3B8', alignment: 'center', margin: [0, 15, 0, 0] }),
     content: [
-      ...(BIDBISON_LOGO ? [{ image: BIDBISON_LOGO, width: 110, margin: [0, 0, 0, 10] }] : []),
-      { text: 'PPC audit', fontSize: 20, bold: true, color: '#0F1923' },
+      ...(brand
+        ? (brand.logo ? [{ image: brand.logo, fit: [160, 50], margin: [0, 0, 0, 10] }] : [{ text: brand.name, fontSize: 16, bold: true, color: brand.accent, margin: [0, 0, 0, 10] }])
+        : (BIDBISON_LOGO ? [{ image: BIDBISON_LOGO, width: 110, margin: [0, 0, 0, 10] }] : [])),
+      { text: 'PPC audit', fontSize: 20, bold: true, color: look.primary },
       { text: `${accountName ? `${accountName}, ` : ''}${a.period.from} to ${a.period.to}, compared with ${a.prior_period.from} to ${a.prior_period.to}.`, fontSize: 9, color: '#64748B', margin: [0, 2, 0, 12] },
       {
         table: { widths: ['*', '*', '*', '*'], body: [[
@@ -200,43 +209,43 @@ function pdfDoc(a: PpcAudit, accountName: string): any {
         ]] },
         layout: metricLayout, margin: [0, 0, 0, 6],
       },
-      ...sectionTitle('Findings'),
+      ...sec('Findings'),
       ...a.findings.flatMap((f) => [
         { text: [{ text: `${SEVERITY_LABEL[f.severity]}  `, bold: true, color: SEVERITY_COLOR[f.severity], fontSize: 8 }, { text: f.title, bold: true }], margin: [0, 4, 0, 1] },
         { text: f.detail, fontSize: 8.5, color: '#334155' },
         { text: `What to do: ${f.action}`, fontSize: 8.5, color: '#0F1923', margin: [0, 0, 0, 3] },
       ]),
       ...(a.wasted_terms ? [
-        ...sectionTitle('Wasted search-term spend'),
+        ...sec('Wasted search-term spend'),
         note(`Terms with ${a.wasted_terms.min_clicks}+ clicks and no order (the click count follows this account's conversion rate): ${a.wasted_terms.terms} terms, ${money(a.wasted_terms.spend)}.`),
         ...(a.wasted_terms.top.length ? [table(['Search term', 'Clicks', 'Spend'], a.wasted_terms.top.map((t) => [td(t.term, 'left'), td(String(t.clicks)), td(money(t.spend))]), ['*', 60, 80])] : []),
       ] : []),
       ...(a.match_types.length ? [
-        ...sectionTitle('Match types (Sponsored Products keywords and targets)'),
+        ...sec('Match types (Sponsored Products keywords and targets)'),
         table(['Type', 'Spend', 'Share', 'Sales', 'Orders', 'ACoS'], a.match_types.map((m) => [td(m.label, 'left'), td(money(m.spend)), td(pct(m.spend_share)), td(money(m.sales)), td(String(m.orders)), td(pct(m.acos))]), ['*', 70, 45, 70, 45, 50]),
       ] : []),
       ...(a.branded ? [
-        ...sectionTitle('Branded and non-branded search terms'),
+        ...sec('Branded and non-branded search terms'),
         table(['', 'Spend', 'ACoS'], [
           [td('Branded', 'left'), td(money(a.branded.branded_spend)), td(pct(a.branded.branded_acos))],
           [td('Non-branded', 'left'), td(money(a.branded.non_branded_spend)), td(pct(a.branded.non_branded_acos))],
         ], ['*', 90, 60]),
       ] : []),
       ...(a.organic ? [
-        ...sectionTitle('Organic and paid sales'),
+        ...sec('Organic and paid sales'),
         note(`Store sales ${money(a.organic.total_sales)}: paid ${money(a.organic.paid_sales)} (${pct(a.organic.paid_share)}), organic ${money(a.organic.organic_sales)}.`),
       ] : []),
       ...(a.budgets_today ? [
-        ...sectionTitle('Budgets today (live from Amazon)'),
+        ...sec('Budgets today (live from Amazon)'),
         note(`${a.budgets_today.out} out of budget, ${a.budgets_today.will_run_out} will run out today, ${a.budgets_today.near} near the limit, of ${a.budgets_today.campaigns} enabled campaigns.`),
         ...(a.budgets_today.worst.length ? [table(['Campaign', 'Used today', 'Runs out'], a.budgets_today.worst.map((c) => [td(c.campaign, 'left'), td(pct(c.used_pct)), td(c.runs_out_at ? c.runs_out_at.slice(11, 16) + ' UTC' : '')]), ['*', 70, 80])] : []),
       ] : []),
       ...(a.top_campaigns.length ? [
-        ...sectionTitle('Top campaigns by spend'),
+        ...sec('Top campaigns by spend'),
         table(['Campaign', 'Type', 'Spend', 'Sales', 'Orders', 'ACoS'], a.top_campaigns.map(campRow), ['*', 55, 60, 60, 40, 45]),
       ] : []),
       ...(a.worst_acos_campaigns.length ? [
-        ...sectionTitle('Highest ACoS among campaigns with real spend'),
+        ...sec('Highest ACoS among campaigns with real spend'),
         table(['Campaign', 'Type', 'Spend', 'Sales', 'Orders', 'ACoS'], a.worst_acos_campaigns.map(campRow), ['*', 55, 60, 60, 40, 45]),
       ] : []),
       ...(a.unavailable.length ? [note(`Not read: ${a.unavailable.map((u) => `${u.section} (${u.reason})`).join('; ')}.`)] : []),
@@ -246,8 +255,8 @@ function pdfDoc(a: PpcAudit, accountName: string): any {
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
-export function renderPpcAuditPdf(audit: PpcAudit, accountName: string): Promise<Buffer> {
-  return renderPdfDoc(pdfDoc(audit, accountName));
+export function renderPpcAuditPdf(audit: PpcAudit, accountName: string, brand: Branding | null = null): Promise<Buffer> {
+  return renderPdfDoc(pdfDoc(audit, accountName, brand));
 }
 
 /** The audit PDF of a user's account for the dashboard button; null when the user has no tenant database. */
@@ -274,9 +283,10 @@ export async function ppcAuditPdfForUser(userId: string, marketplaceId: string, 
   const user = await userRepository.findById(userId);
   if (!user?.db_name) return null;
   const dbName = user.db_name;
-  return pdfCache.getOrLoad(`${dbName}:${marketplaceId}:${per.from}:${per.to}`, async () => {
+  const brand = await agencyBrandingService.forAccount(userId);
+  return pdfCache.getOrLoad(`${dbName}:${marketplaceId}:${per.from}:${per.to}:b${brand?.version ?? 0}`, async () => {
     const audit = await cachedPpcAudit(dbName, marketplaceId, per);
     if (audit.unavailable.length) noteIncomplete();
-    return renderPpcAuditPdf(audit, String(user.name ?? ''));
+    return renderPpcAuditPdf(audit, String(user.name ?? ''), brand);
   });
 }

@@ -7,6 +7,8 @@ import PptxDefault from 'pptxgenjs';
 import type PptxGenJS from 'pptxgenjs';
 import { userRepository } from '../repositories/user.repository.js';
 import { TtlCache, noteIncomplete } from '../utils/memory-cache.util.js';
+import { bare, type Branding } from '../utils/branding.util.js';
+import { agencyBrandingService } from './agency-branding.service.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { deckModel, type DeckSlide } from '../utils/ppc-audit-deck.util.js';
 import { cachedPpcAudit, type AuditPeriod, type PpcAudit } from './ppc-audit.service.js';
@@ -22,23 +24,26 @@ const INK = '0F1923';
 const MUTED = '64748B';
 const ACCENT = 'F59E0B';
 const SEVERITY_COLOR: Record<string, string> = { high: 'B91C1C', medium: 'B45309', info: '475569' };
+interface DeckLook { ink: string; accent: string; name: string; logo: string | null }
 const FONT = 'Calibri';
 const W = 13.33;
 const MARGIN = 0.6;
 
-function drawSlide(pptx: PptxGenJS, s: DeckSlide, page: number, footer: string): void {
+function drawSlide(pptx: PptxGenJS, s: DeckSlide, page: number, footer: string, look: DeckLook): void {
+  const { ink, accent } = look;
   const slide = pptx.addSlide();
   slide.background = { color: 'FFFFFF' };
   if (s.kind === 'title') {
-    slide.background = { color: INK };
-    slide.addShape(pptx.ShapeType.rect, { x: MARGIN, y: 2.6, w: 1.2, h: 0.08, fill: { color: ACCENT }, line: { color: ACCENT } });
+    slide.background = { color: ink };
+    slide.addShape(pptx.ShapeType.rect, { x: MARGIN, y: 2.6, w: 1.2, h: 0.08, fill: { color: accent }, line: { color: accent } });
     slide.addText(s.title, { x: MARGIN, y: 2.8, w: W - 2 * MARGIN, h: 1.0, fontFace: FONT, fontSize: 44, bold: true, color: 'FFFFFF' });
     slide.addText(s.subtitle, { x: MARGIN, y: 3.9, w: W - 2 * MARGIN, h: 1.4, fontFace: FONT, fontSize: 18, color: 'CBD5E1', valign: 'top' });
-    slide.addText('Bid Bison', { x: MARGIN, y: 6.6, w: 4, h: 0.4, fontFace: FONT, fontSize: 14, bold: true, color: ACCENT });
+    if (look.logo) slide.addImage({ data: look.logo, x: MARGIN, y: 6.2, w: 2.4, h: 0.9, sizing: { type: 'contain', w: 2.4, h: 0.9 } });
+    else slide.addText(look.name, { x: MARGIN, y: 6.6, w: 6, h: 0.4, fontFace: FONT, fontSize: 14, bold: true, color: accent });
     return;
   }
-  slide.addText(s.title, { x: MARGIN, y: 0.4, w: W - 2 * MARGIN, h: 0.8, fontFace: FONT, fontSize: 28, bold: true, color: INK });
-  slide.addShape(pptx.ShapeType.rect, { x: MARGIN, y: 1.2, w: 0.9, h: 0.05, fill: { color: ACCENT }, line: { color: ACCENT } });
+  slide.addText(s.title, { x: MARGIN, y: 0.4, w: W - 2 * MARGIN, h: 0.8, fontFace: FONT, fontSize: 28, bold: true, color: ink });
+  slide.addShape(pptx.ShapeType.rect, { x: MARGIN, y: 1.2, w: 0.9, h: 0.05, fill: { color: accent }, line: { color: accent } });
   slide.addText(`${footer}   ${page}`, { x: MARGIN, y: 7.0, w: W - 2 * MARGIN, h: 0.3, fontFace: FONT, fontSize: 10, color: '94A3B8', align: 'right' });
 
   if (s.kind === 'kpis') {
@@ -48,10 +53,10 @@ function drawSlide(pptx: PptxGenJS, s: DeckSlide, page: number, footer: string):
       const x = MARGIN + i * (cw + gap);
       slide.addShape(pptx.ShapeType.rect, { x, y: 1.8, w: cw, h: 2.2, fill: { color: 'F1F5F9' }, line: { color: 'E2E8F0' } });
       slide.addText(c.label, { x: x + 0.2, y: 1.95, w: cw - 0.4, h: 0.4, fontFace: FONT, fontSize: 13, bold: true, color: MUTED });
-      slide.addText(c.value, { x: x + 0.2, y: 2.4, w: cw - 0.4, h: 0.9, fontFace: FONT, fontSize: 28, bold: true, color: INK, fit: 'shrink' });
+      slide.addText(c.value, { x: x + 0.2, y: 2.4, w: cw - 0.4, h: 0.9, fontFace: FONT, fontSize: 28, bold: true, color: ink, fit: 'shrink' });
       slide.addText(c.sub, { x: x + 0.2, y: 3.35, w: cw - 0.4, h: 0.5, fontFace: FONT, fontSize: 13, color: MUTED, fit: 'shrink' });
     });
-    if (s.note) slide.addText(s.note, { x: MARGIN, y: 4.4, w: W - 2 * MARGIN, h: 0.5, fontFace: FONT, fontSize: 16, color: INK });
+    if (s.note) slide.addText(s.note, { x: MARGIN, y: 4.4, w: W - 2 * MARGIN, h: 0.5, fontFace: FONT, fontSize: 16, color: ink });
   } else if (s.kind === 'findings') {
     const rowH = 1.75;
     s.items.forEach((f, i) => {
@@ -59,9 +64,9 @@ function drawSlide(pptx: PptxGenJS, s: DeckSlide, page: number, footer: string):
       slide.addShape(pptx.ShapeType.rect, { x: MARGIN, y, w: 0.08, h: rowH - 0.2, fill: { color: SEVERITY_COLOR[f.severity] ?? MUTED }, line: { color: SEVERITY_COLOR[f.severity] ?? MUTED } });
       slide.addText([
         { text: `${f.severity.toUpperCase()}  `, options: { bold: true, color: SEVERITY_COLOR[f.severity] ?? MUTED, fontSize: 12 } },
-        { text: f.title, options: { bold: true, color: INK, fontSize: 18, breakLine: true } },
+        { text: f.title, options: { bold: true, color: ink, fontSize: 18, breakLine: true } },
         { text: f.detail, options: { color: '334155', fontSize: 13, breakLine: true } },
-        { text: `What to do: ${f.action}`, options: { color: INK, fontSize: 13, bold: true } },
+        { text: `What to do: ${f.action}`, options: { color: ink, fontSize: 13, bold: true } },
       ], { x: MARGIN + 0.3, y, w: W - 2 * MARGIN - 0.3, h: rowH - 0.2, fontFace: FONT, valign: 'top', fit: 'shrink' });
     });
   } else if (s.kind === 'table') {
@@ -69,26 +74,28 @@ function drawSlide(pptx: PptxGenJS, s: DeckSlide, page: number, footer: string):
     if (s.note) { slide.addText(s.note, { x: MARGIN, y, w: W - 2 * MARGIN, h: 0.5, fontFace: FONT, fontSize: 14, color: MUTED }); y += 0.6; }
     const first = W - 2 * MARGIN - s.widths.reduce((t, n) => t + n, 0);
     const cell = (text: string, opts: Record<string, unknown>) => ({ text, options: { fontFace: FONT, fontSize: 13, ...opts } });
-    const head = s.head.map((h, i) => cell(h, { bold: true, color: 'FFFFFF', fill: { color: INK }, align: i === 0 ? 'left' : 'right' }));
-    const body = s.rows.map((r, ri) => r.map((v, i) => cell(v, { color: INK, align: i === 0 ? 'left' : 'right', fill: { color: ri % 2 ? 'F8FAFC' : 'FFFFFF' } })));
+    const head = s.head.map((h, i) => cell(h, { bold: true, color: 'FFFFFF', fill: { color: ink }, align: i === 0 ? 'left' : 'right' }));
+    const body = s.rows.map((r, ri) => r.map((v, i) => cell(v, { color: ink, align: i === 0 ? 'left' : 'right', fill: { color: ri % 2 ? 'F8FAFC' : 'FFFFFF' } })));
     slide.addTable([head, ...body] as never, { x: MARGIN, y, w: W - 2 * MARGIN, colW: [first, ...s.widths], rowH: 0.4, border: { type: 'solid', pt: 0.5, color: 'E2E8F0' } });
   } else {
     slide.addText(s.lines.map((l) => ({ text: l, options: { bullet: true, breakLine: true } })), {
-      x: MARGIN, y: 1.6, w: W - 2 * MARGIN, h: 4.8, fontFace: FONT, fontSize: 20, color: INK, valign: 'top', paraSpaceAfter: 12,
+      x: MARGIN, y: 1.6, w: W - 2 * MARGIN, h: 4.8, fontFace: FONT, fontSize: 20, color: ink, valign: 'top', paraSpaceAfter: 12,
     });
   }
 }
 
 /** The deck as a .pptx file. */
-export async function renderPpcAuditDeck(audit: PpcAudit, accountName: string): Promise<Buffer> {
+export async function renderPpcAuditDeck(audit: PpcAudit, accountName: string, brand: Branding | null = null): Promise<Buffer> {
+  const look: DeckLook = brand ? { ink: bare(brand.primary), accent: bare(brand.accent), name: brand.name, logo: brand.logo }
+    : { ink: INK, accent: ACCENT, name: 'Bid Bison', logo: null };
   const money = makeCurrencyFmt(audit.currency, getMarketplaceById(audit.marketplace_id)?.currency_code ?? '');
   const slides = deckModel(audit, accountName, money);
   const pptx = new PptxClass();
   pptx.layout = 'LAYOUT_WIDE';
   pptx.title = `PPC audit ${audit.period.from} to ${audit.period.to}`;
-  pptx.company = 'Bid Bison';
-  const footer = `Bid Bison PPC audit, ${audit.period.from} to ${audit.period.to}`;
-  slides.forEach((s, i) => drawSlide(pptx, s, i + 1, footer));
+  pptx.company = look.name;
+  const footer = `${look.name} PPC audit, ${audit.period.from} to ${audit.period.to}`;
+  slides.forEach((s, i) => drawSlide(pptx, s, i + 1, footer, look));
   const out = await pptx.write({ outputType: 'nodebuffer' });
   return Buffer.isBuffer(out) ? out : Buffer.from(out as ArrayBuffer);
 }
@@ -100,9 +107,10 @@ export async function ppcAuditDeckForUser(userId: string, marketplaceId: string,
   const user = await userRepository.findById(userId);
   if (!user?.db_name) return null;
   const dbName = user.db_name;
-  return deckCache.getOrLoad(`${dbName}:${marketplaceId}:${per.from}:${per.to}`, async () => {
+  const brand = await agencyBrandingService.forAccount(userId);
+  return deckCache.getOrLoad(`${dbName}:${marketplaceId}:${per.from}:${per.to}:b${brand?.version ?? 0}`, async () => {
     const audit = await cachedPpcAudit(dbName, marketplaceId, per);
     if (audit.unavailable.length) noteIncomplete();
-    return renderPpcAuditDeck(audit, String(user.name ?? ''));
+    return renderPpcAuditDeck(audit, String(user.name ?? ''), brand);
   });
 }

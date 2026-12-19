@@ -758,3 +758,18 @@ export const scheduledReports = mysqlTable('scheduled_reports', {
   index('idx-scheduled_reports-user').on(t.user_id, t.deleted_at),
   index('idx-scheduled_reports-due').on(t.enabled, t.deleted_at),
 ]);
+
+/**
+ * An agency's look on the reports its clients receive (services/agency-branding.service.ts, list
+ * #94): the name, two colours and a small logo (a PNG / JPEG data URL, at most 250 KB).
+ * One row per agency; `version` changes on every save so cached reports are rebuilt.
+ */
+export const agencyBranding = mysqlTable('agency_branding', {
+  user_id:    int('user_id').primaryKey(),
+  name:       varchar('name', { length: 80 }).notNull(),
+  primary:    varchar('primary_color', { length: 7 }).notNull(),
+  accent:     varchar('accent_color', { length: 7 }).notNull(),
+  logo:       mediumtext('logo_data'),
+  version:    bigint('version', { mode: 'number' }).notNull(),
+  updated_at: bigint('updated_at', { mode: 'number' }).notNull(),
+});

@@ -31,6 +31,7 @@ import targetingRoutes from '../routes/targeting.routes.js';
 import dayPartingRoutes from '../routes/day-parting.routes.js';
 import reportExportRoutes from '../routes/report-export.routes.js';
 import scheduledReportRoutes from '../routes/scheduled-report.routes.js';
+import agencyBrandingRoutes from '../routes/agency-branding.routes.js';
 import supportRoutes from '../routes/support.routes.js';
 import onboardingRoutes from '../routes/onboarding.routes.js';
 import accountNoticeRoutes from '../routes/account-notice.routes.js';
@@ -250,6 +251,7 @@ app.use('/api/v1', dataGuard, dayPartingRoutes);
 
 // ── Report export endpoints — JWT auth + export rate limit (20 req / 5 min) ─
 app.use('/api/v1', dataGuard, scheduledReportRoutes);
+app.use('/api/v1', dataGuard, agencyBrandingRoutes);
 app.use('/api/v1', exportLimiter, dataGuard, reportExportRoutes);
 
 // ── Agency broadcast — agencies apply rules/strategies to all their clients ──

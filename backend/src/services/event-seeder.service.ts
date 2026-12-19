@@ -40,7 +40,7 @@ import {
 } from '../repositories/event-seeder.repository.js';
 import { campaignSyncQueue } from '../lib/queue.js';
 import { pool } from '../config/db.js';
-import { quoteIdentifier, releaseOnMainDb } from './user-db-migration.service.js';
+import { quoteIdentifier, releaseOnMainDb, returnsSchemaService } from './user-db-migration.service.js';
 import { logger } from '../utils/logger.js';
 import { RETIRED_SP_EVENT_NAMES } from '../constants/sp-reports.js';
 import { jitterDay } from '../utils/jitter.util.js';
@@ -78,6 +78,8 @@ const SP_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: string
   { event_type: SP_REPORT, event_name: 'get_fba_myi_all_inventory_data' },
   { event_type: SP_REPORT, event_name: 'get_merchant_listings_all_data' },
   { event_type: SP_REPORT, event_name: 'get_afn_inventory_data' },
+  // FBA customer returns (Aakaar list #63 / #64): one request per day, by the return's own date.
+  { event_type: SP_REPORT, event_name: 'get_fba_fulfillment_customer_returns_data' },
 ];
 
 /**
@@ -559,6 +561,11 @@ export const eventSeederService = {
     profileId?:     string | null,
   ): Promise<void> {
     const templates = credentialType === 'SP-API' ? SP_DEFAULT_CONFIGS : ADV_DEFAULT_CONFIGS;
+    // The returns report needs its table; a tenant provisioned before it existed does not have it yet.
+    if (credentialType === 'SP-API') {
+      await returnsSchemaService.ensureForTenant(dbName)
+        .catch((err: Error) => logger.warn(`eventSeeder: returns table for ${dbName} failed: ${err.message}`));
+    }
 
     const configs: DefaultSchedulerConfigRow[] = templates.map((t) => ({
       event_type:          t.event_type,
@@ -990,6 +997,51 @@ export const aiStrategyReportBackfillService = {
     // silently until the next successful pass, so the failure must be visible.
     if (tenantsFailed > 0) logger.error(`${summary}; ${tenantsFailed} tenant(s) FAILED, their SB/SD reports may be empty`);
     else logger.info(summary);
+  },
+};
+
+/**
+ * Gives already-onboarded tenants the FBA customer-returns report (list #63 / #64). New and
+ * reconnecting accounts get it through SP_DEFAULT_CONFIGS; this is the same thing for the
+ * accounts connected before. It adds one SP report request per day per marketplace (about 30 on
+ * the first pass, then one a day), so it is OFF until RETURNS_REPORT_BACKFILL=true is set.
+ * Idempotent (insertDefaultSchedulerConfigs skips existing rows); per-tenant failures are logged.
+ */
+export const RETURNS_REPORT = 'get_fba_fulfillment_customer_returns_data';
+
+export const returnsReportBackfillService = {
+  async ensureForAllTenants(): Promise<void> {
+    if (process.env['RETURNS_REPORT_BACKFILL'] !== 'true') return;
+    const tenants = await userRepository.findActiveWithDb().catch(() => []);
+    let added = 0;
+    let failed = 0;
+    for (const tenant of tenants) {
+      if (!tenant.db_name) continue;
+      try {
+        const configs = await eventSeederRepository.getActiveConfigs(tenant.db_name);
+        const markets = new Map<string, DefaultSchedulerConfigRow>();
+        for (const c of configs) {
+          if (c.event_type !== SP_REPORT || !c.marketplace_id || markets.has(c.marketplace_id)) continue;
+          markets.set(c.marketplace_id, {
+            event_type: SP_REPORT, event_name: RETURNS_REPORT, marketplace_id: c.marketplace_id,
+            marketplace: c.marketplace, region: c.region, profile_id: null,
+            previous_days: 30, previous_status: 'active', update_daily_days: 7, update_daily_status: 'active',
+          });
+        }
+        if (markets.size) await returnsSchemaService.ensureForTenant(tenant.db_name);
+        let inserted = 0;
+        for (const row of markets.values()) inserted += await eventSeederRepository.insertDefaultSchedulerConfigs(tenant.db_name, [row]);
+        if (inserted > 0) {
+          added += inserted;
+          await eventSeederService.seedForUser(String(tenant.id), tenant.db_name).catch((err: Error) =>
+            logger.warn(`returnsReportBackfill: seedForUser failed for ${tenant.db_name} - ${err.message}`));
+        }
+      } catch (err) {
+        failed += 1;
+        logger.warn(`returnsReportBackfill: failed for tenant ${tenant.db_name} - ${(err as Error).message}`);
+      }
+    }
+    logger.info(`returnsReportBackfill: added ${added} returns configs across ${tenants.length} tenants (${failed} failed)`);
   },
 };
 

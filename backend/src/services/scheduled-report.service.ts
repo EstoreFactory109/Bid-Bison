@@ -10,6 +10,7 @@ import { userRepository } from '../repositories/user.repository.js';
 import { ppcAuditPdfForUser } from './ppc-audit.service.js';
 import { ppcAuditDeckForUser } from './ppc-audit-deck.service.js';
 import { sendScheduledReportEmail } from './mail.service.js';
+import { agencyBrandingService } from './agency-branding.service.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { clientErrorMessage } from '../utils/client-error.util.js';
 import { logger } from '../utils/logger.js';
@@ -40,7 +41,9 @@ async function deliver(r: ScheduledReportRow, nowMs: number): Promise<void> {
     : { content: await ppcAuditPdfForUser(String(r.user_id), r.marketplace_id, per), ext: 'pdf', type: 'application/pdf' };
   if (!attachment.content) throw new Error('There is no data for this account yet.');
   const account = String((user as { seller_name?: unknown }).seller_name || user.name || '');
+  const brand = await agencyBrandingService.forAccount(String(r.user_id));
   await sendScheduledReportEmail({
+    brand: brand ? { name: brand.name, primary: brand.primary, accent: brand.accent } : null,
     to: r.recipients,
     account,
     marketplace: getMarketplaceById(r.marketplace_id)?.name ?? r.marketplace_id,

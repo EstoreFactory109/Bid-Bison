@@ -779,3 +779,51 @@ describe('afnInventoryRows: GET_AFN_INVENTORY_DATA into fba_fulfilled_inventory'
     expect(afnInventoryRows([{ asin: 'B0X' }])).toEqual([]);
   });
 });
+
+describe('FBA customer returns (list #63 / #64)', () => {
+  const RETURN_COLS = [
+    'return_date', 'return_date_n', 'order_id', 'sku', 'asin', 'quantity', 'reason', 'detailed_disposition',
+    'license_plate_number', 'marketplace_id', 'region', 'system_event_process_id', 'created_at', 'updated_at',
+  ]
+  const conn = () => {
+    const inserts: { sql: string; params: unknown[] }[] = []
+    return {
+      inserts,
+      beginTransaction: async () => {},
+      commit: async () => {},
+      rollback: async () => {},
+      execute: async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('information_schema')) return [RETURN_COLS.map(COLUMN_NAME => ({ COLUMN_NAME }))]
+        if (/^\s*INSERT/i.test(sql)) inserts.push({ sql, params })
+        return [{}]
+      },
+    }
+  }
+
+  const REPORT = tsv(
+    'return-date\torder-id\tsku\tasin\tfnsku\tproduct-name\tquantity\tfulfillment-center-id\tdetailed-disposition\treason\tstatus\tlicense-plate-number\tcustomer-comments',
+    '2026-12-15T12:24:06+00:00\t112-1356815-0761828\t15433201\tB07PSKSFXT\tX00495O6P3\tSoft top bar\t1\tSDF6\tSELLABLE\tNOT_COMPATIBLE\tUnit returned to inventory\tLPNND68DN36ZM\tNot Compatible|text a buyer typed',
+  )
+
+  it('is stored in its own table', () => {
+    expect(SP_TABLE_MAP['get_fba_fulfillment_customer_returns_data']).toBe('fba_customer_returns')
+  })
+
+  it("parses Amazon's header and leaves the buyer's comment out of what is inserted", async () => {
+    const c = conn()
+    await saveTsv(c as never, 'fba_customer_returns', parseTsv(REPORT), 5, 'ATVPDKIKX0DER', 'na')
+    expect(c.inserts).toHaveLength(1)
+    const sql = c.inserts[0]!.sql
+    expect(sql).toMatch(/INSERT IGNORE INTO `fba_customer_returns`/)
+    expect(sql).not.toContain('customer_comments')
+    expect(c.inserts[0]!.params).not.toContain('Not Compatible|text a buyer typed')
+  })
+
+  it("gives each return the day it was received in the marketplace's own time zone", async () => {
+    const c = conn()
+    await saveTsv(c as never, 'fba_customer_returns', parseTsv(REPORT), 5, 'ATVPDKIKX0DER', 'na')
+    const cols = [...c.inserts[0]!.sql.matchAll(/`(\w+)`/g)].map(m => m[1]).slice(1)
+    const day = c.inserts[0]!.params[cols.indexOf('return_date_n')]
+    expect(day).toBe('2026-12-15')
+  })
+})
