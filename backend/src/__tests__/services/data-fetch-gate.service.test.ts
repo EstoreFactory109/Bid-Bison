@@ -38,6 +38,7 @@ vi.mock('../../lib/queue.js', () => ({
 import {
   dataFetchGate,
   isFetchAllowedRow,
+  isReportFetchAllowedRow,
   NO_CARD_FETCH_DAYS,
   RESUME_BACKFILL_DAYS,
   type FetchGateRow,
@@ -287,5 +288,38 @@ describe('seeding a paused account', () => {
     const seeded = vi.mocked(eventSeederRepository.getActiveConfigs).mock.calls.map((c) => c[0]);
     expect(seeded).toEqual(['esf_db_def_live']);
     expect(userRepository.markDataFetchPaused).toHaveBeenCalledWith('7');
+  });
+});
+
+describe('isReportFetchAllowedRow, an account linked to eStore Factory (central fetch, Step 4 finding)', () => {
+  const cancelled = { created_at: NOW - 400 * DAY, stripe_status: 'canceled' };
+  it('reports are fetched for a linked account whose Bid Bison plan was cancelled', () => {
+    expect(isReportFetchAllowedRow(seller({ ...cancelled, sf_user_id: '6b2185a7b8114d3d5a75507c' }), NOW)).toBe(true);
+  });
+  it('workers that act on Amazon stay off for it (rules, Autopilot, day-parting use isFetchAllowedRow)', () => {
+    expect(isFetchAllowedRow(seller({ ...cancelled, sf_user_id: '6b2185a7b8114d3d5a75507c' }), NOW)).toBe(false);
+  });
+  it('a deleted or closed linked account is not fetched', () => {
+    expect(isReportFetchAllowedRow(seller({ ...cancelled, sf_user_id: '6b2185a7b8114d3d5a75507c', deleted_at: NOW - DAY }), NOW)).toBe(false);
+  });
+  it('an unlinked account keeps the old rule', () => {
+    expect(isReportFetchAllowedRow(seller({ ...cancelled, sf_user_id: '' }), NOW)).toBe(false);
+    expect(isReportFetchAllowedRow(seller({ ...cancelled, sf_user_id: null }), NOW)).toBe(false);
+    expect(isReportFetchAllowedRow(seller({ created_at: NOW - 400 * DAY, stripe_status: 'active' }), NOW)).toBe(true);
+  });
+});
+
+describe('seedAll: a linked account with a cancelled Bid Bison plan is still seeded (reports only)', () => {
+  it('is seeded and never marked paused', async () => {
+    vi.mocked(userRepository.findActiveWithDb).mockResolvedValue([
+      { id: 192, db_name: 'esf_db_abc_linked', email: 'l@x.com', name: 'L' },
+    ]);
+    vi.mocked(userRepository.findFetchGateRow).mockResolvedValue(
+      gateRow({ id: 192, db_name: 'esf_db_abc_linked', stripe_status: 'canceled', sf_user_id: '6b2185a7b8114d3d5a75507c' }),
+    );
+    await eventSeederService.seedAll();
+    const seeded = vi.mocked(eventSeederRepository.getActiveConfigs).mock.calls.map((c) => c[0]);
+    expect(seeded).toContain('esf_db_abc_linked');
+    expect(userRepository.markDataFetchPaused).not.toHaveBeenCalledWith('192');
   });
 });

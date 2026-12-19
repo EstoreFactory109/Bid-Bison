@@ -48,7 +48,7 @@ import { ymdInZone, zoneMidnightMs } from '../utils/zone-time.util.js';
 import { TIMEZONE_BY_MARKETPLACE } from '../utils/marketplace.data.js';
 import {
   dataFetchGate,
-  isFetchAllowedRow,
+  isReportFetchAllowedRow,
   NO_CARD_FETCH_DAYS,
   RESUME_BACKFILL_DAYS,
 } from './data-fetch-gate.service.js';
@@ -711,7 +711,8 @@ export const eventSeederService = {
     // Checked here rather than only in seedAll so a credential (re)connect —
     // user-setting routes stay reachable on a locked account — cannot restart
     // fetching for a seller who is past the no-card window.
-    if (!(await dataFetchGate.isAllowed(userId))) {
+    // Reports only: an account linked to eStore Factory is seeded whatever its Bid Bison plan (isReportFetchAllowedRow).
+    if (!(await dataFetchGate.isReportFetchAllowed(userId))) {
       logger.info(`eventSeeder: seedForUser skipped userId=${userId}, no card, data fetching paused`);
       return 0;
     }
@@ -885,7 +886,7 @@ export const eventSeederService = {
     const row = await userRepository.findFetchGateRow(userId);
     if (!row) return true;
 
-    if (!isFetchAllowedRow(row)) {
+    if (!isReportFetchAllowedRow(row)) {
       if (row.data_fetch_paused_at == null && (await userRepository.markDataFetchPaused(userId))) {
         logger.info(`eventSeeder: data fetching paused userId=${userId}, no card after ${NO_CARD_FETCH_DAYS} days`);
       }

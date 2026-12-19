@@ -73,6 +73,21 @@ export interface FetchGateRow {
   /** 'esf' = eStore Factory bills this account; with deleted_at it decides the central-fetch rule below. */
   billing_owner?: string | null;
   deleted_at?: number | null;
+  /** Set when the account is linked to eStore Factory (its SellerQI user id). */
+  sf_user_id?: string | null;
+}
+
+/**
+ * Report downloads only (event seeding and the ts_pipeline report crons, FETCH_ALLOWED_SQL): an account linked to eStore Factory
+ * is fetched whatever its Bid Bison plan says, until it is deleted or closed (deleted_at), because SellerQI reads its Ads from
+ * Bid Bison (central fetch). Found in the Step 4 check (Dec 2026): account 192, a moved customer whose Bid Bison plan was
+ * cancelled, stopped being fetched on 16 Dec and SellerQI would have shown its Ads numbers frozen there.
+ * Workers that change things on Amazon (rules, Autopilot, day-parting, harvesting) keep isFetchAllowedRow: a cancelled
+ * Bid Bison plan never starts acting on the account again.
+ */
+export function isReportFetchAllowedRow(row: FetchGateRow, nowSec = Math.floor(Date.now() / 1000)): boolean {
+  if (String(row.sf_user_id ?? '').trim() && !Number(row.deleted_at ?? 0)) return true;
+  return isFetchAllowedRow(row, nowSec);
 }
 
 /** Pure rule — the unit-testable core of everything below. */
@@ -100,6 +115,17 @@ export const dataFetchGate = {
     try {
       const row = await userRepository.findFetchGateRow(userId);
       return row ? isFetchAllowedRow(row) : true;
+    } catch (err) {
+      logger.warn(`dataFetchGate: lookup failed userId=${userId}, allowing: ${String(err)}`);
+      return true;
+    }
+  },
+
+  /** Whether Amazon reports may be seeded / downloaded for this user (isReportFetchAllowedRow). Fails open like isAllowed. */
+  async isReportFetchAllowed(userId: string | number): Promise<boolean> {
+    try {
+      const row = await userRepository.findFetchGateRow(userId);
+      return row ? isReportFetchAllowedRow(row) : true;
     } catch (err) {
       logger.warn(`dataFetchGate: lookup failed userId=${userId}, allowing: ${String(err)}`);
       return true;
