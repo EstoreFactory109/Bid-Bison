@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { db } from '../config/db.js';
 import { users } from '../db/schema.js';
 import { USER_TYPE } from '../constants/user-types.js';
@@ -11,9 +11,9 @@ import { parseUserId } from '../lib/user-id.js';
  * These people sign in on eStore Factory, so the password set here is random and never shown to anyone.
  */
 
-export type EsfUserRow = { id: number; name: string; email: string; db_name: string | null; billing_owner: string | null };
+export type EsfUserRow = { id: number; name: string; email: string; db_name: string | null; billing_owner: string | null; data_only?: number };
 
-const columns = { id: users.id, name: users.name, email: users.email, db_name: users.db_name, billing_owner: users.billing_owner };
+const columns = { id: users.id, name: users.name, email: users.email, db_name: users.db_name, billing_owner: users.billing_owner, data_only: users.data_only };
 
 function isDuplicateKeyError(err: unknown): boolean {
   const e = err as { code?: string; cause?: { code?: string } };
@@ -41,7 +41,7 @@ async function link(id: number, sfUserId: string): Promise<void> {
 }
 
 async function create(input: {
-  sfUserId: string; email: string; firstName: string; lastName: string; phone: string | null;
+  sfUserId: string; email: string; firstName: string; lastName: string; phone: string | null; dataOnly?: boolean;
 }): Promise<EsfUserRow> {
   const now = Math.floor(Date.now() / 1000);
   const name = `${input.firstName} ${input.lastName}`.trim() || input.email;
@@ -60,6 +60,7 @@ async function create(input: {
       core_migration_status: 0,
       sf_user_id:            input.sfUserId,
       billing_owner:         'esf',
+      data_only:             input.dataOnly ? 1 : 0,
       created_at:            now,
       updated_at:            now,
     });
@@ -96,6 +97,57 @@ async function applyBilling(
     })
     .where(and(eq(users.id, userId), or(isNull(users.esf_billing_seq), lt(users.esf_billing_seq, seq))));
   return (result as { affectedRows?: number }).affectedRows === 1;
+}
+
+/** A data-only account (central fetch) gets a live plan: it is now the person's own. -> true when this call converted it. */
+async function convertDataOnly(id: number): Promise<boolean> {
+  const now = Math.floor(Date.now() / 1000);
+  const [result] = await db.update(users)
+    .set({ data_only: 0, data_only_converted_at: now, updated_at: now })
+    .where(and(eq(users.id, id), eq(users.data_only, 1)));
+  return (result as { affectedRows?: number }).affectedRows === 1;
+}
+
+/**
+ * eStore Factory deleted the person: a data-only account stops being fetched. Soft delete only (status 0, deleted_at), with
+ * stripe_status 'canceled' and data_only 0 so FETCH_ALLOWED_SQL / the data-fetch gate block it. Nothing is deleted.
+ * -> true when this call closed it.
+ */
+async function closeDataOnly(id: number): Promise<boolean> {
+  const now = Math.floor(Date.now() / 1000);
+  const [result] = await db.update(users)
+    .set({ data_only: 0, stripe_status: 'canceled', status: 0, deleted_at: now, updated_at: now })
+    .where(and(eq(users.id, id), eq(users.data_only, 1)));
+  return (result as { affectedRows?: number }).affectedRows === 1;
+}
+
+/**
+ * eStore Factory starts or stops serving this account (users.esf_served_at). While set, its reports are fetched whatever its
+ * Bid Bison plan says (isReportFetchAllowedRow). updated_at is left alone (it orders the admin list and the report crons).
+ * -> true when this call changed it.
+ */
+async function setServed(id: number, served: boolean): Promise<boolean> {
+  const [result] = await db.update(users)
+    .set({ esf_served_at: served ? Math.floor(Date.now() / 1000) : null })
+    .where(and(eq(users.id, id), served ? isNull(users.esf_served_at) : isNotNull(users.esf_served_at)));
+  return (result as { affectedRows?: number }).affectedRows === 1;
+}
+
+/** True for a data-only account (eStore Factory's central fetch): fetched, but not a Bid Bison customer. */
+async function isDataOnly(userId: string | number): Promise<boolean> {
+  const id = parseUserId(userId);
+  if (id === null) return false;
+  const rows = await db.select({ data_only: users.data_only }).from(users).where(eq(users.id, id)).limit(1);
+  return Number(rows[0]?.data_only ?? 0) === 1;
+}
+
+/** True when any of these addresses belongs to a data-only account (lower-cased compare). */
+async function anyDataOnlyEmail(emails: string[]): Promise<boolean> {
+  const list = [...new Set(emails.map((e) => e.trim().toLowerCase()).filter(Boolean))];
+  if (list.length === 0) return false;
+  const rows = await db.select({ id: users.id }).from(users)
+    .where(and(inArray(sql`LOWER(${users.email})`, list), eq(users.data_only, 1))).limit(1);
+  return rows.length > 0;
 }
 
 /** True when eStore Factory runs this account's billing. */
@@ -162,4 +214,4 @@ async function linkOnly(id: number, email: string, sfUserId: string): Promise<Li
   return (result as { affectedRows?: number })?.affectedRows ? 'linked' : 'other_account';
 }
 
-export const esfAccountRepository = { findBySfUserId, findByEmail, link, linkOnly, listForMove, create, applyBilling, isEsfBilled, isEsfBilledCustomer };
+export const esfAccountRepository = { findBySfUserId, findByEmail, link, linkOnly, listForMove, create, applyBilling, isEsfBilled, isEsfBilledCustomer, convertDataOnly, closeDataOnly, setServed, isDataOnly, anyDataOnlyEmail };

@@ -107,7 +107,7 @@ app.use(
     credentials:          true,
     methods:              ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders:       ['Content-Type', 'Authorization', 'X-Correlation-ID'],
-    exposedHeaders:       ['X-Correlation-ID'],
+    exposedHeaders:       ['X-Correlation-ID', 'X-Data-Through'],
     optionsSuccessStatus: 200,  // IE11 / older browser compatibility
   }),
 );

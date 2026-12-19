@@ -38,6 +38,7 @@ vi.mock('../../lib/queue.js', () => ({
 import {
   dataFetchGate,
   isFetchAllowedRow,
+  isReportFetchAllowedRow,
   NO_CARD_FETCH_DAYS,
   RESUME_BACKFILL_DAYS,
   type FetchGateRow,
@@ -81,6 +82,25 @@ beforeEach(() => {
   r.bulkInsertEvents.mockResolvedValue(0);
   r.syncPendingReportsCount.mockResolvedValue(undefined);
   r.deactivatePreviousStatus.mockResolvedValue(undefined);
+});
+
+describe('isFetchAllowedRow, a data-only account (central fetch)', () => {
+  it('is always fetched, with no card and long past 30 days', () => {
+    expect(isFetchAllowedRow(seller({ created_at: NOW - 400 * DAY, data_only: 1 }), NOW)).toBe(true);
+    expect(isFetchAllowedRow(seller({ created_at: NOW - 400 * DAY, data_only: 0 }), NOW)).toBe(false);
+  });
+});
+
+describe('isFetchAllowedRow, an account eStore Factory bills (central fetch)', () => {
+  it('is fetched after its Bid Bison plan ended, until it is deleted', () => {
+    expect(isFetchAllowedRow(seller({ created_at: NOW - 400 * DAY, stripe_status: 'canceled', billing_owner: 'esf' }), NOW)).toBe(true);
+    expect(isFetchAllowedRow(seller({ created_at: NOW - 400 * DAY, stripe_status: 'canceled', billing_owner: 'esf', deleted_at: NOW - DAY }), NOW)).toBe(false);
+  });
+
+  it('a moved account still billed by Bid Bison keeps the usual rule', () => {
+    expect(isFetchAllowedRow(seller({ created_at: NOW - 400 * DAY, stripe_status: 'canceled', billing_owner: 'bidbison' }), NOW)).toBe(false);
+    expect(isFetchAllowedRow(seller({ created_at: NOW - 400 * DAY, stripe_status: 'canceled', billing_owner: null }), NOW)).toBe(false);
+  });
 });
 
 describe('isFetchAllowedRow, a seller with no card', () => {
@@ -268,5 +288,42 @@ describe('seeding a paused account', () => {
     const seeded = vi.mocked(eventSeederRepository.getActiveConfigs).mock.calls.map((c) => c[0]);
     expect(seeded).toEqual(['esf_db_def_live']);
     expect(userRepository.markDataFetchPaused).toHaveBeenCalledWith('7');
+  });
+});
+
+describe('isReportFetchAllowedRow, an account eStore Factory serves (central fetch, existing-accounts cleanup)', () => {
+  const cancelled = { created_at: NOW - 400 * DAY, stripe_status: 'canceled', sf_user_id: '6b2185a7b8114d3d5a75507c' };
+  it('reports are fetched for a served account whose Bid Bison plan was cancelled', () => {
+    expect(isReportFetchAllowedRow(seller({ ...cancelled, esf_served_at: NOW - DAY }), NOW)).toBe(true);
+  });
+  it('a linked account eStore Factory does not serve keeps the plan rule (the 262 stay stopped)', () => {
+    expect(isReportFetchAllowedRow(seller(cancelled), NOW)).toBe(false);
+    expect(isReportFetchAllowedRow(seller({ ...cancelled, esf_served_at: null }), NOW)).toBe(false);
+    expect(isReportFetchAllowedRow(seller({ ...cancelled, esf_served_at: 0 }), NOW)).toBe(false);
+  });
+  it('workers that act on Amazon stay off for a served account (rules, Autopilot, day-parting use isFetchAllowedRow)', () => {
+    expect(isFetchAllowedRow(seller({ ...cancelled, esf_served_at: NOW - DAY }), NOW)).toBe(false);
+  });
+  it('a deleted or closed served account is not fetched', () => {
+    expect(isReportFetchAllowedRow(seller({ ...cancelled, esf_served_at: NOW - DAY, deleted_at: NOW - DAY }), NOW)).toBe(false);
+  });
+  it('a paying linked account is fetched as before, served or not', () => {
+    expect(isReportFetchAllowedRow(seller({ ...cancelled, stripe_status: 'active' }), NOW)).toBe(true);
+    expect(isReportFetchAllowedRow(seller({ ...cancelled, stripe_status: 'trialing' }), NOW)).toBe(true);
+  });
+});
+
+describe('seedAll: a served account with a cancelled Bid Bison plan is still seeded (reports only)', () => {
+  it('is seeded and never marked paused', async () => {
+    vi.mocked(userRepository.findActiveWithDb).mockResolvedValue([
+      { id: 192, db_name: 'esf_db_abc_linked', email: 'l@x.com', name: 'L' },
+    ]);
+    vi.mocked(userRepository.findFetchGateRow).mockResolvedValue(
+      gateRow({ id: 192, db_name: 'esf_db_abc_linked', stripe_status: 'canceled', sf_user_id: '6b2185a7b8114d3d5a75507c', esf_served_at: NOW }),
+    );
+    await eventSeederService.seedAll();
+    const seeded = vi.mocked(eventSeederRepository.getActiveConfigs).mock.calls.map((c) => c[0]);
+    expect(seeded).toContain('esf_db_abc_linked');
+    expect(userRepository.markDataFetchPaused).not.toHaveBeenCalledWith('192');
   });
 });

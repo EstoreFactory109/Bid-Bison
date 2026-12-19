@@ -4,7 +4,7 @@
  */import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('../../repositories/esf-account.repository.js', () => ({
-  esfAccountRepository: { findBySfUserId: vi.fn(), findByEmail: vi.fn(), link: vi.fn(), linkOnly: vi.fn(), listForMove: vi.fn(), create: vi.fn(), applyBilling: vi.fn() },
+  esfAccountRepository: { findBySfUserId: vi.fn(), findByEmail: vi.fn(), link: vi.fn(), linkOnly: vi.fn(), listForMove: vi.fn(), create: vi.fn(), applyBilling: vi.fn(), closeDataOnly: vi.fn(), setServed: vi.fn() },
 }));
 vi.mock('../../repositories/subscription.repository.js', () => ({
   subscriptionRepository: { getPlanByStripePrice: vi.fn(async () => ({ id: 7 })), upsertSubscription: vi.fn() },
@@ -171,5 +171,66 @@ describe('exportConnections (a moved customer\'s Amazon connections)', () => {
   it('no tenant DB = no connections', async () => {
     vi.mocked(repo.findBySfUserId).mockResolvedValue({ id: 10, db_name: null } as never);
     expect(await svc.exportConnections({ appUserRef: '10', sfUserId: 'sf-1' })).toEqual({ spApi: [], ads: [] });
+  });
+});
+
+describe('closeAccount', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('closes a data-only account eStore Factory deleted, from the outbox wrapper or a bare body', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ id: 20, data_only: 1 } as never);
+    vi.mocked(repo.closeDataOnly).mockResolvedValue(true);
+    await expect(svc.closeAccount({ id: 'm1', type: 'account.closed', data: { sfUserId: 'esf-u1' } })).resolves.toEqual({ closed: true });
+    expect(repo.findBySfUserId).toHaveBeenCalledWith('esf-u1');
+    expect(repo.closeDataOnly).toHaveBeenCalledWith(20);
+    await expect(svc.closeAccount({ sfUserId: 'esf-u1' })).resolves.toEqual({ closed: true });
+  });
+
+  it('leaves a customer\'s own account alone and answers for an unknown person', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValueOnce({ id: 21, data_only: 0 } as never);
+    await expect(svc.closeAccount({ sfUserId: 'esf-u2' })).resolves.toEqual({ closed: false, reason: 'customer' });
+    vi.mocked(repo.findBySfUserId).mockResolvedValueOnce(undefined);
+    await expect(svc.closeAccount({ sfUserId: 'esf-u3' })).resolves.toEqual({ closed: false, reason: 'unknown' });
+    expect(repo.closeDataOnly).not.toHaveBeenCalled();
+  });
+
+  it('refuses a body without a person', async () => {
+    await expect(svc.closeAccount({})).rejects.toBeInstanceOf(InternalRequestError);
+  });
+});
+
+const { eventSeederService } = await import('../../services/event-seeder.service.js');
+
+describe('setServed (eStore Factory starts or stops serving a linked account)', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('sets the mark and re-checks the fetch state, from the outbox wrapper or a bare body', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ id: 30 } as never);
+    vi.mocked(repo.setServed).mockResolvedValue(true);
+    await expect(svc.setServed({ id: 'm1', type: 'account.served', data: { sfUserId: 'esf-u1', served: true } }))
+      .resolves.toEqual({ applied: true, changed: true });
+    expect(repo.setServed).toHaveBeenCalledWith(30, true);
+    expect(eventSeederService.reconcileFetchState).toHaveBeenCalledWith('30');
+    await expect(svc.setServed({ sfUserId: 'esf-u1', served: false })).resolves.toEqual({ applied: true, changed: true });
+    expect(repo.setServed).toHaveBeenLastCalledWith(30, false);
+  });
+
+  it('answers for an unknown person without error (the outbox does not retry it)', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue(undefined);
+    await expect(svc.setServed({ sfUserId: 'esf-u9', served: true })).resolves.toEqual({ applied: false, reason: 'unknown' });
+    expect(repo.setServed).not.toHaveBeenCalled();
+    expect(eventSeederService.reconcileFetchState).not.toHaveBeenCalled();
+  });
+
+  it('a failed fetch-state check never fails the answer', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ id: 31 } as never);
+    vi.mocked(repo.setServed).mockResolvedValue(false);
+    vi.mocked(eventSeederService.reconcileFetchState).mockRejectedValueOnce(new Error('db down'));
+    await expect(svc.setServed({ sfUserId: 'esf-u2', served: true })).resolves.toEqual({ applied: true, changed: false });
+  });
+
+  it('refuses a body without a person or a served flag', async () => {
+    await expect(svc.setServed({ sfUserId: 'esf-u1' })).rejects.toBeInstanceOf(InternalRequestError);
+    await expect(svc.setServed({ served: true })).rejects.toBeInstanceOf(InternalRequestError);
   });
 });

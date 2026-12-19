@@ -1,13 +1,18 @@
 import mysql from 'mysql2/promise';
 import { RETENTION_EDGE_DAYS, RETENTION_LIMITED_TYPES } from '../utils/advRetention';
+import { sharedHolds } from '../utils/sharedOrders';
 import { UserRow, EventRow, ParsedEventDetails, SP_CREDENTIALS, ADV_CREDENTIALS, ADVERTISING_REPORT } from '../types';
 
 // ─── Master DB ───────────────────────────────────────────────────────────────
 
 /**
- * Users whose background Amazon fetching may run — the SQL twin of
- * isFetchAllowedRow in backend/src/services/data-fetch-gate.service.ts, which
- * this package cannot import. Keep the two in sync.
+ * Users whose Amazon REPORTS may be fetched — the SQL twin of
+ * isReportFetchAllowedRow in backend/src/services/data-fetch-gate.service.ts, which
+ * this package cannot import. Keep the two in sync. (This package only downloads
+ * reports; workers that act on Amazon use the narrower isFetchAllowedRow.)
+ * An account eStore Factory serves (esf_served_at) is fetched whatever its Bid Bison
+ * plan says, until deleted or closed: SellerQI reads its Ads from Bid Bison. Being
+ * linked alone (sf_user_id) is not enough.
  *
  * A seller (3) or organization (4) with no live card-backed subscription gets 30
  * days of fetching from signup, then nothing until a card is added. Admins,
@@ -17,7 +22,10 @@ import { UserRow, EventRow, ParsedEventDetails, SP_CREDENTIALS, ADV_CREDENTIALS,
  * stops at once.
  */
 export const FETCH_ALLOWED_SQL = `(
-      users.user_type NOT IN (3, 4)
+      COALESCE(users.data_only, 0) = 1
+      OR (users.billing_owner = 'esf' AND COALESCE(users.deleted_at, 0) = 0)
+      OR (COALESCE(users.esf_served_at, 0) > 0 AND COALESCE(users.deleted_at, 0) = 0)
+      OR users.user_type NOT IN (3, 4)
       OR COALESCE(users.parent, 0) <> 0
       OR EXISTS (SELECT 1 FROM agency_seller_mapping m
                   WHERE m.seller_id = users.id AND m.agency_id <> 0)
@@ -159,11 +167,24 @@ export async function getNewestAdvDays(conn: mysql.Connection, profileId: string
   return new Map((rows as mysql.RowDataPacket[]).filter((r) => r['d']).map((r) => [String(r['event_name']), String(r['d'])]));
 }
 
+/**
+ * BIDBISON_SHARED_ORDERS=shared: a new orders event waits SHARED_ORDERS_WAIT_HOURS for eStore Factory's shared file
+ * (crons/sharedDocuments.ts closes it when one covers its day); after that Amazon is asked as before. Empty otherwise,
+ * and empty for an account not linked to eStore Factory (`holdShared` false): no file can ever come for it.
+ */
+function sharedOrdersHoldSql(holdShared: boolean): string {
+  if (!holdShared) return '';
+  return sharedHolds()
+    .map((h) => ` AND NOT (LOWER(event_name) = '${h.event}' AND COALESCE(created_at, 0) > UNIX_TIMESTAMP() - ${h.seconds})`)
+    .join('');
+}
+
 export async function getPhase1Events(
   conn: mysql.Connection,
   eventType: string,
   limit: number,
   profileId?: string,
+  holdShared = false,
 ): Promise<EventRow[]> {
   // Phase 1: PENDING events with no report_id yet
   // LIMIT interpolated directly — mysql2 execute() can fail with LIMIT ? on some MySQL versions
@@ -184,7 +205,7 @@ export async function getPhase1Events(
       AND status       = 1
       AND retry_count  < 3
       AND (retry_count = 0 OR updated_at <= UNIX_TIMESTAMP() - retry_count * ${RETRY_BACKOFF_SECONDS})
-      AND ${NO_REPORT_ID_SQL}${profCond}
+      AND ${NO_REPORT_ID_SQL}${profCond}${sharedOrdersHoldSql(holdShared)}
     ORDER BY priority ASC, ${RETENTION_EDGE_FIRST_SQL}, event_date DESC, id ASC
     LIMIT ${safeLimit}
   `, [eventType]);

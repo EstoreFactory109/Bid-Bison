@@ -96,7 +96,8 @@ export const esfSessionService = {
     let user = admin;
     if (!user) {
       const row = await esfAccountRepository.findBySfUserId(claims.sub);
-      if (!row) throw new EsfSessionError(404, 'ESF_NOT_PROVISIONED', 'Your Bid Bison account is still being set up.');
+      // A data-only account is fetched for eStore Factory only: the person has not picked Bid Bison.
+      if (!row || Number(row.data_only) === 1) throw new EsfSessionError(404, 'ESF_NOT_PROVISIONED', 'Your Bid Bison account is still being set up.');
       user = await userRepository.findById(row.id);
       if (!user || user.deleted_at) throw new EsfSessionError(404, 'ESF_NOT_PROVISIONED', 'Your Bid Bison account is still being set up.');
     }

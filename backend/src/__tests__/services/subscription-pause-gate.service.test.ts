@@ -33,6 +33,11 @@ describe('subscriptionPauseGate', () => {
     expect(await subscriptionPauseGate.isPaused(1)).toBe(false);
   });
 
+  it('always skips Amazon-changing work for a data-only account (central fetch)', async () => {
+    limit.mockResolvedValue([{ paused_until: null, data_only: 1 }]);
+    expect(await subscriptionPauseGate.shouldSkip(1, 'rule-evaluation')).toBe(true);
+  });
+
   it('fails open on a lookup error', async () => {
     limit.mockRejectedValue(new Error('db down'));
     expect(await subscriptionPauseGate.shouldSkip(1, 'rule-evaluation')).toBe(false);

@@ -20,10 +20,12 @@ export const subscriptionPauseGate = {
     if (id === null) return false;
     try {
       const rows = await db
-        .select({ paused_until: users.subscription_paused_until })
+        .select({ paused_until: users.subscription_paused_until, data_only: users.data_only })
         .from(users)
         .where(eq(users.id, id))
         .limit(1);
+      // A data-only account (eStore Factory's central fetch) is fetched only: nothing ever changes its Amazon account.
+      if (Number(rows[0]?.data_only ?? 0) === 1) return true;
       return isPausedNow(rows[0]?.paused_until, Math.floor(Date.now() / 1000));
     } catch (err) {
       logger.warn(`subscriptionPauseGate: lookup failed userId=${userId}, treating as not paused: ${String(err)}`);

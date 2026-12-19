@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('../../repositories/esf-account.repository.js', () => ({
-  esfAccountRepository: { findBySfUserId: vi.fn(), findByEmail: vi.fn(), link: vi.fn(), linkOnly: vi.fn(), listForMove: vi.fn(), create: vi.fn(), applyBilling: vi.fn() },
+  esfAccountRepository: { findBySfUserId: vi.fn(), findByEmail: vi.fn(), link: vi.fn(), linkOnly: vi.fn(), listForMove: vi.fn(), create: vi.fn(), applyBilling: vi.fn(), convertDataOnly: vi.fn() },
 }));
 vi.mock('../../repositories/subscription.repository.js', () => ({
   subscriptionRepository: { getPlanByStripePrice: vi.fn(async () => ({ id: 7 })), upsertSubscription: vi.fn() },
@@ -75,6 +75,67 @@ const row = { id: 501, name: 'Ada Lovelace', email: 'ada@example.com', db_name: 
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(repo.applyBilling).mockResolvedValue(true);
+});
+
+describe('data-only push (central fetch)', () => {
+  const dataOnly = (over: Record<string, unknown> = {}) => {
+    const p = push({ dataOnly: true, ...over }) as { data: Record<string, unknown> };
+    delete p.data['billing'];
+    return p;
+  };
+
+  it('creates a data-only row, stores the Ads connection, sends no plan and no notice', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValueOnce(undefined).mockResolvedValue({ ...row, data_only: 1 });
+    vi.mocked(repo.findByEmail).mockResolvedValue(undefined);
+    vi.mocked(repo.create).mockResolvedValue({ ...row, db_name: null, data_only: 1 });
+    const result = await svc.provisionAccount(dataOnly());
+    expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({ sfUserId: 'esf-u1', dataOnly: true }));
+    expect(repo.applyBilling).not.toHaveBeenCalled();
+    expect(settings.writeAdsCredential).toHaveBeenCalled();
+    expect(settings.notifyAccountConnected).not.toHaveBeenCalled();
+    expect(schedulerService.registerForUser).toHaveBeenCalledWith('501', 'esf_db_abc_ada');
+    expect(result).toMatchObject({ appUserRef: '501', dataOnly: true });
+  });
+
+  it('makes no database while there are no Ads to fetch', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue(undefined);
+    vi.mocked(repo.findByEmail).mockResolvedValue(undefined);
+    vi.mocked(repo.create).mockResolvedValue({ ...row, db_name: null, data_only: 1 });
+    const p = dataOnly(); (p.data['amazon'] as { ads: unknown[] }).ads = [];
+    const result = await svc.provisionAccount(p);
+    expect(dbProvisionerService.provisionUserDb).not.toHaveBeenCalled();
+    expect(result).toEqual({ appUserRef: '501', connected: [], skipped: [], dataOnly: true });
+  });
+
+  it('never takes over an existing account found by email: refused, nothing linked or created', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue(undefined);
+    vi.mocked(repo.findByEmail).mockResolvedValue({ ...row, sf_user_id: null, stripe_status: 'canceled', stripe_renewal_date: null, data_only: 0 });
+    await expect(svc.provisionAccount(dataOnly())).rejects.toMatchObject({ status: 409 });
+    expect(repo.create).not.toHaveBeenCalled();
+    expect(repo.link).not.toHaveBeenCalled();
+  });
+
+  it('a real push (with billing) turns a data-only account into the person\'s own', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row, data_only: 1 });
+    vi.mocked(repo.convertDataOnly).mockResolvedValue(true);
+    const result = await svc.provisionAccount(push());
+    expect(repo.convertDataOnly).toHaveBeenCalledWith(501);
+    expect(repo.applyBilling).toHaveBeenCalled();
+    expect(settings.notifyAccountConnected).toHaveBeenCalled();
+    expect(result).toMatchObject({ activated: true });
+  });
+
+  it('a push without billing that is not data-only is refused', async () => {
+    const p = push() as { data: Record<string, unknown> }; delete p.data['billing'];
+    await expect(svc.provisionAccount(p)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('billing state for a data-only account is ignored', async () => {
+    vi.mocked(repo.findBySfUserId).mockResolvedValue({ ...row, data_only: 1 });
+    const state = { data: { sfUserId: 'esf-u1', billing: (push() as { data: { billing: unknown } }).data.billing } };
+    expect(await svc.applyBillingState(state)).toEqual({ applied: false });
+    expect(repo.applyBilling).not.toHaveBeenCalled();
+  });
 });
 
 describe('account push', () => {
@@ -335,5 +396,15 @@ describe('pushed connections without full details (accounts SellerQI connected b
     });
     expect(profileDetails(amazonProfiles, '222')).toBeNull();
     expect(profileDetails(null as unknown as unknown[], '111')).toBeNull();
+  });
+});
+
+describe('connected emails on a repeated push', () => {
+  it('only marketplaces this push connected first, all on activation, none when unreadable', async () => {
+    const { connectedEmailMarkets } = await import('../../services/internal-provisioning.service.js');
+    expect(connectedEmailMarkets(['US', 'CA', 'US'], new Set(['US']), false)).toEqual(['CA']);
+    expect(connectedEmailMarkets(['US'], new Set(['US']), false)).toEqual([]);
+    expect(connectedEmailMarkets(['US', 'CA'], new Set(['US']), true)).toEqual(['US', 'CA']);
+    expect(connectedEmailMarkets(['US'], null, false)).toEqual([]);
   });
 });

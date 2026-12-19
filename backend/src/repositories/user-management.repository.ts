@@ -8,6 +8,9 @@ import { userRepository } from './user.repository.js';
 import { INTERNAL_USER_TYPES, USER_TYPE, userTypeFromBody } from '../constants/user-types.js';
 import { SEARCH_SEPARATORS, likeContains, normaliseSearch, squashSeparators } from '../utils/search-text.util.js';
 
+// Not deleted, and not a data-only account (eStore Factory's central fetch: fetched, but not a Bid Bison customer).
+const LIVE_CUSTOMER = and(isNull(users.deleted_at), eq(users.data_only, 0))!;
+
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
 
@@ -223,7 +226,7 @@ export const userManagementRepository = {
     const size   = clampSize(opts.pageSize ?? DEFAULT_PAGE_SIZE);
     const offset = (page - 1) * size;
 
-    const conditions = [isNull(users.deleted_at), notInArray(users.user_type, INTERNAL_USER_TYPES)];
+    const conditions = [LIVE_CUSTOMER, notInArray(users.user_type, INTERNAL_USER_TYPES)];
     if (opts.userType !== undefined) {
       conditions.push(eq(users.user_type, opts.userType));
     }
@@ -277,7 +280,7 @@ export const userManagementRepository = {
     /** Acquisition source (users.acq_source). 'unknown' = signed up before tracking existed. */
     source?: string;
   }): Promise<User[]> {
-    const conditions = [isNull(users.deleted_at), notInArray(users.user_type, INTERNAL_USER_TYPES)];
+    const conditions = [LIVE_CUSTOMER, notInArray(users.user_type, INTERNAL_USER_TYPES)];
     if (opts.userType !== undefined) {
       conditions.push(eq(users.user_type, opts.userType));
     }
@@ -316,7 +319,7 @@ export const userManagementRepository = {
       .select({ id: users.id, db_name: users.db_name })
       .from(users)
       .where(and(
-        isNull(users.deleted_at),
+        LIVE_CUSTOMER,
         notInArray(users.user_type, INTERNAL_USER_TYPES),
         eq(users.migration_status, 1),
         isNotNull(users.db_name),
@@ -459,7 +462,7 @@ export const userManagementRepository = {
   async findSellersByIds(ids: Array<string | number>): Promise<User[]> {
     const nums = ids.map(id => parseUserId(id)).filter((x): x is number => x !== null);
     if (nums.length === 0) return [];
-    return db.select().from(users).where(and(inArray(users.id, nums), isNull(users.deleted_at)));
+    return db.select().from(users).where(and(inArray(users.id, nums), LIVE_CUSTOMER));
   },
 
   /** Paginated + searchable variant of findSellersByIds, for the agency's own client list UI. */
@@ -474,7 +477,7 @@ export const userManagementRepository = {
     const size   = clampSize(opts.pageSize ?? DEFAULT_PAGE_SIZE);
     const offset = (page - 1) * size;
 
-    const conditions = [inArray(users.id, nums), isNull(users.deleted_at)];
+    const conditions = [inArray(users.id, nums), LIVE_CUSTOMER];
     const searchCond = searchCondition(opts.search, AGENCY_CLIENT_SEARCH_COLUMNS);
     if (searchCond) conditions.push(searchCond);
     const where = and(...conditions);
@@ -492,7 +495,7 @@ export const userManagementRepository = {
       .select({ id: users.id, name: users.name, email: users.email })
       .from(users)
       .where(and(
-        isNull(users.deleted_at),
+        LIVE_CUSTOMER,
         or(
           eq(users.user_type, USER_TYPE.ROLE_SELLER),
           eq(users.user_type, USER_TYPE.ROLE_ORGANIZATION),
@@ -589,17 +592,17 @@ export const userManagementRepository = {
     const [totalRows, agencyRows, extraRows, planRows] = await Promise.all([
       db.select({ count: sql<number>`COUNT(*)` })
         .from(users)
-        .where(isNull(users.deleted_at)),
+        .where(LIVE_CUSTOMER),
       db.select({ count: sql<number>`COUNT(*)` })
         .from(users)
-        .where(and(isNull(users.deleted_at), eq(users.user_type, USER_TYPE.ROLE_USER))),
+        .where(and(LIVE_CUSTOMER, eq(users.user_type, USER_TYPE.ROLE_USER))),
       // Autopilot on / ESF Pro plan. Fails soft until the boot-time schema sync adds the column.
       db.select({
           autopilot: sql<number>`SUM(${users.autopilot_status} IN ('auto','suggest'))`,
           esf: sql<number>`SUM(${users.managed_plan_at} IS NOT NULL)`,
         })
         .from(users)
-        .where(and(isNull(users.deleted_at), notInArray(users.user_type, INTERNAL_USER_TYPES)))
+        .where(and(LIVE_CUSTOMER, notInArray(users.user_type, INTERNAL_USER_TYPES)))
         .catch(() => [{ autopilot: 0, esf: 0 }]),
       // Plan pills, each the same condition its filter uses. Fails soft (zeros) until the
       // boot-time schema sync adds the payment columns.
@@ -612,7 +615,7 @@ export const userManagementRepository = {
           expired:        sql<number>`SUM(${users.stripe_status} IN ('past_due','incomplete_expired','unpaid') AND ${STRIPE_BILLED})`,
         })
         .from(users)
-        .where(and(isNull(users.deleted_at), notInArray(users.user_type, INTERNAL_USER_TYPES)))
+        .where(and(LIVE_CUSTOMER, notInArray(users.user_type, INTERNAL_USER_TYPES)))
         .catch(() => [{ active: 0, agency_clients: 0, trialing: 0, canceling: 0, canceled: 0, expired: 0 }]),
     ]);
 
@@ -637,7 +640,7 @@ export const userManagementRepository = {
       .select({ id: users.id, stripe_id: users.stripe_id })
       .from(users)
       .where(and(
-        isNull(users.deleted_at),
+        LIVE_CUSTOMER,
         inArray(users.user_type, [USER_TYPE.ROLE_SELLER, USER_TYPE.ROLE_ORGANIZATION]),
         isNotNull(users.stripe_id),
         ne(users.stripe_id, ''),
@@ -673,7 +676,7 @@ export const userManagementRepository = {
     const rows = await db
       .select({ source: sourceExpr, count: sql<number>`COUNT(*)` })
       .from(users)
-      .where(and(isNull(users.deleted_at), notInArray(users.user_type, INTERNAL_USER_TYPES)))
+      .where(and(LIVE_CUSTOMER, notInArray(users.user_type, INTERNAL_USER_TYPES)))
       .groupBy(sourceExpr)
       .orderBy(desc(sql<number>`COUNT(*)`));
     return rows.map(r => ({ source: String(r.source), count: Number(r.count ?? 0) }));
@@ -686,7 +689,7 @@ export const userManagementRepository = {
         count: sql<number>`COUNT(*)`,
       })
       .from(users)
-      .where(isNull(users.deleted_at))
+      .where(LIVE_CUSTOMER)
       .groupBy(sql`COALESCE(NULLIF(${users.country_code}, ''), 'Unknown')`)
       .orderBy(desc(sql<number>`COUNT(*)`));
 

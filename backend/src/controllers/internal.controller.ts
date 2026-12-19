@@ -1,6 +1,11 @@
+import { esfDataStateService } from '../services/esf-data-state.service.js';
 import type { Request, Response } from 'express';
 import { InternalRequestError, internalProvisioningService } from '../services/internal-provisioning.service.js';
 import { firstFetchStatusService } from '../services/first-fetch-status.service.js';
+import { esfSharedDocumentsService } from '../services/esf-shared-documents.service.js';
+import { esfSharedAdsService } from '../services/esf-shared-ads.service.js';
+import { esfAdsRowsService } from '../services/esf-ads-rows.service.js';
+import { esfAdsProductService } from '../services/esf-ads-product.service.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -80,6 +85,24 @@ export const internalController = {
     }
   },
 
+  /** eStore Factory deleted the person: a data-only account stops being fetched. */
+  async closeAccount(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await internalProvisioningService.closeAccount(req.body) });
+    } catch (err) {
+      fail(res, err, 'account close');
+    }
+  },
+
+  /** eStore Factory starts or stops serving a linked account (users.esf_served_at). */
+  async setServed(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await internalProvisioningService.setServed(req.body) });
+    } catch (err) {
+      fail(res, err, 'served mark');
+    }
+  },
+
   /** A moved customer's Amazon connections. The answer carries refresh tokens: never logged. */
   async exportConnections(req: Request, res: Response): Promise<void> {
     try {
@@ -90,6 +113,51 @@ export const internalController = {
   },
 
   /** eStore Factory's end-to-end check (outbox -> worker -> signed call). */
+  /** A report eStore Factory already fetched from Amazon (services/esf-shared-documents.service.ts). Never log the body: it carries a download token. */
+  async sharedDocument(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await esfSharedDocumentsService.receive(req.body) });
+    } catch (err) {
+      fail(res, err, 'shared document');
+    }
+  },
+
+  /** The shared "data up to" day and windows for a seller's marketplace (services/esf-data-state.service.ts). */
+  async dataState(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await esfDataStateService.receive(req.body) });
+    } catch (err) {
+      fail(res, err, 'data state');
+    }
+  },
+
+  /** The Ads campaign reports Bid Bison already has for a profile and days (services/esf-shared-ads.service.ts). Read only. */
+  async adsReports(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await esfSharedAdsService.adsReports(req.body) });
+    } catch (err) {
+      fail(res, err, 'shared ads reports');
+    }
+  },
+
+  /** The Ads rows Bid Bison stored, for eStore Factory to read instead of fetching them again (services/esf-ads-rows.service.ts). Read only. */
+  async adsRows(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await esfAdsRowsService.adsRows(req.body) });
+    } catch (err) {
+      fail(res, err, 'ads rows');
+    }
+  },
+
+  /** Per-product Ads numbers summed by the keys asked, for eStore Factory (services/esf-ads-product.service.ts). Read only. */
+  async adsProductGroups(req: Request, res: Response): Promise<void> {
+    try {
+      res.json({ data: await esfAdsProductService.productGroups(req.body) });
+    } catch (err) {
+      fail(res, err, 'ads product groups');
+    }
+  },
+
   async ping(_req: Request, res: Response): Promise<void> {
     res.json({ data: { ok: true } });
   },

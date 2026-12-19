@@ -48,7 +48,7 @@ import { ymdInZone, zoneMidnightMs } from '../utils/zone-time.util.js';
 import { TIMEZONE_BY_MARKETPLACE } from '../utils/marketplace.data.js';
 import {
   dataFetchGate,
-  isFetchAllowedRow,
+  isReportFetchAllowedRow,
   NO_CARD_FETCH_DAYS,
   RESUME_BACKFILL_DAYS,
 } from './data-fetch-gate.service.js';
@@ -105,6 +105,26 @@ const SP_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: string
  */
 /** Tenants whose queued events of retired reports were already switched off by this process. */
 const retiredClosed = new Set<string>();
+
+/**
+ * SP-API reports that are point-in-time snapshots (listings, FBA inventory): asking Amazon for
+ * a past date returns today's file again, so seeding 30 past days asked for the same file 31
+ * times per marketplace (central-fetch plan, Phase 3 step 2). With BIDBISON_SNAPSHOT_LATEST_ONLY=true
+ * they are seeded for yesterday only, on a new account and on every catch-up; nothing else changes.
+ * Unset = as before.
+ */
+export const SNAPSHOT_SP_REPORTS: ReadonlySet<string> = new Set([
+  'get_merchant_listings_all_data',
+  'get_afn_inventory_data',
+  'get_fba_myi_all_inventory_data',
+]);
+
+export const snapshotLatestOnly = (): boolean => (process.env.BIDBISON_SNAPSHOT_LATEST_ONLY ?? '').trim().toLowerCase() === 'true';
+
+const isLatestOnlySnapshot = (cfg: SchedulerConfig): boolean =>
+  snapshotLatestOnly()
+  && (cfg.event_type ?? '').trim() === SP_REPORT
+  && SNAPSHOT_SP_REPORTS.has((cfg.event_name ?? '').trim());
 
 const REFRESHABLE_SP_REPORTS: ReadonlySet<string> = new Set([
   'get_flat_file_all_orders_data_by_order_date_general',
@@ -474,6 +494,9 @@ export function seedClock(
  * there is always at least one event row for the scheduler to drain.
  */
 export function buildDateRange(cfg: SchedulerConfig, today: string = utcToday(), weeklyKey?: string): string[] {
+  // A snapshot report says nothing about past days: yesterday only (see SNAPSHOT_SP_REPORTS).
+  if (isLatestOnlySnapshot(cfg)) return [isoDateDaysAgo(1, today)];
+
   const dates = new Set<string>();
 
   const prevActive  = (cfg.previous_status    ?? '').toLowerCase() === 'active';
@@ -688,7 +711,8 @@ export const eventSeederService = {
     // Checked here rather than only in seedAll so a credential (re)connect —
     // user-setting routes stay reachable on a locked account — cannot restart
     // fetching for a seller who is past the no-card window.
-    if (!(await dataFetchGate.isAllowed(userId))) {
+    // Reports only: an account linked to eStore Factory is seeded whatever its Bid Bison plan (isReportFetchAllowedRow).
+    if (!(await dataFetchGate.isReportFetchAllowed(userId))) {
       logger.info(`eventSeeder: seedForUser skipped userId=${userId}, no card, data fetching paused`);
       return 0;
     }
@@ -716,6 +740,9 @@ export const eventSeederService = {
     // An empty Set means all_campaign_list has no rows yet (first onboarding),
     // so the gate is skipped and all ad types are allowed during the initial run.
     const adTypeCache = new Map<string, Set<string>>();
+    // An account linked to eStore Factory (users.sf_user_id) is never gated by ad type: SellerQI reads all its Ads days from
+    // here (central fetch), and an empty Sponsored Brands report is a measured zero for it, not a day to fetch again itself.
+    const esfLinked = !!(await userRepository.findFetchGateRow(userId).catch(() => undefined))?.sf_user_id;
     for (const cfg of configs) {
       if (cfg.event_type === ADV_REPORT && cfg.marketplace_id && !adTypeCache.has(cfg.marketplace_id)) {
         adTypeCache.set(
@@ -747,7 +774,7 @@ export const eventSeederService = {
       // Gate is bypassed when all_campaign_list is empty (first onboarding).
       if (cfg.event_type === ADV_REPORT) {
         const activeAdTypes = adTypeCache.get(cfg.marketplace_id) ?? new Set<string>();
-        if (activeAdTypes.size > 0) {
+        if (activeAdTypes.size > 0 && !esfLinked) {
           const details      = resolveAdvDetails(cfg.event_name, '', '');
           const campaignType = normAdType(String(details['campaign_type'] ?? ''));
           if (GATEABLE_CAMPAIGN_TYPES.has(campaignType) && !activeAdTypes.has(campaignType)) {
@@ -859,7 +886,7 @@ export const eventSeederService = {
     const row = await userRepository.findFetchGateRow(userId);
     if (!row) return true;
 
-    if (!isFetchAllowedRow(row)) {
+    if (!isReportFetchAllowedRow(row)) {
       if (row.data_fetch_paused_at == null && (await userRepository.markDataFetchPaused(userId))) {
         logger.info(`eventSeeder: data fetching paused userId=${userId}, no card after ${NO_CARD_FETCH_DAYS} days`);
       }

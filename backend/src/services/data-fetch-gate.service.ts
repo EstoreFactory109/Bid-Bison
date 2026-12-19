@@ -68,10 +68,38 @@ export interface FetchGateRow {
   stripe_status: string | null;
   created_at: number | null;
   agency_managed: number | boolean | null;
+  /** eStore Factory's central fetch (users.data_only): always fetched, never billed here. */
+  data_only?: number | null;
+  /** 'esf' = eStore Factory bills this account; with deleted_at it decides the central-fetch rule below. */
+  billing_owner?: string | null;
+  deleted_at?: number | null;
+  /** Set when the account is linked to eStore Factory (its SellerQI user id). */
+  sf_user_id?: string | null;
+  /** Set while eStore Factory serves this account (SellerQI reads its Ads from Bid Bison): users.esf_served_at. */
+  esf_served_at?: number | null;
+}
+
+/**
+ * Report downloads only (event seeding and the ts_pipeline report crons, FETCH_ALLOWED_SQL): an account eStore Factory SERVES
+ * (users.esf_served_at, set by POST /internal/v1/accounts/served) is fetched whatever its Bid Bison plan says, until it is
+ * deleted or closed, because SellerQI reads its Ads from Bid Bison (central fetch). Found in the Step 4 check (Dec 2026):
+ * account 192, a moved customer whose Bid Bison plan was cancelled, stopped being fetched on 16 Dec.
+ * Being linked alone (sf_user_id) is not enough: 262 linked accounts nobody uses (unpaid, no data in SellerQI) would have
+ * started a 60-day re-download each (one-time cleanup of existing accounts, Dec 2026).
+ * Workers that change things on Amazon (rules, Autopilot, day-parting, harvesting) keep isFetchAllowedRow: a cancelled
+ * Bid Bison plan never starts acting on the account again.
+ */
+export function isReportFetchAllowedRow(row: FetchGateRow, nowSec = Math.floor(Date.now() / 1000)): boolean {
+  if (Number(row.esf_served_at ?? 0) > 0 && !Number(row.deleted_at ?? 0)) return true;
+  return isFetchAllowedRow(row, nowSec);
 }
 
 /** Pure rule — the unit-testable core of everything below. */
 export function isFetchAllowedRow(row: FetchGateRow, nowSec = Math.floor(Date.now() / 1000)): boolean {
+  if (Number(row.data_only ?? 0) === 1) return true;
+  // Central fetch: eStore Factory's dashboard (free, every customer) reads this account's Ads from Bid Bison, so an account
+  // eStore Factory bills is fetched whatever its Bid Bison plan says, until it is deleted. FETCH_ALLOWED_SQL matches.
+  if (row.billing_owner === 'esf' && !Number(row.deleted_at ?? 0)) return true;
   if (row.user_type !== USER_TYPE.ROLE_SELLER && row.user_type !== USER_TYPE.ROLE_ORGANIZATION) return true;
   if (Number(row.parent ?? 0) !== 0 || Boolean(Number(row.agency_managed ?? 0))) return true;
   const status = String(row.stripe_status ?? '').toLowerCase();
@@ -91,6 +119,17 @@ export const dataFetchGate = {
     try {
       const row = await userRepository.findFetchGateRow(userId);
       return row ? isFetchAllowedRow(row) : true;
+    } catch (err) {
+      logger.warn(`dataFetchGate: lookup failed userId=${userId}, allowing: ${String(err)}`);
+      return true;
+    }
+  },
+
+  /** Whether Amazon reports may be seeded / downloaded for this user (isReportFetchAllowedRow). Fails open like isAllowed. */
+  async isReportFetchAllowed(userId: string | number): Promise<boolean> {
+    try {
+      const row = await userRepository.findFetchGateRow(userId);
+      return row ? isReportFetchAllowedRow(row) : true;
     } catch (err) {
       logger.warn(`dataFetchGate: lookup failed userId=${userId}, allowing: ${String(err)}`);
       return true;
