@@ -2,7 +2,7 @@ import jwt from 'jsonwebtoken';
 import { userRepository } from '../repositories/user.repository.js';
 import { hashPassword, comparePassword } from '../utils/hash.js';
 import { generateOtp, OTP_TTL_SECONDS, otpMatchesStored, parseOtpToInt } from '../utils/otp.js';
-import { sendOtpEmail, sendWelcomeEmail, sendNewUserNotification } from './mail.service.js';
+import { AUTH_EMAILS_HANDLED_BY_ESF, logAuthEmailSkipped, sendOtpEmail, sendWelcomeEmail, sendNewUserNotification } from './mail.service.js';
 import { emailSequenceQueue, DAY_MS } from '../queues/email-sequence.queue.js';
 import type { EmailJobData } from '../queues/email-sequence.queue.js';
 import { dbProvisionerService } from './db-provisioner.service.js';
@@ -127,6 +127,12 @@ export const authService = {
       otpCode,
     });
 
+    // Sign-up codes and the "verify your email" reminder come from eStore Factory now.
+    if (AUTH_EMAILS_HANDLED_BY_ESF) {
+      logAuthEmailSkipped('sign-up OTP email and otp-reminder', input.email);
+      return { message: 'OTP sent successfully' };
+    }
+
     await sendOtpEmail(input.email, otp);
 
     // Remind unverified users 24 h later if they haven't verified yet
@@ -152,7 +158,8 @@ export const authService = {
     if (otpCode === null) return { message: 'If this email is registered, an OTP has been sent' };
 
     await userRepository.setVerificationCode(user.id, otpCode);
-    await sendOtpEmail(input.email, otp);
+    if (AUTH_EMAILS_HANDLED_BY_ESF) logAuthEmailSkipped('OTP email (resend)', input.email);
+    else await sendOtpEmail(input.email, otp);
 
     return { message: 'If this email is registered, an OTP has been sent' };
   },
@@ -322,8 +329,13 @@ export const authService = {
     const user = await userRepository.findByEmail(input.email);
     if (!user || !isEmailVerified(user)) return { message: GENERIC_MSG };
     // A linked seller's password lives on eStore Factory: no Bid Bison code (the page points them to eStore Factory's reset).
-    if (await signsInOnEsf(user)) return { message: GENERIC_MSG };
+    if (await signsInOnEsf(user)) {
+      logAuthEmailSkipped('password reset OTP email', input.email);
+      return { message: GENERIC_MSG };
+    }
 
+    // Everyone else (staff, agency clients, managed and not-yet-linked accounts) resets here, on Bid Bison's own page,
+    // so their code is still sent, from eStore Factory.
     const otp = generateOtp();
     const otpCode = parseOtpToInt(otp);
     if (otpCode === null) return { message: GENERIC_MSG };

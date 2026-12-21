@@ -37,10 +37,14 @@ export type RenderResult =
 const cache = new Map<string, EmailTemplate>();
 
 const COMMENT = /<!--[\s\S]*?-->/g;
-// The placeholder text wordmark every branded template carries in its header,
-// together with the build note asking for it to be swapped for the logo.
+// The old Bid Bison text wordmark (and its "by eStore Factory" line) a template
+// written before Dec 2026 may still carry in its header. renderTemplate always
+// swaps it for the eStore Factory logo, so no email can go out with it.
 const WORDMARK =
-  /<!--\s*Swap this text wordmark[\s\S]*?-->\s*<span[^>]*>Bid<span[^>]*>Bison<\/span><\/span>/g;
+  /<!--\s*Swap this text wordmark[\s\S]*?-->\s*<span[^>]*>Bid<span[^>]*>Bison<\/span><\/span>(<div[^>]*>by eStore Factory<\/div>)?/g;
+/** Same markup as mail.service esfLogoImg(): the inline (CID) eStore Factory logo, attached by send(). */
+export const ESF_LOGO_IMG =
+  '<img src="cid:esf-logo@estorefactory" width="200" alt="eStore Factory" style="display:block;width:200px;height:auto;border:0;outline:none;text-decoration:none;">';
 const PLACEHOLDER = /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g;
 
 function commentValue(html: string, label: string): string | null {
@@ -122,22 +126,15 @@ function isMissing(value: MergeFields[string]): boolean {
  * Fills a template. Build-note comments are stripped (they are for us, not the
  * recipient). Values are HTML-escaped in the body and inserted raw in the
  * subject. With `utm`, every absolute link is tagged except those starting with
- * one of `skipUtmFor` (our own API: tracked and unsubscribe links). With
- * `logoUrl`, the header's text wordmark is replaced by the logo image.
+ * one of `skipUtmFor` (our own API: tracked and unsubscribe links). The header
+ * logo is the eStore Factory logo; an old text wordmark is replaced by it.
  */
 export function renderTemplate(
   template: EmailTemplate,
   fields: MergeFields,
-  opts: { utm?: Record<string, string>; skipUtmFor?: string[]; logoUrl?: string } = {},
+  opts: { utm?: Record<string, string>; skipUtmFor?: string[] } = {},
 ): RenderResult {
-  // With a logo URL the header wordmark becomes the logo image (max 32px high,
-  // per the spec); without one the text wordmark stays, which renders fine.
-  const branded = opts.logoUrl
-    ? template.html.replace(
-      WORDMARK,
-      `<img src="${escapeHtml(opts.logoUrl)}" alt="BidBison" height="32" style="display:block;height:32px;width:auto;max-height:32px;border:0;outline:none;text-decoration:none;">`,
-    )
-    : template.html;
+  const branded = template.html.replace(WORDMARK, ESF_LOGO_IMG);
   const body = branded.replace(COMMENT, '');
 
   const used = [...new Set([...placeholdersIn(body), ...placeholdersIn(template.subject)])];

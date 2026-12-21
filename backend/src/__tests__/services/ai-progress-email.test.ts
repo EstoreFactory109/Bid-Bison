@@ -32,7 +32,11 @@ describe('sendAiProgressReport', () => {
     expect(sendMail).toHaveBeenCalledTimes(1);
     const m = sendMail.mock.calls[0]![0];
     expect(m.to).toEqual(['ops@bidbison.com', 'sales@bidbison.com']);
-    expect(m.attachments).toEqual([{ filename: 'ai-progress-2026-11-09-to-2026-11-15.pdf', content: pdf, contentType: 'application/pdf' }]);
+    // The PDF, then the eStore Factory logo the header shows (inline, added by send()).
+    expect(m.attachments).toEqual([
+      { filename: 'ai-progress-2026-11-09-to-2026-11-15.pdf', content: pdf, contentType: 'application/pdf' },
+      expect.objectContaining({ cid: 'esf-logo@estorefactory', contentDisposition: 'inline' }),
+    ]);
     expect(m.subject).toContain('40 changes');
     expect(m.html).toContain('raising bids hurt');
     // Verdicts that landed this week, not the (always measuring) changes made this week.

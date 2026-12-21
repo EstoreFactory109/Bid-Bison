@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import nodemailer from 'nodemailer';
 import { generateUnsubscribeToken } from '../utils/unsubscribe-token.util.js';
 import { generateClickToken, type ClickLinkType } from '../utils/click-track-token.util.js';
@@ -16,9 +18,68 @@ const demoCalUrl   = process.env['DEMO_CALENDAR_URL']  ?? 'https://calendly.com/
 const smtpPort = Number(process.env['SMTP_PORT'] ?? '587');
 const smtpUser = process.env['SMTP_USER_NAME'];
 const smtpPass = process.env['SMTP_PASSWORD'];
-const fromEmail = process.env['SUPPORT_EMAIL'] ?? smtpUser ?? 'no-reply@bidbison.com';
 const appUrl    = process.env['APP_URL']  ?? 'https://members.bidbison.com/dashboard';
 const apiUrl    = process.env['API_URL']  ?? 'https://api.bidbison.com';
+
+// ─── Brand: every email is an eStore Factory email ───────────────────────────
+//
+// Sign-in, sign-up and billing all live on eStore Factory, so every email reads
+// as coming from eStore Factory: the From and Reply-To address, the logo, the
+// red and white look, the footer and the text. The product name is not shown
+// anywhere a reader can see it (links may still point at the product's hosts).
+
+/**
+ * Sender address of every email, and the Reply-To of every email that does not
+ * set its own (the support mail to the team replies to the customer).
+ * ESF_FROM_EMAIL overrides it; the old SUPPORT_EMAIL is no longer read here.
+ */
+export const ESF_FROM_EMAIL = process.env['ESF_FROM_EMAIL']?.trim() || 'support@estorefactory.com';
+const fromEmail = ESF_FROM_EMAIL;
+
+/** Display name on the From line of every email. */
+export const FROM_NAME = 'eStore Factory';
+
+/** The company line used in footers ("© eStore Factory"). */
+export const BRAND_NAME = 'eStore Factory';
+
+/** `"eStore Factory" <support@estorefactory.com>`; a caller may pass another display name (the founder notes). */
+export function fromAddress(displayName: string = FROM_NAME): string {
+  return `"${displayName.replace(/["\\\r\n]/g, '')}" <${fromEmail}>`;
+}
+
+// ─── The eStore Factory logo, sent inline with the email ─────────────────────
+//
+// The logo travels inside the message as an inline (CID) attachment, so it shows
+// in Gmail and Outlook without hosting an image anywhere. Any HTML that
+// references ESF_LOGO_SRC gets the attachment added by send().
+
+export const ESF_LOGO_CID = 'esf-logo@estorefactory';
+export const ESF_LOGO_SRC = `cid:${ESF_LOGO_CID}`;
+
+// backend/assets/esf-logo.png, from src/services (tsx) and dist/services (build) alike.
+const ESF_LOGO_PATH = fileURLToPath(new URL('../../assets/esf-logo.png', import.meta.url));
+let esfLogoPng: Buffer | null = null;
+try {
+  esfLogoPng = readFileSync(ESF_LOGO_PATH);
+} catch (err) {
+  console.error(`[mail] eStore Factory logo not found at ${ESF_LOGO_PATH}; emails go out without it:`, err);
+}
+
+/** The inline attachment for the logo (null if the file is missing). */
+export function esfLogoAttachment(): NonNullable<nodemailer.SendMailOptions['attachments']>[number] | null {
+  if (!esfLogoPng) return null;
+  return { filename: 'estorefactory-logo.png', content: esfLogoPng, contentType: 'image/png', cid: ESF_LOGO_CID, contentDisposition: 'inline' };
+}
+
+/** The logo image for an email header: 200px wide, left-aligned, or centred with `center`. */
+export function esfLogoImg(opts: { center?: boolean; width?: number } = {}): string {
+  const width = opts.width ?? 200;
+  const margin = opts.center ? 'margin:0 auto;' : '';
+  return `<img src="${ESF_LOGO_SRC}" width="${width}" alt="eStore Factory" style="display:block;${margin}width:${width}px;height:auto;border:0;outline:none;text-decoration:none;">`;
+}
+
+/** Header cell style: white, with the red eStore Factory line on top. */
+const HEADER_CELL = 'background-color:#FFFFFF;border-top:4px solid #B3261E;border-bottom:1px solid #E5E7EB;border-radius:12px 12px 0 0;';
 
 export function unsubscribeUrl(userId: string | number): string {
   return `${apiUrl}/api/v1/unsubscribe?token=${generateUnsubscribeToken(userId)}`;
@@ -125,7 +186,16 @@ async function send(opts: MailOptions): Promise<nodemailer.SentMessageInfo> {
     };
   }
 
-  if (!logAs) return transporter.sendMail(base);
+  // Replies go to the eStore Factory support inbox unless the caller chose otherwise.
+  if (!base.replyTo) base.replyTo = fromEmail;
+
+  // The logo rides along as an inline attachment whenever the HTML shows it. The
+  // Email Logs row and the Drive copy below keep the caller's own attachments only.
+  const outgoing: nodemailer.SendMailOptions = { ...base };
+  const logo = base.html && String(base.html).includes(ESF_LOGO_SRC) ? esfLogoAttachment() : null;
+  if (logo) outgoing.attachments = [...(base.attachments ?? []), logo];
+
+  if (!logAs) return transporter.sendMail(outgoing);
 
   // Backstop: a data-only account (eStore Factory's central fetch) is not a Bid Bison customer and never gets an email.
   if (await recipientIsDataOnly(base.to)) {
@@ -135,7 +205,7 @@ async function send(opts: MailOptions): Promise<nodemailer.SentMessageInfo> {
 
   // Admin Email Logs: one row per user email, sent or failed.
   try {
-    const info = await transporter.sendMail(base);
+    const info = await transporter.sendMail(outgoing);
     void emailLogService.record({ emailName: logAs, to: base.to, subject: base.subject, ok: true, from: base.from, html: base.html, text: base.text, attachments: base.attachments });
     // The PDF of weekly seller emails is also kept in Google Drive (no-op when Drive is not connected).
     if (driveArchive.isArchived(logAs)) {
@@ -195,7 +265,7 @@ export interface LifecycleMail {
   subject: string;
   /** Fully rendered template HTML (email-template.service). */
   html: string;
-  /** Display name: "Bid Bison", or "Jimi from BidBison" for the founder notes. */
+  /** Display name: "eStore Factory", or "Jimi from eStore Factory" for the founder notes. */
   fromName: string;
   replyTo?: string;
   /** Marketing and account emails carry List-Unsubscribe; transactional ones do not. */
@@ -213,7 +283,7 @@ export async function sendLifecycleEmail(mail: LifecycleMail): Promise<string> {
   if (configurationSet) headers['X-SES-CONFIGURATION-SET'] = configurationSet;
 
   const info = await send({
-    from:         `"${mail.fromName}" <${fromEmail}>`,
+    from:         fromAddress(mail.fromName),
     to:           mail.to,
     logAs:        lifecycleEmailName(mail.emailKey),
     subject:      mail.subject,
@@ -226,15 +296,36 @@ export async function sendLifecycleEmail(mail: LifecycleMail): Promise<string> {
   return String(info.messageId ?? '');
 }
 
+// ─── Sign-in / account emails ─────────────────────────────────────────────────
+//
+// Off: Bid Bison sends the sign-up code, its resend (auth.service) and the
+// "verify your email" reminder (email-sequence worker) itself, branded as
+// eStore Factory, so anyone who signs up on Bid Bison directly gets them.
+// true leaves them to eStore Factory (the call sites log and skip). The
+// forgot-password code is not behind this switch: a seller linked to eStore
+// Factory gets none (signsInOnEsf, their password is on eStore Factory), every
+// other account gets theirs.
+export const AUTH_EMAILS_HANDLED_BY_ESF = false;
+
+/** The one log line every skipped sign-in / account email writes. */
+export function logAuthEmailSkipped(kind: string, email: string): void {
+  console.log(`[mail] ${kind} for ${email} skipped: handled by eStore Factory`);
+}
+
 // ─── OTP email ────────────────────────────────────────────────────────────────
 
+/**
+ * The one-time code email: sign-up code and its resend (unless AUTH_EMAILS_HANDLED_BY_ESF),
+ * and the forgot-password code of every account not linked to eStore Factory. The admin
+ * "client invitation" (user-management.service) also uses it to deliver a link.
+ */
 export async function sendOtpEmail(email: string, otp: string): Promise<void> {
   try {
     const info = await send({
-      from: `"Bid Bison" <${fromEmail}>`,
+      from: fromAddress(),
       to: email,
       logAs: 'OTP verification',
-      subject: 'Your BidBison verification code',
+      subject: 'Your eStore Factory verification code',
       text: `Your one-time verification code is ${otp}. It expires in 10 minutes.`,
     });
     console.log(`[mail] OTP email accepted by SMTP for ${email}, messageId: ${info.messageId}, response: ${info.response}`);
@@ -253,18 +344,18 @@ function welcomeEmailHtml(name: string): string {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
-  <title>Welcome to Bid Bison</title>
+  <title>Welcome to eStore Factory</title>
 </head>
-<body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
+<body style="margin:0;padding:0;background-color:#F5F5F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F5F5F5;padding:40px 20px;">
     <tr><td align="center">
       <table cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
 
         <!-- Header -->
         <tr>
-          <td style="background-color:#0F1923;padding:32px 40px;border-radius:12px 12px 0 0;text-align:center;">
-            <div style="font-family:Georgia,'Times New Roman',serif;font-size:30px;font-weight:bold;color:#E8A020;letter-spacing:-0.5px;">Bid Bison</div>
-            <div style="margin-top:6px;font-size:12px;color:#94A3B8;letter-spacing:1px;">Amazon Advertising Intelligence</div>
+          <td style="${HEADER_CELL}padding:32px 40px;text-align:center;">
+            ${esfLogoImg({ center: true })}
+            <div style="margin-top:6px;font-size:12px;color:#6B7280;letter-spacing:1px;">Amazon Advertising Intelligence</div>
           </td>
         </tr>
 
@@ -276,38 +367,38 @@ function welcomeEmailHtml(name: string): string {
             <table width="100%" cellpadding="0" cellspacing="0">
               <tr><td align="center" style="padding-bottom:28px;">
                 <table cellpadding="0" cellspacing="0">
-                  <tr><td style="width:64px;height:64px;background-color:#E8A020;border-radius:50%;text-align:center;vertical-align:middle;">
+                  <tr><td style="width:64px;height:64px;background-color:#B3261E;border-radius:50%;text-align:center;vertical-align:middle;">
                     <svg width="30" height="30" viewBox="0 0 30 30" xmlns="http://www.w3.org/2000/svg" style="display:block;margin:17px auto 0;">
-                      <path d="M6 15.5L12 22L24 10" stroke="#0F1923" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+                      <path d="M6 15.5L12 22L24 10" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
                     </svg>
                   </td></tr>
                 </table>
               </td></tr>
             </table>
 
-            <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">Welcome, ${firstName}!</h1>
-            <p style="margin:0 0 32px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Your email is verified. You&#8217;re all set to start maximizing your Amazon advertising performance.</p>
+            <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#1F2937;text-align:center;">Welcome, ${firstName}!</h1>
+            <p style="margin:0 0 32px;font-size:15px;color:#4B5563;text-align:center;line-height:1.7;">Your email is verified. You&#8217;re all set to start maximizing your Amazon advertising performance.</p>
 
-            <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 28px;">
+            <hr style="border:none;border-top:1px solid #E5E7EB;margin:0 0 28px;">
 
             <!-- Feature list -->
             <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:36px;">
               <tr>
-                <td style="padding:14px 0;border-bottom:1px solid #F1F4F8;">
-                  <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#128202; Campaign Analytics</div>
-                  <div style="font-size:13px;color:#64748B;line-height:1.5;">Track performance across Sponsored Products, Brands &amp; Display in one place.</div>
+                <td style="padding:14px 0;border-bottom:1px solid #F5F5F5;">
+                  <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Campaign Analytics</div>
+                  <div style="font-size:13px;color:#4B5563;line-height:1.5;">Track performance across Sponsored Products, Brands &amp; Display in one place.</div>
                 </td>
               </tr>
               <tr>
-                <td style="padding:14px 0;border-bottom:1px solid #F1F4F8;">
-                  <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#127919; Smart Bid Optimization</div>
-                  <div style="font-size:13px;color:#64748B;line-height:1.5;">Automated rules to improve ROAS and eliminate wasted ad spend.</div>
+                <td style="padding:14px 0;border-bottom:1px solid #F5F5F5;">
+                  <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Smart Bid Optimization</div>
+                  <div style="font-size:13px;color:#4B5563;line-height:1.5;">Automated rules to improve ROAS and eliminate wasted ad spend.</div>
                 </td>
               </tr>
               <tr>
                 <td style="padding:14px 0;">
-                  <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#128200; Daily Synced Data</div>
-                  <div style="font-size:13px;color:#64748B;line-height:1.5;">Reports refreshed nightly from the Amazon Advertising API, always up to date.</div>
+                  <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Daily Synced Data</div>
+                  <div style="font-size:13px;color:#4B5563;line-height:1.5;">Reports refreshed nightly from the Amazon Advertising API, always up to date.</div>
                 </td>
               </tr>
             </table>
@@ -315,7 +406,7 @@ function welcomeEmailHtml(name: string): string {
             <!-- CTA button -->
             <table width="100%" cellpadding="0" cellspacing="0">
               <tr><td align="center">
-                <a href="${appUrl}" style="display:inline-block;background-color:#E8A020;color:#0F1923;text-decoration:none;font-size:15px;font-weight:700;padding:14px 44px;border-radius:8px;letter-spacing:0.2px;">Go to Dashboard &#8594;</a>
+                <a href="${appUrl}" style="display:inline-block;background-color:#B3261E;color:#FFFFFF;text-decoration:none;font-size:15px;font-weight:700;padding:14px 44px;border-radius:8px;letter-spacing:0.2px;">Go to Dashboard &#8594;</a>
               </td></tr>
             </table>
 
@@ -325,11 +416,11 @@ function welcomeEmailHtml(name: string): string {
         <!-- Footer -->
         <tr>
           <td style="padding:24px 40px;text-align:center;">
-            <p style="margin:0 0 6px;font-size:12px;color:#94A3B8;line-height:1.6;">
-              You received this because you signed up for Bid Bison.<br>
-              Questions? Contact us at <a href="mailto:${fromEmail}" style="color:#E8A020;text-decoration:none;">${fromEmail}</a>
+            <p style="margin:0 0 6px;font-size:12px;color:#6B7280;line-height:1.6;">
+              You received this because you signed up for eStore Factory.<br>
+              Questions? Contact us at <a href="mailto:${fromEmail}" style="color:#B3261E;text-decoration:none;">${fromEmail}</a>
             </p>
-            <p style="margin:0;font-size:11px;color:#CBD5E1;">&#169; Bid Bison &#183; Amazon Advertising Intelligence</p>
+            <p style="margin:0;font-size:11px;color:#9CA3AF;">&#169; ${BRAND_NAME} &#183; Amazon Advertising Intelligence</p>
           </td>
         </tr>
 
@@ -346,20 +437,20 @@ function notifyEmailHtml(name: string, userEmail: string, phone: string, joinedA
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
-  <title>New User Joined Bid Bison</title>
+  <title>New User Joined eStore Factory</title>
 </head>
-<body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
+<body style="margin:0;padding:0;background-color:#F5F5F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F5F5F5;padding:40px 20px;">
     <tr><td align="center">
       <table cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
 
         <!-- Header -->
         <tr>
-          <td style="background-color:#0F1923;padding:22px 40px;border-radius:12px 12px 0 0;">
+          <td style="${HEADER_CELL}padding:22px 40px;">
             <table width="100%" cellpadding="0" cellspacing="0">
               <tr>
-                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td>
-                <td align="right" style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
+                <td style="vertical-align:middle;">${esfLogoImg()}</td>
+                <td align="right" style="font-size:11px;color:#4B5563;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
               </tr>
             </table>
           </td>
@@ -371,38 +462,38 @@ function notifyEmailHtml(name: string, userEmail: string, phone: string, joinedA
 
             <!-- Badge -->
             <table cellpadding="0" cellspacing="0" style="margin-bottom:22px;">
-              <tr><td style="background-color:#FEF3C7;color:#92400E;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
+              <tr><td style="background-color:#FDE7E5;color:#B3261E;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
                 &#43; New User Joined
               </td></tr>
             </table>
 
-            <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0F1923;">A new user has joined Bid Bison</h1>
-            <p style="margin:0 0 28px;font-size:14px;color:#64748B;line-height:1.6;">The following user successfully verified their email and completed signup.</p>
+            <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#1F2937;">A new user has joined eStore Factory</h1>
+            <p style="margin:0 0 28px;font-size:14px;color:#4B5563;line-height:1.6;">The following user successfully verified their email and completed signup.</p>
 
             <!-- Info card -->
-            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:32px;overflow:hidden;">
+            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:8px;margin-bottom:32px;overflow:hidden;">
               <tr>
-                <td style="padding:18px 24px;border-bottom:1px solid #E2E8F0;background-color:#F8FAFB;">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Name</div>
-                  <div style="font-size:16px;font-weight:600;color:#0F1923;">${name}</div>
+                <td style="padding:18px 24px;border-bottom:1px solid #E5E7EB;background-color:#F9FAFB;">
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Name</div>
+                  <div style="font-size:16px;font-weight:600;color:#1F2937;">${name}</div>
                 </td>
               </tr>
               <tr>
-                <td style="padding:18px 24px;border-bottom:1px solid #E2E8F0;background-color:#FFFFFF;">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Email</div>
-                  <a href="mailto:${userEmail}" style="font-size:16px;color:#E8A020;text-decoration:none;">${userEmail}</a>
+                <td style="padding:18px 24px;border-bottom:1px solid #E5E7EB;background-color:#FFFFFF;">
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Email</div>
+                  <a href="mailto:${userEmail}" style="font-size:16px;color:#B3261E;text-decoration:none;">${userEmail}</a>
                 </td>
               </tr>
               <tr>
-                <td style="padding:18px 24px;border-bottom:1px solid #E2E8F0;background-color:#F8FAFB;">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Phone</div>
-                  <div style="font-size:16px;color:#0F1923;">${phone}</div>
+                <td style="padding:18px 24px;border-bottom:1px solid #E5E7EB;background-color:#F9FAFB;">
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Phone</div>
+                  <div style="font-size:16px;color:#1F2937;">${phone}</div>
                 </td>
               </tr>
               <tr>
                 <td style="padding:18px 24px;background-color:#FFFFFF;">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Joined</div>
-                  <div style="font-size:16px;color:#0F1923;">${joinedAt}</div>
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Joined</div>
+                  <div style="font-size:16px;color:#1F2937;">${joinedAt}</div>
                 </td>
               </tr>
             </table>
@@ -413,7 +504,7 @@ function notifyEmailHtml(name: string, userEmail: string, phone: string, joinedA
         <!-- Footer -->
         <tr>
           <td style="padding:20px 40px;text-align:center;">
-            <p style="margin:0;font-size:12px;color:#94A3B8;">Automated notification from the Bid Bison admin system.</p>
+            <p style="margin:0;font-size:12px;color:#6B7280;">Automated notification from the eStore Factory admin system.</p>
           </td>
         </tr>
 
@@ -430,10 +521,10 @@ export async function sendWelcomeEmail(email: string, name: string): Promise<voi
   const firstName = name.split(' ')[0] ?? name;
   try {
     const info = await send({
-      from: `"Bid Bison" <${fromEmail}>`,
+      from: fromAddress(),
       to: email,
       logAs: 'Welcome',
-      subject: `Welcome to Bid Bison, ${firstName}!`,
+      subject: `Welcome to eStore Factory, ${firstName}!`,
       html: welcomeEmailHtml(name),
     });
     console.log(`[mail] Welcome email sent to ${email}, messageId: ${info.messageId}`);
@@ -457,18 +548,18 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
-  <title>Support Request, Bid Bison</title>
+  <title>Support Request, eStore Factory</title>
 </head>
-<body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
+<body style="margin:0;padding:0;background-color:#F5F5F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F5F5F5;padding:40px 20px;">
     <tr><td align="center">
       <table cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
         <tr>
-          <td style="background-color:#0F1923;padding:22px 40px;border-radius:12px 12px 0 0;">
+          <td style="${HEADER_CELL}padding:22px 40px;">
             <table width="100%" cellpadding="0" cellspacing="0">
               <tr>
-                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td>
-                <td align="right" style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Support Request</td>
+                <td style="vertical-align:middle;">${esfLogoImg()}</td>
+                <td align="right" style="font-size:11px;color:#4B5563;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Support Request</td>
               </tr>
             </table>
           </td>
@@ -476,31 +567,31 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
         <tr>
           <td style="background-color:#FFFFFF;padding:40px;border-radius:0 0 12px 12px;">
             <table cellpadding="0" cellspacing="0" style="margin-bottom:22px;">
-              <tr><td style="background-color:#EFF6FF;color:#1E40AF;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
-                &#128172; New Support Message
+              <tr><td style="background-color:#FEF2F2;color:#B3261E;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
+                New Support Message
               </td></tr>
             </table>
-            <h1 style="margin:0 0 24px;font-size:20px;font-weight:700;color:#0F1923;">${safeSubject}</h1>
-            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;">
+            <h1 style="margin:0 0 24px;font-size:20px;font-weight:700;color:#1F2937;">${safeSubject}</h1>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:8px;margin-bottom:28px;">
               <tr>
-                <td style="padding:16px 24px;border-bottom:1px solid #E2E8F0;background-color:#F8FAFB;border-radius:8px 8px 0 0;">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:4px;">From</div>
-                  <a href="mailto:${safeEmail}" style="font-size:15px;color:#E8A020;text-decoration:none;">${safeEmail}</a>
+                <td style="padding:16px 24px;border-bottom:1px solid #E5E7EB;background-color:#F9FAFB;border-radius:8px 8px 0 0;">
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:4px;">From</div>
+                  <a href="mailto:${safeEmail}" style="font-size:15px;color:#B3261E;text-decoration:none;">${safeEmail}</a>
                 </td>
               </tr>
               <tr>
                 <td style="padding:20px 24px;background-color:#FFFFFF;border-radius:0 0 8px 8px;">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:10px;">Message</div>
-                  <div style="font-size:14px;color:#1E293B;line-height:1.7;white-space:pre-wrap;">${safeMessage}</div>
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:10px;">Message</div>
+                  <div style="font-size:14px;color:#1F2937;line-height:1.7;white-space:pre-wrap;">${safeMessage}</div>
                 </td>
               </tr>
             </table>
-            <p style="margin:0;font-size:13px;color:#94A3B8;">Reply directly to <a href="mailto:${safeEmail}" style="color:#E8A020;text-decoration:none;">${safeEmail}</a> to respond.</p>
+            <p style="margin:0;font-size:13px;color:#6B7280;">Reply directly to <a href="mailto:${safeEmail}" style="color:#B3261E;text-decoration:none;">${safeEmail}</a> to respond.</p>
           </td>
         </tr>
         <tr>
           <td style="padding:20px 40px;text-align:center;">
-            <p style="margin:0;font-size:12px;color:#94A3B8;">Automated notification from the Bid Bison support system.</p>
+            <p style="margin:0;font-size:12px;color:#6B7280;">Automated notification from the eStore Factory support system.</p>
           </td>
         </tr>
       </table>
@@ -510,7 +601,7 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
 </html>`;
     try {
       const info = await send({
-        from:    `"Bid Bison Support" <${fromEmail}>`,
+        from:    fromAddress(),
         to:      NOTIFY_EMAILS,
         replyTo: fromUserEmail,
         subject: `[Support] ${subject}`,
@@ -529,18 +620,18 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
-  <title>We received your message, Bid Bison</title>
+  <title>We received your message, eStore Factory</title>
 </head>
-<body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
+<body style="margin:0;padding:0;background-color:#F5F5F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F5F5F5;padding:40px 20px;">
     <tr><td align="center">
       <table cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
 
         <!-- Header -->
         <tr>
-          <td style="background-color:#0F1923;padding:32px 40px;border-radius:12px 12px 0 0;text-align:center;">
-            <div style="font-family:Georgia,'Times New Roman',serif;font-size:30px;font-weight:bold;color:#E8A020;letter-spacing:-0.5px;">Bid Bison</div>
-            <div style="margin-top:6px;font-size:12px;color:#94A3B8;letter-spacing:1px;text-transform:uppercase;">Support</div>
+          <td style="${HEADER_CELL}padding:32px 40px;text-align:center;">
+            ${esfLogoImg({ center: true })}
+            <div style="margin-top:6px;font-size:12px;color:#6B7280;letter-spacing:1px;text-transform:uppercase;">Support</div>
           </td>
         </tr>
 
@@ -552,33 +643,33 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
             <table width="100%" cellpadding="0" cellspacing="0">
               <tr><td align="center" style="padding-bottom:28px;">
                 <table cellpadding="0" cellspacing="0">
-                  <tr><td style="width:64px;height:64px;background-color:#E8A020;border-radius:50%;text-align:center;vertical-align:middle;">
+                  <tr><td style="width:64px;height:64px;background-color:#B3261E;border-radius:50%;text-align:center;vertical-align:middle;">
                     <svg width="30" height="30" viewBox="0 0 30 30" xmlns="http://www.w3.org/2000/svg" style="display:block;margin:17px auto 0;">
-                      <path d="M6 15.5L12 22L24 10" stroke="#0F1923" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+                      <path d="M6 15.5L12 22L24 10" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
                     </svg>
                   </td></tr>
                 </table>
               </td></tr>
             </table>
 
-            <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;text-align:center;">We received your message</h1>
-            <p style="margin:0 0 32px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Our support team will review it and get back to you as soon as possible.</p>
+            <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#1F2937;text-align:center;">We received your message</h1>
+            <p style="margin:0 0 32px;font-size:15px;color:#4B5563;text-align:center;line-height:1.7;">Our support team will review it and get back to you as soon as possible.</p>
 
-            <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 28px;">
+            <hr style="border:none;border-top:1px solid #E5E7EB;margin:0 0 28px;">
 
             <!-- Message summary -->
-            <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:8px;">Your message</div>
-            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:32px;">
+            <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:8px;">Your message</div>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:8px;margin-bottom:32px;">
               <tr>
-                <td style="padding:14px 20px;border-bottom:1px solid #E2E8F0;background-color:#F8FAFB;border-radius:8px 8px 0 0;">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:4px;">Subject</div>
-                  <div style="font-size:14px;font-weight:600;color:#0F1923;">${safeSubject}</div>
+                <td style="padding:14px 20px;border-bottom:1px solid #E5E7EB;background-color:#F9FAFB;border-radius:8px 8px 0 0;">
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:4px;">Subject</div>
+                  <div style="font-size:14px;font-weight:600;color:#1F2937;">${safeSubject}</div>
                 </td>
               </tr>
               <tr>
                 <td style="padding:16px 20px;background-color:#FFFFFF;border-radius:0 0 8px 8px;">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:8px;">Message</div>
-                  <div style="font-size:14px;color:#1E293B;line-height:1.7;white-space:pre-wrap;">${safeMessage}</div>
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:8px;">Message</div>
+                  <div style="font-size:14px;color:#1F2937;line-height:1.7;white-space:pre-wrap;">${safeMessage}</div>
                 </td>
               </tr>
             </table>
@@ -586,7 +677,7 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
             <!-- CTA -->
             <table width="100%" cellpadding="0" cellspacing="0">
               <tr><td align="center">
-                <a href="${appUrl}" style="display:inline-block;background-color:#E8A020;color:#0F1923;text-decoration:none;font-size:15px;font-weight:700;padding:14px 44px;border-radius:8px;letter-spacing:0.2px;">Go to Dashboard &#8594;</a>
+                <a href="${appUrl}" style="display:inline-block;background-color:#B3261E;color:#FFFFFF;text-decoration:none;font-size:15px;font-weight:700;padding:14px 44px;border-radius:8px;letter-spacing:0.2px;">Go to Dashboard &#8594;</a>
               </td></tr>
             </table>
 
@@ -596,11 +687,11 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
         <!-- Footer -->
         <tr>
           <td style="padding:24px 40px;text-align:center;">
-            <p style="margin:0 0 6px;font-size:12px;color:#94A3B8;line-height:1.6;">
-              You received this because you submitted a support request on Bid Bison.<br>
-              Questions? Contact us at <a href="mailto:${fromEmail}" style="color:#E8A020;text-decoration:none;">${fromEmail}</a>
+            <p style="margin:0 0 6px;font-size:12px;color:#6B7280;line-height:1.6;">
+              You received this because you submitted a support request on eStore Factory.<br>
+              Questions? Contact us at <a href="mailto:${fromEmail}" style="color:#B3261E;text-decoration:none;">${fromEmail}</a>
             </p>
-            <p style="margin:0;font-size:11px;color:#CBD5E1;">&#169; Bid Bison &#183; Amazon Advertising Intelligence</p>
+            <p style="margin:0;font-size:11px;color:#9CA3AF;">&#169; ${BRAND_NAME} &#183; Amazon Advertising Intelligence</p>
           </td>
         </tr>
 
@@ -611,7 +702,7 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
 </html>`;
   try {
     const info = await send({
-      from:    `"Bid Bison Support" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      fromUserEmail,
       logAs:   'Support request received',
       subject: `We received your message: ${subject}`,
@@ -652,9 +743,9 @@ function accountConnectedEmailHtml(
   // "Account Type: eStore Factory" and no email named the brand (Dec 2026).
   const row = (label: string, value: string, shaded: boolean): string => `
               <tr>
-                <td style="padding:16px 24px;border-bottom:1px solid #E2E8F0;background-color:${shaded ? '#F8FAFB' : '#FFFFFF'};">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">${label}</div>
-                  <div style="font-size:16px;font-weight:600;color:#0F1923;">${escHtml(value)}</div>
+                <td style="padding:16px 24px;border-bottom:1px solid #E5E7EB;background-color:${shaded ? '#F9FAFB' : '#FFFFFF'};">
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">${label}</div>
+                  <div style="font-size:16px;font-weight:600;color:#1F2937;">${escHtml(value)}</div>
                 </td>
               </tr>`;
   const brand = (account.brand ?? '').trim();
@@ -664,18 +755,18 @@ function accountConnectedEmailHtml(
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
-  <title>Amazon Account Connected, Bid Bison</title>
+  <title>Amazon Account Connected, eStore Factory</title>
 </head>
-<body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
+<body style="margin:0;padding:0;background-color:#F5F5F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F5F5F5;padding:40px 20px;">
     <tr><td align="center">
       <table cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
         <tr>
-          <td style="background-color:#0F1923;padding:22px 40px;border-radius:12px 12px 0 0;">
+          <td style="${HEADER_CELL}padding:22px 40px;">
             <table width="100%" cellpadding="0" cellspacing="0">
               <tr>
-                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td>
-                <td align="right" style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
+                <td style="vertical-align:middle;">${esfLogoImg()}</td>
+                <td align="right" style="font-size:11px;color:#4B5563;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
               </tr>
             </table>
           </td>
@@ -687,32 +778,32 @@ function accountConnectedEmailHtml(
                 &#10003; Account Connected
               </td></tr>
             </table>
-            <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0F1923;">A user connected an Amazon account</h1>
-            <p style="margin:0 0 28px;font-size:14px;color:#64748B;line-height:1.6;">The following account was just connected on Bid Bison.</p>
-            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:32px;overflow:hidden;">
+            <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#1F2937;">A user connected an Amazon account</h1>
+            <p style="margin:0 0 28px;font-size:14px;color:#4B5563;line-height:1.6;">The following account was just connected on eStore Factory.</p>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:8px;margin-bottom:32px;overflow:hidden;">
               <tr>
-                <td style="padding:16px 24px;border-bottom:1px solid #E2E8F0;background-color:#F8FAFB;">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Name</div>
-                  <div style="font-size:16px;font-weight:600;color:#0F1923;">${name}</div>
+                <td style="padding:16px 24px;border-bottom:1px solid #E5E7EB;background-color:#F9FAFB;">
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Name</div>
+                  <div style="font-size:16px;font-weight:600;color:#1F2937;">${name}</div>
                 </td>
               </tr>
               <tr>
-                <td style="padding:16px 24px;border-bottom:1px solid #E2E8F0;background-color:#FFFFFF;">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Email</div>
-                  <a href="mailto:${userEmail}" style="font-size:16px;color:#E8A020;text-decoration:none;">${userEmail}</a>
+                <td style="padding:16px 24px;border-bottom:1px solid #E5E7EB;background-color:#FFFFFF;">
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Email</div>
+                  <a href="mailto:${userEmail}" style="font-size:16px;color:#B3261E;text-decoration:none;">${userEmail}</a>
                 </td>
               </tr>
 ${row('Brand', brand || 'Not known yet', true)}${row('Account Type', kind ?? 'Not known yet', false)}${row('Connected Through', credentialType, true)}
               <tr>
-                <td style="padding:16px 24px;border-bottom:1px solid #E2E8F0;background-color:#FFFFFF;">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Marketplace</div>
-                  <div style="font-size:16px;font-weight:600;color:#0F1923;">${marketplace}</div>
+                <td style="padding:16px 24px;border-bottom:1px solid #E5E7EB;background-color:#FFFFFF;">
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Marketplace</div>
+                  <div style="font-size:16px;font-weight:600;color:#1F2937;">${marketplace}</div>
                 </td>
               </tr>
               <tr>
-                <td style="padding:16px 24px;background-color:#F8FAFB;">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Connected At</div>
-                  <div style="font-size:16px;color:#0F1923;">${connectedAt}</div>
+                <td style="padding:16px 24px;background-color:#F9FAFB;">
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Connected At</div>
+                  <div style="font-size:16px;color:#1F2937;">${connectedAt}</div>
                 </td>
               </tr>
             </table>
@@ -720,7 +811,7 @@ ${row('Brand', brand || 'Not known yet', true)}${row('Account Type', kind ?? 'No
         </tr>
         <tr>
           <td style="padding:20px 40px;text-align:center;">
-            <p style="margin:0;font-size:12px;color:#94A3B8;">Automated notification from the Bid Bison admin system.</p>
+            <p style="margin:0;font-size:12px;color:#6B7280;">Automated notification from the eStore Factory admin system.</p>
           </td>
         </tr>
       </table>
@@ -756,9 +847,9 @@ export async function sendAccountConnectedNotification(
   }) + ' IST';
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      NOTIFY_EMAILS,
-      subject: `[${credentialType}] ${name} connected ${marketplace}, Bid Bison`,
+      subject: `[${credentialType}] ${name} connected ${marketplace}, eStore Factory`,
       html:    accountConnectedEmailHtml(name, email, credentialType, marketplace, connectedAt, account),
     });
     console.log(`[mail] Account-connected notification sent to ${NOTIFY_EMAILS.join(', ')}, messageId: ${info.messageId}`);
@@ -773,10 +864,10 @@ export async function sendAccountConnectedNotification(
 function sequenceBase(title: string, body: string, unsubUrl?: string): string {
   const unsubBanner = unsubUrl
     ? `<tr>
-        <td style="background-color:#FFF8EE;border-bottom:1px solid #FDE68A;padding:14px 40px;text-align:center;">
-          <p style="margin:0;font-size:14px;color:#78350F;line-height:1.5;">
+        <td style="background-color:#FEF2F2;border-bottom:1px solid #F8D3D0;padding:14px 40px;text-align:center;">
+          <p style="margin:0;font-size:14px;color:#4B5563;line-height:1.5;">
             Don&rsquo;t want to receive these emails?&nbsp;
-            <a href="${unsubUrl}" style="color:#B45309;font-weight:700;text-decoration:underline;font-size:14px;">Unsubscribe here</a>
+            <a href="${unsubUrl}" style="color:#CF2A21;font-weight:700;text-decoration:underline;font-size:14px;">Unsubscribe here</a>
           </p>
         </td>
       </tr>`
@@ -788,14 +879,14 @@ function sequenceBase(title: string, body: string, unsubUrl?: string): string {
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
   <title>${title}</title>
 </head>
-<body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
+<body style="margin:0;padding:0;background-color:#F5F5F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F5F5F5;padding:40px 20px;">
     <tr><td align="center">
       <table cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
         <tr>
-          <td style="background-color:#0F1923;padding:28px 40px;border-radius:12px 12px 0 0;text-align:center;">
-            <div style="font-family:Georgia,'Times New Roman',serif;font-size:28px;font-weight:bold;color:#E8A020;letter-spacing:-0.5px;">Bid Bison</div>
-            <div style="margin-top:4px;font-size:11px;color:#94A3B8;letter-spacing:1px;">Amazon Advertising Intelligence</div>
+          <td style="${HEADER_CELL}padding:28px 40px;text-align:center;">
+            ${esfLogoImg({ center: true })}
+            <div style="margin-top:4px;font-size:11px;color:#6B7280;letter-spacing:1px;">Amazon Advertising Intelligence</div>
           </td>
         </tr>
         ${unsubBanner}
@@ -806,10 +897,10 @@ function sequenceBase(title: string, body: string, unsubUrl?: string): string {
         </tr>
         <tr>
           <td style="padding:20px 40px;text-align:center;">
-            <p style="margin:0 0 4px;font-size:12px;color:#94A3B8;line-height:1.6;">
-              Questions? Reply to this email or contact us at <a href="mailto:${fromEmail}" style="color:#E8A020;text-decoration:none;">${fromEmail}</a>
+            <p style="margin:0 0 4px;font-size:12px;color:#6B7280;line-height:1.6;">
+              Questions? Reply to this email or contact us at <a href="mailto:${fromEmail}" style="color:#B3261E;text-decoration:none;">${fromEmail}</a>
             </p>
-            <p style="margin:0;font-size:11px;color:#CBD5E1;">&#169; Bid Bison &#183; Amazon Advertising Intelligence</p>
+            <p style="margin:0;font-size:11px;color:#9CA3AF;">&#169; ${BRAND_NAME} &#183; Amazon Advertising Intelligence</p>
           </td>
         </tr>
       </table>
@@ -821,7 +912,7 @@ function sequenceBase(title: string, body: string, unsubUrl?: string): string {
 
 function ctaButton(text: string, url: string): string {
   return `<table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
-    <a href="${url}" style="display:inline-block;background-color:#E8A020;color:#0F1923;text-decoration:none;font-size:15px;font-weight:700;padding:14px 44px;border-radius:8px;letter-spacing:0.2px;">${text}</a>
+    <a href="${url}" style="display:inline-block;background-color:#B3261E;color:#FFFFFF;text-decoration:none;font-size:15px;font-weight:700;padding:14px 44px;border-radius:8px;letter-spacing:0.2px;">${text}</a>
   </td></tr></table>`;
 }
 
@@ -829,11 +920,11 @@ function demoBlock(userId?: string | number, sourceEmail?: string): string {
   const url = userId != null && sourceEmail
     ? trackUrl(userId, 'call_booking', sourceEmail)
     : demoCalUrl;
-  return `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #FDE68A;border-radius:8px;background-color:#FFFBEB;margin-top:28px;">
+  return `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #F8D3D0;border-radius:8px;background-color:#FEF2F2;margin-top:28px;">
   <tr><td style="padding:20px 24px;">
-    <div style="font-size:13px;font-weight:700;color:#92400E;margin-bottom:6px;">&#128197; Book a 30-minute call</div>
-    <p style="margin:0 0 14px;font-size:13px;color:#78350F;line-height:1.6;">Want a walkthrough of the platform or help getting the most out of BidBison? Our team is available for a quick call.</p>
-    <a href="${url}" style="display:inline-block;background-color:#E8A020;color:#0F1923;text-decoration:none;font-size:13px;font-weight:700;padding:10px 28px;border-radius:6px;">Schedule a Call</a>
+    <div style="font-size:13px;font-weight:700;color:#B3261E;margin-bottom:6px;">Book a 30-minute call</div>
+    <p style="margin:0 0 14px;font-size:13px;color:#4B5563;line-height:1.6;">Want a walkthrough of the platform or help getting the most out of eStore Factory? Our team is available for a quick call.</p>
+    <a href="${url}" style="display:inline-block;background-color:#B3261E;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:700;padding:10px 28px;border-radius:6px;">Schedule a Call</a>
   </td></tr>
 </table>`;
 }
@@ -843,32 +934,32 @@ function demoBlock(userId?: string | number, sourceEmail?: string): string {
 export async function sendWelcomeConnectedEmail(email: string, name: string, userId?: string | number): Promise<void> {
   const firstName = name.split(' ')[0] ?? name;
   const body = `
-    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">Welcome to Bid Bison, ${firstName}!</h1>
-    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Your Amazon accounts are connected and your first data sync is underway. Here&#8217;s what happens next.</p>
-    <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 24px;">
+    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#1F2937;text-align:center;">Welcome to eStore Factory, ${firstName}!</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#4B5563;text-align:center;line-height:1.7;">Your Amazon accounts are connected and your first data sync is underway. Here&#8217;s what happens next.</p>
+    <hr style="border:none;border-top:1px solid #E5E7EB;margin:0 0 24px;">
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:32px;">
-      <tr><td style="padding:12px 0;border-bottom:1px solid #F1F4F8;">
-        <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#9989; Accounts linked</div>
-        <div style="font-size:13px;color:#64748B;line-height:1.5;">Seller Central and Advertising API are both connected.</div>
+      <tr><td style="padding:12px 0;border-bottom:1px solid #F5F5F5;">
+        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Accounts linked</div>
+        <div style="font-size:13px;color:#4B5563;line-height:1.5;">Seller Central and Advertising API are both connected.</div>
       </td></tr>
-      <tr><td style="padding:12px 0;border-bottom:1px solid #F1F4F8;">
-        <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#128202; Data syncing now</div>
-        <div style="font-size:13px;color:#64748B;line-height:1.5;">Your first full sync typically takes a few hours. Your dashboard will populate as data arrives.</div>
+      <tr><td style="padding:12px 0;border-bottom:1px solid #F5F5F5;">
+        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Data syncing now</div>
+        <div style="font-size:13px;color:#4B5563;line-height:1.5;">Your first full sync typically takes a few hours. Your dashboard will populate as data arrives.</div>
       </td></tr>
       <tr><td style="padding:12px 0;">
-        <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#127919; Bid automation ready</div>
-        <div style="font-size:13px;color:#64748B;line-height:1.5;">Set up rules to automate bids and stop wasted ad spend, no coding required.</div>
+        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Bid automation ready</div>
+        <div style="font-size:13px;color:#4B5563;line-height:1.5;">Set up rules to automate bids and stop wasted ad spend, no coding required.</div>
       </td></tr>
     </table>
     ${ctaButton('Go to Dashboard &#8594;', appUrl)}
     ${demoBlock()}`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Welcome (connected)',
       subject:      `Welcome, ${firstName}, your Amazon accounts are connected!`,
-      html:         sequenceBase('Welcome to Bid Bison', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      html:         sequenceBase('Welcome to eStore Factory', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
     console.log(`[mail] welcome-connected sent to ${email} - ${info.messageId}`);
@@ -884,18 +975,18 @@ export async function sendWelcomeNotConnectedEmail(email: string, name: string, 
   const firstName = name.split(' ')[0] ?? name;
   const connectUrl = appUrl.replace('/dashboard', '/onboarding-user');
   const body = `
-    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">Welcome to Bid Bison, ${firstName}!</h1>
-    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Your account is ready. One step left, connect your Amazon accounts to start seeing your data.</p>
-    <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 24px;">
-    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;">
+    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#1F2937;text-align:center;">Welcome to eStore Factory, ${firstName}!</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#4B5563;text-align:center;line-height:1.7;">Your account is ready. One step left, connect your Amazon accounts to start seeing your data.</p>
+    <hr style="border:none;border-top:1px solid #E5E7EB;margin:0 0 24px;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:8px;margin-bottom:28px;">
       <tr><td style="padding:20px 24px;">
-        <div style="font-size:13px;font-weight:700;color:#0F1923;margin-bottom:8px;">Connect two things:</div>
+        <div style="font-size:13px;font-weight:700;color:#1F2937;margin-bottom:8px;">Connect two things:</div>
         <table width="100%" cellpadding="0" cellspacing="0">
-          <tr><td style="padding:8px 0;border-bottom:1px solid #F1F4F8;font-size:13px;color:#475569;line-height:1.5;">
-            <strong style="color:#0F1923;">1. Amazon Seller Central</strong>, for sales, orders, and inventory data
+          <tr><td style="padding:8px 0;border-bottom:1px solid #F5F5F5;font-size:13px;color:#4B5563;line-height:1.5;">
+            <strong style="color:#1F2937;">1. Amazon Seller Central</strong>, for sales, orders, and inventory data
           </td></tr>
-          <tr><td style="padding:8px 0;font-size:13px;color:#475569;line-height:1.5;">
-            <strong style="color:#0F1923;">2. Amazon Advertising API</strong>, for campaign metrics and bid automation
+          <tr><td style="padding:8px 0;font-size:13px;color:#4B5563;line-height:1.5;">
+            <strong style="color:#1F2937;">2. Amazon Advertising API</strong>, for campaign metrics and bid automation
           </td></tr>
         </table>
       </td></tr>
@@ -904,7 +995,7 @@ export async function sendWelcomeNotConnectedEmail(email: string, name: string, 
     ${demoBlock()}`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Welcome (not connected)',
       subject:      `${firstName}, one step left, connect your Amazon accounts`,
@@ -924,10 +1015,10 @@ const FOLLOWUP_COPY: Record<1 | 2 | 3, { subject: string; headline: string; body
   1: {
     subject: `Still with you, connect your Amazon accounts to get started`,
     headline: `Don't leave your data on the table`,
-    body: `Connecting takes less than 5 minutes. Once you link Seller Central and Advertising API, BidBison starts pulling in your campaign performance, sales, and inventory data automatically.`,
+    body: `Connecting takes less than 5 minutes. Once you link Seller Central and Advertising API, eStore Factory starts pulling in your campaign performance, sales, and inventory data automatically.`,
   },
   2: {
-    subject: `Your BidBison dashboard is ready, pick up where you left off`,
+    subject: `Your eStore Factory dashboard is ready, pick up where you left off`,
     headline: `Your competitors aren't waiting`,
     body: `Sellers who use automated bid rules and daily performance tracking cut wasted spend by an average of 30%. Your dashboard is ready, it just needs your Amazon accounts to bring it to life.`,
   },
@@ -943,17 +1034,17 @@ export async function sendFollowUpEmail(email: string, name: string, num: 1 | 2 
   const copy       = FOLLOWUP_COPY[num];
   const connectUrl = appUrl.replace('/dashboard', '/onboarding-user');
   const body = `
-    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">${copy.headline}</h1>
-    <p style="margin:0 0 28px;font-size:15px;color:#64748B;line-height:1.7;">Hi ${firstName}, ${copy.body}</p>
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#1F2937;">${copy.headline}</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#4B5563;line-height:1.7;">Hi ${firstName}, ${copy.body}</p>
     ${ctaButton('Connect Amazon Accounts &#8594;', connectUrl)}
-    ${num === 3 ? demoBlock() : `<p style="margin:28px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Need help? <a href="${demoCalUrl}" style="color:#E8A020;text-decoration:none;">Book a setup call</a></p>`}`;
+    ${num === 3 ? demoBlock() : `<p style="margin:28px 0 0;font-size:13px;color:#6B7280;text-align:center;">Need help? <a href="${demoCalUrl}" style="color:#B3261E;text-decoration:none;">Book a setup call</a></p>`}`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   `Follow-up #${num}`,
       subject:      copy.subject,
-      html:         sequenceBase('Bid Bison, Action Needed', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      html:         sequenceBase('eStore Factory, Action Needed', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
     console.log(`[mail] followup-${num} sent to ${email} - ${info.messageId}`);
@@ -976,11 +1067,11 @@ export async function sendConnectNudgeEmail(email: string, name: string, userId:
   const connectUrl = trackUrl(userId, 'connect', 'email1');
   const sampleUrl = trackUrl(userId, 'sample_data', 'email1');
   const body = `
-    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">You're in, ${firstName}!</h1>
-    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Before you do anything else, there's one step that unlocks everything: connecting your Amazon Ads account.</p>
-    <p style="margin:0 0 20px;font-size:14px;color:#475569;line-height:1.7;">It's read-only, we optimize your bids, we don't touch anything else, and you can revoke access in two clicks whenever you want.</p>
+    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#1F2937;text-align:center;">You're in, ${firstName}!</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#4B5563;text-align:center;line-height:1.7;">Before you do anything else, there's one step that unlocks everything: connecting your Amazon Ads account.</p>
+    <p style="margin:0 0 20px;font-size:14px;color:#4B5563;line-height:1.7;">It's read-only, we optimize your bids, we don't touch anything else, and you can revoke access in two clicks whenever you want.</p>
     ${ctaButton('Connect your account &#8594;', connectUrl)}
-    <p style="margin:28px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Not ready to connect? <a href="${sampleUrl}" style="color:#E8A020;text-decoration:none;font-weight:600;">Explore with sample data &#8594;</a></p>`;
+    <p style="margin:28px 0 0;font-size:13px;color:#6B7280;text-align:center;">Not ready to connect? <a href="${sampleUrl}" style="color:#B3261E;text-decoration:none;font-weight:600;">Explore with sample data &#8594;</a></p>`;
   try {
     // Transactional, not marketing (spec Stage 1) — deliberately sent WITHOUT the
     // List-Unsubscribe headers and unsubscribe banner that emails 2-4/6 carry.
@@ -990,10 +1081,10 @@ export async function sendConnectNudgeEmail(email: string, name: string, userId:
     // direct response to the user's own signup action, so it belongs in the same
     // transactional class. The genuine marketing nudges keep their unsubscribe.
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Email 1 · Connect nudge',
-      subject: `You're in. One step left to see BidBison actually work`,
+      subject: `You're in. One step left to see eStore Factory actually work`,
       html:    sequenceBase('Connect Your Amazon Account', body),
     });
     console.log(`[mail] connect-nudge (email1) sent to ${email} - ${info.messageId}`);
@@ -1017,25 +1108,25 @@ export async function sendTrustObjectionEmail(
     ? `Looks like you checked out the sample data, glad you did. Here&rsquo;s what connecting your real account actually looks like.`
     : `Noticed you signed up but haven&rsquo;t connected your Amazon Ads account yet. Totally normal, handing over access to any tool feels like a bigger step than signing up.`;
   const body = `
-    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Quick question about connecting your account</h1>
-    <p style="margin:0 0 20px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, ${intro}</p>
-    <p style="margin:0 0 12px;font-size:14px;font-weight:700;color:#0F1923;">Here's the short version of why it's safe:</p>
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#1F2937;">Quick question about connecting your account</h1>
+    <p style="margin:0 0 20px;font-size:15px;color:#4B5563;line-height:1.7;">Hey ${firstName}, ${intro}</p>
+    <p style="margin:0 0 12px;font-size:14px;font-weight:700;color:#1F2937;">Here's the short version of why it's safe:</p>
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:28px;">
-      <tr><td style="padding:8px 0;border-bottom:1px solid #F1F4F8;font-size:13px;color:#475569;line-height:1.5;">
-        <strong style="color:#0F1923;">Read-only.</strong> We can't touch your listings, inventory, or customer data.
+      <tr><td style="padding:8px 0;border-bottom:1px solid #F5F5F5;font-size:13px;color:#4B5563;line-height:1.5;">
+        <strong style="color:#1F2937;">Read-only.</strong> We can't touch your listings, inventory, or customer data.
       </td></tr>
-      <tr><td style="padding:8px 0;border-bottom:1px solid #F1F4F8;font-size:13px;color:#475569;line-height:1.5;">
-        <strong style="color:#0F1923;">Revoke anytime.</strong> Disconnect in one click, any time.
+      <tr><td style="padding:8px 0;border-bottom:1px solid #F5F5F5;font-size:13px;color:#4B5563;line-height:1.5;">
+        <strong style="color:#1F2937;">Revoke anytime.</strong> Disconnect in one click, any time.
       </td></tr>
-      <tr><td style="padding:8px 0;font-size:13px;color:#475569;line-height:1.5;">
-        <strong style="color:#0F1923;">Amazon Solution Provider Portal.</strong> You'll see us listed as an authorized partner, not some random app.
+      <tr><td style="padding:8px 0;font-size:13px;color:#4B5563;line-height:1.5;">
+        <strong style="color:#1F2937;">Amazon Solution Provider Portal.</strong> You'll see us listed as an authorized partner, not some random app.
       </td></tr>
     </table>
     ${ctaButton('Connect now &#8594;', connectUrl)}
-    <p style="margin:28px 0 0;font-size:13px;color:#94A3B8;text-align:center;">If something specific is holding you back, just reply and tell me. I read these.</p>`;
+    <p style="margin:28px 0 0;font-size:13px;color:#6B7280;text-align:center;">If something specific is holding you back, just reply and tell me. I read these.</p>`;
   try {
     const info = await send({
-      from:         `"Bid Bison" <${fromEmail}>`,
+      from:         fromAddress(),
       to:           email,
       logAs:        'Email 2 · Trust objection',
       subject:      `Quick question about connecting your account`,
@@ -1055,13 +1146,13 @@ export async function sendLiveCallOfferEmail(email: string, name: string, userId
   const firstName = name.split(' ')[0] ?? name;
   const bookUrl = trackUrl(userId, 'call_booking', 'email3');
   const body = `
-    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Want to walk through it live instead?</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, since you've been exploring, I'm happy to do this live if that's easier: 15 minutes, screen share, you connect while I'm there answering whatever comes up.</p>
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#1F2937;">Want to walk through it live instead?</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#4B5563;line-height:1.7;">Hey ${firstName}, since you've been exploring, I'm happy to do this live if that's easier: 15 minutes, screen share, you connect while I'm there answering whatever comes up.</p>
     ${ctaButton('Grab a 15-min slot &#8594;', bookUrl)}
-    <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">No pressure if not, just wanted the door open.</p>`;
+    <p style="margin:24px 0 0;font-size:13px;color:#6B7280;text-align:center;">No pressure if not, just wanted the door open.</p>`;
   try {
     const info = await send({
-      from:         `"Bid Bison" <${fromEmail}>`,
+      from:         fromAddress(),
       to:           email,
       logAs:        'Email 3 · Live call offer',
       subject:      `Want to walk through it live instead?`,
@@ -1081,14 +1172,14 @@ export async function sendFinalNudgeEmail(email: string, name: string, userId: s
   const firstName = name.split(' ')[0] ?? name;
   const connectUrl = trackUrl(userId, 'connect', 'email4');
   const body = `
-    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Still want in? (closing this loop)</h1>
-    <p style="margin:0 0 20px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, haven't heard from you since you signed up, so I'll keep this short. If BidBison isn't the right fit right now, no worries at all.</p>
-    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">If it is, connecting takes under 2 minutes and you'll see your account's live data immediately.</p>
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#1F2937;">Still want in? (closing this loop)</h1>
+    <p style="margin:0 0 20px;font-size:15px;color:#4B5563;line-height:1.7;">Hey ${firstName}, haven't heard from you since you signed up, so I'll keep this short. If eStore Factory isn't the right fit right now, no worries at all.</p>
+    <p style="margin:0 0 24px;font-size:15px;color:#4B5563;line-height:1.7;">If it is, connecting takes under 2 minutes and you'll see your account's live data immediately.</p>
     ${ctaButton('Connect now &#8594;', connectUrl)}
-    <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">If you want to tell me why you haven't yet, hit reply. Always looking to fix what's actually broken.</p>`;
+    <p style="margin:24px 0 0;font-size:13px;color:#6B7280;text-align:center;">If you want to tell me why you haven't yet, hit reply. Always looking to fix what's actually broken.</p>`;
   try {
     const info = await send({
-      from:         `"Bid Bison" <${fromEmail}>`,
+      from:         fromAddress(),
       to:           email,
       logAs:        'Email 4 · Final nudge',
       subject:      `Still want in? (closing this loop)`,
@@ -1113,30 +1204,30 @@ export async function sendConnectedInsightEmail(
 ): Promise<void> {
   const firstName = name.split(' ')[0] ?? name;
   const insightBlock = insight
-    ? `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;">
+    ? `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:8px;margin-bottom:28px;">
         <tr><td style="padding:20px 24px;">
-          <div style="font-size:13px;font-weight:700;color:#0F1923;margin-bottom:6px;">&#128161; ${insight.headline}</div>
-          <div style="font-size:13px;color:#64748B;line-height:1.6;">${insight.detail}</div>
+          <div style="font-size:13px;font-weight:700;color:#1F2937;margin-bottom:6px;">${insight.headline}</div>
+          <div style="font-size:13px;color:#4B5563;line-height:1.6;">${insight.detail}</div>
         </td></tr>
       </table>`
-    : `<p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Your dashboard is ready to explore.</p>`;
+    : `<p style="margin:0 0 28px;font-size:15px;color:#4B5563;text-align:center;line-height:1.7;">Your dashboard is ready to explore.</p>`;
   const body = `
-    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">You're connected, ${firstName}!</h1>
+    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#1F2937;text-align:center;">You're connected, ${firstName}!</h1>
     ${insightBlock}
     ${ctaButton('See the full breakdown &#8594;', appUrl)}
-    <p style="margin:28px 0 0;font-size:14px;color:#475569;line-height:1.7;">Two things worth doing in the next few days:</p>
+    <p style="margin:28px 0 0;font-size:14px;color:#4B5563;line-height:1.7;">Two things worth doing in the next few days:</p>
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-top:8px;">
-      <tr><td style="padding:6px 0;font-size:13px;color:#475569;">1. Review the bid recommendations on your top campaign</td></tr>
-      <tr><td style="padding:6px 0;font-size:13px;color:#475569;">2. Set your target ACoS so automation kicks in</td></tr>
+      <tr><td style="padding:6px 0;font-size:13px;color:#4B5563;">1. Review the bid recommendations on your top campaign</td></tr>
+      <tr><td style="padding:6px 0;font-size:13px;color:#4B5563;">2. Set your target ACoS so automation kicks in</td></tr>
     </table>
-    <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;">Reply if anything looks off, I'll personally check it.</p>`;
+    <p style="margin:24px 0 0;font-size:13px;color:#6B7280;">Reply if anything looks off, I'll personally check it.</p>`;
   try {
     // Transactional, same class as Email 1: a direct confirmation of an action the
     // user just took (connecting their account), carrying their own account data.
     // Sent without List-Unsubscribe headers / unsubscribe banner so it reaches the
     // Primary inbox — this is the aha-moment email, so placement matters most here.
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Email 5 · Connected insight',
       subject: `Your account is connected. Here's what we found already`,
@@ -1154,13 +1245,13 @@ export async function sendConnectedInsightEmail(
 export async function sendInactiveLoginEmail(email: string, name: string, userId: string | number): Promise<void> {
   const firstName = name.split(' ')[0] ?? name;
   const body = `
-    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Did the numbers make sense?</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, you connected a few days ago and haven't been back since. Wanted to check whether the recommendations we surfaced made sense, or whether something in the dashboard was confusing.</p>
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#1F2937;">Did the numbers make sense?</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#4B5563;line-height:1.7;">Hey ${firstName}, you connected a few days ago and haven't been back since. Wanted to check whether the recommendations we surfaced made sense, or whether something in the dashboard was confusing.</p>
     ${ctaButton('Log back in &#8594;', appUrl)}
-    <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">If it's confusing, tell me where and I'll walk you through it directly.</p>`;
+    <p style="margin:24px 0 0;font-size:13px;color:#6B7280;text-align:center;">If it's confusing, tell me where and I'll walk you through it directly.</p>`;
   try {
     const info = await send({
-      from:         `"Bid Bison" <${fromEmail}>`,
+      from:         fromAddress(),
       to:           email,
       logAs:        'Email 6 · Inactive login',
       subject:      `Did the numbers make sense?`,
@@ -1222,26 +1313,26 @@ export async function sendTrialEndingEmail(
 
   const body = hasPaymentMethod
     ? `
-    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Your free trial ends ${dayLabel}</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, your free trial wraps up ${dayLabel} and your subscription will start automatically, nothing for you to do. You can review or change your plan any time.</p>
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#1F2937;">Your free trial ends ${dayLabel}</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#4B5563;line-height:1.7;">Hey ${firstName}, your free trial wraps up ${dayLabel} and your subscription will start automatically, nothing for you to do. You can review or change your plan any time.</p>
     ${aiResultsBlock(ai)}
     ${ctaButton('Review my plan &#8594;', billingUrl)}
-    <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Want to change tiers or cancel? You can do both from your billing page.</p>`
+    <p style="margin:24px 0 0;font-size:13px;color:#6B7280;text-align:center;">Want to change tiers or cancel? You can do both from your billing page.</p>`
     : `
-    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Add a card to keep your access</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, your free trial ends ${dayLabel}. There's no payment method on your account yet, so access will pause when the trial runs out, your data and settings stay exactly where they are, they just go read-only until you pick a plan.${ai && ai.checks > 0 ? ' Your AI\'s 48-hour checks stop too.' : ''}</p>
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#1F2937;">Add a card to keep your access</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#4B5563;line-height:1.7;">Hey ${firstName}, your free trial ends ${dayLabel}. There's no payment method on your account yet, so access will pause when the trial runs out, your data and settings stay exactly where they are, they just go read-only until you pick a plan.${ai && ai.checks > 0 ? ' Your AI\'s 48-hour checks stop too.' : ''}</p>
     ${aiResultsBlock(ai)}
     ${ctaButton('Choose a plan &#8594;', billingUrl)}
-    <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">Plans start at $49/month. Cancel or switch any time.</p>`;
+    <p style="margin:24px 0 0;font-size:13px;color:#6B7280;text-align:center;">Plans start at $49/month. Cancel or switch any time.</p>`;
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Trial ending',
       subject: hasPaymentMethod
-        ? `Your Bid Bison trial ends ${dayLabel}`
-        : `Action needed: your Bid Bison trial ends ${dayLabel}`,
+        ? `Your eStore Factory trial ends ${dayLabel}`
+        : `Action needed: your eStore Factory trial ends ${dayLabel}`,
       html:    sequenceBase('Trial Ending', body),
     });
     console.log(`[mail] trial-ending sent to ${email} - ${info.messageId}`);
@@ -1270,13 +1361,13 @@ export async function sendAiFirstCheckEmail(
   if (check.adjusted > 0) lines.push(`adjusted <b>${check.adjusted.toLocaleString('en-US')}</b> bid${check.adjusted === 1 ? '' : 's'}`);
   if (check.measuring > 0) lines.push(`is still measuring <b>${check.measuring.toLocaleString('en-US')}</b>`);
   const body = `
-    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">Your AI just finished its first check</h1>
-    <p style="margin:0 0 20px;font-size:15px;color:#64748B;line-height:1.7;">Hey ${firstName}, your AI ${lines.join(', ')}.</p>
-    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">It checks again every 48 hours. It waits for the result of each change before touching that keyword again, and every check is written up in your account, including the ones that change nothing.</p>
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#1F2937;">Your AI just finished its first check</h1>
+    <p style="margin:0 0 20px;font-size:15px;color:#4B5563;line-height:1.7;">Hey ${firstName}, your AI ${lines.join(', ')}.</p>
+    <p style="margin:0 0 24px;font-size:15px;color:#4B5563;line-height:1.7;">It checks again every 48 hours. It waits for the result of each change before touching that keyword again, and every check is written up in your account, including the ones that change nothing.</p>
     ${ctaButton('See the check report &#8594;', `${appBase}/dashboard`)}`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'AI first check',
       subject: 'Your AI just finished its first check',
@@ -1301,13 +1392,13 @@ function autopilotNextStep(): string {
   const appBase = appUrl.replace(/\/dashboard\/?$/, '');
   const setupUrl = `${appBase}/automation/autopilot?setup=1`;
   const point = (title: string, text: string) => `
-      <tr><td style="padding:6px 0;vertical-align:top;width:22px;font-size:14px;color:#2563EB;">&#10003;</td>
-          <td style="padding:6px 0;font-size:14px;color:#334155;line-height:1.6;"><b style="color:#0F1923;">${title}</b> ${text}</td></tr>`;
+      <tr><td style="padding:6px 0;vertical-align:top;width:22px;font-size:14px;color:#B3261E;">&#10003;</td>
+          <td style="padding:6px 0;font-size:14px;color:#374151;line-height:1.6;"><b style="color:#1F2937;">${title}</b> ${text}</td></tr>`;
   return `
-    <div style="background:#EFF6FF;border:1px solid #BFDBFE;border-radius:12px;padding:22px 22px 6px;margin:0 0 20px;">
-      <div style="font-size:11px;font-weight:700;color:#2563EB;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">Your next step</div>
-      <div style="font-size:20px;font-weight:700;color:#0F1923;margin-bottom:8px;">Let AI Autopilot grow your profit</div>
-      <p style="margin:0 0 12px;font-size:14px;color:#475569;line-height:1.7;">Your data is in, so the AI has everything it needs. Tell it your goal and it takes it from there:</p>
+    <div style="background:#FEF2F2;border:1px solid #F8D3D0;border-radius:12px;padding:22px 22px 6px;margin:0 0 20px;">
+      <div style="font-size:11px;font-weight:700;color:#B3261E;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">Your next step</div>
+      <div style="font-size:20px;font-weight:700;color:#1F2937;margin-bottom:8px;">Let AI Autopilot grow your profit</div>
+      <p style="margin:0 0 12px;font-size:14px;color:#4B5563;line-height:1.7;">Your data is in, so the AI has everything it needs. Tell it your goal and it takes it from there:</p>
       <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:16px;">
         ${point('Smarter bids.', 'Checks every keyword every 48 hours and moves bids toward your target ACoS.')}
         ${point('Less wasted spend.', 'Blocks search terms that keep costing you without selling.')}
@@ -1315,9 +1406,9 @@ function autopilotNextStep(): string {
         ${point('No ads on empty shelves.', 'Pauses ads when a product is about to run out, and brings them back when it is restocked.')}
       </table>
       ${ctaButton('Set up Autopilot &#8594;', setupUrl)}
-      <p style="margin:12px 0 16px;font-size:12px;color:#64748B;text-align:center;">Takes about 2 minutes. You can choose to approve every change first.</p>
+      <p style="margin:12px 0 16px;font-size:12px;color:#4B5563;text-align:center;">Takes about 2 minutes. You can choose to approve every change first.</p>
     </div>
-    <p style="margin:0 0 24px;font-size:13px;color:#64748B;text-align:center;">Or <a href="${appUrl}" style="color:#2563EB;font-weight:600;">view your dashboard</a> first.</p>`;
+    <p style="margin:0 0 24px;font-size:13px;color:#4B5563;text-align:center;">Or <a href="${appUrl}" style="color:#B3261E;font-weight:600;">view your dashboard</a> first.</p>`;
 }
 
 export async function sendDataArrivedEmail(
@@ -1342,73 +1433,73 @@ export async function sendDataArrivedEmail(
   const hasData = metrics != null && (metrics.spend > 0 || metrics.sales > 0 || metrics.enabledCampaigns > 0);
 
   const metricsSection = hasData ? `
-    <div style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:1px;margin-bottom:14px;">Last 30 Days at a Glance</div>
-    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;margin-bottom:8px;">
+    <div style="font-size:11px;font-weight:700;color:#4B5563;text-transform:uppercase;letter-spacing:1px;margin-bottom:14px;">Last 30 Days at a Glance</div>
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:10px;overflow:hidden;margin-bottom:8px;">
       <tr>
-        <td style="padding:16px 10px;text-align:center;border-right:1px solid #E2E8F0;">
-          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Ad Spend</div>
-          <div style="font-size:20px;font-weight:700;color:#0F1923;font-variant-numeric:tabular-nums;">${fmt$(metrics!.spend)}</div>
+        <td style="padding:16px 10px;text-align:center;border-right:1px solid #E5E7EB;">
+          <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Ad Spend</div>
+          <div style="font-size:20px;font-weight:700;color:#1F2937;font-variant-numeric:tabular-nums;">${fmt$(metrics!.spend)}</div>
         </td>
-        <td style="padding:16px 10px;text-align:center;border-right:1px solid #E2E8F0;">
-          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Attributed Sales</div>
-          <div style="font-size:20px;font-weight:700;color:#0F1923;font-variant-numeric:tabular-nums;">${fmt$(metrics!.sales)}</div>
+        <td style="padding:16px 10px;text-align:center;border-right:1px solid #E5E7EB;">
+          <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Attributed Sales</div>
+          <div style="font-size:20px;font-weight:700;color:#1F2937;font-variant-numeric:tabular-nums;">${fmt$(metrics!.sales)}</div>
         </td>
-        <td style="padding:16px 10px;text-align:center;border-right:1px solid #E2E8F0;">
-          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">ACoS</div>
-          <div style="font-size:20px;font-weight:700;color:#0F1923;font-variant-numeric:tabular-nums;">${metrics!.acos.toFixed(1)}%</div>
+        <td style="padding:16px 10px;text-align:center;border-right:1px solid #E5E7EB;">
+          <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">ACoS</div>
+          <div style="font-size:20px;font-weight:700;color:#1F2937;font-variant-numeric:tabular-nums;">${metrics!.acos.toFixed(1)}%</div>
         </td>
         <td style="padding:16px 10px;text-align:center;">
-          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">ROAS</div>
+          <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">ROAS</div>
           <div style="font-size:20px;font-weight:700;color:#16A34A;font-variant-numeric:tabular-nums;">${metrics!.roas.toFixed(2)}x</div>
         </td>
       </tr>
     </table>
-    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;margin-bottom:28px;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:10px;overflow:hidden;margin-bottom:28px;">
       <tr>
-        <td style="padding:16px 10px;text-align:center;border-right:1px solid #E2E8F0;">
-          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Clicks</div>
-          <div style="font-size:20px;font-weight:700;color:#0F1923;font-variant-numeric:tabular-nums;">${fmtN(metrics!.clicks)}</div>
+        <td style="padding:16px 10px;text-align:center;border-right:1px solid #E5E7EB;">
+          <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Clicks</div>
+          <div style="font-size:20px;font-weight:700;color:#1F2937;font-variant-numeric:tabular-nums;">${fmtN(metrics!.clicks)}</div>
         </td>
-        <td style="padding:16px 10px;text-align:center;border-right:1px solid #E2E8F0;">
-          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Impressions</div>
-          <div style="font-size:20px;font-weight:700;color:#0F1923;font-variant-numeric:tabular-nums;">${fmtN(metrics!.impressions)}</div>
+        <td style="padding:16px 10px;text-align:center;border-right:1px solid #E5E7EB;">
+          <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Impressions</div>
+          <div style="font-size:20px;font-weight:700;color:#1F2937;font-variant-numeric:tabular-nums;">${fmtN(metrics!.impressions)}</div>
         </td>
         <td style="padding:16px 10px;text-align:center;">
-          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Active Campaigns</div>
-          <div style="font-size:20px;font-weight:700;color:#2563EB;font-variant-numeric:tabular-nums;">${fmtN(metrics!.enabledCampaigns)}</div>
+          <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Active Campaigns</div>
+          <div style="font-size:20px;font-weight:700;color:#B3261E;font-variant-numeric:tabular-nums;">${fmtN(metrics!.enabledCampaigns)}</div>
         </td>
       </tr>
     </table>` : `
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:32px;">
-      <tr><td style="padding:12px 0;border-bottom:1px solid #F1F4F8;">
-        <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#128202; Campaign analytics</div>
-        <div style="font-size:13px;color:#64748B;line-height:1.5;">See impressions, clicks, spend, and ROAS across all your campaigns in one view.</div>
+      <tr><td style="padding:12px 0;border-bottom:1px solid #F5F5F5;">
+        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Campaign analytics</div>
+        <div style="font-size:13px;color:#4B5563;line-height:1.5;">See impressions, clicks, spend, and ROAS across all your campaigns in one view.</div>
       </td></tr>
-      <tr><td style="padding:12px 0;border-bottom:1px solid #F1F4F8;">
-        <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#127919; Bid automation</div>
-        <div style="font-size:13px;color:#64748B;line-height:1.5;">Create rules to auto-adjust bids based on ACOS, conversion rate, or day-of-week performance.</div>
+      <tr><td style="padding:12px 0;border-bottom:1px solid #F5F5F5;">
+        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Bid automation</div>
+        <div style="font-size:13px;color:#4B5563;line-height:1.5;">Create rules to auto-adjust bids based on ACOS, conversion rate, or day-of-week performance.</div>
       </td></tr>
       <tr><td style="padding:12px 0;">
-        <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#128200; Sales reporting</div>
-        <div style="font-size:13px;color:#64748B;line-height:1.5;">Track organic vs. paid sales, orders, and revenue by marketplace from a single dashboard.</div>
+        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Sales reporting</div>
+        <div style="font-size:13px;color:#4B5563;line-height:1.5;">Track organic vs. paid sales, orders, and revenue by marketplace from a single dashboard.</div>
       </td></tr>
     </table>`;
 
   const body = `
     <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding-bottom:24px;">
       <table cellpadding="0" cellspacing="0"><tr><td style="width:60px;height:60px;background-color:#DCFCE7;border-radius:50%;text-align:center;vertical-align:middle;">
-        <span style="font-size:28px;line-height:60px;">&#127881;</span>
+        <span style="font-size:28px;line-height:60px;color:#15803D;">&#10003;</span>
       </td></tr></table>
     </td></tr></table>
-    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">Your data has arrived, ${firstName}!</h1>
-    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Congratulations, your Amazon Seller and Advertising data has synced successfully. Your dashboard is now live with real performance data.</p>
-    <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 24px;">
+    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#1F2937;text-align:center;">Your data has arrived, ${firstName}!</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#4B5563;text-align:center;line-height:1.7;">Congratulations, your Amazon Seller and Advertising data has synced successfully. Your dashboard is now live with real performance data.</p>
+    <hr style="border:none;border-top:1px solid #E5E7EB;margin:0 0 24px;">
     ${metricsSection}
     ${offerAutopilot ? autopilotNextStep() : ctaButton('View Your Dashboard &#8594;', appUrl)}
     ${demoBlock()}`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Data arrived',
       subject:      `Your Amazon data is ready - ${firstName}, your dashboard is live!`,
@@ -1430,18 +1521,18 @@ export async function sendReconnectRequiredEmail(email: string, name: string, us
   const firstName = name.split(' ')[0] ?? name;
   const connectUrl = appUrl.replace('/dashboard', '/onboarding-user');
   const body = `
-    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">${firstName}, we couldn't pull your Amazon data</h1>
-    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">We tried to sync your first analysis, but Amazon rejected the connection, this usually means the authorization expired or was revoked. Reconnect your account and we'll pull your data right away.</p>
-    <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 24px;">
-    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;">
+    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#1F2937;text-align:center;">${firstName}, we couldn't pull your Amazon data</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#4B5563;text-align:center;line-height:1.7;">We tried to sync your first analysis, but Amazon rejected the connection, this usually means the authorization expired or was revoked. Reconnect your account and we'll pull your data right away.</p>
+    <hr style="border:none;border-top:1px solid #E5E7EB;margin:0 0 24px;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:8px;margin-bottom:28px;">
       <tr><td style="padding:20px 24px;">
-        <div style="font-size:13px;font-weight:700;color:#0F1923;margin-bottom:8px;">Reconnect to continue:</div>
+        <div style="font-size:13px;font-weight:700;color:#1F2937;margin-bottom:8px;">Reconnect to continue:</div>
         <table width="100%" cellpadding="0" cellspacing="0">
-          <tr><td style="padding:8px 0;border-bottom:1px solid #F1F4F8;font-size:13px;color:#475569;line-height:1.5;">
-            <strong style="color:#0F1923;">1. Amazon Seller Central</strong>, for sales, orders, and inventory data
+          <tr><td style="padding:8px 0;border-bottom:1px solid #F5F5F5;font-size:13px;color:#4B5563;line-height:1.5;">
+            <strong style="color:#1F2937;">1. Amazon Seller Central</strong>, for sales, orders, and inventory data
           </td></tr>
-          <tr><td style="padding:8px 0;font-size:13px;color:#475569;line-height:1.5;">
-            <strong style="color:#0F1923;">2. Amazon Advertising API</strong>, for campaign metrics and bid automation
+          <tr><td style="padding:8px 0;font-size:13px;color:#4B5563;line-height:1.5;">
+            <strong style="color:#1F2937;">2. Amazon Advertising API</strong>, for campaign metrics and bid automation
           </td></tr>
         </table>
       </td></tr>
@@ -1450,7 +1541,7 @@ export async function sendReconnectRequiredEmail(email: string, name: string, us
     ${demoBlock()}`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Reconnect required',
       subject:      `${firstName}, reconnect your Amazon account`,
@@ -1475,11 +1566,11 @@ function fmtNumber(n: number): string {
   return n.toLocaleString('en-US');
 }
 
-function metricCard(label: string, value: string, valueColor = '#0F1923'): string {
+function metricCard(label: string, value: string, valueColor = '#1F2937'): string {
   return `<td style="padding:4px;width:33.33%;">
     <table width="100%" cellpadding="0" cellspacing="0">
-      <tr><td style="padding:14px 10px;background-color:#F8FAFB;border:1px solid #E2E8F0;border-radius:8px;text-align:center;">
-        <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:8px;">${label}</div>
+      <tr><td style="padding:14px 10px;background-color:#F9FAFB;border:1px solid #E5E7EB;border-radius:8px;text-align:center;">
+        <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:8px;">${label}</div>
         <div style="font-size:20px;font-weight:700;color:${valueColor};">${value}</div>
       </td></tr>
     </table>
@@ -1511,9 +1602,9 @@ export async function sendWeeklyPerformanceEmail(
       : '-';
 
     metricsSection = `
-    <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;border-radius:10px;padding:16px;margin-bottom:28px;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F5F5F5;border-radius:10px;padding:16px;margin-bottom:28px;">
       <tr><td>
-        <div style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:1px;margin-bottom:12px;">Advertising Performance</div>
+        <div style="font-size:11px;font-weight:700;color:#4B5563;text-transform:uppercase;letter-spacing:1px;margin-bottom:12px;">Advertising Performance</div>
         <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:8px;">
           <tr>
             ${metricCard('Attributed Sales', fmtCurrency(metrics.sales), '#12B76A')}
@@ -1532,30 +1623,30 @@ export async function sendWeeklyPerformanceEmail(
     </table>`;
   } else {
     metricsSection = `
-    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;background-color:#F8FAFB;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:8px;margin-bottom:28px;background-color:#F9FAFB;">
       <tr><td style="padding:20px 24px;text-align:center;">
-        <p style="margin:0;font-size:14px;color:#64748B;line-height:1.6;">No campaign data available for this week yet.<br>Your metrics will appear here once your reports have synced.</p>
+        <p style="margin:0;font-size:14px;color:#4B5563;line-height:1.6;">No campaign data available for this week yet.<br>Your metrics will appear here once your reports have synced.</p>
       </td></tr>
     </table>`;
   }
 
   const body = `
-    <h1 style="margin:0 0 4px;font-size:22px;font-weight:700;color:#0F1923;">Weekly Performance Report</h1>
-    <p style="margin:0 0 20px;font-size:13px;color:#94A3B8;">${range}</p>
-    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Hi ${firstName}, here&#8217;s a snapshot of your Amazon advertising performance over the past 7 days.</p>
+    <h1 style="margin:0 0 4px;font-size:22px;font-weight:700;color:#1F2937;">Weekly Performance Report</h1>
+    <p style="margin:0 0 20px;font-size:13px;color:#6B7280;">${range}</p>
+    <p style="margin:0 0 24px;font-size:15px;color:#4B5563;line-height:1.7;">Hi ${firstName}, here&#8217;s a snapshot of your Amazon advertising performance over the past 7 days.</p>
     ${metricsSection}
     ${ctaButton('View Full Dashboard &#8594;', appUrl)}
-    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #FDE68A;border-radius:8px;background-color:#FFFBEB;margin-top:24px;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #F8D3D0;border-radius:8px;background-color:#FEF2F2;margin-top:24px;">
       <tr><td style="padding:18px 24px;">
-        <div style="font-size:13px;font-weight:700;color:#92400E;margin-bottom:6px;">&#128197; Want to improve these numbers?</div>
-        <p style="margin:0 0 14px;font-size:13px;color:#78350F;line-height:1.6;">Our team is available for a 30-minute call to walk through your campaigns, reduce wasted spend, and improve your ROAS.</p>
-        <a href="${bookCallUrl}" style="display:inline-block;background-color:#E8A020;color:#0F1923;text-decoration:none;font-size:13px;font-weight:700;padding:10px 28px;border-radius:6px;">Book a 30-Min Support Call &#8594;</a>
+        <div style="font-size:13px;font-weight:700;color:#B3261E;margin-bottom:6px;">Want to improve these numbers?</div>
+        <p style="margin:0 0 14px;font-size:13px;color:#4B5563;line-height:1.6;">Our team is available for a 30-minute call to walk through your campaigns, reduce wasted spend, and improve your ROAS.</p>
+        <a href="${bookCallUrl}" style="display:inline-block;background-color:#B3261E;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:700;padding:10px 28px;border-radius:6px;">Book a 30-Min Support Call &#8594;</a>
       </td></tr>
     </table>`;
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   WEEKLY_PERFORMANCE_EMAIL_NAME,
       subject:      `Your weekly Amazon advertising report - ${range}`,
@@ -1585,89 +1676,89 @@ export async function sendWeeklyReportEmail(
   const fmt$ = (n: number) => sym + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   const salesLine = analysis.salesDirection === 'up'
-    ? `📈 <strong>Sales increased by ${Math.abs(analysis.salesChange).toFixed(1)}%</strong> compared to last week, great momentum!`
+    ? `<strong>Sales increased by ${Math.abs(analysis.salesChange).toFixed(1)}%</strong> compared to last week, great momentum!`
     : analysis.salesDirection === 'down'
-      ? `📉 <strong>Sales declined by ${Math.abs(analysis.salesChange).toFixed(1)}%</strong> compared to last week, review the action plan below.`
-      : `📊 <strong>Sales were flat</strong> compared to last week.`;
+      ? `<strong>Sales declined by ${Math.abs(analysis.salesChange).toFixed(1)}%</strong> compared to last week, review the action plan below.`
+      : `<strong>Sales were flat</strong> compared to last week.`;
 
   const acosLine = analysis.acosDirection === 'improved'
-    ? `✅ <strong>ACoS improved</strong> by ${Math.abs(analysis.acosChange).toFixed(2)}%, your ad spend is becoming more efficient.`
+    ? `<strong>ACoS improved</strong> by ${Math.abs(analysis.acosChange).toFixed(2)}%, your ad spend is becoming more efficient.`
     : analysis.acosDirection === 'worsened'
-      ? `⚠️ <strong>ACoS worsened</strong> by ${Math.abs(analysis.acosChange).toFixed(2)}%, ad spend efficiency needs attention.`
-      : `ℹ️ <strong>ACoS stayed consistent</strong> week over week.`;
+      ? `<strong>ACoS worsened</strong> by ${Math.abs(analysis.acosChange).toFixed(2)}%, ad spend efficiency needs attention.`
+      : `<strong>ACoS stayed consistent</strong> week over week.`;
 
   const roasLine = analysis.roas > 0
-    ? `💰 <strong>ROAS is ${analysis.roas.toFixed(2)}x</strong>, you're earning ${analysis.roas.toFixed(2)}x back for every ${sym}1 spent on ads.`
+    ? `<strong>ROAS is ${analysis.roas.toFixed(2)}x</strong>, you're earning ${analysis.roas.toFixed(2)}x back for every ${sym}1 spent on ads.`
     : '';
 
-  const acosColor = analysis.acosDirection === 'improved' ? '#16A34A' : analysis.acosDirection === 'worsened' ? '#DC2626' : '#0F1923';
+  const acosColor = analysis.acosDirection === 'improved' ? '#16A34A' : analysis.acosDirection === 'worsened' ? '#DC2626' : '#1F2937';
 
   const stepsHtml = analysis.nextSteps
     .map(s => `<li style="margin-bottom:8px;color:#374151;font-size:14px;line-height:1.6;">${s}</li>`)
     .join('');
 
   const metricsRow = `
-    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;margin-bottom:24px;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:10px;overflow:hidden;margin-bottom:24px;">
       <tr>
-        <td style="padding:18px 10px;text-align:center;border-right:1px solid #E2E8F0;">
-          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Attributed Sales</div>
-          <div style="font-size:20px;font-weight:700;color:#0F1923;font-variant-numeric:tabular-nums;">${fmt$(analysis.attributedSales)}</div>
+        <td style="padding:18px 10px;text-align:center;border-right:1px solid #E5E7EB;">
+          <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Attributed Sales</div>
+          <div style="font-size:20px;font-weight:700;color:#1F2937;font-variant-numeric:tabular-nums;">${fmt$(analysis.attributedSales)}</div>
         </td>
-        <td style="padding:18px 10px;text-align:center;border-right:1px solid #E2E8F0;">
-          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Ad Cost</div>
-          <div style="font-size:20px;font-weight:700;color:#0F1923;font-variant-numeric:tabular-nums;">${fmt$(analysis.cost)}</div>
+        <td style="padding:18px 10px;text-align:center;border-right:1px solid #E5E7EB;">
+          <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Ad Cost</div>
+          <div style="font-size:20px;font-weight:700;color:#1F2937;font-variant-numeric:tabular-nums;">${fmt$(analysis.cost)}</div>
         </td>
-        <td style="padding:18px 10px;text-align:center;border-right:1px solid #E2E8F0;">
-          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">ACoS</div>
+        <td style="padding:18px 10px;text-align:center;border-right:1px solid #E5E7EB;">
+          <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">ACoS</div>
           <div style="font-size:20px;font-weight:700;color:${acosColor};font-variant-numeric:tabular-nums;">${analysis.acos.toFixed(1)}%</div>
         </td>
         <td style="padding:18px 10px;text-align:center;">
-          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">ROAS</div>
+          <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">ROAS</div>
           <div style="font-size:20px;font-weight:700;color:#16A34A;font-variant-numeric:tabular-nums;">${analysis.roas.toFixed(2)}x</div>
         </td>
       </tr>
     </table>`;
 
   const body = `
-    <h1 style="margin:0 0 4px;font-size:22px;font-weight:700;color:#0F1923;">Weekly Performance Summary</h1>
-    <p style="margin:0 0 4px;font-size:13px;color:#94A3B8;">${analysis.dateRange}</p>
+    <h1 style="margin:0 0 4px;font-size:22px;font-weight:700;color:#1F2937;">Weekly Performance Summary</h1>
+    <p style="margin:0 0 4px;font-size:13px;color:#6B7280;">${analysis.dateRange}</p>
     <p style="margin:0 0 20px;font-size:13px;">
-      ${brandName ? `<span style="color:#E8A020;font-weight:700;">${brandName}</span><span style="color:#CBD5E1;"> · </span>` : ''}
-      <span style="color:#E8A020;font-weight:700;">${analysis.salesChannel}</span>
-      <span style="color:#CBD5E1;"> · </span>
-      <span style="color:#64748B;">${analysis.marketplaceName}</span>
-      <span style="color:#CBD5E1;"> · </span>
-      <span style="color:#64748B;">${name}</span>
+      ${brandName ? `<span style="color:#B3261E;font-weight:700;">${brandName}</span><span style="color:#9CA3AF;"> · </span>` : ''}
+      <span style="color:#B3261E;font-weight:700;">${analysis.salesChannel}</span>
+      <span style="color:#9CA3AF;"> · </span>
+      <span style="color:#4B5563;">${analysis.marketplaceName}</span>
+      <span style="color:#9CA3AF;"> · </span>
+      <span style="color:#4B5563;">${name}</span>
     </p>
-    <p style="margin:0 0 20px;font-size:15px;color:#64748B;line-height:1.7;">Hi ${firstName}, your weekly Amazon performance report${brandName ? ` for <strong>${brandName}</strong>` : ''} on <strong>${analysis.salesChannel}</strong> is attached. Here's a quick snapshot:</p>
+    <p style="margin:0 0 20px;font-size:15px;color:#4B5563;line-height:1.7;">Hi ${firstName}, your weekly Amazon performance report${brandName ? ` for <strong>${brandName}</strong>` : ''} on <strong>${analysis.salesChannel}</strong> is attached. Here's a quick snapshot:</p>
 
     ${metricsRow}
 
-    <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;border-radius:10px;padding:20px;margin-bottom:24px;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F5F5F5;border-radius:10px;padding:20px;margin-bottom:24px;">
       <tr><td>
-        <div style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:1px;margin-bottom:14px;">This Week At a Glance</div>
-        <p style="margin:0 0 10px;font-size:14px;color:#1E293B;line-height:1.7;">${salesLine}</p>
-        <p style="margin:0 0 10px;font-size:14px;color:#1E293B;line-height:1.7;">${acosLine}</p>
-        ${roasLine ? `<p style="margin:0;font-size:14px;color:#1E293B;line-height:1.7;">${roasLine}</p>` : ''}
+        <div style="font-size:11px;font-weight:700;color:#4B5563;text-transform:uppercase;letter-spacing:1px;margin-bottom:14px;">This Week At a Glance</div>
+        <p style="margin:0 0 10px;font-size:14px;color:#1F2937;line-height:1.7;">${salesLine}</p>
+        <p style="margin:0 0 10px;font-size:14px;color:#1F2937;line-height:1.7;">${acosLine}</p>
+        ${roasLine ? `<p style="margin:0;font-size:14px;color:#1F2937;line-height:1.7;">${roasLine}</p>` : ''}
       </td></tr>
     </table>
 
-    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:24px;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:8px;margin-bottom:24px;">
       <tr><td style="padding:18px 24px;">
-        <div style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:1px;margin-bottom:12px;">Recommended Next Steps</div>
+        <div style="font-size:11px;font-weight:700;color:#4B5563;text-transform:uppercase;letter-spacing:1px;margin-bottom:12px;">Recommended Next Steps</div>
         <ul style="margin:0;padding-left:20px;">
           ${stepsHtml}
         </ul>
       </td></tr>
     </table>
 
-    <p style="margin:0 0 20px;font-size:13px;color:#64748B;">📎 <strong>Full report is attached</strong>, open the PDF for detailed weekly tables, campaign type breakdown, and keyword match type analysis.</p>
+    <p style="margin:0 0 20px;font-size:13px;color:#4B5563;"><strong>Full report is attached</strong>, open the PDF for detailed weekly tables, campaign type breakdown, and keyword match type analysis.</p>
 
     ${ctaButton('View Dashboard &#8594;', appUrl)}`;
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   WEEKLY_REPORT_EMAIL_NAME,
       archiveLabel: analysis.salesChannel ? `${analysis.salesChannel} weekly report` : undefined,
@@ -1720,27 +1811,27 @@ function alertChangesHtml(changes: AlertChange[]): string {
   const rows = changes.map((c) => {
     const isNew  = c.previousCount === 0;
     const badge  = isNew
-      ? `<span style="background-color:#FEF3C7;color:#92400E;font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px;text-transform:uppercase;letter-spacing:0.6px;margin-left:8px;">New</span>`
+      ? `<span style="background-color:#FDE7E5;color:#B3261E;font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px;text-transform:uppercase;letter-spacing:0.6px;margin-left:8px;">New</span>`
       : '';
     const change = isNew
       ? `<span style="color:#DC2626;font-weight:700;">${c.currentCount}</span>`
-      : `<span style="color:#64748B;">${c.previousCount}</span> &rarr; <span style="color:#DC2626;font-weight:700;">${c.currentCount}</span>`;
+      : `<span style="color:#4B5563;">${c.previousCount}</span> &rarr; <span style="color:#DC2626;font-weight:700;">${c.currentCount}</span>`;
 
     return `<tr>
-      <td style="padding:12px 16px;border-bottom:1px solid #F1F4F8;font-size:14px;color:#0F1923;font-weight:500;">
+      <td style="padding:12px 16px;border-bottom:1px solid #F5F5F5;font-size:14px;color:#1F2937;font-weight:500;">
         ${c.label}${badge}
       </td>
-      <td style="padding:12px 16px;border-bottom:1px solid #F1F4F8;font-size:14px;text-align:right;font-variant-numeric:tabular-nums;">
+      <td style="padding:12px 16px;border-bottom:1px solid #F5F5F5;font-size:14px;text-align:right;font-variant-numeric:tabular-nums;">
         ${change}
       </td>
     </tr>`;
   }).join('');
 
-  return `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;overflow:hidden;margin-bottom:28px;">
+  return `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:8px;overflow:hidden;margin-bottom:28px;">
     <thead>
-      <tr style="background-color:#F8FAFB;">
-        <th style="padding:10px 16px;font-size:11px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;text-align:left;">Alert Type</th>
-        <th style="padding:10px 16px;font-size:11px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;text-align:right;">Count</th>
+      <tr style="background-color:#F9FAFB;">
+        <th style="padding:10px 16px;font-size:11px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;text-align:left;">Alert Type</th>
+        <th style="padding:10px 16px;font-size:11px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;text-align:right;">Count</th>
       </tr>
     </thead>
     <tbody>${rows}</tbody>
@@ -1766,27 +1857,27 @@ export async function sendRecommendationAlertEmail(
     <table width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding-bottom:18px;">
       <table cellpadding="0" cellspacing="0">
         <tr><td style="background-color:#FEF2F2;color:#DC2626;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
-          &#9888; Recommendation Alerts
+          Recommendation Alerts
         </td></tr>
       </table>
     </td></tr></table>
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0F1923;">New alerts detected, ${firstName}</h1>
-    <p style="margin:0 0 24px;font-size:14px;color:#64748B;line-height:1.7;">
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#1F2937;">New alerts detected, ${firstName}</h1>
+    <p style="margin:0 0 24px;font-size:14px;color:#4B5563;line-height:1.7;">
       The following recommendation alerts have new or increased counts in your account. Review them and take action to improve your Amazon performance.
     </p>
     ${alertChangesHtml(changes)}
     ${ctaButton('View Recommendation Alerts &#8594;', alertsUrl)}
-    <p style="margin:20px 0 0;font-size:13px;color:#94A3B8;text-align:center;">
+    <p style="margin:20px 0 0;font-size:13px;color:#6B7280;text-align:center;">
       You will only receive this email when alert counts increase, not for the same numbers again.
     </p>`;
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Recommendation alert',
       subject:      `${subjectParts.join(' & ')} in your account`,
-      html:         sequenceBase('BidBison Recommendation Alerts', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      html:         sequenceBase('eStore Factory Recommendation Alerts', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
     console.log(`[mail] recommendation-alert sent to ${email} changes=${changes.length} - ${info.messageId}`);
@@ -1810,23 +1901,23 @@ export async function sendAlertEmail(
     <table width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding-bottom:20px;">
       <table cellpadding="0" cellspacing="0">
         <tr><td style="background-color:#FEF2F2;color:#DC2626;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
-          &#9888; ${alertType.replace(/</g, '&lt;').replace(/>/g, '&gt;')}
+          ${alertType.replace(/</g, '&lt;').replace(/>/g, '&gt;')}
         </td></tr>
       </table>
     </td></tr></table>
-    <h1 style="margin:0 0 16px;font-size:22px;font-weight:700;color:#0F1923;">Heads up, ${firstName}</h1>
-    <p style="margin:0 0 28px;font-size:15px;color:#475569;line-height:1.7;white-space:pre-wrap;">${escapedMsg}</p>
+    <h1 style="margin:0 0 16px;font-size:22px;font-weight:700;color:#1F2937;">Heads up, ${firstName}</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#4B5563;line-height:1.7;white-space:pre-wrap;">${escapedMsg}</p>
     ${ctaButton('View Dashboard &#8594;', appUrl)}
-    <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">
-      Need help? <a href="${demoCalUrl}" style="color:#E8A020;text-decoration:none;">Book a call with our team</a>
+    <p style="margin:24px 0 0;font-size:13px;color:#6B7280;text-align:center;">
+      Need help? <a href="${demoCalUrl}" style="color:#B3261E;text-decoration:none;">Book a call with our team</a>
     </p>`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Alert',
       subject:      `${alertType}, review needed in your account`,
-      html:         sequenceBase('BidBison Alert', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      html:         sequenceBase('eStore Factory Alert', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
     console.log(`[mail] alert sent to ${email} type="${alertType}" - ${info.messageId}`);
@@ -1850,17 +1941,17 @@ export async function sendAutopilotNoticeEmail(
 ): Promise<void> {
   const firstName = name.split(' ')[0] ?? name;
   const paras = notice.paragraphs
-    .map((p) => `<p style="margin:0 0 16px;font-size:15px;color:#475569;line-height:1.7;">${escapeHtml(p)}</p>`)
+    .map((p) => `<p style="margin:0 0 16px;font-size:15px;color:#4B5563;line-height:1.7;">${escapeHtml(p)}</p>`)
     .join('');
   const body = `
-    <h1 style="margin:0 0 16px;font-size:22px;font-weight:700;color:#0F1923;">${escapeHtml(notice.heading)}</h1>
-    <p style="margin:0 0 16px;font-size:15px;color:#475569;line-height:1.7;">Hi ${escapeHtml(firstName)},</p>
+    <h1 style="margin:0 0 16px;font-size:22px;font-weight:700;color:#1F2937;">${escapeHtml(notice.heading)}</h1>
+    <p style="margin:0 0 16px;font-size:15px;color:#4B5563;line-height:1.7;">Hi ${escapeHtml(firstName)},</p>
     ${paras}
     <div style="height:12px;"></div>
     ${ctaButton('Open Autopilot &#8594;', `${appBaseUrl()}/automation/autopilot`)}`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   notice.logAs,
       subject: notice.subject,
@@ -1875,26 +1966,31 @@ export async function sendAutopilotNoticeEmail(
 }
 
 // ─── OTP reminder (sent to unverified users 24 h after signup) ───────────────
+// Not sent while AUTH_EMAILS_HANDLED_BY_ESF: sign-up and verification are on eStore Factory.
 
 export async function sendOtpReminderEmail(email: string, name: string, userId?: string | number): Promise<void> {
+  if (AUTH_EMAILS_HANDLED_BY_ESF) {
+    logAuthEmailSkipped('otp-reminder', email);
+    return;
+  }
   const firstName  = name.split(' ')[0] ?? name;
   const signupUrl  = appUrl.replace('/dashboard', '/auth/sign-in');
   const body = `
-    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">Almost there, ${firstName}!</h1>
-    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">You started signing up for Bid Bison but your email hasn&#8217;t been verified yet. Your account is ready, just complete verification to unlock your dashboard.</p>
-    <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 28px;">
-    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;">
+    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#1F2937;text-align:center;">Almost there, ${firstName}!</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#4B5563;text-align:center;line-height:1.7;">You started signing up for eStore Factory but your email hasn&#8217;t been verified yet. Your account is ready, just complete verification to unlock your dashboard.</p>
+    <hr style="border:none;border-top:1px solid #E5E7EB;margin:0 0 28px;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:8px;margin-bottom:28px;">
       <tr><td style="padding:20px 24px;">
-        <div style="font-size:13px;font-weight:700;color:#0F1923;margin-bottom:10px;">To complete your signup:</div>
+        <div style="font-size:13px;font-weight:700;color:#1F2937;margin-bottom:10px;">To complete your signup:</div>
         <table width="100%" cellpadding="0" cellspacing="0">
-          <tr><td style="padding:8px 0;border-bottom:1px solid #F1F4F8;font-size:13px;color:#475569;line-height:1.5;">
-            <strong style="color:#0F1923;">1.</strong> Go to the Bid Bison login page
+          <tr><td style="padding:8px 0;border-bottom:1px solid #F5F5F5;font-size:13px;color:#4B5563;line-height:1.5;">
+            <strong style="color:#1F2937;">1.</strong> Go to the eStore Factory sign-in page
           </td></tr>
-          <tr><td style="padding:8px 0;border-bottom:1px solid #F1F4F8;font-size:13px;color:#475569;line-height:1.5;">
-            <strong style="color:#0F1923;">2.</strong> Enter your email to receive a fresh verification code
+          <tr><td style="padding:8px 0;border-bottom:1px solid #F5F5F5;font-size:13px;color:#4B5563;line-height:1.5;">
+            <strong style="color:#1F2937;">2.</strong> Enter your email to receive a fresh verification code
           </td></tr>
-          <tr><td style="padding:8px 0;font-size:13px;color:#475569;line-height:1.5;">
-            <strong style="color:#0F1923;">3.</strong> Enter the code and you&#8217;re in
+          <tr><td style="padding:8px 0;font-size:13px;color:#4B5563;line-height:1.5;">
+            <strong style="color:#1F2937;">3.</strong> Enter the code and you&#8217;re in
           </td></tr>
         </table>
       </td></tr>
@@ -1903,11 +1999,11 @@ export async function sendOtpReminderEmail(email: string, name: string, userId?:
     ${demoBlock()}`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'OTP reminder',
-      subject:      `${firstName}, complete your Bid Bison signup`,
-      html:         sequenceBase('Complete Your Bid Bison Signup', body, userId != null ? unsubscribeUrl(userId) : undefined),
+      subject:      `${firstName}, complete your eStore Factory signup`,
+      html:         sequenceBase('Complete Your eStore Factory Signup', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
     console.log(`[mail] otp-reminder sent to ${email} - ${info.messageId}`);
@@ -1935,19 +2031,21 @@ export async function sendAccessRevokedNotification(
 ): Promise<void> {
   if (!NOTIFY_EMAILS.length) return;
   const subject = `Amazon access revoked - ${name || email}`;
-  const html = `
-    <p><strong>${name || '(no name)'}</strong> &lt;${email}&gt;</p>
-    <p>Amazon refused the refresh token for <strong>${credentialType}</strong> on marketplace
-       <strong>${marketplaceId}</strong> (<code>invalid_grant</code>).</p>
-    <p>Everything for this account has stopped, syncs, rules, reports, until they
-       re-authorise. They have been emailed asking them to reconnect.</p>`;
+  const html = adminShell({
+    title:      'Amazon Access Revoked',
+    badge:      'Access revoked',
+    badgeBg:    '#FEE2E2',
+    badgeColor: '#991B1B',
+    heading:    `${escHtml(name || '(no name)')} &lt;${escHtml(email)}&gt;`,
+    intro:      `Amazon refused the refresh token for <strong>${escHtml(credentialType)}</strong> on marketplace <strong>${escHtml(marketplaceId)}</strong> (<code>invalid_grant</code>).`,
+    body:       `<p style="margin:0;font-size:14px;color:#4B5563;line-height:1.6;">Everything for this account has stopped, syncs, rules, reports, until they re-authorise. They have been emailed asking them to reconnect.</p>`,
+  });
   try {
-    const info = await transporter.sendMail({
-      from: `"Bid Bison" <${fromEmail}>`,
+    const info = await send({
+      from: fromAddress(),
       to: NOTIFY_EMAILS,
       subject,
       html,
-      text: htmlToText(html),
     });
     console.log(`[mail] access-revoked notice sent for ${email} - ${info.messageId}`);
   } catch (err) {
@@ -1974,9 +2072,9 @@ export async function sendNewUserNotification(name: string, email: string, phone
   const phoneText = phone && phone.trim() ? phone.trim() : 'Not provided';
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      NOTIFY_EMAILS,
-      subject: `New user joined Bid Bison - ${name} (${email})`,
+      subject: `New user joined eStore Factory - ${name} (${email})`,
       html:    notifyEmailHtml(name, email, phoneText, joinedAt),
     });
     console.log(`[mail] New-user notification sent to ${NOTIFY_EMAILS.join(', ')}, messageId: ${info.messageId}`);
@@ -2019,7 +2117,7 @@ export async function sendSubscriptionCancelledNotification(
   const reason = notice.reason?.trim() || 'Not provided';
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      NOTIFY_EMAILS,
       subject: `Subscription cancelled - ${notice.name} (${notice.email}) - ${reason}`,
       html:    cancellationEmailHtml(notice, reason, cancelledAt),
@@ -2044,7 +2142,7 @@ function cancellationEmailHtml(
   // Zebra-striped rows, matching the other admin notifications in this file.
   const rows: Array<[string, string]> = [
     ['Name',            escHtml(notice.name)],
-    ['Email',           `<a href="mailto:${escHtml(notice.email)}" style="font-size:16px;color:#E8A020;text-decoration:none;">${escHtml(notice.email)}</a>`],
+    ['Email',           `<a href="mailto:${escHtml(notice.email)}" style="font-size:16px;color:#B3261E;text-decoration:none;">${escHtml(notice.email)}</a>`],
     ['User ID',         escHtml(String(notice.userId))],
     ['Plan',            notice.price
       ? `${escHtml(notice.plan)} &mdash; ${escHtml(notice.price)}`
@@ -2058,9 +2156,9 @@ function cancellationEmailHtml(
     .map(
       ([label, value], i, all) => `
               <tr>
-                <td style="padding:18px 24px;${i === all.length - 1 ? '' : 'border-bottom:1px solid #E2E8F0;'}background-color:${i % 2 === 0 ? '#F8FAFB' : '#FFFFFF'};">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">${label}</div>
-                  <div style="font-size:16px;font-weight:600;color:#0F1923;">${value}</div>
+                <td style="padding:18px 24px;${i === all.length - 1 ? '' : 'border-bottom:1px solid #E5E7EB;'}background-color:${i % 2 === 0 ? '#F9FAFB' : '#FFFFFF'};">
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">${label}</div>
+                  <div style="font-size:16px;font-weight:600;color:#1F2937;">${value}</div>
                 </td>
               </tr>`,
     )
@@ -2071,20 +2169,20 @@ function cancellationEmailHtml(
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
-  <title>Subscription Cancelled, Bid Bison</title>
+  <title>Subscription Cancelled, eStore Factory</title>
 </head>
-<body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
+<body style="margin:0;padding:0;background-color:#F5F5F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F5F5F5;padding:40px 20px;">
     <tr><td align="center">
       <table cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
 
         <!-- Header -->
         <tr>
-          <td style="background-color:#0F1923;padding:22px 40px;border-radius:12px 12px 0 0;">
+          <td style="${HEADER_CELL}padding:22px 40px;">
             <table width="100%" cellpadding="0" cellspacing="0">
               <tr>
-                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td>
-                <td align="right" style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
+                <td style="vertical-align:middle;">${esfLogoImg()}</td>
+                <td align="right" style="font-size:11px;color:#4B5563;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
               </tr>
             </table>
           </td>
@@ -2101,21 +2199,21 @@ function cancellationEmailHtml(
               </td></tr>
             </table>
 
-            <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0F1923;">A subscription was cancelled</h1>
-            <p style="margin:0 0 28px;font-size:14px;color:#64748B;line-height:1.6;">The reason below is what the customer selected in the cancellation dialog.</p>
+            <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#1F2937;">A subscription was cancelled</h1>
+            <p style="margin:0 0 28px;font-size:14px;color:#4B5563;line-height:1.6;">The reason below is what the customer selected in the cancellation dialog.</p>
 
             <!-- Reason (the point of this email) -->
-            <table width="100%" cellpadding="0" cellspacing="0" style="border-left:4px solid #E8A020;background-color:#FFFBEB;border-radius:6px;margin-bottom:28px;">
+            <table width="100%" cellpadding="0" cellspacing="0" style="border-left:4px solid #B3261E;background-color:#FEF2F2;border-radius:6px;margin-bottom:28px;">
               <tr>
                 <td style="padding:18px 24px;">
-                  <div style="font-size:10px;font-weight:700;color:#92400E;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Reason for cancelling</div>
-                  <div style="font-size:17px;font-weight:700;color:#0F1923;line-height:1.5;">${escHtml(reason)}</div>
+                  <div style="font-size:10px;font-weight:700;color:#B3261E;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Reason for cancelling</div>
+                  <div style="font-size:17px;font-weight:700;color:#1F2937;line-height:1.5;">${escHtml(reason)}</div>
                 </td>
               </tr>
             </table>
 
             <!-- Info card -->
-            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:32px;overflow:hidden;">${rowHtml}
+            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:8px;margin-bottom:32px;overflow:hidden;">${rowHtml}
             </table>
 
           </td>
@@ -2124,7 +2222,7 @@ function cancellationEmailHtml(
         <!-- Footer -->
         <tr>
           <td style="padding:20px 40px;text-align:center;">
-            <p style="margin:0;font-size:12px;color:#94A3B8;">Automated notification from the Bid Bison admin system.</p>
+            <p style="margin:0;font-size:12px;color:#6B7280;">Automated notification from the eStore Factory admin system.</p>
           </td>
         </tr>
 
@@ -2159,7 +2257,7 @@ export async function sendSubscriptionPausedNotification(notice: SubscriptionPau
 
   const rows: Array<[string, string]> = [
     ['Name',            escHtml(notice.name)],
-    ['Email',           `<a href="mailto:${escHtml(notice.email)}" style="font-size:16px;color:#E8A020;text-decoration:none;">${escHtml(notice.email)}</a>`],
+    ['Email',           `<a href="mailto:${escHtml(notice.email)}" style="font-size:16px;color:#B3261E;text-decoration:none;">${escHtml(notice.email)}</a>`],
     ['User ID',         escHtml(String(notice.userId))],
     ['Plan',            escHtml(notice.plan)],
     ['Paused for',      `${notice.durationDays} days`],
@@ -2170,9 +2268,9 @@ export async function sendSubscriptionPausedNotification(notice: SubscriptionPau
     .map(
       ([label, value], i, all) => `
               <tr>
-                <td style="padding:18px 24px;${i === all.length - 1 ? '' : 'border-bottom:1px solid #E2E8F0;'}background-color:${i % 2 === 0 ? '#F8FAFB' : '#FFFFFF'};">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">${label}</div>
-                  <div style="font-size:16px;font-weight:600;color:#0F1923;">${value}</div>
+                <td style="padding:18px 24px;${i === all.length - 1 ? '' : 'border-bottom:1px solid #E5E7EB;'}background-color:${i % 2 === 0 ? '#F9FAFB' : '#FFFFFF'};">
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">${label}</div>
+                  <div style="font-size:16px;font-weight:600;color:#1F2937;">${value}</div>
                 </td>
               </tr>`,
     )
@@ -2183,18 +2281,18 @@ export async function sendSubscriptionPausedNotification(notice: SubscriptionPau
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
-  <title>Subscription Paused, Bid Bison</title>
+  <title>Subscription Paused, eStore Factory</title>
 </head>
-<body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
+<body style="margin:0;padding:0;background-color:#F5F5F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F5F5F5;padding:40px 20px;">
     <tr><td align="center">
       <table cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
         <tr>
-          <td style="background-color:#0F1923;padding:22px 40px;border-radius:12px 12px 0 0;">
+          <td style="${HEADER_CELL}padding:22px 40px;">
             <table width="100%" cellpadding="0" cellspacing="0">
               <tr>
-                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td>
-                <td align="right" style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
+                <td style="vertical-align:middle;">${esfLogoImg()}</td>
+                <td align="right" style="font-size:11px;color:#4B5563;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
               </tr>
             </table>
           </td>
@@ -2202,27 +2300,27 @@ export async function sendSubscriptionPausedNotification(notice: SubscriptionPau
         <tr>
           <td style="background-color:#FFFFFF;padding:40px;border-radius:0 0 12px 12px;">
             <table cellpadding="0" cellspacing="0" style="margin-bottom:22px;">
-              <tr><td style="background-color:#FEF3C7;color:#92400E;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
-                &#10074;&#10074; Subscription Paused
+              <tr><td style="background-color:#FDE7E5;color:#B3261E;font-size:11px;font-weight:700;padding:5px 14px;border-radius:20px;text-transform:uppercase;letter-spacing:0.8px;">
+                Subscription Paused
               </td></tr>
             </table>
-            <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0F1923;">A customer paused instead of cancelling</h1>
-            <p style="margin:0 0 28px;font-size:14px;color:#64748B;line-height:1.6;">Billing and automations are paused; reports keep syncing. Billing resumes on its own on the date below.</p>
-            <table width="100%" cellpadding="0" cellspacing="0" style="border-left:4px solid #E8A020;background-color:#FFFBEB;border-radius:6px;margin-bottom:28px;">
+            <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#1F2937;">A customer paused instead of cancelling</h1>
+            <p style="margin:0 0 28px;font-size:14px;color:#4B5563;line-height:1.6;">Billing and automations are paused; reports keep syncing. Billing resumes on its own on the date below.</p>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border-left:4px solid #B3261E;background-color:#FEF2F2;border-radius:6px;margin-bottom:28px;">
               <tr>
                 <td style="padding:18px 24px;">
-                  <div style="font-size:10px;font-weight:700;color:#92400E;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Reason they were cancelling</div>
-                  <div style="font-size:17px;font-weight:700;color:#0F1923;line-height:1.5;">${escHtml(reason)}</div>
+                  <div style="font-size:10px;font-weight:700;color:#B3261E;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Reason they were cancelling</div>
+                  <div style="font-size:17px;font-weight:700;color:#1F2937;line-height:1.5;">${escHtml(reason)}</div>
                 </td>
               </tr>
             </table>
-            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:32px;overflow:hidden;">${rowHtml}
+            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:8px;margin-bottom:32px;overflow:hidden;">${rowHtml}
             </table>
           </td>
         </tr>
         <tr>
           <td style="padding:20px 40px;text-align:center;">
-            <p style="margin:0;font-size:12px;color:#94A3B8;">Automated notification from the Bid Bison admin system.</p>
+            <p style="margin:0;font-size:12px;color:#6B7280;">Automated notification from the eStore Factory admin system.</p>
           </td>
         </tr>
       </table>
@@ -2232,7 +2330,7 @@ export async function sendSubscriptionPausedNotification(notice: SubscriptionPau
 </html>`;
 
   const info = await send({
-    from:    `"Bid Bison" <${fromEmail}>`,
+    from:    fromAddress(),
     to:      NOTIFY_EMAILS,
     subject: `Subscription paused ${notice.durationDays} days - ${notice.name} (${notice.email}) - ${reason}`,
     html,
@@ -2250,7 +2348,7 @@ export async function sendNextStepAdminNotification(
 ): Promise<void> {
   try {
     await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      adminEmail,
       subject: `User email sent - ${userName}`,
       text:    `${userName} (${userEmail}): ${note}`,
@@ -2282,17 +2380,17 @@ function adminShell(opts: {
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
   <title>${opts.title}</title>
 </head>
-<body style="margin:0;padding:0;background-color:#F1F4F8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F4F8;padding:40px 20px;">
+<body style="margin:0;padding:0;background-color:#F5F5F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F5F5F5;padding:40px 20px;">
     <tr><td align="center">
       <table cellpadding="0" cellspacing="0" style="max-width:680px;width:100%;">
 
         <tr>
-          <td style="background-color:#0F1923;padding:22px 40px;border-radius:12px 12px 0 0;">
+          <td style="${HEADER_CELL}padding:22px 40px;">
             <table width="100%" cellpadding="0" cellspacing="0">
               <tr>
-                <td style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:bold;color:#E8A020;">Bid Bison</td>
-                <td align="right" style="font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
+                <td style="vertical-align:middle;">${esfLogoImg()}</td>
+                <td align="right" style="font-size:11px;color:#4B5563;text-transform:uppercase;letter-spacing:0.8px;vertical-align:middle;">Admin Notification</td>
               </tr>
             </table>
           </td>
@@ -2307,8 +2405,8 @@ function adminShell(opts: {
               </td></tr>
             </table>
 
-            <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#0F1923;">${opts.heading}</h1>
-            <p style="margin:0 0 28px;font-size:14px;color:#64748B;line-height:1.6;">${opts.intro}</p>
+            <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#1F2937;">${opts.heading}</h1>
+            <p style="margin:0 0 28px;font-size:14px;color:#4B5563;line-height:1.6;">${opts.intro}</p>
 
             ${opts.body}
 
@@ -2317,7 +2415,7 @@ function adminShell(opts: {
 
         <tr>
           <td style="padding:20px 40px;text-align:center;">
-            <p style="margin:0;font-size:12px;color:#94A3B8;">Automated notification from the Bid Bison admin system.</p>
+            <p style="margin:0;font-size:12px;color:#6B7280;">Automated notification from the eStore Factory admin system.</p>
           </td>
         </tr>
 
@@ -2334,14 +2432,14 @@ function adminInfoCard(rows: Array<[string, string]>): string {
     .map(
       ([label, value], i, all) => `
               <tr>
-                <td style="padding:16px 24px;${i === all.length - 1 ? '' : 'border-bottom:1px solid #E2E8F0;'}background-color:${i % 2 === 0 ? '#F8FAFB' : '#FFFFFF'};">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">${label}</div>
-                  <div style="font-size:16px;font-weight:600;color:#0F1923;">${value}</div>
+                <td style="padding:16px 24px;${i === all.length - 1 ? '' : 'border-bottom:1px solid #E5E7EB;'}background-color:${i % 2 === 0 ? '#F9FAFB' : '#FFFFFF'};">
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">${label}</div>
+                  <div style="font-size:16px;font-weight:600;color:#1F2937;">${value}</div>
                 </td>
               </tr>`,
     )
     .join('');
-  return `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;overflow:hidden;">${rowHtml}
+  return `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:8px;margin-bottom:28px;overflow:hidden;">${rowHtml}
             </table>`;
 }
 
@@ -2357,7 +2455,7 @@ function fmtIst(unixSeconds: number | null | undefined, withTime = true): string
 /** Green/red/grey pill — grey when the state could not be determined. */
 function statePill(state: boolean | null, yes: string, no: string): string {
   if (state === null) {
-    return `<span style="display:inline-block;background-color:#F1F5F9;color:#475569;font-size:11px;font-weight:700;padding:3px 10px;border-radius:20px;">Unknown</span>`;
+    return `<span style="display:inline-block;background-color:#F3F4F6;color:#4B5563;font-size:11px;font-weight:700;padding:3px 10px;border-radius:20px;">Unknown</span>`;
   }
   const bg = state ? '#DCFCE7' : '#FEE2E2';
   const fg = state ? '#166534' : '#991B1B';
@@ -2392,7 +2490,7 @@ export async function sendCardNotConnectedNotification(notice: CardNotConnectedN
 
   const rows: Array<[string, string]> = [
     ['Name',   escHtml(notice.name)],
-    ['Email',  `<a href="mailto:${escHtml(notice.email)}" style="font-size:16px;color:#E8A020;text-decoration:none;">${escHtml(notice.email)}</a>`],
+    ['Email',  `<a href="mailto:${escHtml(notice.email)}" style="font-size:16px;color:#B3261E;text-decoration:none;">${escHtml(notice.email)}</a>`],
     ['Phone',  escHtml(notice.phone)],
     ['User ID', escHtml(String(notice.userId))],
     ['Signed up', `${fmtIst(notice.joinedAt)} &middot; ${notice.daysSinceSignup} day(s) ago`],
@@ -2401,23 +2499,23 @@ export async function sendCardNotConnectedNotification(notice: CardNotConnectedN
   ];
 
   const body = `${adminInfoCard(rows)}
-            <table width="100%" cellpadding="0" cellspacing="0" style="border-left:4px solid #E8A020;background-color:#FFFBEB;border-radius:6px;">
+            <table width="100%" cellpadding="0" cellspacing="0" style="border-left:4px solid #B3261E;background-color:#FEF2F2;border-radius:6px;">
               <tr><td style="padding:18px 24px;">
-                <div style="font-size:10px;font-weight:700;color:#92400E;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Suggested next step</div>
-                <div style="font-size:15px;color:#0F1923;line-height:1.6;">Call and offer a demo. No card on file means the trial ends in a paused subscription and the account locks itself out.</div>
+                <div style="font-size:10px;font-weight:700;color:#B3261E;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Suggested next step</div>
+                <div style="font-size:15px;color:#1F2937;line-height:1.6;">Call and offer a demo. No card on file means the trial ends in a paused subscription and the account locks itself out.</div>
               </td></tr>
             </table>`;
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      NOTIFY_EMAILS,
       subject: `No card on file after ${notice.daysSinceSignup} days - ${notice.name} (${notice.email})`,
       html:    adminShell({
-        title:      'No Card On File, Bid Bison',
-        badge:      '&#9888; No Card On File',
-        badgeBg:    '#FEF3C7',
-        badgeColor: '#92400E',
+        title:      'No Card On File, eStore Factory',
+        badge:      'No Card On File',
+        badgeBg:    '#FDE7E5',
+        badgeColor: '#B3261E',
         heading:    'This account still has no payment method',
         intro:      'Sent once per account. The standing list of everyone in this state is in the daily digest.',
         body,
@@ -2461,7 +2559,7 @@ export async function sendCardConnectedNotification(notice: CardConnectedNotice)
 
   const rows: Array<[string, string]> = [
     ['Name',    escHtml(notice.name)],
-    ['Email',   `<a href="mailto:${escHtml(notice.email)}" style="font-size:16px;color:#E8A020;text-decoration:none;">${escHtml(notice.email)}</a>`],
+    ['Email',   `<a href="mailto:${escHtml(notice.email)}" style="font-size:16px;color:#B3261E;text-decoration:none;">${escHtml(notice.email)}</a>`],
     ['User ID', escHtml(String(notice.userId))],
     ['Card',    escHtml(notice.card ?? 'Card details unavailable')],
     ['Added',   connectedAt],
@@ -2478,17 +2576,17 @@ export async function sendCardConnectedNotification(notice: CardConnectedNotice)
             <table width="100%" cellpadding="0" cellspacing="0" style="border-left:4px solid #16A34A;background-color:#F0FDF4;border-radius:6px;">
               <tr><td style="padding:18px 24px;">
                 <div style="font-size:10px;font-weight:700;color:#166534;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">What this means</div>
-                <div style="font-size:15px;color:#0F1923;line-height:1.6;">${escHtml(note)}</div>
+                <div style="font-size:15px;color:#1F2937;line-height:1.6;">${escHtml(note)}</div>
               </td></tr>
             </table>`;
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      NOTIFY_EMAILS,
       subject: `Card connected - ${notice.name} (${notice.email})`,
       html:    adminShell({
-        title:      'Card Connected, Bid Bison',
+        title:      'Card Connected, eStore Factory',
         badge:      '&#10003; Card Connected',
         badgeBg:    '#DCFCE7',
         badgeColor: '#166534',
@@ -2536,38 +2634,38 @@ function digestRow(a: OpsDigestAccount): string {
   const age = a.daysSinceSignup != null ? `${a.daysSinceSignup}d ago` : '&mdash;';
   return `
               <tr>
-                <td style="padding:14px 18px;border-bottom:1px solid #E2E8F0;vertical-align:top;">
-                  <div style="font-size:14px;font-weight:700;color:#0F1923;">${escHtml(a.name)}</div>
-                  <div style="font-size:13px;"><a href="mailto:${escHtml(a.email)}" style="color:#E8A020;text-decoration:none;">${escHtml(a.email)}</a></div>
-                  <div style="font-size:12px;color:#64748B;">${escHtml(a.phone)} &middot; ${escHtml(a.accountType)} &middot; #${a.userId}</div>
+                <td style="padding:14px 18px;border-bottom:1px solid #E5E7EB;vertical-align:top;">
+                  <div style="font-size:14px;font-weight:700;color:#1F2937;">${escHtml(a.name)}</div>
+                  <div style="font-size:13px;"><a href="mailto:${escHtml(a.email)}" style="color:#B3261E;text-decoration:none;">${escHtml(a.email)}</a></div>
+                  <div style="font-size:12px;color:#4B5563;">${escHtml(a.phone)} &middot; ${escHtml(a.accountType)} &middot; #${a.userId}</div>
                 </td>
-                <td style="padding:14px 18px;border-bottom:1px solid #E2E8F0;vertical-align:top;font-size:12px;color:#64748B;white-space:nowrap;">
-                  <div style="color:#0F1923;font-weight:600;">${fmtIst(a.joinedAt, false)}</div>
+                <td style="padding:14px 18px;border-bottom:1px solid #E5E7EB;vertical-align:top;font-size:12px;color:#4B5563;white-space:nowrap;">
+                  <div style="color:#1F2937;font-weight:600;">${fmtIst(a.joinedAt, false)}</div>
                   <div>${age}</div>
                 </td>
-                <td style="padding:14px 18px;border-bottom:1px solid #E2E8F0;vertical-align:top;white-space:nowrap;">
+                <td style="padding:14px 18px;border-bottom:1px solid #E5E7EB;vertical-align:top;white-space:nowrap;">
                   <div style="margin-bottom:4px;">${statePill(a.amazonConnected, 'Amazon linked', 'No Amazon')}</div>
                   <div style="margin-bottom:4px;">${statePill(a.cardOnFile, 'Card on file', 'No card')}</div>
-                  <div style="font-size:11px;color:#64748B;">${escHtml(a.stripeStatus ?? 'no subscription')}</div>
+                  <div style="font-size:11px;color:#4B5563;">${escHtml(a.stripeStatus ?? 'no subscription')}</div>
                 </td>
               </tr>`;
 }
 
 function digestSection(title: string, note: string, rows: OpsDigestAccount[], omitted: number): string {
   if (!rows.length) {
-    return `<div style="font-size:13px;font-weight:700;color:#0F1923;margin:0 0 6px;">${title} &mdash; 0</div>
-            <p style="margin:0 0 28px;font-size:13px;color:#64748B;">Nobody in this state today.</p>`;
+    return `<div style="font-size:13px;font-weight:700;color:#1F2937;margin:0 0 6px;">${title} &mdash; 0</div>
+            <p style="margin:0 0 28px;font-size:13px;color:#4B5563;">Nobody in this state today.</p>`;
   }
   const more = omitted > 0
-    ? `<p style="margin:8px 0 0;font-size:12px;color:#64748B;">&hellip; and ${omitted} more not listed here.</p>`
+    ? `<p style="margin:8px 0 0;font-size:12px;color:#4B5563;">&hellip; and ${omitted} more not listed here.</p>`
     : '';
-  return `<div style="font-size:13px;font-weight:700;color:#0F1923;margin:0 0 4px;">${title} &mdash; ${rows.length + omitted}</div>
-            <p style="margin:0 0 12px;font-size:12px;color:#64748B;">${note}</p>
-            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;overflow:hidden;margin-bottom:8px;">
+  return `<div style="font-size:13px;font-weight:700;color:#1F2937;margin:0 0 4px;">${title} &mdash; ${rows.length + omitted}</div>
+            <p style="margin:0 0 12px;font-size:12px;color:#4B5563;">${note}</p>
+            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:8px;overflow:hidden;margin-bottom:8px;">
               <tr>
-                <td style="padding:10px 18px;background-color:#F8FAFB;font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;border-bottom:1px solid #E2E8F0;">Account</td>
-                <td style="padding:10px 18px;background-color:#F8FAFB;font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;border-bottom:1px solid #E2E8F0;">Signed up</td>
-                <td style="padding:10px 18px;background-color:#F8FAFB;font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;border-bottom:1px solid #E2E8F0;">State</td>
+                <td style="padding:10px 18px;background-color:#F9FAFB;font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;border-bottom:1px solid #E5E7EB;">Account</td>
+                <td style="padding:10px 18px;background-color:#F9FAFB;font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;border-bottom:1px solid #E5E7EB;">Signed up</td>
+                <td style="padding:10px 18px;background-color:#F9FAFB;font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;border-bottom:1px solid #E5E7EB;">State</td>
               </tr>${rows.map(digestRow).join('')}
             </table>${more}
             <div style="height:20px;"></div>`;
@@ -2584,18 +2682,18 @@ export async function sendOpsDailyDigest(payload: OpsDigestPayload): Promise<voi
   const totalNoAmazon = payload.noAmazon.length + payload.omittedNoAmazon;
   const totalNoCard   = payload.noCard.length + payload.omittedNoCard;
 
-  const summary = `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:8px;margin-bottom:28px;overflow:hidden;">
+  const summary = `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:8px;margin-bottom:28px;overflow:hidden;">
               <tr>
-                <td style="padding:16px 10px;text-align:center;border-right:1px solid #E2E8F0;background-color:#F8FAFB;">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Reviewed</div>
-                  <div style="font-size:22px;font-weight:700;color:#0F1923;">${payload.reviewed}</div>
+                <td style="padding:16px 10px;text-align:center;border-right:1px solid #E5E7EB;background-color:#F9FAFB;">
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Reviewed</div>
+                  <div style="font-size:22px;font-weight:700;color:#1F2937;">${payload.reviewed}</div>
                 </td>
-                <td style="padding:16px 10px;text-align:center;border-right:1px solid #E2E8F0;background-color:#F8FAFB;">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">No Amazon</div>
-                  <div style="font-size:22px;font-weight:700;color:#B45309;">${totalNoAmazon}</div>
+                <td style="padding:16px 10px;text-align:center;border-right:1px solid #E5E7EB;background-color:#F9FAFB;">
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">No Amazon</div>
+                  <div style="font-size:22px;font-weight:700;color:#CF2A21;">${totalNoAmazon}</div>
                 </td>
-                <td style="padding:16px 10px;text-align:center;background-color:#F8FAFB;">
-                  <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">No Card</div>
+                <td style="padding:16px 10px;text-align:center;background-color:#F9FAFB;">
+                  <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">No Card</div>
                   <div style="font-size:22px;font-weight:700;color:#991B1B;">${totalNoCard}</div>
                 </td>
               </tr>
@@ -2609,14 +2707,14 @@ export async function sendOpsDailyDigest(payload: OpsDigestPayload): Promise<voi
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      NOTIFY_EMAILS,
       subject: `Daily follow-up list - ${totalNoAmazon} without Amazon, ${totalNoCard} without a card (${today})`,
       html:    adminShell({
-        title:      'Daily Follow-Up Digest, Bid Bison',
-        badge:      '&#128203; Daily Digest',
-        badgeBg:    '#DBEAFE',
-        badgeColor: '#1E40AF',
+        title:      'Daily Follow-Up Digest, eStore Factory',
+        badge:      'Daily Digest',
+        badgeBg:    '#FDE7E5',
+        badgeColor: '#B3261E',
         heading:    `Accounts to chase &mdash; ${today}`,
         intro:      `Signups from the last ${payload.lookbackDays} days. Agency-managed clients and admin accounts are excluded; an account can appear in both lists.`,
         body,
@@ -2661,28 +2759,28 @@ export async function sendAiProgressReport(payload: {
   const t = payload.totals;
   const li = (items: string[], color: string) => items.map((x) => `<li style="margin-bottom:4px;color:${color};">${escHtml(x)}</li>`).join('');
   const body = `
-    <p style="font-size:14px;color:#0F1923;margin:0 0 12px;">${t.accounts} account${t.accounts === 1 ? '' : 's'} with AI activity${t.failed ? ` (${t.failed} could not be read)` : ''}. The AI made <strong>${t.changes}</strong> bid change${t.changes === 1 ? '' : 's'}: ${t.raised} raised, ${t.lowered} lowered.</p>
-    <p style="font-size:14px;color:#0F1923;margin:0 0 6px;">Verdicts reached this week, on earlier changes (a change is judged 7 or more days after it is made):</p>
-    <ul style="margin:0 0 6px;padding-left:20px;font-size:14px;color:#0F1923;">
+    <p style="font-size:14px;color:#1F2937;margin:0 0 12px;">${t.accounts} account${t.accounts === 1 ? '' : 's'} with AI activity${t.failed ? ` (${t.failed} could not be read)` : ''}. The AI made <strong>${t.changes}</strong> bid change${t.changes === 1 ? '' : 's'}: ${t.raised} raised, ${t.lowered} lowered.</p>
+    <p style="font-size:14px;color:#1F2937;margin:0 0 6px;">Verdicts reached this week, on earlier changes (a change is judged 7 or more days after it is made):</p>
+    <ul style="margin:0 0 6px;padding-left:20px;font-size:14px;color:#1F2937;">
       ${verdictLine('Bids lowered', t.judged.lowered)}
       ${verdictLine('Bids raised', t.judged.raised)}
     </ul>
-    <p style="font-size:12px;color:#64748B;margin:0 0 12px;">This week's own changes are still being measured${t.worked + t.flat + t.worse ? ` (${t.worked} worked, ${t.flat} no real change, ${t.worse} made it worse so far)` : ''}.</p>
+    <p style="font-size:12px;color:#4B5563;margin:0 0 12px;">This week's own changes are still being measured${t.worked + t.flat + t.worse ? ` (${t.worked} worked, ${t.flat} no real change, ${t.worse} made it worse so far)` : ''}.</p>
     ${t.hurt.length
-      ? `<p style="font-size:13px;font-weight:700;color:#991B1B;margin:0 0 2px;">Where the AI hurt</p><p style="font-size:12px;color:#64748B;margin:0 0 6px;">Measured over every AI change with 14 full days of results, not only this week's, against keywords the AI did not change.</p><ul style="margin:0 0 12px;padding-left:20px;font-size:13px;">${li(t.hurt.slice(0, 20), '#991B1B')}</ul>`
+      ? `<p style="font-size:13px;font-weight:700;color:#991B1B;margin:0 0 2px;">Where the AI hurt</p><p style="font-size:12px;color:#4B5563;margin:0 0 6px;">Measured over every AI change with 14 full days of results, not only this week's, against keywords the AI did not change.</p><ul style="margin:0 0 12px;padding-left:20px;font-size:13px;">${li(t.hurt.slice(0, 20), '#991B1B')}</ul>`
       : '<p style="font-size:13px;color:#166534;margin:0 0 12px;">No account where the AI&#39;s changes did more harm than good.</p>'}
     ${payload.engineChanges.length
-      ? `<p style="font-size:13px;font-weight:700;color:#0F1923;margin:0 0 6px;">Engine changes in this period</p><ul style="margin:0 0 12px;padding-left:20px;font-size:13px;">${li(payload.engineChanges, '#334155')}</ul>`
+      ? `<p style="font-size:13px;font-weight:700;color:#1F2937;margin:0 0 6px;">Engine changes in this period</p><ul style="margin:0 0 12px;padding-left:20px;font-size:13px;">${li(payload.engineChanges, '#374151')}</ul>`
       : ''}
-    <p style="font-size:12px;color:#64748B;margin:0;">Every change with its reason and effect is in the attached PDF.</p>`;
+    <p style="font-size:12px;color:#4B5563;margin:0;">Every change with its reason and effect is in the attached PDF.</p>`;
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      NOTIFY_EMAILS,
       subject: `AI progress ${payload.from} to ${payload.to}: ${t.changes} changes; judged this week ${t.judged.lowered.worked + t.judged.raised.worked} worked, ${t.judged.lowered.worse + t.judged.raised.worse} worse${t.hurt.length ? `, ${t.hurt.length} account${t.hurt.length === 1 ? '' : 's'} hurt` : ''}`,
       html: adminShell({
-        title:      'AI progress, Bid Bison',
-        badge:      '&#129302; AI progress',
+        title:      'AI progress, eStore Factory',
+        badge:      'AI progress',
         badgeBg:    t.hurt.length ? '#FEE2E2' : '#DCFCE7',
         badgeColor: t.hurt.length ? '#991B1B' : '#166534',
         heading:    `AI progress, ${payload.from} to ${payload.to}`,
@@ -2728,19 +2826,19 @@ export async function sendIntegrationCompleteEmail(
     : null;
 
   const statsSection = summary && (summary.reports > 0 || range)
-    ? `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;margin-bottom:28px;">
+    ? `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:10px;overflow:hidden;margin-bottom:28px;">
       <tr>
-        <td style="padding:16px 10px;text-align:center;border-right:1px solid #E2E8F0;">
-          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Report Files Integrated</div>
-          <div style="font-size:20px;font-weight:700;color:#0F1923;">${summary.reports.toLocaleString('en-US')}</div>
+        <td style="padding:16px 10px;text-align:center;border-right:1px solid #E5E7EB;">
+          <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Report Files Integrated</div>
+          <div style="font-size:20px;font-weight:700;color:#1F2937;">${summary.reports.toLocaleString('en-US')}</div>
         </td>
-        <td style="padding:16px 10px;text-align:center;${range ? 'border-right:1px solid #E2E8F0;' : ''}">
-          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Marketplaces</div>
-          <div style="font-size:20px;font-weight:700;color:#2563EB;">${summary.marketplaces}</div>
+        <td style="padding:16px 10px;text-align:center;${range ? 'border-right:1px solid #E5E7EB;' : ''}">
+          <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Marketplaces</div>
+          <div style="font-size:20px;font-weight:700;color:#B3261E;">${summary.marketplaces}</div>
         </td>
         ${range ? `<td style="padding:16px 10px;text-align:center;">
-          <div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Data Coverage</div>
-          <div style="font-size:14px;font-weight:700;color:#0F1923;">${range}</div>
+          <div style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:5px;">Data Coverage</div>
+          <div style="font-size:14px;font-weight:700;color:#1F2937;">${range}</div>
         </td>` : ''}
       </tr>
     </table>`
@@ -2749,25 +2847,25 @@ export async function sendIntegrationCompleteEmail(
   const body = `
     <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding-bottom:24px;">
       <table cellpadding="0" cellspacing="0"><tr><td style="width:60px;height:60px;background-color:#DCFCE7;border-radius:50%;text-align:center;vertical-align:middle;">
-        <span style="font-size:28px;line-height:60px;">&#9989;</span>
+        <span style="font-size:28px;line-height:60px;color:#15803D;">&#10003;</span>
       </td></tr></table>
     </td></tr></table>
-    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#0F1923;text-align:center;">${firstName}, your account is fully integrated</h1>
-    <p style="margin:0 0 28px;font-size:15px;color:#64748B;text-align:center;line-height:1.7;">Amazon hands over historical reports a few files at a time, and yours is a large account &mdash; so we kept pulling in the background after your dashboard first went live. That&rsquo;s now finished: every report we requested has landed.</p>
-    <hr style="border:none;border-top:1px solid #E8EEF4;margin:0 0 24px;">
+    <h1 style="margin:0 0 10px;font-size:26px;font-weight:700;color:#1F2937;text-align:center;">${firstName}, your account is fully integrated</h1>
+    <p style="margin:0 0 28px;font-size:15px;color:#4B5563;text-align:center;line-height:1.7;">Amazon hands over historical reports a few files at a time, and yours is a large account &mdash; so we kept pulling in the background after your dashboard first went live. That&rsquo;s now finished: every report we requested has landed.</p>
+    <hr style="border:none;border-top:1px solid #E5E7EB;margin:0 0 24px;">
     ${statsSection}
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:32px;">
-      <tr><td style="padding:12px 0;border-bottom:1px solid #F1F4F8;">
-        <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#128202; Full-history reporting</div>
-        <div style="font-size:13px;color:#64748B;line-height:1.5;">Trends, placements and search terms now cover your whole date range, not just the last few days.</div>
+      <tr><td style="padding:12px 0;border-bottom:1px solid #F5F5F5;">
+        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Full-history reporting</div>
+        <div style="font-size:13px;color:#4B5563;line-height:1.5;">Trends, placements and search terms now cover your whole date range, not just the last few days.</div>
       </td></tr>
-      <tr><td style="padding:12px 0;border-bottom:1px solid #F1F4F8;">
-        <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#127919; Automation on real numbers</div>
-        <div style="font-size:13px;color:#64748B;line-height:1.5;">Your rules and AI strategies now evaluate against a complete 30-day window, so bid changes are based on the full picture.</div>
+      <tr><td style="padding:12px 0;border-bottom:1px solid #F5F5F5;">
+        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Automation on real numbers</div>
+        <div style="font-size:13px;color:#4B5563;line-height:1.5;">Your rules and AI strategies now evaluate against a complete 30-day window, so bid changes are based on the full picture.</div>
       </td></tr>
       <tr><td style="padding:12px 0;">
-        <div style="font-size:14px;font-weight:600;color:#0F1923;margin-bottom:3px;">&#128200; Organic vs paid</div>
-        <div style="font-size:13px;color:#64748B;line-height:1.5;">With order data integrated, TACoS and total-sales reporting are accurate.</div>
+        <div style="font-size:14px;font-weight:600;color:#1F2937;margin-bottom:3px;">Organic vs paid</div>
+        <div style="font-size:13px;color:#4B5563;line-height:1.5;">With order data integrated, TACoS and total-sales reporting are accurate.</div>
       </td></tr>
     </table>
     ${ctaButton('Open Your Dashboard &#8594;', appUrl)}
@@ -2775,7 +2873,7 @@ export async function sendIntegrationCompleteEmail(
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      email,
       logAs:   'Integration complete',
       subject:      `${firstName}, we have finished integrating your Amazon data`,
@@ -2831,7 +2929,7 @@ const RISK_COPY: Record<
   { badge: string; badgeBg: string; badgeColor: string; heading: string; intro: string; what: string; nextStep: string }
 > = {
   trial_ended_no_card: {
-    badge:      '&#128274; Trial Ended &mdash; Account Locked',
+    badge:      'Trial Ended &mdash; Account Locked',
     badgeBg:    '#FEE2E2',
     badgeColor: '#991B1B',
     heading:    'A trial just ended with no card on file',
@@ -2840,9 +2938,9 @@ const RISK_COPY: Record<
     nextStep:   'Recovery call. Adding a card from the billing page resumes the subscription immediately and unlocks the account &mdash; no new checkout needed.',
   },
   payment_failed: {
-    badge:      '&#9888; Payment Failed',
-    badgeBg:    '#FEF3C7',
-    badgeColor: '#92400E',
+    badge:      'Payment Failed',
+    badgeBg:    '#FDE7E5',
+    badgeColor: '#B3261E',
     heading:    'A renewal payment failed',
     intro:      'Stripe could not charge the card on file. It will keep retrying for a few weeks and then cancel the subscription, so there is a window to save this one.',
     what:       'Stripe could not charge the card on file',
@@ -2861,7 +2959,7 @@ export async function sendAccountAtRiskNotification(notice: AccountAtRiskNotice)
 
   const rows: Array<[string, string]> = [
     ['Name',   escHtml(notice.name)],
-    ['Email',  `<a href="mailto:${escHtml(notice.email)}" style="font-size:16px;color:#E8A020;text-decoration:none;">${escHtml(notice.email)}</a>`],
+    ['Email',  `<a href="mailto:${escHtml(notice.email)}" style="font-size:16px;color:#B3261E;text-decoration:none;">${escHtml(notice.email)}</a>`],
     ['Phone',  escHtml(notice.phone)],
     ['User ID', escHtml(String(notice.userId))],
     ['Plan', notice.price
@@ -2888,15 +2986,15 @@ export async function sendAccountAtRiskNotification(notice: AccountAtRiskNotice)
 
   const payLink = notice.kind === 'payment_failed' && notice.invoiceUrl
     ? `<table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:28px;"><tr><td>
-                <a href="${escHtml(notice.invoiceUrl)}" style="display:inline-block;background-color:#E8A020;color:#0F1923;text-decoration:none;font-size:13px;font-weight:700;padding:10px 24px;border-radius:6px;">Open the Stripe invoice</a>
+                <a href="${escHtml(notice.invoiceUrl)}" style="display:inline-block;background-color:#B3261E;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:700;padding:10px 24px;border-radius:6px;">Open the Stripe invoice</a>
               </td></tr></table>`
     : '';
 
   const body = `${adminInfoCard(rows)}${payLink}
-            <table width="100%" cellpadding="0" cellspacing="0" style="border-left:4px solid #E8A020;background-color:#FFFBEB;border-radius:6px;">
+            <table width="100%" cellpadding="0" cellspacing="0" style="border-left:4px solid #B3261E;background-color:#FEF2F2;border-radius:6px;">
               <tr><td style="padding:18px 24px;">
-                <div style="font-size:10px;font-weight:700;color:#92400E;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Suggested next step</div>
-                <div style="font-size:15px;color:#0F1923;line-height:1.6;">${copy.nextStep}</div>
+                <div style="font-size:10px;font-weight:700;color:#B3261E;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">Suggested next step</div>
+                <div style="font-size:15px;color:#1F2937;line-height:1.6;">${copy.nextStep}</div>
               </td></tr>
             </table>`;
 
@@ -2906,11 +3004,11 @@ export async function sendAccountAtRiskNotification(notice: AccountAtRiskNotice)
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      NOTIFY_EMAILS,
       subject,
       html:    adminShell({
-        title:      'Account At Risk, Bid Bison',
+        title:      'Account At Risk, eStore Factory',
         badge:      copy.badge,
         badgeBg:    copy.badgeBg,
         badgeColor: copy.badgeColor,
@@ -2992,41 +3090,37 @@ export async function sendAiWeeklySummaryEmail(
   const range = `${fmtDay(digest.week_start)} &ndash; ${fmtDay(digest.week_end)} ${digest.week_end.slice(0, 4)}`;
 
   /** One line of the summary, rendered only when it has something to say. */
-  const line = (icon: string, text: string): string =>
-    `<tr><td style="padding:9px 0;border-bottom:1px solid #EEF2F6;font-size:14px;color:#334155;line-height:1.6;">
-       <span style="display:inline-block;width:22px;">${icon}</span>${text}
+  const line = (text: string): string =>
+    `<tr><td style="padding:9px 0;border-bottom:1px solid #F3F4F6;font-size:14px;color:#374151;line-height:1.6;">
+       <span style="display:inline-block;width:16px;color:#B3261E;">&bull;</span>${text}
      </td></tr>`;
 
   const lines: string[] = [];
 
   if (digest.bid_changes > 0) {
-    lines.push(line('&#128201;',
-      `<strong>${num(digest.bid_changes)} bid changes</strong> across ${num(digest.campaigns_touched)} targets` +
+    lines.push(line(`<strong>${num(digest.bid_changes)} bid changes</strong> across ${num(digest.campaigns_touched)} targets` +
       ` &mdash; ${num(digest.bids_raised)} raised, ${num(digest.bids_lowered)} lowered.`));
   }
   if (digest.keywords_added > 0) {
-    lines.push(line('&#10133;',
-      `<strong>${num(digest.keywords_added)} new keyword${digest.keywords_added === 1 ? '' : 's'}</strong>` +
+    lines.push(line(`<strong>${num(digest.keywords_added)} new keyword${digest.keywords_added === 1 ? '' : 's'}</strong>` +
       ` promoted from search terms that were already converting.`));
   }
   if (digest.keywords_negated > 0) {
-    lines.push(line('&#128683;',
-      `<strong>${num(digest.keywords_negated)} search term${digest.keywords_negated === 1 ? '' : 's'} blocked</strong>` +
+    lines.push(line(`<strong>${num(digest.keywords_negated)} search term${digest.keywords_negated === 1 ? '' : 's'} blocked</strong>` +
       ` for taking clicks without a sale.`));
   }
   if (digest.products_paused > 0 || digest.products_resumed > 0) {
     const bits: string[] = [];
     if (digest.products_paused > 0) bits.push(`${num(digest.products_paused)} paused on low stock`);
     if (digest.products_resumed > 0) bits.push(`${num(digest.products_resumed)} back on after restock`);
-    lines.push(line('&#128230;', `<strong>Stock guard:</strong> ${bits.join(', ')}.`));
+    lines.push(line(`<strong>Stock guard:</strong> ${bits.join(', ')}.`));
   }
   const harvestCampaigns = digest.harvest_campaigns ?? [];
   if (harvestCampaigns.length) {
     const shown = harvestCampaigns.slice(0, 3)
       .map((c) => `&ldquo;${escapeHtml(c.name)}&rdquo; (${money(c.budget)}/day)`).join(', ');
     const more = harvestCampaigns.length > 3 ? ` and ${num(harvestCampaigns.length - 3)} more` : '';
-    lines.push(line('&#127793;',
-      `<strong>${num(harvestCampaigns.length)} harvest campaign${harvestCampaigns.length === 1 ? '' : 's'} created</strong>` +
+    lines.push(line(`<strong>${num(harvestCampaigns.length)} harvest campaign${harvestCampaigns.length === 1 ? '' : 's'} created</strong>` +
       ` for search terms that sold in automatic campaigns: ${shown}${more}.`));
   }
 
@@ -3055,14 +3149,14 @@ export async function sendAiWeeklySummaryEmail(
     : '';
 
   const growthBlock = digest.sales_growth
-    ? `<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F8FAFB;border:1px solid #E2E8F0;border-radius:10px;margin:0 0 24px;">
+    ? `<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#F9FAFB;border:1px solid #E5E7EB;border-radius:10px;margin:0 0 24px;">
          <tr><td style="padding:18px 24px;">
-           <div style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:1px;">Sales, week on week</div>
+           <div style="font-size:11px;font-weight:700;color:#4B5563;text-transform:uppercase;letter-spacing:1px;">Sales, week on week</div>
            <div style="font-size:24px;font-weight:700;color:#12B76A;margin:8px 0 4px;">
              ${money(digest.sales_growth.this_week)}
              <span style="font-size:15px;color:#15803D;">&#9650; ${digest.sales_growth.pct}%</span>
            </div>
-           <p style="margin:0;font-size:12px;color:#64748B;line-height:1.6;">
+           <p style="margin:0;font-size:12px;color:#4B5563;line-height:1.6;">
              Against ${money(digest.sales_growth.last_week)} the week before. This is your account&rsquo;s
              total across every campaign &mdash; season, stock and pricing move it too.
            </p>
@@ -3071,8 +3165,8 @@ export async function sendAiWeeklySummaryEmail(
     : '';
 
   const acosLine = digest.acos?.this_week != null && digest.acos.last_week != null
-    ? `<p style="margin:0 0 24px;font-size:13px;color:#64748B;line-height:1.7;">
-         ACoS this week was <strong style="color:#334155;">${digest.acos.this_week}%</strong>,
+    ? `<p style="margin:0 0 24px;font-size:13px;color:#4B5563;line-height:1.7;">
+         ACoS this week was <strong style="color:#374151;">${digest.acos.this_week}%</strong>,
          against ${digest.acos.last_week}% the week before.
        </p>`
     : '';
@@ -3080,10 +3174,10 @@ export async function sendAiWeeklySummaryEmail(
   const totalChanges = digest.bid_changes + digest.keywords_added + digest.keywords_negated;
 
   const body = `
-    <h1 style="margin:0 0 6px;font-size:22px;font-weight:700;color:#0F1923;">What your automation did this week</h1>
-    <p style="margin:0 0 4px;font-size:13px;color:#94A3B8;">${range} &middot; ${escapeHtml(digest.marketplace_name)}</p>
-    <p style="margin:16px 0 22px;font-size:15px;color:#64748B;line-height:1.7;">
-      Hi ${escapeHtml(firstName)}, here is everything Bid Bison changed on your account this week${
+    <h1 style="margin:0 0 6px;font-size:22px;font-weight:700;color:#1F2937;">What your automation did this week</h1>
+    <p style="margin:0 0 4px;font-size:13px;color:#6B7280;">${range} &middot; ${escapeHtml(digest.marketplace_name)}</p>
+    <p style="margin:16px 0 22px;font-size:15px;color:#4B5563;line-height:1.7;">
+      Hi ${escapeHtml(firstName)}, here is everything eStore Factory changed on your account this week${
         digest.strategies_running > 0
           ? `, across ${num(digest.strategies_running)} running ${digest.strategies_running === 1 ? 'strategy' : 'strategies'}`
           : ''
@@ -3100,16 +3194,16 @@ export async function sendAiWeeklySummaryEmail(
 
     ${ctaButton('See every change &#8594;', `${appUrl.replace('/dashboard', '')}/automation/autopilot`)}
 
-    <p style="margin:22px 0 0;font-size:12px;color:#94A3B8;line-height:1.6;">
+    <p style="margin:22px 0 0;font-size:12px;color:#6B7280;line-height:1.6;">
       Every change above can be reviewed &mdash; and undone &mdash; from the Autopilot page.
     </p>`;
 
   try {
     const info = await send({
-      from: `"Bid Bison" <${fromEmail}>`,
+      from: fromAddress(),
       to: email,
       logAs: AI_WEEKLY_SUMMARY_EMAIL_NAME,
-      subject: `Bid Bison made ${num(totalChanges)} changes for you this week`,
+      subject: `eStore Factory made ${num(totalChanges)} changes for you this week`,
       html: sequenceBase('Your weekly automation summary', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });
@@ -3146,20 +3240,20 @@ export async function sendAccountManagerInviteEmail(input: {
   expiresInDays: number;
 }): Promise<void> {
   const firstName = escapeHtml(input.name.split(' ')[0] || input.name);
-  const inviter = escapeHtml(input.inviterName || 'The Bid Bison team');
+  const inviter = escapeHtml(input.inviterName || 'The eStore Factory team');
   const body = `
-    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#0F1923;">You're invited as an Account Manager</h1>
-    <p style="margin:0 0 16px;font-size:15px;color:#64748B;line-height:1.7;">Hi ${firstName}, ${inviter} has invited you to manage Amazon advertising accounts on Bid Bison.</p>
-    <p style="margin:0 0 24px;font-size:15px;color:#64748B;line-height:1.7;">Accept the invitation to set your password. After that you can sign in with this email address and open the accounts assigned to you.</p>
+    <h1 style="margin:0 0 10px;font-size:24px;font-weight:700;color:#1F2937;">You're invited as an Account Manager</h1>
+    <p style="margin:0 0 16px;font-size:15px;color:#4B5563;line-height:1.7;">Hi ${firstName}, ${inviter} has invited you to manage Amazon advertising accounts on eStore Factory.</p>
+    <p style="margin:0 0 24px;font-size:15px;color:#4B5563;line-height:1.7;">Accept the invitation to set your password. After that you can sign in with this email address and open the accounts assigned to you.</p>
     ${ctaButton('Accept invitation &#8594;', input.link)}
-    <p style="margin:24px 0 0;font-size:13px;color:#94A3B8;text-align:center;">This link works once and expires in ${input.expiresInDays} days. If you were not expecting it, you can ignore this email.</p>`;
+    <p style="margin:24px 0 0;font-size:13px;color:#6B7280;text-align:center;">This link works once and expires in ${input.expiresInDays} days. If you were not expecting it, you can ignore this email.</p>`;
 
   try {
     const info = await send({
-      from:    `"Bid Bison" <${fromEmail}>`,
+      from:    fromAddress(),
       to:      input.to,
       logAs:   'Account manager invite',
-      subject: 'You have been invited to Bid Bison as an Account Manager',
+      subject: 'You have been invited to eStore Factory as an Account Manager',
       html:    sequenceBase('Account Manager Invitation', body),
     });
     console.log(`[mail] account-manager invite sent to ${input.to} - ${info.messageId}`);
