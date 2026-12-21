@@ -15,7 +15,7 @@ import {
   Tooltip,
 } from "antd";
 import dayjs from "dayjs";
-import { readSharedRange, saveSharedRange } from "../../../../component/range-picker";
+import { loadDataStartDate, readSharedRange, saveSharedRange, settleRange, sharedPresetKey } from "../../../../component/range-picker";
 import moment from "moment";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -359,7 +359,11 @@ const CampaignList = (props) => {
   // Start-up (subscription, agency client, marketplaces). The marketplace state lives in
   // the campaign page, which the filter drawer also reads and changes.
   const init = useReportPageInit({
-    onReady: (marketplaceId, marketplace) => {
+    onReady: async (marketplaceId, marketplace) => {
+      // The range ends on the last day whose reports have landed (it was worked out before
+      // that was known); a shared preset is worked out again.
+      await loadDataStartDate();
+      const [start, end] = settleRange([dayjs(all_filters.start_date), dayjs(all_filters.end_date)], sharedPresetKey());
       set_marketplace_list(marketplace?.marketplace_list);
       set_selected_marketplace(marketplaceId);
       set_currency_list(marketplace?.currency_list);
@@ -369,7 +373,7 @@ const CampaignList = (props) => {
       const scope = accountScopeOf((contextValue as any)?.data);
       const switched = scope !== accountScope.current;
       accountScope.current = scope;
-      const next = { ...all_filters, ...(switched ? CLEARED_CAMPAIGN_FILTERS : {}), marketplace_id: marketplaceId };
+      const next = { ...all_filters, ...(switched ? CLEARED_CAMPAIGN_FILTERS : {}), marketplace_id: marketplaceId, start_date: start, end_date: end };
       if (switched) {
         markSearched("");
         set_metrics_filter_obj(EMPTY_METRIC_ROWS);

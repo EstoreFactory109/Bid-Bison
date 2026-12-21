@@ -9,6 +9,8 @@ import RangePickerESF, {
   getDataThroughDate,
   loadDataStartDate,
   rangePresets,
+  settleRange,
+  sharedPresetKey,
 } from "../../../component/range-picker";
 import {
   ConvertParams,
@@ -194,24 +196,34 @@ const Dashboard = () => {
     setDailyPerformanceTrendChartLoading(true);
     setActiveCampaignCardData({});
     setPerformanceMetricsCardData({});
-    const marketplace = await GetMarketplaceDropdown();
+    // The data range is read beside the marketplaces, so the range below ends on the last day
+    // whose reports have landed (it was worked out before that was known).
+    const [marketplace] = await Promise.all([GetMarketplaceDropdown(), loadDataStartDate()]);
     if (marketplace?.marketplace_list?.length > 0) {
       const marketplace_id = getPreferredMarketplaceId(marketplace.marketplace_list);
       set_marketplace_list(marketplace.marketplace_list);
       set_selected_marketplace(marketplace_id);
       set_currency_list(marketplace.currency_list);
       set_selected_currency_sign(marketplace.currency_list[marketplace_id]);
-      set_all_filters({ ...all_filter, marketplace_id });
+      // No saved range = the default last 30 days, worked out again like that preset.
+      const [start, end] = settleRange([all_filter.start_date, all_filter.end_date], sharedPresetKey("last_30_days"));
+      const moved = start !== all_filter.start_date || end !== all_filter.end_date;
+      const prevEnd = start.subtract(1, "day");
+      const range = moved
+        ? { start_date: start, end_date: end, prev_end_date: prevEnd, prev_start_date: prevEnd.subtract(end.diff(start, "day"), "day") }
+        : {};
+      const filter = { ...all_filter, ...range };
+      set_all_filters({ ...filter, marketplace_id });
 
       const profile_id = getSelectedProfileId(contextValue);
       const apiFilters = {
-        ...all_filter,
+        ...filter,
         marketplace_id,
         profile_id,
-        start_date: all_filter.start_date.format("YYYY-MM-DD"),
-        end_date: all_filter.end_date.format("YYYY-MM-DD"),
-        prev_start_date: all_filter.prev_start_date.format("YYYY-MM-DD"),
-        prev_end_date: all_filter.prev_end_date.format("YYYY-MM-DD"),
+        start_date: filter.start_date.format("YYYY-MM-DD"),
+        end_date: filter.end_date.format("YYYY-MM-DD"),
+        prev_start_date: filter.prev_start_date.format("YYYY-MM-DD"),
+        prev_end_date: filter.prev_end_date.format("YYYY-MM-DD"),
       };
 
       // Fetch filter dropdowns and all data cards in parallel — no waterfall

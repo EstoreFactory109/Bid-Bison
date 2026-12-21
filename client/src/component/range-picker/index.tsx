@@ -147,6 +147,37 @@ export const readSharedRange = (): PresetRange | null => {
   return null;
 };
 
+/**
+ * The preset the shared range was saved as ("last_30_days", ...), `whenNone` when no range was
+ * saved yet, and null for fixed dates.
+ */
+export const sharedPresetKey = (whenNone: string | null = null): string | null => {
+  try {
+    const raw = localStorage.getItem(SHARED_RANGE_KEY);
+    if (!raw) return whenNone;
+    const p = JSON.parse(raw);
+    return p?.type === "preset" && typeof p.key === "string" ? p.key : null;
+  } catch {
+    return whenNone;
+  }
+};
+
+/**
+ * A range worked out before the account's data range had loaded took yesterday as the last
+ * loaded day. Once it is known (`loadDataStartDate`), a preset is worked out again and a
+ * fixed range that ends after the last loaded day ends on that day instead. That Mouse,
+ * 21 Dec 2026: the picker said "to 20 Dec" while its Ads reports stopped on 15 Dec.
+ * Unchanged when nothing needs it (the same objects come back).
+ */
+export const settleRange = (range: PresetRange, presetKey?: string | null): PresetRange => {
+  const preset = presetKey ? rangePresets.find((r) => r.filterKey === presetKey) : undefined;
+  const next = preset ? preset.value : range;
+  const latest = getLatestDate();
+  const [start, end] = next;
+  const settled: PresetRange = end.isAfter(latest, "day") ? [start.isAfter(latest, "day") ? latest : start, latest] : next;
+  return settled[0].isSame(range[0], "day") && settled[1].isSame(range[1], "day") ? range : settled;
+};
+
 /** Saves a range picked on a page other than the Dashboard; unchanged dates write nothing. */
 export const saveSharedRange = (start?: dayjs.Dayjs | null, end?: dayjs.Dayjs | null): void => {
   if (!start || !end || !dayjs(start).isValid() || !dayjs(end).isValid()) return;
