@@ -173,6 +173,14 @@ describe('isFetchAllowedRow, who keeps fetching regardless of age', () => {
     expect(isFetchAllowedRow(seller({ agency_managed: 1 }), NOW)).toBe(true);
     expect(isFetchAllowedRow(seller({ agency_managed: true }), NOW)).toBe(true);
   });
+
+  it('the ESF Pro plan, even when stripe_status reads canceled (That Mouse, Dec 2026)', () => {
+    const old = NOW - 90 * 86_400;
+    expect(isFetchAllowedRow(seller({ stripe_status: 'canceled', created_at: old }), NOW)).toBe(false);
+    expect(isFetchAllowedRow(seller({ stripe_status: 'canceled', created_at: old, managed_plan_at: 1_790_000_000 }), NOW)).toBe(true);
+    // a deleted account is never fetched
+    expect(isFetchAllowedRow(seller({ stripe_status: 'canceled', created_at: old, managed_plan_at: 1_790_000_000, deleted_at: NOW }), NOW)).toBe(false);
+  });
 });
 
 describe('dataFetchGate.isAllowed', () => {

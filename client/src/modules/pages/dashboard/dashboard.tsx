@@ -143,6 +143,11 @@ const Dashboard = () => {
     dataThrough && all_filter?.end_date && dayjs(all_filter.end_date).isAfter(dataThrough, "day")
       ? `Data up to ${dataThrough.format("D MMM")}; later days not loaded yet.`
       : null;
+  // The same gap, said on the Performance totals: they cover only the days that have loaded.
+  const performanceDataNote =
+    trendDataNote && dataThrough
+      ? `Data up to ${dataThrough.format("D MMM")}. These totals do not include the days after it.`
+      : null;
 
   // ---------------------------------------------------------------------------------------------------  Static Data State
 
@@ -1144,6 +1149,7 @@ const Dashboard = () => {
                       performanceMetricsCardLoading
                     }
                     boxStyle={boxStyle}
+                    dataNote={performanceDataNote}
                   />
                 </div>
               </div>

@@ -1,6 +1,6 @@
 import { db } from '../config/db.js';
 import { users, subscriptionPlans, subscriptionCancellations, subscriptionPauses } from '../db/schema.js';
-import { eq, and, notInArray, gt, desc, isNull, count } from 'drizzle-orm';
+import { eq, and, or, ne, inArray, isNotNull, notInArray, gt, desc, isNull, count } from 'drizzle-orm';
 import { getTenantPool } from '../lib/tenant-db.js';
 import { parseUserId } from '../lib/user-id.js';
 import { logger } from '../utils/logger.js';
@@ -221,6 +221,15 @@ async function getUserStripeInfo(
   return rows[0] ?? null;
 }
 
+/**
+ * An account on the admin-granted ESF Pro plan (users.managed_plan_at) is always 'active'. A Stripe-side write must never
+ * move it: the plan is not in Stripe, and a 'canceled' written by a leftover Stripe event locked the customer out and
+ * cut off their data (That Mouse, 16 Dec 2026). Only a write of 'active' (granting the plan, repairing it) passes; ending
+ * the plan clears the latch first (revokeManagedPlan), after which any status may be written.
+ */
+const notOnManagedPlanUnlessActive = (stripeStatus: string) =>
+  stripeStatus === 'active' ? undefined : isNull(users.managed_plan_at);
+
 async function updateUserStripeInfo(
   userId: string | number,
   stripeId: string,
@@ -228,10 +237,12 @@ async function updateUserStripeInfo(
 ): Promise<void> {
   const id = parseUserId(userId);
   if (id === null) return;
+  // The customer id is always recorded; the status only when the account is not on the ESF Pro plan.
+  await db.update(users).set({ stripe_id: stripeId }).where(eq(users.id, id));
   await db
     .update(users)
-    .set({ stripe_id: stripeId, stripe_status: stripeStatus })
-    .where(eq(users.id, id));
+    .set({ stripe_status: stripeStatus })
+    .where(and(eq(users.id, id), notOnManagedPlanUnlessActive(stripeStatus)));
 }
 
 async function updateUserStripeStatus(userId: string | number, stripeStatus: string, renewalDate?: number | null): Promise<void> {
@@ -240,7 +251,25 @@ async function updateUserStripeStatus(userId: string | number, stripeStatus: str
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const patch: any = { stripe_status: stripeStatus };
   if (renewalDate !== undefined) patch.stripe_renewal_date = renewalDate ?? null;
-  await db.update(users).set(patch).where(eq(users.id, id));
+  await db.update(users).set(patch).where(and(eq(users.id, id), notOnManagedPlanUnlessActive(stripeStatus)));
+}
+
+/**
+ * Accounts on the ESF Pro plan whose stripe_status is not 'active' (a leftover write from before the guard above).
+ * Sets them back to 'active' and returns their ids so the caller can reopen their data fetching.
+ */
+async function repairManagedPlanStatus(): Promise<number[]> {
+  const rows = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(
+      isNotNull(users.managed_plan_at),
+      isNull(users.deleted_at),
+      or(isNull(users.stripe_status), ne(users.stripe_status, 'active')),
+    ));
+  const ids = rows.map((r) => r.id);
+  if (ids.length) await db.update(users).set({ stripe_status: 'active' }).where(inArray(users.id, ids));
+  return ids;
 }
 
 // ── Tenant DB (pool queries) ──────────────────────────────────────────────────
@@ -685,6 +714,7 @@ export const subscriptionRepository = {
   getUserRow,
   updateUserStripeInfo,
   updateUserStripeStatus,
+  repairManagedPlanStatus,
   insertPlan,
   upsertPlanByStripePrice,
   deactivatePlansNotIn,

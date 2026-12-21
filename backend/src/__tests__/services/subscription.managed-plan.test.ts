@@ -149,7 +149,7 @@ describe('revokeManagedPlan', () => {
   it('ends the managed row, marks the account cancelled and clears the flag', async () => {
     getUserRow.mockResolvedValue({ ...SELLER, managed_plan_at: 1_800_000_000 });
     await subscriptionService.revokeManagedPlan('593');
-    expect(calls).toEqual(['row:managed_pro_593:canceled', 'status:canceled', 'flag:null']);
+    expect(calls).toEqual(['row:managed_pro_593:canceled', 'flag:null', 'status:canceled']);
   });
 });
 
@@ -196,7 +196,7 @@ describe('adminCancelSubscription', () => {
     getUserRow.mockResolvedValue({ ...SELLER, stripe_status: 'active', managed_plan_at: 1_800_000_000 });
     await expect(subscriptionService.adminCancelSubscription('593', 'period_end')).rejects.toThrow('no billing period');
     await subscriptionService.adminCancelSubscription('593', 'now');
-    expect(calls).toEqual(['row:managed_pro_593:canceled', 'status:canceled', 'flag:null']);
+    expect(calls).toEqual(['row:managed_pro_593:canceled', 'flag:null', 'status:canceled']);
     expect(cancelSubscription).not.toHaveBeenCalled();
   });
 

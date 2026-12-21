@@ -12,6 +12,7 @@ export default function (props) {
     performanceMetricsCardData,
     performanceMetricsCardLoading,
     boxStyle,
+    dataNote,
   } = props;
 
   // The orders report is refused or failing: Total Sales and TACoS cannot be worked out, so say
@@ -542,6 +543,12 @@ export default function (props) {
                 <span className="text-primary fw-bold fs-3">
                   Performance
                 </span>
+                {/* The range runs past the last loaded day: the totals below leave those days out. */}
+                {dataNote && (
+                  <span className="fs-7 mt-1" style={{ color: "#b45309" }}>
+                    {dataNote}
+                  </span>
+                )}
               </div>
 
               {performanceMetricsCardLoading && (
