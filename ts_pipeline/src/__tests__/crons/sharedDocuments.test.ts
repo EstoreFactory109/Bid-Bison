@@ -172,6 +172,21 @@ describe('shared orders files: the cron step', () => {
     expect(updates.map((u) => [u[0], u[2]])).toEqual([['failed', 5], ['pending', 6]]);
   });
 
+  it('names every table the pending-files query refers to (the fetch rule says users.<column>, so users is not aliased)', async () => {
+    process.env.BIDBISON_SHARED_ORDERS = 'compare';
+    process.env.ESF_BASE_URL = 'https://esf.example/app/platform';
+    const selects: string[] = [];
+    const pool = { execute: async (q: string) => { if (q.startsWith('SELECT')) selects.push(q); return [[]]; } } as unknown as mysql.Pool;
+    await runSharedDocuments({ download: async () => Buffer.alloc(0), connect: async () => ({}) as any }, pool);
+    const q = selects[0]!;
+    // A table in FROM/JOIN is usable by its alias when it has one, otherwise by its own name (MySQL's rule)
+    const usable = new Set<string>();
+    for (const m of q.matchAll(/\b(?:FROM|JOIN)\s+([a-z_]+)(?:\s+(?!ON\b|WHERE\b|JOIN\b|AND\b|ORDER\b)([a-z_]+))?/gi)) usable.add((m[2] ?? m[1])!);
+    const used = new Set([...q.matchAll(/\b([a-z_]+)\.[a-z_]+/gi)].map((m) => m[1]!));
+    expect([...used].filter((t) => !usable.has(t))).toEqual([]);
+    expect(q).toContain('users.data_only');
+  });
+
   it('holds new orders events back only in shared mode', () => {
     expect(sharedOrdersWaitSeconds()).toBe(0);
     process.env.BIDBISON_SHARED_ORDERS = 'shared';
