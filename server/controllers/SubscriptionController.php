@@ -2861,7 +2861,7 @@ class SubscriptionController extends Controller
         try {
             $mailHelper = new \app\components\MailHelper();
 
-            $subject = "Welcome to {$planName} Plan! 🎉";
+            $subject = "Welcome to {$planName} Plan!";
             $data = [
                 'user_name' => $user->name,
                 'plan_name' => $planName,
@@ -2895,7 +2895,7 @@ class SubscriptionController extends Controller
         try {
             $mailHelper = new \app\components\MailHelper();
 
-            $subject = "🎯 Your {$planName} Trial Has Started!";
+            $subject = "Your {$planName} Trial Has Started!";
             $data = [
                 'user_name' => $user->name,
                 'plan_name' => $planName,
@@ -2926,7 +2926,7 @@ class SubscriptionController extends Controller
         try {
             $mailHelper = new \app\components\MailHelper();
 
-            $subject = "⚠️ Your {$planName} Trial Ends Soon!";
+            $subject = "Your {$planName} Trial Ends Soon!";
             $data = [
                 'user_name' => $user->name,
                 'plan_name' => $planName,
@@ -2956,7 +2956,7 @@ class SubscriptionController extends Controller
         try {
             $mailHelper = new \app\components\MailHelper();
 
-            $subject = "✅ Your {$planName} Subscription Has Been Renewed";
+            $subject = "Your {$planName} Subscription Has Been Renewed";
             $data = [
                 'user_name' => $user->name,
                 'plan_name' => $planName,
@@ -2987,7 +2987,7 @@ class SubscriptionController extends Controller
         try {
             $mailHelper = new \app\components\MailHelper();
 
-            $subject = "❌ Your {$planName} Subscription Has Been Cancelled";
+            $subject = "Your {$planName} Subscription Has Been Cancelled";
             $data = [
                 'user_name' => $user->name,
                 'plan_name' => $planName,
@@ -3018,7 +3018,7 @@ class SubscriptionController extends Controller
         try {
             $mailHelper = new \app\components\MailHelper();
 
-            $subject = "💳 Payment Failed - Action Required";
+            $subject = "Payment Failed - Action Required";
             $data = [
                 'user_name' => $user->name,
                 'plan_name' => $planName,
@@ -3082,7 +3082,7 @@ class SubscriptionController extends Controller
         try {
             $mailHelper = new \app\components\MailHelper();
 
-            $subject = "🚀 Your Plan Has Been Upgraded to {$planName}!";
+            $subject = "Your Plan Has Been Upgraded to {$planName}!";
             $data = [
                 'user_name' => $user->name,
                 'old_plan_name' => $oldPlanName,
@@ -3113,7 +3113,7 @@ class SubscriptionController extends Controller
         try {
             $mailHelper = new \app\components\MailHelper();
 
-            $subject = "📉 Your Plan Has Been Changed to {$planName}";
+            $subject = "Your Plan Has Been Changed to {$planName}";
             $data = [
                 'user_name' => $user->name,
                 'old_plan_name' => $oldPlanName,
@@ -3144,7 +3144,7 @@ class SubscriptionController extends Controller
         try {
             $mailHelper = new \app\components\MailHelper();
 
-            $subject = "🆕 New Subscription: {$user->name} - {$planName}";
+            $subject = "New Subscription: {$user->name} - {$planName}";
             $data = [
                 'user_name' => $user->name,
                 'user_email' => $user->email,

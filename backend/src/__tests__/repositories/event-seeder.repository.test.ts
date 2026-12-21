@@ -17,7 +17,8 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { eventSeederRepository } from '../../repositories/event-seeder.repository.js';
+import { eventSeederRepository, EARLY_EMPTY_SQL } from '../../repositories/event-seeder.repository.js';
+import { SHARED_ADS_SETTLED_AFTER_HOURS } from '../../utils/esf-shared-ads.util.js';
 import { mysqlMock } from '../setup.js';
 
 const ORDERS = 'get_flat_file_all_orders_data_by_order_date_general';
@@ -199,9 +200,19 @@ describe('getExistingEventDates, the three skip rules', () => {
 
   it('attribution blocks in-flight, NO_DATA and permanently-failed, DONE alone reopens', async () => {
     const sql = await filterFor('attribution');
-    expect(sql).toContain("event_status IN ('PENDING','IN_PROGRESS','NO_DATA')");
+    expect(sql).toContain("event_status IN ('PENDING','IN_PROGRESS')");
+    expect(sql).toContain(`(event_status = 'NO_DATA' AND NOT ${EARLY_EMPTY_SQL})`);
     expect(sql).toContain("event_status = 'FAILED' AND retry_count >= 3");
-    expect(sql).not.toContain('AND NOT');
+    expect(sql).not.toContain('AND NOT (');
+  });
+
+  it('an empty Ads day asked for before it settled is asked once more (UK 654, Dec 2026)', () => {
+    // Early = requested_at before the day + 39 h (settledAt), the mark eStore Factory reads by.
+    expect(SHARED_ADS_SETTLED_AFTER_HOURS * 3600).toBe(140_400);
+    expect(EARLY_EMPTY_SQL).toContain("TIMESTAMPDIFF(SECOND, '1970-01-01', event_date) + 140400");
+    expect(EARLY_EMPTY_SQL).toContain("JSON_EXTRACT(event_details, '$.requested_at')");
+    // No readable requested_at (never requested, or not JSON) is never early: such a row keeps blocking, no loop.
+    expect(EARLY_EMPTY_SQL).toMatch(/^COALESCE\(JSON_VALID\(event_details\) AND .* > 0 AND .*, 0\)$/);
   });
 
   it('refresh blocks ONLY in-flight, so every terminal state is re-downloaded', async () => {
@@ -248,7 +259,7 @@ describe('getExistingEventDates, the three skip rules', () => {
 
     await eventSeederRepository.getExistingEventDates(freshDb(), 1, ['2026-09-01'], 'attribution', 1);
     expect(flat(lastQuery().sql)).toContain(
-      "AND (event_status IN ('PENDING','IN_PROGRESS','NO_DATA') OR (event_status = 'FAILED' AND retry_count >= 3) OR created_at >= ?)",
+      `AND (event_status IN ('PENDING','IN_PROGRESS') OR (event_status = 'NO_DATA' AND NOT ${EARLY_EMPTY_SQL}) OR (event_status = 'FAILED' AND retry_count >= 3) OR created_at >= ?)`,
     );
 
     await eventSeederRepository.getExistingEventDates(freshDb(), 1, ['2026-09-01'], 'refresh', 1);
