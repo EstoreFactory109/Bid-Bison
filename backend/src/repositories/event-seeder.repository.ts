@@ -16,6 +16,7 @@ import { sql } from 'drizzle-orm';
 import { db } from '../config/db.js';
 import { getTenantPool, evictTenantPool } from '../lib/tenant-db.js';
 import { logger } from '../utils/logger.js';
+import { SHARED_ADS_SETTLED_AFTER_HOURS } from '../utils/esf-shared-ads.util.js';
 import type { Pool, RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 
 /** Returns true for errors that indicate the DB host is unreachable (not a code bug). */
@@ -30,6 +31,23 @@ function isInfraError(err: Error): boolean {
  * not be seeded again. Each value is documented on that method.
  */
 export type EventDateSkipMode = 'strict' | 'attribution' | 'refresh';
+
+/**
+ * An empty (NO_DATA) Ads report requested before its day settled
+ * (`settledAt` in utils/esf-shared-ads.util.ts: day + 39 h). The seeder asks for
+ * yesterday the next morning, before every profile time zone has ended the day,
+ * and never asked again for an empty day, so on an account without, say,
+ * Sponsored Display ads every SD day stayed unsettled and eStore Factory's
+ * per-product read answered it `missing` for good (UK account 654, Dec 2026).
+ * Re-asked once, the settled NO_DATA row then blocks the date. A row without a
+ * readable `requested_at` (never requested, or not JSON) is never early, so it
+ * keeps blocking as before: no loop.
+ */
+export const EARLY_EMPTY_SQL =
+  `COALESCE(JSON_VALID(event_details) AND ` +
+  `CAST(JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.requested_at')) AS UNSIGNED) > 0 AND ` +
+  `CAST(JSON_UNQUOTE(JSON_EXTRACT(event_details, '$.requested_at')) AS UNSIGNED) < ` +
+  `TIMESTAMPDIFF(SECOND, '1970-01-01', event_date) + ${SHARED_ADS_SETTLED_AFTER_HOURS * 3600}, 0)`;
 
 /**
  * Anything that can run a parameterised query — a Pool, or a single pooled
@@ -148,7 +166,8 @@ export const eventSeederRepository = {
    *
    * 'attribution' (advertising reports): blocks in-flight rows
    *   (PENDING/IN_PROGRESS) and NO_DATA rows (Amazon said no data — re-seeding
-   *   would just loop), plus permanently-failed rows (retry_count >= 3), so DONE
+   *   would just loop; one asked for before its day settled is asked once more,
+   *   EARLY_EMPTY_SQL), plus permanently-failed rows (retry_count >= 3), so DONE
    *   dates get re-seeded daily for attribution-window updates while
    *   unsupported/empty days stay blocked.
    *
@@ -191,9 +210,12 @@ export const eventSeederRepository = {
     // NO_DATA is blocked for ADV: Amazon marks unsupported ad types (e.g. SD on
     // SP-only profiles) as NO_DATA in Phase 1. Without this, those dates would be
     // re-seeded every night and loop forever.
+    // Except an empty report asked for before the day settled (EARLY_EMPTY_SQL):
+    // asked once more, it is then blocked by its settled twin. Without this the
+    // day stayed unsettled for good and eStore Factory read it as missing.
     const blocking =
       mode === 'attribution'
-        ? `event_status IN ('PENDING','IN_PROGRESS','NO_DATA') OR (event_status = 'FAILED' AND retry_count >= 3)`
+        ? `event_status IN ('PENDING','IN_PROGRESS') OR (event_status = 'NO_DATA' AND NOT ${EARLY_EMPTY_SQL}) OR (event_status = 'FAILED' AND retry_count >= 3)`
         : mode === 'refresh'
           ? `event_status IN ('PENDING','IN_PROGRESS')`
           : `NOT (event_status = 'FAILED' AND retry_count >= 3)`;
