@@ -11,6 +11,7 @@ import {
 } from '../db/schema.js';
 import { spAdvertisedProductReport } from '../migration/user_migrations/advertising/sp_advertised_product_report.js';
 import { spTargetingReport } from '../migration/user_migrations/advertising/sp_targeting_report.js';
+import { sdAsinsReport } from '../migration/user_migrations/advertising/sd_asins_report.js';
 import { systemEventProcesses } from '../migration/user_migrations/system_event_processes.js';
 import { userCredentials } from '../migration/user_migrations/user_credentials.js';
 import { userDataScheduler } from '../migration/user_migrations/user_data_scheduler.js';
@@ -589,6 +590,12 @@ export const schemaIndexBackfillService = {
       // last_run_at is a new column. Without it here, every existing tenant's rule
       // queries would fail with "Unknown column" the moment this ships.
       masterRuleData                      as unknown as DrizzleTable,
+      // Central fetch step 2 added the SD per-product numbers (impressions, clicks, cost, sales,
+      // purchases, units_sold_clicks). Tenant migrations only run at signup and the saver keeps
+      // only columns the table has, so on every older tenant the numbers were dropped and
+      // eStore Factory's per-product read answered every day `missing` (319 of 414 tenants,
+      // Dec 2026). The nightly 30-day Ads re-download fills the numbers in once the columns exist.
+      sdAsinsReport                       as unknown as DrizzleTable,
     ];
     const mainDb = process.env['DB_NAME'] ?? 'bidbison';
     let applied = 0;
