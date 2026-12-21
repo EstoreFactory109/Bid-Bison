@@ -331,9 +331,11 @@ export async function runSharedDocuments(deps: SharedDeps = defaultDeps, pool: m
   if (!types.length || !base) return;
   await pool.execute(`DELETE FROM esf_shared_documents WHERE expires_at < UNIX_TIMESTAMP() - 7 * 86400`);
   const [rows] = await pool.execute<SharedRow[]>(
-    `SELECT d.id, d.user_id, d.type, u.db_name, d.document_id, d.marketplace_id, d.range_from, d.range_to, d.path, d.token, d.gzip, d.attempts, d.created_at
-     FROM esf_shared_documents d JOIN users u ON u.id = d.user_id
-     WHERE d.status = 'pending' AND d.type IN (${types.map(() => '?').join(',')}) AND d.expires_at > UNIX_TIMESTAMP() AND u.db_name IS NOT NULL AND u.db_name <> ''
+    // `users` keeps its own name (no alias): FETCH_ALLOWED_SQL refers to users.<column>, and MySQL rejects that name once
+    // the table is aliased ("Unknown column 'users.data_only'"), which failed every cycle.
+    `SELECT d.id, d.user_id, d.type, users.db_name, d.document_id, d.marketplace_id, d.range_from, d.range_to, d.path, d.token, d.gzip, d.attempts, d.created_at
+     FROM esf_shared_documents d JOIN users ON users.id = d.user_id
+     WHERE d.status = 'pending' AND d.type IN (${types.map(() => '?').join(',')}) AND d.expires_at > UNIX_TIMESTAMP() AND users.db_name IS NOT NULL AND users.db_name <> ''
        AND ${FETCH_ALLOWED_SQL}
      ORDER BY d.range_to ASC, d.id ASC LIMIT ${BATCH}`,
     types,
