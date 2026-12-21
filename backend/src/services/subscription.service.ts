@@ -642,8 +642,9 @@ async function revokeManagedPlan(userId: string): Promise<void> {
   if (dbName) {
     await subscriptionRepository.setSubscriptionRowStatus(dbName, `managed_pro_${userId}`, 'canceled');
   }
-  await subscriptionRepository.updateUserStripeStatus(userId, 'canceled', null);
+  // The latch goes first: a status write on an account that still has it is refused (updateUserStripeStatus).
   await subscriptionRepository.setManagedPlanAt(userId, null);
+  await subscriptionRepository.updateUserStripeStatus(userId, 'canceled', null);
   void eventSeederService.reconcileFetchState(userId).catch((err: unknown) => {
     logger.warn(`managed-plan: reconcileFetchState failed userId=${userId}: ${err instanceof Error ? err.message : String(err)}`);
   });

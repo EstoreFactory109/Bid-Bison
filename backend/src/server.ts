@@ -3,7 +3,7 @@ import app from './app/app.js';
 import { logger } from './utils/logger.js';
 import { schedulerService } from './services/scheduler.service.js';
 import { credentialConstraintService, schemaIndexBackfillService, mainDbMigrationService, negativeCriteriaBackfillService, appliedRuleLogTimeBackfillService, dayPartingBroadcastMarkerBackfillService, dayPartingBidStateBackfillService, inventoryGuardStateBackfillService, autopilotSchemaBackfillService, migrationReconcileService } from './services/user-db-migration.service.js';
-import { aiStrategyReportBackfillService, refreshWindowBackfillService } from './services/event-seeder.service.js';
+import { aiStrategyReportBackfillService, refreshWindowBackfillService, eventSeederService } from './services/event-seeder.service.js';
 import { integrationCompleteEmailService } from './services/integration-complete-email.service.js';
 import { paymentStatusService } from './services/payment-status.service.js';
 import { getEnvPlans } from './lib/stripe-plans.js';
@@ -210,6 +210,9 @@ mainDbMigrationService.syncSchema()
             }
           };
           void runBackfill();
+          // ESF Pro plan accounts left on a stale 'canceled' (cut off from data fetching) are repaired at boot and nightly (seedAll).
+          void eventSeederService.repairManagedPlans().catch((err: Error) =>
+            logger.error(`ESF Pro plan repair failed: ${err.message}`));
           // Daily self-heal (idempotent: insertDefaultSchedulerConfigs dedupes existing rows).
           setInterval(() => { void runBackfill(); }, 24 * 60 * 60 * 1000).unref();
         });

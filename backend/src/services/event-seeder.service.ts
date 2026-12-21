@@ -31,6 +31,7 @@
  */
 
 import { userRepository } from '../repositories/user.repository.js';
+import { subscriptionRepository } from '../repositories/subscription.repository.js';
 import {
   eventSeederRepository,
   type EventDateSkipMode,
@@ -660,6 +661,9 @@ export const eventSeederService = {
    * @returns Total new event rows created across all users.
    */
   async seedAll(): Promise<number> {
+    await this.repairManagedPlans().catch((err: Error) =>
+      logger.warn(`eventSeeder: ESF Pro plan repair failed: ${err.message}`),
+    );
     const users = await userRepository.findActiveWithDb().catch(() => []);
     logger.info(`eventSeeder: seedAll starting for ${users.length} active users`);
 
@@ -688,6 +692,22 @@ export const eventSeederService = {
       `eventSeeder: seedAll complete - ${totalCreated} new events across ${users.length} users`,
     );
     return totalCreated;
+  },
+
+  /**
+   * ESF Pro plan accounts whose stripe_status was moved off 'active' by a leftover Stripe write are put back, and their
+   * data fetching is reopened (reconcileFetchState clears the cut-off and back-fills the gap). Runs at boot and nightly.
+   * -> the repaired user ids.
+   */
+  async repairManagedPlans(): Promise<number[]> {
+    const ids = await subscriptionRepository.repairManagedPlanStatus();
+    for (const id of ids) {
+      logger.warn(`eventSeeder: ESF Pro plan account userId=${id} was not active, set back to active`);
+      await this.reconcileFetchState(String(id)).catch((err: Error) =>
+        logger.warn(`eventSeeder: reconcileFetchState after plan repair failed userId=${id}: ${err.message}`),
+      );
+    }
+    return ids;
   },
 
   /**

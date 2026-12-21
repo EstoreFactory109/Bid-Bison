@@ -77,6 +77,8 @@ export interface FetchGateRow {
   sf_user_id?: string | null;
   /** Set while eStore Factory serves this account (SellerQI reads its Ads from Bid Bison): users.esf_served_at. */
   esf_served_at?: number | null;
+  /** Set while the admin-granted ESF Pro plan is on (users.managed_plan_at): a live plan whatever stripe_status says. */
+  managed_plan_at?: number | null;
 }
 
 /**
@@ -97,6 +99,10 @@ export function isReportFetchAllowedRow(row: FetchGateRow, nowSec = Math.floor(D
 /** Pure rule — the unit-testable core of everything below. */
 export function isFetchAllowedRow(row: FetchGateRow, nowSec = Math.floor(Date.now() / 1000)): boolean {
   if (Number(row.data_only ?? 0) === 1) return true;
+  // The ESF Pro plan is the customer's live plan (paid to eStore Factory outside Stripe). A stripe_status that reads
+  // 'canceled' on such an account is a stale Stripe leftover, never a reason to stop fetching (That Mouse, 16 Dec 2026:
+  // fetching stopped with the plan still on). FETCH_ALLOWED_SQL matches.
+  if (Number(row.managed_plan_at ?? 0) > 0 && !Number(row.deleted_at ?? 0)) return true;
   // Central fetch: eStore Factory's dashboard (free, every customer) reads this account's Ads from Bid Bison, so an account
   // eStore Factory bills is fetched whatever its Bid Bison plan says, until it is deleted. FETCH_ALLOWED_SQL matches.
   if (row.billing_owner === 'esf' && !Number(row.deleted_at ?? 0)) return true;

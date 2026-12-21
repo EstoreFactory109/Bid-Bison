@@ -216,6 +216,7 @@ export const userRepository = {
     deleted_at?: number | null;
     sf_user_id?: string | null;
     esf_served_at?: number | null;
+    managed_plan_at?: number | null;
   } | undefined> {
     const n = parseUserId(id);
     if (n === null) return undefined;
@@ -228,6 +229,7 @@ export const userRepository = {
         created_at:           users.created_at,
         db_name:              users.db_name,
         data_fetch_paused_at: users.data_fetch_paused_at,
+        managed_plan_at:      users.managed_plan_at,
         data_only:            users.data_only,
         billing_owner:        users.billing_owner,
         deleted_at:           users.deleted_at,
