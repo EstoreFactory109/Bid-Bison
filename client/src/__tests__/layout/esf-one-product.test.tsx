@@ -78,7 +78,11 @@ describe('the splash', () => {
     render(<BrandSplash />);
     const splash = screen.getByTestId('brand-splash');
     expect(splash).toHaveAttribute('aria-label', 'Bid Bison is loading');
-    expect(splash.querySelectorAll('img[src="/assets/media/bidbison_logo.png"]')).toHaveLength(2);
+    // The logo is drawn as outlines (each path one unit long, so the red line can trace it), then filled.
+    const paths = splash.querySelectorAll('.bb-splash-logo svg path');
+    expect(paths.length).toBeGreaterThan(10);
+    paths.forEach((p) => expect(p).toHaveAttribute('pathLength', '1'));
+    expect(splash.querySelectorAll('.bb-logo-main').length).toBeGreaterThan(0);
     expect(screen.getByText('Powered by')).toBeInTheDocument();
     expect(splash.querySelector('img[src="/assets/media/estore_factory_logo.svg"]')).not.toBeNull();
     expect(screen.queryByText(/Signing you in/i)).toBeNull();

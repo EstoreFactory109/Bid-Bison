@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import styled from "styled-components";
+import { BidBisonLogoOutline } from "./bidbison-logo-outline";
 
 /**
  * The "Bid Bison" splash, shown while a page works out where to send the user.
@@ -106,9 +107,6 @@ export const splashPhaseMs = (now = performance.now()): number => {
   return Math.max(0, now - window.__splashT0) % SPLASH_CYCLE_MS;
 };
 
-const RED_EDGE =
-  "drop-shadow(1px 0 0 #E5484D) drop-shadow(-1px 0 0 #E5484D) drop-shadow(0 1px 0 #E5484D) drop-shadow(0 -1px 0 #E5484D)";
-
 const SplashWrapper = styled.div`
   position: fixed;
   inset: 0;
@@ -129,25 +127,27 @@ const SplashWrapper = styled.div`
     width: min(62vw, 240px);
     aspect-ratio: 958 / 663;
   }
-  .bb-splash-logo img {
-    position: absolute;
-    inset: 0;
+  .bb-splash-logo svg {
+    display: block;
     width: 100%;
     height: 100%;
-    object-fit: contain;
-    animation-duration: ${SPLASH_CYCLE_MS}ms;
-    animation-iteration-count: infinite;
+    overflow: visible;
+  }
+  /* The logo is drawn in a red line, then filled (white on the dark screen), as on the eStore Factory splash. */
+  .bb-splash-logo path {
+    stroke: #e5484d;
+    stroke-width: 3;
+    stroke-linejoin: round;
+    stroke-dasharray: 1;
+    vector-effect: non-scaling-stroke;
+    animation: bb-logo-draw ${SPLASH_CYCLE_MS}ms ease-in-out infinite;
     animation-delay: var(--bb-splash-delay, 0ms);
   }
-  /* 1. The logo's shape, black with a red edge: a red outline of the logo on the black screen. */
-  .bb-splash-outline {
-    filter: brightness(0) ${RED_EDGE};
-    animation-name: bb-splash-outline;
+  .bb-logo-main {
+    fill: #ffffff;
   }
-  /* 2. The logo in its own colours, fading in over the outline; a thin red edge stays so it reads on black. */
-  .bb-splash-colour {
-    filter: ${RED_EDGE};
-    animation-name: bb-splash-colour;
+  .bb-logo-shade {
+    fill: rgba(255, 255, 255, 0.55);
   }
   .bb-splash-powered {
     display: flex;
@@ -169,18 +169,12 @@ const SplashWrapper = styled.div`
     height: auto;
   }
 
-  @keyframes bb-splash-outline {
-    0% { opacity: 0; transform: scale(0.92); }
-    15% { opacity: 1; transform: scale(1); }
-    40% { opacity: 1; transform: scale(1); }
-    60% { opacity: 0; transform: scale(1); }
-    100% { opacity: 0; transform: scale(1); }
-  }
-  @keyframes bb-splash-colour {
-    0%, 40% { opacity: 0; }
-    65% { opacity: 1; }
-    90% { opacity: 1; }
-    100% { opacity: 0; }
+  @keyframes bb-logo-draw {
+    0% { stroke-dashoffset: 1; fill-opacity: 0; stroke-opacity: 1; opacity: 1; }
+    45% { stroke-dashoffset: 0; fill-opacity: 0; stroke-opacity: 1; }
+    65% { stroke-dashoffset: 0; fill-opacity: 1; stroke-opacity: 0; }
+    90% { stroke-dashoffset: 0; fill-opacity: 1; stroke-opacity: 0; opacity: 1; }
+    100% { stroke-dashoffset: 0; fill-opacity: 1; stroke-opacity: 0; opacity: 0; }
   }
   @keyframes bb-splash-powered {
     0%, 50% { opacity: 0; transform: translateY(8px); }
@@ -188,18 +182,18 @@ const SplashWrapper = styled.div`
     90% { opacity: 1; transform: translateY(0); }
     100% { opacity: 0; transform: translateY(0); }
   }
+  /* Reduced motion: the logo still draws (a calm line, as on eStore Factory, so the page never looks stuck); only the
+     sliding text stops. Turning the logo off here is why Windows with animations off showed a still logo. */
   @media (prefers-reduced-motion: reduce) {
-    .bb-splash-logo img,
     .bb-splash-powered {
       animation: none;
     }
-    .bb-splash-outline { opacity: 0; }
   }
 `;
 
 /** The full-screen splash: PageIndex while it checks the session, the sign-in page while it signs an eStore Factory
- *  customer in, and the public pages while their code loads. The Bid Bison logo appears as a red outline, takes its
- *  colours, then "Powered by eStore Factory" comes up under it. */
+ *  customer in, and the public pages while their code loads. The Bid Bison logo is drawn in a red line, then filled,
+ *  then "Powered by eStore Factory" comes up under it. */
 export const BrandSplash = () => {
   const [phase] = useState(splashPhaseMs);
   // While the app is still working out where to go, the start-up splash above it stays, so the logo
@@ -217,8 +211,7 @@ export const BrandSplash = () => {
       style={{ "--bb-splash-delay": `${-Math.round(phase)}ms` } as React.CSSProperties}
     >
       <div className="bb-splash-logo" aria-hidden="true">
-        <img className="bb-splash-outline" src="/assets/media/bidbison_logo.png" alt="" />
-        <img className="bb-splash-colour" src="/assets/media/bidbison_logo.png" alt="" />
+        <BidBisonLogoOutline />
       </div>
       <div className="bb-splash-powered" aria-hidden="true">
         <span>Powered by</span>
