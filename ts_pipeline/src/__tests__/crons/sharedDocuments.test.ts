@@ -184,7 +184,7 @@ describe('shared orders files: the cron step', () => {
     for (const m of q.matchAll(/\b(?:FROM|JOIN)\s+([a-z_]+)(?:\s+(?!ON\b|WHERE\b|JOIN\b|AND\b|ORDER\b)([a-z_]+))?/gi)) usable.add((m[2] ?? m[1])!);
     const used = new Set([...q.matchAll(/\b([a-z_]+)\.[a-z_]+/gi)].map((m) => m[1]!));
     expect([...used].filter((t) => !usable.has(t))).toEqual([]);
-    expect(q).toContain('users.data_only');
+    expect(q).toContain('users.deleted_at');
   });
 
   it('holds new orders events back only in shared mode', () => {

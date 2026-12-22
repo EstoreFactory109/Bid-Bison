@@ -110,7 +110,7 @@ let lastError = '';
 const orderSyncWorker = registerWorker(new Worker<OrderSyncJobData>(
   QUEUE_NAMES.ORDER_SYNC,
   async (job) => {
-    if (await dataFetchGate.shouldSkip(job.data.userId, 'order-sync')) return;
+    if (!(await dataFetchGate.isReportFetchAllowed(job.data.userId))) return;
     await syncOrders(job.data);
   },
   {

@@ -8,7 +8,6 @@ import { BrandSplash } from "../style";
 import { Input } from "antd";
 import { setAuthToken, setSubUserToken, hasAuthToken } from "../../../core/auth/tokenStorage";
 import { isSetupIncomplete } from "../../../core/auth/setupStatus";
-import { safeLandingPath } from "../../../core/auth/subscriptionAccess";
 import { consumeReturnTo, takeReturnToIf } from "../../../core/auth/returnTo";
 import {
   capturePlanFromUrl,
@@ -152,18 +151,12 @@ function Login() {
 
   /**
    * Redirect used when `GET /onboarding/status` cannot tell us whether this
-   * account is connected. See safeLandingPath: for a subscription-blocked session
-   * the usual home path is the lockout screen, so onboarding is the safe landing.
+   * account is connected: fail open to the home page (viewing is free).
    */
   const failOpen = () => {
     const homePath =
       localStorage.getItem("user_type") === "2" ? "/user-accounts" : "/dashboard";
-    const target = safeLandingPath(homePath);
-    if (target === homePath) {
-      setRedirect(true);
-      return;
-    }
-    navigate(target);
+    setRedirect(true);
   };
 
   const submit = async () => {

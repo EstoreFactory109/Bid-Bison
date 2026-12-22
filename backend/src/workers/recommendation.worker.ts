@@ -858,7 +858,7 @@ let lastError = '';
 const recommendationWorker = registerWorker(new Worker<RecommendationJobData>(
   QUEUE_NAMES.RECOMMENDATION,
   async (job) => {
-    if (await dataFetchGate.shouldSkip(job.data.userId, 'recommendation')) return;
+    if (!(await dataFetchGate.isReportFetchAllowed(job.data.userId))) return;
     await runRecommendations(job.data);
   },
   {

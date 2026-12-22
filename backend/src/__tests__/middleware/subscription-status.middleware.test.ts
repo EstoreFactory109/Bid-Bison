@@ -190,46 +190,56 @@ describe('the gate itself', () => {
   });
 });
 
-describe('the message steers the user to the right remedy', () => {
-  it('past_due says "update your payment method", they ARE a paying customer', async () => {
-    // Telling a declined-card customer their "trial ended" sends them to a
-    // Checkout flow that will fail; they need the update-card flow instead.
+describe('viewing is free, changes need a card (Dec 2026)', () => {
+  const asReq = (method: string, originalUrl: string) => primed(seller(null), null, { method, originalUrl });
+
+  it('lets a seller with no plan make every read', async () => {
+    for (const [method, url] of [
+      ['GET', '/api/v1/advertising/dashboard/kpis?marketplace_id=X'],
+      ['POST', '/api/v1/advertising/bid-suggestions'],
+      ['POST', '/api/v1/rule-presets/12/preview'],
+      ['POST', '/api/v1/bmate/chat/stream'],
+      ['PUT', '/api/v1/ai-activity/locks'],
+    ]) {
+      const localNext = mockNext();
+      const localRes = mockResponse();
+      await subscriptionStatusMiddleware(asReq(method, url), localRes as never, localNext);
+      expect(localNext, `${method} ${url}`).toHaveBeenCalledTimes(1);
+      expect(localRes.statusCode, url).not.toBe(403);
+    }
+    expect(findById).not.toHaveBeenCalled();
+  });
+
+  it('asks for a card before a change on Amazon, automation or a B Mate change', async () => {
+    for (const [method, url] of [
+      ['PUT', '/api/v1/advertising/keyword-targeting/update-bid'],
+      ['POST', '/api/v1/advertising/create-campaign'],
+      ['POST', '/api/v1/rule-presets/apply'],
+      ['PUT', '/api/v1/autopilot/settings'],
+      ['POST', '/api/v1/history/9/undo'],
+      ['POST', '/api/v1/bmate/actions/5/confirm'],
+    ]) {
+      const localNext = mockNext();
+      const localRes = mockResponse();
+      await subscriptionStatusMiddleware(asReq(method, url), localRes as never, localNext);
+      expect(localNext, url).not.toHaveBeenCalled();
+      expect(localRes.statusCode, url).toBe(403);
+      expect((localRes.body as { code: string }).code).toBe('SUBSCRIPTION_REQUIRED');
+    }
+  });
+
+  it('says viewing stays free, and points a past-due customer to their payment method', async () => {
     await subscriptionStatusMiddleware(primed(seller('past_due')), res as never, next);
     expect((res.body as { message: string }).message).toBe(
-      'We could not process your last payment. Update your payment method to restore access.',
+      'We could not process your last payment. Update your payment method to make changes. Viewing your data stays free.',
     );
-  });
-
-  it('paused says the trial ended and a card is needed', async () => {
-    await subscriptionStatusMiddleware(primed(seller('paused')), res as never, next);
-    expect((res.body as { message: string }).message).toBe(
-      'Your free trial has ended. Add a payment method to restore access.',
-    );
-  });
-
-  it('anything else says "choose a plan"', async () => {
-    for (const status of ['canceled', 'unpaid', 'incomplete', '', null]) {
+    for (const status of ['paused', 'canceled', '', null]) {
       const localRes = mockResponse();
       await subscriptionStatusMiddleware(primed(seller(status)), localRes as never, mockNext());
       expect((localRes.body as { message: string }).message, String(status)).toBe(
-        'Choose a plan to restore access.',
+        'Add a card to make changes to your ads or run automation. Viewing your data stays free.',
       );
     }
-  });
-
-  it('matches the status case-insensitively when choosing the message', async () => {
-    await subscriptionStatusMiddleware(primed(seller('PAST_DUE')), res as never, next);
-    expect((res.body as { message: string }).message).toContain('payment method');
-  });
-
-  it('the three messages are distinct, so the UI can rely on them differing', async () => {
-    const messages = new Set<string>();
-    for (const status of ['past_due', 'paused', 'canceled']) {
-      const localRes = mockResponse();
-      await subscriptionStatusMiddleware(primed(seller(status)), localRes as never, mockNext());
-      messages.add((localRes.body as { message: string }).message);
-    }
-    expect(messages.size).toBe(3);
   });
 });
 

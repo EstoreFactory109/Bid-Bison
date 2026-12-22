@@ -148,7 +148,7 @@ let lastError = '';
 const reportSyncWorker = registerWorker(new Worker<ReportSyncJobData>(
   QUEUE_NAMES.REPORT_SYNC,
   async (job) => {
-    if (await dataFetchGate.shouldSkip(job.data.userId, 'report-sync')) return;
+    if (!(await dataFetchGate.isReportFetchAllowed(job.data.userId))) return;
     await syncReport(job.data);
   },
   {
