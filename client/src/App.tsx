@@ -7,6 +7,7 @@ import { GlobalStyle } from "./app/theme/GlobalStyle";
 import { ThemeProvider, useTheme } from "./app/theme/ThemeContext";
 import { logger } from "./core/logging/logger";
 import { NotificationInit } from "./core/notification/NotificationInit";
+import { startEsfIdentitySync } from "./core/auth/esfIdentitySync";
 // Side-effect import: registers every feature's demo fixtures with the gate in
 // core/demo/demo-mode.ts. Tree-shaken out of nothing — the modules are tiny and the gate is
 // inert unless the address asks for it.
@@ -20,6 +21,9 @@ function ThemedApp() {
       logger.info("Production mode, debug logging suppressed");
     }
   }, []);
+
+  // The person signed in on eStore Factory is the person here too (another tab, another app): see esfIdentitySync.
+  useEffect(() => startEsfIdentitySync(), []);
 
   return (
     <ConfigProvider theme={getAntdTheme(mode)}>
