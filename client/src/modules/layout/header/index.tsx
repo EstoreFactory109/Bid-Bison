@@ -1,16 +1,15 @@
-import { BellOutlined, DownOutlined, MoonOutlined, ShopOutlined, SunOutlined, UserOutlined } from "@ant-design/icons";
+import { BellOutlined, DownOutlined, UserOutlined } from "@ant-design/icons";
 import React, { useContext, useEffect, useState } from "react";
 import { GlobalContext } from "../../../commonContext";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { HeaderWrapper } from "./style";
-import { Button, Dropdown, Select, Tooltip } from "antd";
+import { Button, Select, Tooltip } from "antd";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { DisplayNotification, safeJsonParse } from "../../../config";
-import { useTheme } from "../../../app/theme/ThemeContext";
 import { setAuthToken, setSubUserToken } from "../../../core/auth/tokenStorage";
-import { isAccountManagerSession } from "../../../core/auth/adminSession";
-import { esfAccountUrl, usesEsfAccountPage, usesEsfAccountPages } from "../../../core/auth/esfSession";
-import { homePathForUserType, isAccountManagerUserType } from "../../../core/auth/userTypes";
+import { isAccountManagerSession, isAdminSession } from "../../../core/auth/adminSession";
+import { esfAccountUrl, isEsfLoginEnabled } from "../../../core/auth/esfSession";
+import { homePathForUserType, isAccountManagerUserType, isNonSellerUserType } from "../../../core/auth/userTypes";
 import AiPill from "../../../component/ai-activity/ai-pill";
 import OtherAppsMenu from "../../../component/other-apps-menu/other-apps-menu";
 
@@ -33,12 +32,15 @@ const PAGE_TITLES: Record<string, string> = {
   support: "Settings",
 };
 
+/** The account icon opens eStore Factory's account page (Account information tab) for a seller, as on SellerQI. */
+const goesToEsfAccount = (): boolean =>
+  isEsfLoginEnabled() && !isAdminSession() && !isNonSellerUserType(localStorage.getItem("user_type"));
+
 const Header = (props) => {
   const { sidebarToggle, setSidebarToggle } = props;
   const contextValue = useContext(GlobalContext);
   const navigate = useNavigate();
   const location = useLocation();
-  const { mode, toggleTheme } = useTheme();
   const [full_path, set_full_path] = useState([]);
   const [updatingSelectedUser, setUpdatingSelectedUser] = useState(false);
   const [accountList, setAccountList] = useState<AccountOption[]>([]);
@@ -425,95 +427,37 @@ const Header = (props) => {
 
             )}
 
-            {!hideAccountSettings && (
-            <div className="d-flex align-items-center ms-3 ms-lg-4">
-              {usesEsfAccountPages() ? (
-                // Account & settings live on eStore Factory's account page, one tab per row (as on SellerQI).
-                <Dropdown
-                  trigger={["click"]}
-                  placement="bottomRight"
-                  menu={{
-                    items: ([
-                      ["account", "My Profile"],
-                      ["amazon", "Amazon Accounts"],
-                      ["subscription", "Plans & Billing"],
-                      ["support", "Support"],
-                    ] as const).map(([tab, label]) => ({
-                      key: tab,
-                      // Plans & Billing stays on Bid Bison for someone who pays Bid Bison directly.
-                      label: usesEsfAccountPage(tab) ? <a href={esfAccountUrl(tab)}>{label}</a> : <Link to="/subscription-plan">{label}</Link>,
-                    })),
-                  }}
-                >
-                  <Button
-                    type="text"
-                    shape="circle"
-                    aria-label="Profile & Settings"
-                    icon={<UserOutlined style={{ fontSize: "16px" }} />}
-                    style={{ color: "var(--color-text-muted)", width: 36, height: 36, display: "flex", alignItems: "center", justifyContent: "center" }}
-                  />
-                </Dropdown>
-              ) : (
-              <Tooltip title="Profile & Settings" placement="left">
-                <Button
-                  type="text"
-                  shape="circle"
-                  aria-label="Profile & Settings"
-                  icon={<UserOutlined style={{ fontSize: "16px" }} />}
-                  onClick={() => navigate("/setting")}
-                  style={{
-                    color: "var(--color-text-muted)",
-                    width: 36,
-                    height: 36,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                />
-              </Tooltip>
-              )}
-            </div>
-            )}
-
-            <div className="d-flex align-items-center ms-3 ms-lg-4">
-              <Tooltip
-                title={
-                  mode === "dark" ? "Switch to light mode" : "Switch to dark mode"
-                }
-                placement="left"
-              >
-                <Button
-                  type="text"
-                  shape="circle"
-                  aria-label={
-                    mode === "dark"
-                      ? "Switch to light mode"
-                      : "Switch to dark mode"
-                  }
-                  icon={
-                    mode === "dark" ? (
-                      <SunOutlined style={{ fontSize: "16px" }} />
-                    ) : (
-                      <MoonOutlined style={{ fontSize: "16px" }} />
-                    )
-                  }
-                  onClick={toggleTheme}
-                  style={{
-                    color: "var(--color-text-muted)",
-                    width: 36,
-                    height: 36,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                />
-              </Tooltip>
-            </div>
-
-            {/* Our other apps (SellerQI, Refunzo), the far right of the bar */}
+            {/* Our other apps (SellerQI, Refunzo), then the account: the same order as SellerQI's bar.
+                (The light/dark switch is hidden; ThemeContext still keeps the saved mode.) */}
             <div className="d-flex align-items-center ms-3 ms-lg-4">
               <OtherAppsMenu />
             </div>
+
+            {!hideAccountSettings && (
+            <div className="d-flex align-items-center ms-3 ms-lg-4">
+              <Tooltip title="My account" placement="left">
+                <Button
+                  type="text"
+                  shape="circle"
+                  aria-label="My account"
+                  icon={<UserOutlined style={{ fontSize: "16px" }} />}
+                  // A seller's profile is eStore Factory's account page; Bid Bison's own /setting page stays for
+                  // staff inside an account, agencies and logins without eStore Factory.
+                  {...(goesToEsfAccount()
+                    ? { href: esfAccountUrl("account") }
+                    : { onClick: () => navigate("/setting") })}
+                  style={{
+                    color: "var(--color-text-muted)",
+                    width: 36,
+                    height: 36,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                />
+              </Tooltip>
+            </div>
+            )}
           </div>
         </div>
       </div>
