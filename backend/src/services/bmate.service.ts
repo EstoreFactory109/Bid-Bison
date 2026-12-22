@@ -29,7 +29,6 @@ import {
   VERIFIED_TOOLS, verifyOnAmazon,
 } from './bmate-tools.service.js';
 import { nowSec } from '../utils/time.util.js';
-import { cardNeededFor } from '../middleware/subscription-status.middleware.js';
 import {
   conflictsIn, continueInstruction, isContinue, leftoverLines, unsupportedFigures, unsupportedFiguresInstruction, unsupportedFiguresWarning,
   withConflictWarning, type LeftoverPart,
@@ -1060,10 +1059,7 @@ export const bmateService = {
     if (continuing && conv?.['pending_parts']) {
       try { leftFromBefore = JSON.parse(String(conv['pending_parts'])) as LeftoverPart[]; } catch { leftFromBefore = []; }
     }
-    // A seller with no live plan may ask anything, but every change waits for Confirm: nothing
-    // runs on its own, and Confirm asks for a card (subscriptionStatusMiddleware).
-    const askFirst = await bmateSettings.confirmSmallChanges(adminId)
-      || (isSellerActor(adminId, input.user_id) && (await cardNeededFor(input.user_id)) !== null);
+    const askFirst = await bmateSettings.confirmSmallChanges(adminId);
     // "hi", "thanks", "ok": answered at once.
     const quick = answered.affectedRows || continuing ? null : smallTalkReply(text, sellerName);
     if (quick) {

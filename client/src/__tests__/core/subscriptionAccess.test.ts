@@ -26,11 +26,36 @@ import {
   SUBSCRIPTION_REQUIRED_EVENT,
   canLoadPageData,
   isSubscriptionActive,
+  isPageLocked,
   isSubscriptionBlocked,
   isUnlockedPath,
 } from '../../core/auth/subscriptionAccess';
 
 const setUserData = (data: unknown) => localStorage.setItem('user_data', JSON.stringify(data));
+
+describe('isPageLocked: card-only pages (Dec 2026)', () => {
+  beforeEach(() => localStorage.clear());
+  const LOCKED = ['/b-mate', '/automation/ai-strategies', '/automation/rule-book', '/automation/stock-rules',
+    '/automation/autopilot', '/automation/day-parting', '/ai-strategies', '/keyword-management/keyword-harvesting/manage-negatives'];
+  const OPEN = ['/dashboard', '/campaign', '/product-list', '/keyword-report', '/placement', '/history',
+    '/recommendation-alerts', '/advertisement-report', '/subscription-plan', '/b-mates', '/automationx'];
+
+  it('locks B Mate, Automation and Keyword Management for a seller with no plan, and nothing else', () => {
+    localStorage.setItem('user_type', '3');
+    setUserData({ stripe_status: 'canceled' });
+    for (const p of LOCKED) expect(isPageLocked(p), p).toBe(true);
+    for (const p of OPEN) expect(isPageLocked(p), p).toBe(false);
+  });
+
+  it('locks nothing for a live plan or an admin inside the account', () => {
+    localStorage.setItem('user_type', '3');
+    setUserData({ stripe_status: 'trialing' });
+    for (const p of LOCKED) expect(isPageLocked(p), p).toBe(false);
+    setUserData({ stripe_status: 'canceled' });
+    localStorage.setItem('isAdmin', '1');
+    for (const p of LOCKED) expect(isPageLocked(p), p).toBe(false);
+  });
+});
 
 describe('SUBSCRIPTION_REQUIRED_EVENT', () => {
   it('is the exact string the axios interceptor dispatches', () => {

@@ -48,10 +48,10 @@ const SubscriptionLocked = ({ open, onClose }: { open: boolean; onClose: () => v
         >
           <i className="fas fa-crown" style={{ fontSize: "1.8rem", color: "#E8A020" }} />
         </div>
-        <h3 className="fw-bold mb-3" style={{ fontSize: "1.4rem", color: "#1f1f1f" }}>
+        <h3 className="fw-bold mb-3" style={{ fontSize: "1.4rem" }}>
           {title}
         </h3>
-        <p className="mb-2 fs-6" style={{ color: "#444" }}>
+        <p className="mb-2 fs-6">
           {message}
         </p>
         {ai && (
@@ -60,12 +60,12 @@ const SubscriptionLocked = ({ open, onClose }: { open: boolean; onClose: () => v
               data={ai}
               heading={`Your AI was watching ${ai.keywords_managed.toLocaleString("en-US")} keywords for you`}
             />
-            <div className="fs-8 mt-2" style={{ color: "#777" }}>
+            <div className="fs-8 mt-2 text-muted">
               Its 48-hour checks are paused until you pick a plan. Nothing it learned is deleted.
             </div>
           </div>
         )}
-        <p className="mb-5" style={{ color: "#777", fontSize: "0.95rem" }}>
+        <p className="mb-5 text-muted" style={{ fontSize: "0.95rem" }}>
           Plans start at $49/month. Upgrade, downgrade or cancel any time.
         </p>
         <div className="d-flex flex-column flex-sm-row gap-3 justify-content-center">

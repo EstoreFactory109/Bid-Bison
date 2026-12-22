@@ -198,7 +198,7 @@ describe('viewing is free, changes need a card (Dec 2026)', () => {
       ['GET', '/api/v1/advertising/dashboard/kpis?marketplace_id=X'],
       ['POST', '/api/v1/advertising/bid-suggestions'],
       ['POST', '/api/v1/rule-presets/12/preview'],
-      ['POST', '/api/v1/bmate/chat/stream'],
+      ['GET', '/api/v1/bmate/summary'],
       ['PUT', '/api/v1/ai-activity/locks'],
     ]) {
       const localNext = mockNext();
@@ -210,7 +210,7 @@ describe('viewing is free, changes need a card (Dec 2026)', () => {
     expect(findById).not.toHaveBeenCalled();
   });
 
-  it('asks for a card before a change on Amazon, automation or a B Mate change', async () => {
+  it('asks for a card before a change on Amazon, automation or using B Mate', async () => {
     for (const [method, url] of [
       ['PUT', '/api/v1/advertising/keyword-targeting/update-bid'],
       ['POST', '/api/v1/advertising/create-campaign'],
@@ -218,6 +218,8 @@ describe('viewing is free, changes need a card (Dec 2026)', () => {
       ['PUT', '/api/v1/autopilot/settings'],
       ['POST', '/api/v1/history/9/undo'],
       ['POST', '/api/v1/bmate/actions/5/confirm'],
+      ['POST', '/api/v1/bmate/chat/stream'],
+      ['POST', '/api/v1/bmate/chat'],
     ]) {
       const localNext = mockNext();
       const localRes = mockResponse();

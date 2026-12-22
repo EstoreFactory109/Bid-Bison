@@ -4,7 +4,7 @@
  * A seller with no live, card-backed plan may still open every page and read their data. What
  * needs a card is anything that changes the account on Amazon (bids, budgets, states, new
  * campaigns, keywords, negatives, undo) or sets up / runs automation (Autopilot, AI strategies,
- * Rule Book, Stock Rules, day-parting, harvesting) and B Mate's change cards.
+ * Rule Book, Stock Rules, day-parting, harvesting) and B Mate.
  *
  * `isViewRequest` says which requests behind the subscription gate only read: every GET, plus the
  * POST / PUT routes below that look things up (suggestions, previews, product checks, syncs that
@@ -35,11 +35,7 @@ const VIEW_ROUTES: Array<[method: string, path: RegExp]> = [
   ['PUT', /^\/recommendation-alerts\/update-unread-notification$/],
   ['PUT', /^\/ai-activity\/locks$/],
   ['PUT', /^\/profit\/costs$/],
-  // B Mate: asking is free; confirming one of its change cards is not.
-  ['POST', /^\/bmate\/(chat|chat\/stream|tasks)$/],
-  ['POST', /^\/bmate\/actions\/[^/]+\/cancel$/],
-  ['PUT', /^\/bmate\/settings$/],
-  ['DELETE', /^\/bmate\/conversations\/[^/]+$/],
+  // B Mate is not here: like Automation, the whole of it needs a card (only its GETs pass).
 ];
 
 /** True when the request only reads, so a seller with no card may make it. */

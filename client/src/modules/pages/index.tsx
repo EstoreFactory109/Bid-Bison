@@ -13,6 +13,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { safeJsonParse } from "../../config";
 import { hasAuthToken } from "../../core/auth/tokenStorage";
 import {
+  isPageLocked,
   shouldShowPausedPopup,
   subscriptionPausedUntil,
   SUBSCRIPTION_REQUIRED_EVENT,
@@ -352,7 +353,10 @@ const PageIndex = () => {
                 />
               )}
 
-              <PageRouter key={selectedAccountKey} />
+              {/* A card-only page (B Mate, Automation, Keyword Management) opens the "Add a card" dialog instead. */}
+              {isPageLocked(location.pathname)
+                ? <SubscriptionLocked open onClose={() => navigate("/dashboard")} />
+                : <PageRouter key={selectedAccountKey} />}
               {/* Shown when Amazon has revoked an authorisation. Before this the only sign
                   was Amazon's raw error on whatever page the seller happened to open. */}
               <ReconnectPromptModal />

@@ -62,6 +62,23 @@ export function canLoadPageData(_stripeStatus?: unknown): boolean {
   return true;
 }
 
+/**
+ * Pages that only work with a live plan (Dec 2026): B Mate, Automation (AI Strategies, Rule Book,
+ * Stock Rules, Autopilot, Day Parting) and Keyword Management. Every other page shows data and
+ * stays open without a card. A path is card-only when it is one of these or under one.
+ */
+const CARD_ONLY_PATHS = ["/b-mate", "/automation", "/keyword-management", "/ai-strategies"];
+
+/**
+ * The one page rule: true when this session needs a card and `pathname` is a card-only page.
+ * The sidebar shows such pages with a lock and PageIndex opens the "Add a card" dialog instead.
+ */
+export function isPageLocked(pathname: string): boolean {
+  const path = String(pathname ?? "");
+  if (!CARD_ONLY_PATHS.some((p) => path === p || path.startsWith(p + "/"))) return false;
+  return isSubscriptionBlocked();
+}
+
 export function isUnlockedPath(pathname: string): boolean {
   return UNLOCKED_PATHS.has(pathname);
 }

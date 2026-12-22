@@ -13,7 +13,7 @@ type AccessUser = NonNullable<Request['accessUser']>;
  * A card is needed by a seller or organization of their own (not staff, not an agency, not an agency's
  * client) whose plan is not live; for an agency and its clients stripe_status is an admin switch, ruled
  * on by agencyStatusMiddleware. Takes the user row or an id; fails open (null) on a lookup error. Used by
- * the middleware below, B Mate (asks before every change) and the Autopilot set-up route.
+ * the middleware below (which also guards B Mate for sellers) and the Autopilot set-up route.
  */
 export async function cardNeededFor(
   userOrId: AccessUser | string | number,
@@ -39,8 +39,8 @@ export async function cardNeededFor(
  * Viewing is free for everyone (Dec 2026). A seller whose plan is not live (no card yet, a trial
  * that ended without one, cancelled, past due) may still make every read (`isViewRequest`); a
  * request that would change the account on Amazon, set up or run automation, or confirm a
- * B Mate change answers 403 SUBSCRIPTION_REQUIRED, which the client turns into an "Add a card"
- * dialog over the page.
+ * use B Mate answers 403 SUBSCRIPTION_REQUIRED, which the client turns into an "Add a card"
+ * dialog over the page. The client also locks those pages (isPageLocked).
  *
  * Bypassed for:
  *   - admin "Switch Account" impersonation tokens (req.impersonated),
