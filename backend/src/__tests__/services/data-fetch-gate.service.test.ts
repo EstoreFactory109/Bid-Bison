@@ -199,9 +199,9 @@ describe('dataFetchGate.isAllowed', () => {
   });
 });
 
-describe('reconcileFetchState, the cut-off (viewing is free: only a deleted account stops)', () => {
-  it('latches data_fetch_paused_at the first time an account is deleted', async () => {
-    vi.mocked(userRepository.findFetchGateRow).mockResolvedValue(gateRow({ deleted_at: 1 }));
+describe('reconcileFetchState, the cut-off', () => {
+  it('latches data_fetch_paused_at the first time a seller falls outside the window', async () => {
+    vi.mocked(userRepository.findFetchGateRow).mockResolvedValue(gateRow());
 
     expect(await eventSeederService.reconcileFetchState('7')).toBe(false);
     expect(userRepository.markDataFetchPaused).toHaveBeenCalledWith('7');
@@ -209,24 +209,10 @@ describe('reconcileFetchState, the cut-off (viewing is free: only a deleted acco
   });
 
   it('does not re-latch an account that is already paused', async () => {
-    vi.mocked(userRepository.findFetchGateRow).mockResolvedValue(gateRow({ data_fetch_paused_at: 1, deleted_at: 1 }));
+    vi.mocked(userRepository.findFetchGateRow).mockResolvedValue(gateRow({ data_fetch_paused_at: 1 }));
 
     expect(await eventSeederService.reconcileFetchState('7')).toBe(false);
     expect(userRepository.markDataFetchPaused).not.toHaveBeenCalled();
-  });
-
-  it('keeps fetching for a seller with no card long past 30 days', async () => {
-    vi.mocked(userRepository.findFetchGateRow).mockResolvedValue(gateRow());
-
-    expect(await eventSeederService.reconcileFetchState('7')).toBe(true);
-    expect(userRepository.markDataFetchPaused).not.toHaveBeenCalled();
-  });
-
-  it('re-opens an account paused under the old card rule, with the 60-day back-fill', async () => {
-    vi.mocked(userRepository.findFetchGateRow).mockResolvedValue(gateRow({ data_fetch_paused_at: 1 }));
-
-    expect(await eventSeederService.reconcileFetchState('7')).toBe(true);
-    expect(userRepository.clearDataFetchPaused).toHaveBeenCalledWith('7');
   });
 
   it('leaves a seller inside the window alone', async () => {
@@ -288,21 +274,21 @@ describe('reconcileFetchState, resuming after a card is added', () => {
   });
 });
 
-describe('seeding a deleted account', () => {
+describe('seeding a paused account', () => {
   it('seedForUser seeds nothing, a credential reconnect cannot restart fetching', async () => {
-    vi.mocked(userRepository.findFetchGateRow).mockResolvedValue(gateRow({ data_fetch_paused_at: 1, deleted_at: 1 }));
+    vi.mocked(userRepository.findFetchGateRow).mockResolvedValue(gateRow({ data_fetch_paused_at: 1 }));
 
     expect(await eventSeederService.seedForUser('7', 'esf_db_abc_seller')).toBe(0);
     expect(eventSeederRepository.getActiveConfigs).not.toHaveBeenCalled();
   });
 
-  it('seedAll skips the deleted account and still seeds the others', async () => {
+  it('seedAll skips the paused account and still seeds the others', async () => {
     vi.mocked(userRepository.findActiveWithDb).mockResolvedValue([
       { id: 7, db_name: 'esf_db_abc_seller', email: 'a@x.com', name: 'A' },
       { id: 8, db_name: 'esf_db_def_live',   email: 'b@x.com', name: 'B' },
     ]);
     vi.mocked(userRepository.findFetchGateRow).mockImplementation(async (id) =>
-      String(id) === '7' ? gateRow({ deleted_at: 1 }) : gateRow({ id: 8, db_name: 'esf_db_def_live', stripe_status: 'active' }),
+      String(id) === '7' ? gateRow() : gateRow({ id: 8, db_name: 'esf_db_def_live', stripe_status: 'active' }),
     );
 
     await eventSeederService.seedAll();
@@ -318,10 +304,10 @@ describe('isReportFetchAllowedRow, an account eStore Factory serves (central fet
   it('reports are fetched for a served account whose Bid Bison plan was cancelled', () => {
     expect(isReportFetchAllowedRow(seller({ ...cancelled, esf_served_at: NOW - DAY }), NOW)).toBe(true);
   });
-  it('every account that is not deleted is fetched, card or not (viewing is free, Dec 2026)', () => {
-    expect(isReportFetchAllowedRow(seller(cancelled), NOW)).toBe(true);
-    expect(isReportFetchAllowedRow(seller({ ...cancelled, esf_served_at: null, stripe_status: null }), NOW)).toBe(true);
-    expect(isReportFetchAllowedRow(seller({ ...cancelled, deleted_at: NOW - DAY }), NOW)).toBe(false);
+  it('a linked account eStore Factory does not serve keeps the plan rule (the 262 stay stopped)', () => {
+    expect(isReportFetchAllowedRow(seller(cancelled), NOW)).toBe(false);
+    expect(isReportFetchAllowedRow(seller({ ...cancelled, esf_served_at: null }), NOW)).toBe(false);
+    expect(isReportFetchAllowedRow(seller({ ...cancelled, esf_served_at: 0 }), NOW)).toBe(false);
   });
   it('workers that act on Amazon stay off for a served account (rules, Autopilot, day-parting use isFetchAllowedRow)', () => {
     expect(isFetchAllowedRow(seller({ ...cancelled, esf_served_at: NOW - DAY }), NOW)).toBe(false);

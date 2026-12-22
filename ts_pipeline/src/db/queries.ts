@@ -6,16 +6,34 @@ import { UserRow, EventRow, ParsedEventDetails, SP_CREDENTIALS, ADV_CREDENTIALS,
 // ─── Master DB ───────────────────────────────────────────────────────────────
 
 /**
- * Users whose Amazon REPORTS may be fetched: the SQL twin of
+ * Users whose Amazon REPORTS may be fetched — the SQL twin of
  * isReportFetchAllowedRow in backend/src/services/data-fetch-gate.service.ts, which
- * this package cannot import. Keep the two in sync.
+ * this package cannot import. Keep the two in sync. (This package only downloads
+ * reports; workers that act on Amazon use the narrower isFetchAllowedRow.)
+ * An account eStore Factory serves (esf_served_at) is fetched whatever its Bid Bison
+ * plan says, until deleted or closed: SellerQI reads its Ads from Bid Bison. Being
+ * linked alone (sf_user_id) is not enough.
  *
- * Viewing is free for everyone (Dec 2026): every account that is not deleted is
- * fetched, card or not (eStore Factory also reads the Ads data of its customers
- * from Bid Bison). Only the backend workers that change things on Amazon need a
- * live plan (isFetchAllowedRow). A closed eStore Factory account is soft deleted.
+ * A seller (3) or organization (4) with no live card-backed subscription gets 30
+ * days of fetching from signup, then nothing until a card is added. Admins,
+ * agencies and agency-managed clients are never gated. Events already queued for
+ * a paused user simply wait; the backend back-fills the gap when they resume.
+ * A cancelled subscription ('canceled' / 'inactive') gets no 30-day grace: it
+ * stops at once.
  */
-export const FETCH_ALLOWED_SQL = `(COALESCE(users.deleted_at, 0) = 0)`;
+export const FETCH_ALLOWED_SQL = `(
+      COALESCE(users.data_only, 0) = 1
+      OR (users.billing_owner = 'esf' AND COALESCE(users.deleted_at, 0) = 0)
+      OR (users.managed_plan_at IS NOT NULL AND COALESCE(users.deleted_at, 0) = 0)
+      OR (COALESCE(users.esf_served_at, 0) > 0 AND COALESCE(users.deleted_at, 0) = 0)
+      OR users.user_type NOT IN (3, 4)
+      OR COALESCE(users.parent, 0) <> 0
+      OR EXISTS (SELECT 1 FROM agency_seller_mapping m
+                  WHERE m.seller_id = users.id AND m.agency_id <> 0)
+      OR LOWER(COALESCE(users.stripe_status, '')) IN ('trialing', 'active', 'canceling')
+      OR (COALESCE(users.created_at, 0) > UNIX_TIMESTAMP() - 30 * 86400
+          AND LOWER(COALESCE(users.stripe_status, '')) NOT IN ('canceled', 'inactive'))
+    )`;
 
 export async function getUsersWithPendingReports(pool: mysql.Pool): Promise<UserRow[]> {
   const [rows] = await pool.execute<mysql.RowDataPacket[]>(`

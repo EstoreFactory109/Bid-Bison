@@ -91,11 +91,9 @@ export interface FetchGateRow {
  * Workers that change things on Amazon (rules, Autopilot, day-parting, harvesting) keep isFetchAllowedRow: a cancelled
  * Bid Bison plan never starts acting on the account again.
  */
-export function isReportFetchAllowedRow(row: FetchGateRow, _nowSec = Math.floor(Date.now() / 1000)): boolean {
-  // Viewing is free for everyone (Dec 2026): every account's data is fetched and synced, card or
-  // not, until it is deleted. Only the work that changes things on Amazon needs a live plan
-  // (isFetchAllowedRow). FETCH_ALLOWED_SQL in ts_pipeline matches.
-  return !Number(row.deleted_at ?? 0);
+export function isReportFetchAllowedRow(row: FetchGateRow, nowSec = Math.floor(Date.now() / 1000)): boolean {
+  if (Number(row.esf_served_at ?? 0) > 0 && !Number(row.deleted_at ?? 0)) return true;
+  return isFetchAllowedRow(row, nowSec);
 }
 
 /** Pure rule — the unit-testable core of everything below. */

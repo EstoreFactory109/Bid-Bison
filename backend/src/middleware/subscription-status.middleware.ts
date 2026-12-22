@@ -3,50 +3,24 @@ import { userManagementRepository } from '../repositories/user-management.reposi
 import { agencyAccessService } from '../services/agency-access.service.js';
 import { isSubscriptionActive } from '../services/subscription.service.js';
 import { INTERNAL_USER_TYPES, isAgencyUserType } from '../constants/user-types.js';
-import { isViewRequest } from '../utils/view-request.util.js';
-import { logger } from '../utils/logger.js';
-
-type AccessUser = NonNullable<Request['accessUser']>;
-
-/**
- * The one card rule: null when this user may make changes, else their stripe_status (a card is needed).
- * A card is needed by a seller or organization of their own (not staff, not an agency, not an agency's
- * client) whose plan is not live; for an agency and its clients stripe_status is an admin switch, ruled
- * on by agencyStatusMiddleware. Takes the user row or an id; fails open (null) on a lookup error. Used by
- * the middleware below (which also guards B Mate for sellers) and the Autopilot set-up route.
- */
-export async function cardNeededFor(
-  userOrId: AccessUser | string | number,
-  agencyState?: Request['agencyAccessState'],
-): Promise<string | null> {
-  try {
-    const user = typeof userOrId === 'object' ? userOrId : await userManagementRepository.findById(userOrId);
-    if (!user) return null;
-    if (INTERNAL_USER_TYPES.includes(Number(user.user_type)) || isAgencyUserType(user.user_type)) return null;
-    const state = agencyState !== undefined ? agencyState : await agencyAccessService.resolveAccessStateForUser(user);
-    if (state !== null || isSubscriptionActive(user.stripe_status)) return null;
-    return String(user.stripe_status ?? '').toLowerCase();
-  } catch (err) {
-    logger.warn(`subscription-gate: lookup failed, allowing: ${String(err)}`);
-    return null;
-  }
-}
 
 /**
  * subscriptionStatusMiddleware — must run AFTER authMiddleware and
  * agencyStatusMiddleware (which loads `req.accessUser` / `req.agencyAccessState`).
  *
- * Viewing is free for everyone (Dec 2026). A seller whose plan is not live (no card yet, a trial
- * that ended without one, cancelled, past due) may still make every read (`isViewRequest`); a
- * request that would change the account on Amazon, set up or run automation, or confirm a
- * use B Mate answers 403 SUBSCRIPTION_REQUIRED, which the client turns into an "Add a card"
- * dialog over the page. The client also locks those pages (isPageLocked).
+ * Hard-blocks a seller whose subscription is not live — most commonly a free
+ * trial that ended without a payment method, which Stripe resolves by pausing
+ * the subscription. Responds 403 with a machine-readable `code` the client uses
+ * to render the lockout screen.
  *
  * Bypassed for:
  *   - admin "Switch Account" impersonation tokens (req.impersonated),
- *   - super admins and account managers,
+ *   - super admins,
  *   - agencies, and clients of an agency — those are billed externally and
- *     governed by agencyStatusMiddleware instead.
+ *     governed by agencyStatusMiddleware instead. This matters because
+ *     `users.stripe_status` does double duty: for an agency it is a manual
+ *     admin on/off switch ('active'/'inactive'), not a Stripe subscription
+ *     state, so judging them by this gate would be reading the column wrong.
  *
  * Fails OPEN on unexpected errors so a transient DB blip never locks out a
  * paying customer.
@@ -62,7 +36,7 @@ export async function subscriptionStatusMiddleware(
     return;
   }
 
-  if (req.impersonated || isViewRequest(req.method, req.originalUrl)) {
+  if (req.impersonated) {
     next();
     return;
   }
@@ -75,23 +49,49 @@ export async function subscriptionStatusMiddleware(
       next();
       return;
     }
-    const status = await cardNeededFor(user, req.agencyAccessState);
-    if (status === null) {
+
+    // Bid Bison staff (admins, account managers) and agencies have no subscription of their own.
+    if (INTERNAL_USER_TYPES.includes(Number(user.user_type)) || isAgencyUserType(user.user_type)) {
       next();
       return;
     }
-    res.status(403).json({
-      status: false,
-      code: 'SUBSCRIPTION_REQUIRED',
-      // A past-due customer is a paying customer with a declined card, not someone who never subscribed.
-      message: status === 'past_due'
-        ? 'We could not process your last payment. Update your payment method to make changes. Viewing your data stays free.'
-        : 'Add a card to make changes to your ads or run automation. Viewing your data stays free.',
-      data: { stripe_status: user.stripe_status ?? null },
-    });
+
+    const agencyState =
+      req.agencyAccessState !== undefined
+        ? req.agencyAccessState
+        : await agencyAccessService.resolveAccessStateForUser(user);
+
+    // Non-null means an agency manages this client — their access is the
+    // agency's to grant, and agencyStatusMiddleware already ruled on it.
+    if (agencyState !== null) {
+      next();
+      return;
+    }
+
+    if (!isSubscriptionActive(user.stripe_status)) {
+      const status = String(user.stripe_status ?? '').toLowerCase();
+      // A past-due customer is a paying customer with a declined card, not
+      // someone who never subscribed — telling them their "trial ended" sends
+      // them to the wrong remedy.
+      const message =
+        status === 'past_due'
+          ? 'We could not process your last payment. Update your payment method to restore access.'
+          : status === 'paused'
+          ? 'Your free trial has ended. Add a payment method to restore access.'
+          : 'Choose a plan to restore access.';
+
+      res.status(403).json({
+        status: false,
+        code: 'SUBSCRIPTION_REQUIRED',
+        message,
+        data: { stripe_status: user.stripe_status ?? null },
+      });
+      return;
+    }
+
+    next();
   } catch {
     // Fail open — never lock out a valid session on a transient error.
     next();
   }
 }
-

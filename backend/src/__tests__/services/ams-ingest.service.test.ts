@@ -19,7 +19,7 @@ vi.mock('../../services/user-db-migration.service.js', () => ({
   amsSchemaBackfillService: { ensureForTenant: vi.fn().mockResolvedValue(undefined) },
 }));
 vi.mock('../../services/data-fetch-gate.service.js', () => ({
-  dataFetchGate: { isReportFetchAllowed: vi.fn() },
+  dataFetchGate: { isAllowed: vi.fn() },
 }));
 vi.mock('../../repositories/ams-subscription.repository.js', () => ({
   amsSubscriptionRepository: {
@@ -52,7 +52,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   tenantQueries.clear();
   const { dataFetchGate } = await import('../../services/data-fetch-gate.service.js');
-  (dataFetchGate.isReportFetchAllowed as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+  (dataFetchGate.isAllowed as ReturnType<typeof vi.fn>).mockResolvedValue(true);
   repo.setAdvertiserId.mockResolvedValue(undefined);
   repo.touchLastMessage.mockResolvedValue(undefined);
   const { amsSchemaBackfillService } = await import('../../services/user-db-migration.service.js');
@@ -123,7 +123,7 @@ describe('processAmsBatch routing', () => {
     const adv = `gated-${advCounter}`;
     repo.findRoutable.mockResolvedValue([sub({ user_id: 900 + advCounter, advertiser_id: adv })]);
     const { dataFetchGate } = await import('../../services/data-fetch-gate.service.js');
-    (dataFetchGate.isReportFetchAllowed as ReturnType<typeof vi.fn>).mockResolvedValue(false);
+    (dataFetchGate.isAllowed as ReturnType<typeof vi.fn>).mockResolvedValue(false);
 
     const r = await processAmsBatch({ queueDataset: 'sp-traffic', records: [rec({ advertiser_id: adv })] });
 

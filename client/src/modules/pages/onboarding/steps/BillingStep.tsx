@@ -52,7 +52,7 @@ export default function BillingStep({ onContinue }: Props) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [addingCard, setAddingCard] = useState(false);
   // Whether we actually know the subscription state. If the details call failed
-  // we must not treat "no subscription" as fact.
+  // we must not treat "no subscription" as fact — see canLeave below.
   const [detailsLoaded, setDetailsLoaded] = useState(false);
   // Package pre-selected from a marketing "Buy Now" link and currently being
   // applied — replaces the plan grid with a redirect panel while it runs.
@@ -248,6 +248,16 @@ export default function BillingStep({ onContinue }: Props) {
     );
   }
 
+  /**
+   * Whether the user may move past this step.
+   *
+   * A live trial means yes (they already have access). So does a *failed*
+   * details lookup: we can't prove they lack a subscription, and trapping
+   * someone on a step whose only actions all 400 ("you already have an active
+   * subscription") is worse than letting them through — the lockout screen and
+   * the trial-ending email both still catch a genuinely unsubscribed account.
+   */
+  const canLeave = hasSubscription || !detailsLoaded;
 
   // Pre-selected from a "Buy Now" link — they already chose, so don't show the
   // grid. The escape link exists because a redirect that silently fails would
@@ -369,18 +379,22 @@ export default function BillingStep({ onContinue }: Props) {
       )}
 
       <div className="onb-billing-footer">
-        {/* Viewing is free for everyone (Dec 2026): this step can always be left; a plan is
-            only needed to make changes, and the "Add a card" dialog asks for it then. */}
-        <>
-            <button type="button" className="onb-explore-link" onClick={onContinue}>
-              {hasSubscription
-                ? <>Skip for now, decide before my trial ends &#8594;</>
-                : <>Skip for now, view my data free &#8594;</>}
-            </button>
+        {canLeave ? (
+          <>
+            {hasSubscription && (
+              <button type="button" className="onb-explore-link" onClick={onContinue}>
+                Skip for now, decide before my trial ends &#8594;
+              </button>
+            )}
             <Button type="primary" size="large" onClick={onContinue}>
               Continue <i className="ki-outline ki-arrow-right ms-2" />
             </Button>
-        </>
+          </>
+        ) : (
+          <span className="onb-billing-required">
+            Choose a plan above to finish setting up your account.
+          </span>
+        )}
       </div>
     </div>
   );

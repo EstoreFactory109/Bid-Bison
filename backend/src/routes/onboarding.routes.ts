@@ -12,7 +12,6 @@ import {
 import { withoutV2Input } from '../utils/autopilot-goal.util.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { logger } from '../utils/logger.js';
-import { cardNeededFor } from '../middleware/subscription-status.middleware.js';
 import { MARKETPLACE_LIST } from '../utils/marketplace.data.js';
 import type { RowDataPacket } from 'mysql2/promise';
 
@@ -152,11 +151,6 @@ router.post('/onboarding/automation', async (req, res) => {
       const platformEnabled = await appSettingsRepository.getAutopilotEnabled().catch(() => false);
       if (!platformEnabled) {
         res.status(403).json({ status: false, message: 'Automation is not available for this account yet.' });
-        return;
-      }
-      // Viewing is free; running Autopilot needs a card (subscriptionStatusMiddleware).
-      if (!req.impersonated && (await cardNeededFor(req.user!.id)) !== null) {
-        res.status(403).json({ status: false, code: 'SUBSCRIPTION_REQUIRED', message: 'Add a card to run Autopilot. Viewing your data stays free.' });
         return;
       }
     }

@@ -198,7 +198,7 @@ const tokenRefreshWorker = registerWorker(new Worker<TokenRefreshJobData>(
   async (job) => {
     // Safe to pause: AmazonAdvertisingClient and ts_pipeline both refresh an
     // expired access token themselves on first use, so resuming needs no warm-up.
-    if (!(await dataFetchGate.isReportFetchAllowed(job.data.userId))) return;
+    if (await dataFetchGate.shouldSkip(job.data.userId, 'token-refresh')) return;
     try {
       await refreshToken(job.data);
     } catch (err) {

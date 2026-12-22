@@ -255,7 +255,7 @@ let lastError = '';
 const targetingSyncWorker = registerWorker(new Worker<TargetingSyncJobData>(
   QUEUE_NAMES.TARGETING_SYNC,
   async (job) => {
-    if (!(await dataFetchGate.isReportFetchAllowed(job.data.userId))) return;
+    if (await dataFetchGate.shouldSkip(job.data.userId, 'targeting-sync')) return;
     await syncTargetingLists(job.data);
   },
   {

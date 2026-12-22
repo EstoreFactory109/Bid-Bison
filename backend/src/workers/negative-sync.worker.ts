@@ -160,7 +160,7 @@ let lastError = '';
 const negativeSyncWorker = registerWorker(new Worker<NegativeSyncJobData>(
   QUEUE_NAMES.NEGATIVE_SYNC,
   async (job) => {
-    if (!(await dataFetchGate.isReportFetchAllowed(job.data.userId))) return;
+    if (await dataFetchGate.shouldSkip(job.data.userId, 'negative-sync')) return;
     await syncNegatives(job.data);
   },
   {

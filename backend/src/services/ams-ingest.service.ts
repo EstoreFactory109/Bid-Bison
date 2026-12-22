@@ -108,7 +108,7 @@ const gateCache = new Map<number, { allowed: boolean; expires: number }>();
 async function fetchAllowed(userId: number): Promise<boolean> {
   const hit = gateCache.get(userId);
   if (hit && hit.expires > Date.now()) return hit.allowed;
-  const allowed = await dataFetchGate.isReportFetchAllowed(userId);
+  const allowed = await dataFetchGate.isAllowed(userId);
   gateCache.set(userId, { allowed, expires: Date.now() + GATE_TTL_MS });
   return allowed;
 }

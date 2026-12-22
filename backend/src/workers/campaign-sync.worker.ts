@@ -777,7 +777,7 @@ let lastError = '';
 const campaignSyncWorker = registerWorker(new Worker<CampaignSyncJobData>(
   QUEUE_NAMES.CAMPAIGN_SYNC,
   async (job) => {
-    if (!(await dataFetchGate.isReportFetchAllowed(job.data.userId))) return;
+    if (await dataFetchGate.shouldSkip(job.data.userId, 'campaign-sync')) return;
     await syncCampaigns(job.data);
   },
   {

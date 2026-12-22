@@ -26,36 +26,12 @@ import {
   SUBSCRIPTION_REQUIRED_EVENT,
   canLoadPageData,
   isSubscriptionActive,
-  isPageLocked,
   isSubscriptionBlocked,
   isUnlockedPath,
+  safeLandingPath,
 } from '../../core/auth/subscriptionAccess';
 
 const setUserData = (data: unknown) => localStorage.setItem('user_data', JSON.stringify(data));
-
-describe('isPageLocked: card-only pages (Dec 2026)', () => {
-  beforeEach(() => localStorage.clear());
-  const LOCKED = ['/b-mate', '/automation/ai-strategies', '/automation/rule-book', '/automation/stock-rules',
-    '/automation/autopilot', '/automation/day-parting', '/ai-strategies', '/keyword-management/keyword-harvesting/manage-negatives'];
-  const OPEN = ['/dashboard', '/campaign', '/product-list', '/keyword-report', '/placement', '/history',
-    '/recommendation-alerts', '/advertisement-report', '/subscription-plan', '/b-mates', '/automationx'];
-
-  it('locks B Mate, Automation and Keyword Management for a seller with no plan, and nothing else', () => {
-    localStorage.setItem('user_type', '3');
-    setUserData({ stripe_status: 'canceled' });
-    for (const p of LOCKED) expect(isPageLocked(p), p).toBe(true);
-    for (const p of OPEN) expect(isPageLocked(p), p).toBe(false);
-  });
-
-  it('locks nothing for a live plan or an admin inside the account', () => {
-    localStorage.setItem('user_type', '3');
-    setUserData({ stripe_status: 'trialing' });
-    for (const p of LOCKED) expect(isPageLocked(p), p).toBe(false);
-    setUserData({ stripe_status: 'canceled' });
-    localStorage.setItem('isAdmin', '1');
-    for (const p of LOCKED) expect(isPageLocked(p), p).toBe(false);
-  });
-});
 
 describe('SUBSCRIPTION_REQUIRED_EVENT', () => {
   it('is the exact string the axios interceptor dispatches', () => {
@@ -330,6 +306,58 @@ describe('the client gate agrees with the status predicate', () => {
   });
 });
 
+describe("safeLandingPath", () => {
+  /**
+   * The fail-open destination when GET /onboarding/status cannot answer.
+   *
+   * Both redirect paths used to fail open to `/dashboard`, which is NOT in
+   * UNLOCKED_PATHS — so for a seller with no live subscription (every new signup
+   * while the collect-card toggle is ON, whose stripe_status is null until the
+   * wizard's billing step) a single failed probe showed "Choose a Plan" instead of
+   * onboarding. That is the regression this guards.
+   */
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it("sends a blocked seller to onboarding instead of the locked dashboard", () => {
+    localStorage.setItem("user_type", "3");
+    localStorage.setItem("user_data", JSON.stringify({ stripe_status: null }));
+
+    expect(safeLandingPath("/dashboard")).toBe("/onboarding-user");
+  });
+
+  it("leaves a trialing seller on their intended page", () => {
+    localStorage.setItem("user_type", "3");
+    localStorage.setItem("user_data", JSON.stringify({ stripe_status: "trialing" }));
+
+    expect(safeLandingPath("/dashboard")).toBe("/dashboard");
+  });
+
+  it("does not divert an agency, whose access is governed by agency_state", () => {
+    localStorage.setItem("user_type", "2");
+    localStorage.setItem("user_data", JSON.stringify({ stripe_status: null }));
+
+    expect(safeLandingPath("/user-accounts")).toBe("/user-accounts");
+  });
+
+  it("does not divert an admin", () => {
+    localStorage.setItem("user_type", "1");
+    localStorage.setItem("isAdmin", "1");
+    localStorage.setItem("user_data", JSON.stringify({ stripe_status: null }));
+
+    expect(safeLandingPath("/manage-user")).toBe("/manage-user");
+  });
+
+  it("returns a path that is actually reachable while locked", () => {
+    // The whole point: whatever it hands back must not itself render the lockout.
+    localStorage.setItem("user_type", "3");
+    localStorage.setItem("user_data", JSON.stringify({ stripe_status: "paused" }));
+
+    expect(isUnlockedPath(safeLandingPath("/dashboard"))).toBe(true);
+  });
+});
+
 describe('canLoadPageData — the API gate on data pages', () => {
   it.each(['canceled', 'paused', 'past_due', 'inactive', null, undefined])(
     'lets an admin in Switch Account load data for stripe_status=%j',
@@ -344,9 +372,14 @@ describe('canLoadPageData — the API gate on data pages', () => {
   });
 
   it.each(['canceled', 'paused', 'past_due', null])(
-    'lets the seller themselves view their data too when the status is %j (viewing is free)',
+    'still blocks the seller themselves when the status is %j',
     (status) => {
-      expect(canLoadPageData(status)).toBe(true);
+      expect(canLoadPageData(status)).toBe(false);
     },
   );
+
+  it('only the exact admin flag counts — "0" is a normal session', () => {
+    localStorage.setItem('isAdmin', '0');
+    expect(canLoadPageData('canceled')).toBe(false);
+  });
 });

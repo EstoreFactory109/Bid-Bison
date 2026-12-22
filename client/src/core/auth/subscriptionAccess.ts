@@ -53,30 +53,36 @@ export function isSubscriptionActive(status: unknown): boolean {
 }
 
 /**
- * Whether a data page may call its APIs. Viewing is free for everyone (Dec 2026): every
- * session may read its data, whatever its plan. A change (bids, budgets, campaigns,
- * automation, B Mate's change cards) needs a live plan; the server answers it with 403
- * SUBSCRIPTION_REQUIRED and PageIndex shows the "Add a card" dialog (isSubscriptionBlocked).
+ * Where to send a session whose connection status could not be determined.
+ *
+ * Both redirect paths (the login page and PageIndex) fail open when
+ * `GET /onboarding/status` errors, so that a transient failure never strands a
+ * working account. The trap is the destination: `homePath` is `/dashboard` for a
+ * seller, which is not an unlocked path — so for anyone without a live
+ * subscription, failing open lands on the lockout screen instead of the app. With
+ * the collect-card toggle ON that is every brand-new signup, whose `stripe_status`
+ * is null until they reach the billing step of the wizard. They would be shown
+ * "Choose a Plan" before ever being offered onboarding.
+ *
+ * Onboarding is in UNLOCKED_PATHS and is where an unclassified account belongs
+ * anyway — it is the one place that can move them forward.
  */
-export function canLoadPageData(_stripeStatus?: unknown): boolean {
-  return true;
+export function safeLandingPath(homePath: string): string {
+  return isSubscriptionBlocked() ? "/onboarding-user" : homePath;
 }
 
 /**
- * Pages that only work with a live plan (Dec 2026): B Mate, Automation (AI Strategies, Rule Book,
- * Stock Rules, Autopilot, Day Parting) and Keyword Management. Every other page shows data and
- * stays open without a card. A path is card-only when it is one of these or under one.
+ * Whether a data page may call its APIs, given the session's stripe_status.
+ *
+ * An admin in "Switch Account" always may: support has to be able to inspect a
+ * canceled, paused or expired account's data, and the server already lets
+ * impersonation tokens past subscriptionStatusMiddleware. `isAdmin` is set only
+ * by the admin switch (agency login-as-client never sets it). Everyone else
+ * keeps the live-subscription rule the pages used to hand-roll.
  */
-const CARD_ONLY_PATHS = ["/b-mate", "/automation", "/keyword-management", "/ai-strategies"];
-
-/**
- * The one page rule: true when this session needs a card and `pathname` is a card-only page.
- * The sidebar shows such pages with a lock and PageIndex opens the "Add a card" dialog instead.
- */
-export function isPageLocked(pathname: string): boolean {
-  const path = String(pathname ?? "");
-  if (!CARD_ONLY_PATHS.some((p) => path === p || path.startsWith(p + "/"))) return false;
-  return isSubscriptionBlocked();
+export function canLoadPageData(stripeStatus: unknown): boolean {
+  if (localStorage.getItem("isAdmin") === "1") return true;
+  return isSubscriptionActive(stripeStatus);
 }
 
 export function isUnlockedPath(pathname: string): boolean {
@@ -84,8 +90,7 @@ export function isUnlockedPath(pathname: string): boolean {
 }
 
 /**
- * True when this session needs a card before it can make changes (the "Add a card" dialog).
- * Viewing stays free.
+ * True when this session should be shown the subscription lockout.
  *
  * Exempt, mirroring subscriptionStatusMiddleware on the backend:
  *   - admins and admin "Switch Account" impersonation, so support can always

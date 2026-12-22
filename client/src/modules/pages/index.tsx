@@ -13,7 +13,9 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { safeJsonParse } from "../../config";
 import { hasAuthToken } from "../../core/auth/tokenStorage";
 import {
-  isPageLocked,
+  isSubscriptionBlocked,
+  isUnlockedPath,
+  safeLandingPath,
   shouldShowPausedPopup,
   subscriptionPausedUntil,
   SUBSCRIPTION_REQUIRED_EVENT,
@@ -87,8 +89,9 @@ const PageIndex = () => {
   const [sidebarToggle, setSidebarToggle] = useState(false);
   const [agencyBlocked, setAgencyBlocked] = useState(() => isAgencyBlocked());
   const [pausedPopup, setPausedPopup] = useState(() => shouldShowPausedPopup(location.pathname));
-  // "Add a card": viewing is free, so this opens only when a change was refused for want of a card.
-  const [cardPrompt, setCardPrompt] = useState(false);
+  const [subscriptionBlocked, setSubscriptionBlocked] = useState(() =>
+    isSubscriptionBlocked()
+  );
   // eStore Factory clients wait on DataLoading until their first Amazon fetch is in.
   const firstFetchHold = useFirstFetchHold(!isTokenChecking);
   const contextValue = useContext(GlobalContext);
@@ -135,10 +138,22 @@ const PageIndex = () => {
         ? homePath
         : `${location?.pathname}${location?.search}`;
 
-    // Where to go when the connection probe cannot answer: fail open to the intended page (viewing is
-    // free); someone already on the wizard stays there.
+    // Where to go when the connection probe cannot answer.
+    //
+    // Failing open is right — a transient error must never strand a working
+    // account — but the destination has to be somewhere the user can actually
+    // land. `intendedPath` is /dashboard for a seller, which is not an unlocked
+    // path, so for anyone without a live subscription failing open means the
+    // lockout screen. With the collect-card toggle ON that is every brand-new
+    // signup (stripe_status is null until the wizard's billing step), so a single
+    // failed probe hands them "Choose a Plan" instead of onboarding.
+    //
+    // Someone already on the wizard stays there; everyone else gets the same
+    // lockout-aware landing the login page uses.
     const fallbackPath =
-      location.pathname === "/onboarding-user" ? "/onboarding-user" : intendedPath;
+      location.pathname === "/onboarding-user"
+        ? "/onboarding-user"
+        : safeLandingPath(intendedPath);
 
     // Admins, agency users, admin switch sessions, and OAuth callback paths skip the credentials check
     if (
@@ -218,6 +233,7 @@ const PageIndex = () => {
         contextValue?.updateCommonGlobalVal({ user_data: JSON.stringify(merged) });
 
         setAgencyBlocked(isAgencyBlocked());
+        setSubscriptionBlocked(isSubscriptionBlocked());
         setPausedPopup(shouldShowPausedPopup(location.pathname));
       })
       .catch(() => {
@@ -280,10 +296,11 @@ const PageIndex = () => {
   // (AGENCY_INACTIVE / SUBSCRIPTION_REQUIRED) surfaced by the axios interceptor.
   useEffect(() => {
     setAgencyBlocked(isAgencyBlocked());
+    setSubscriptionBlocked(isSubscriptionBlocked());
     setPausedPopup(shouldShowPausedPopup(location.pathname));
 
     const onAgencyInactive = () => setAgencyBlocked(true);
-    const onSubscriptionRequired = () => setCardPrompt(true);
+    const onSubscriptionRequired = () => setSubscriptionBlocked(true);
 
     window.addEventListener("agency-inactive", onAgencyInactive);
     window.addEventListener(SUBSCRIPTION_REQUIRED_EVENT, onSubscriptionRequired);
@@ -315,8 +332,17 @@ const PageIndex = () => {
         <BrandSplash />
       ) : agencyBlocked ? (
         <AgencyInactive />
-      ) : firstFetchHold ? (
+      ) : firstFetchHold && !subscriptionBlocked ? (
         <DataLoading status={firstFetchHold} />
+      ) : subscriptionBlocked && !isUnlockedPath(location.pathname) ? (
+        // Unlike the agency lockout, this one keeps the billing, settings and
+        // support routes reachable — otherwise "Choose a Plan" would have
+        // nowhere to land.
+        <>
+          <SubscriptionLocked />
+          {/* A team notice reaches a locked account too. */}
+          <AccountNoticeModal />
+        </>
       ) : (
         <div className="page d-flex flex-row flex-column-fluid">
           <Sidebar
@@ -353,10 +379,7 @@ const PageIndex = () => {
                 />
               )}
 
-              {/* A card-only page (B Mate, Automation, Keyword Management) opens the "Add a card" dialog instead. */}
-              {isPageLocked(location.pathname)
-                ? <SubscriptionLocked open onClose={() => navigate("/dashboard")} />
-                : <PageRouter key={selectedAccountKey} />}
+              <PageRouter key={selectedAccountKey} />
               {/* Shown when Amazon has revoked an authorisation. Before this the only sign
                   was Amazon's raw error on whatever page the seller happened to open. */}
               <ReconnectPromptModal />
@@ -372,7 +395,6 @@ const PageIndex = () => {
                 )}
                 onResumed={() => setPausedPopup(false)}
               />
-              {cardPrompt && <SubscriptionLocked open onClose={() => setCardPrompt(false)} />}
             </div>
             <Footer />
           </div>
