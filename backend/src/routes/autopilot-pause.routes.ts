@@ -17,13 +17,15 @@
 import { Router } from 'express';
 import { authMiddleware } from '../middleware/auth.middleware.js';
 import { autopilotController } from '../controllers/autopilot.controller.js';
+import { subscriptionStatusMiddleware } from '../middleware/subscription-status.middleware.js';
 
 const router = Router();
 
 router.post('/autopilot/pause', authMiddleware, (req, res) =>
   autopilotController.pause(req, res),
 );
-router.post('/autopilot/resume', authMiddleware, (req, res) =>
+// Resuming starts Autopilot changing bids again, so it needs a card like every other change.
+router.post('/autopilot/resume', authMiddleware, subscriptionStatusMiddleware, (req, res) =>
   autopilotController.resume(req, res),
 );
 

@@ -43,8 +43,8 @@ export const amsSubscriptionService = {
    */
   async ensureForProfile(userId: string | number, dbName: string, marketplaceId: string, profileId: string): Promise<void> {
     if (!isAmsAllowedForUser(userId)) return;
-    // A no-card seller past the cut-off gets no background data of any kind.
-    if (!(await dataFetchGate.isAllowed(userId))) return;
+    // Data of every account that is not deleted (viewing is free).
+    if (!(await dataFetchGate.isReportFetchAllowed(userId))) return;
     const uid = Number(userId);
 
     try {

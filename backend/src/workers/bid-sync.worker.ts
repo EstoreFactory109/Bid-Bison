@@ -212,7 +212,7 @@ let lastError = '';
 const bidSyncWorker = registerWorker(new Worker<BidSyncJobData>(
   QUEUE_NAMES.BID_SYNC,
   async (job) => {
-    if (await dataFetchGate.shouldSkip(job.data.userId, 'bid-sync')) return;
+    if (!(await dataFetchGate.isReportFetchAllowed(job.data.userId))) return;
     await syncKeywordBids(job.data);
   },
   {
