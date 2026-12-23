@@ -18,6 +18,7 @@ import { checkSdBidControl } from '../services/sd-bid-control.service.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import { mapAmazonSbAd, summarizeSbAds } from '../utils/sb-creative.util.js';
 import type { CampaignSyncJobData, SbAdRecord } from '../types/advertising.types.js';
+import { portfolioYmd } from '../utils/portfolio-budget.util.js';
 import type { SbCampaignUpsertRow } from '../repositories/advertising.repository.js';
 
 interface AmazonCampaign {
@@ -518,6 +519,8 @@ async function syncPortfolios(
           amount:        budget['amount'] !== undefined ? Number(budget['amount']) : undefined,
           currency_code: budget['currencyCode'] as string | undefined,
           policy:        budget['policy'] as string | undefined,
+          start_date:    portfolioYmd(budget['startDate']),
+          end_date:      portfolioYmd(budget['endDate']),
           marketplace_id: marketplaceId,
         });
         saved++;
@@ -710,6 +713,16 @@ async function runCampaignSync(
               `UPDATE all_campaign_list SET top_of_search_placement = ?, rest_of_search_placement = ?, product_pages_placement = ?, placements_synced_at = ?
                 WHERE campaign_id = ? AND marketplace_id = ? AND ad_type = ?`,
               [placements.top, placements.rest, placements.product, nowSec, c.campaignId, data.marketplaceId, entry.adType],
+            ).catch(() => { /* column not added yet on this tenant: next sync */ });
+          }
+          // SP bidding strategy (dynamicBidding.strategy: LEGACY_FOR_SALES, AUTO_FOR_SALES, MANUAL),
+          // shown by B Mate's campaign settings. The column was never filled before.
+          const strategy = entry.adType === 'SPONSORED_PRODUCTS'
+            ? (raw['dynamicBidding'] as { strategy?: unknown } | undefined)?.strategy : undefined;
+          if (typeof strategy === 'string' && strategy) {
+            await pool.query(
+              `UPDATE all_campaign_list SET bid_strategy = ? WHERE campaign_id = ? AND marketplace_id = ? AND ad_type = ?`,
+              [strategy.slice(0, 100), c.campaignId, data.marketplaceId, entry.adType],
             ).catch(() => { /* column not added yet on this tenant: next sync */ });
           }
           // SP "Adjust reach on and off Amazon" (offAmazonSettings; '{}' = Amazon's default).

@@ -4,8 +4,10 @@ import { isReportSlug, reportExportService } from '../services/report-export.ser
 import { authMiddleware } from '../middleware/auth.middleware.js';
 import { switchedAdminMiddleware } from '../middleware/switched-admin.middleware.js';
 import { AUDIT_MAX_DAYS, ppcAuditPdfForUser } from '../services/ppc-audit.service.js';
+import { ppcAuditDeckForUser } from '../services/ppc-audit-deck.service.js';
 import { addDays, todayYmd } from '../utils/time.util.js';
 import { clientErrorMessage } from '../utils/client-error.util.js';
+import { harvestReviewService } from '../services/harvest-review.service.js';
 
 const router = Router();
 
@@ -81,6 +83,61 @@ router.get('/ppc-audit-export', switchedAdminMiddleware, async (req: Request, re
   } catch (err) {
     console.error('[report-export] PPC audit failed:', err instanceof Error ? err.message : err);
     if (!res.headersSent) res.status(500).json({ success: false, message: clientErrorMessage(err, 'The audit could not be built. Please try again.') });
+  }
+});
+
+// PPC audit as a PowerPoint deck (same audit, same period rules and guard as the PDF above).
+router.get('/ppc-audit-deck-export', switchedAdminMiddleware, async (req: Request, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) { res.status(401).json({ success: false, message: 'Unauthorized' }); return; }
+    const { start_date, end_date, marketplace_id } = req.query as Record<string, string | undefined>;
+    if (!marketplace_id) { res.status(400).json({ success: false, message: 'Missing required parameter: marketplace_id' }); return; }
+    const isDay = (v?: string): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v);
+    if ((start_date && !isDay(start_date)) || (end_date && !isDay(end_date))) {
+      res.status(400).json({ success: false, message: 'Dates must be YYYY-MM-DD.' }); return;
+    }
+    const to = end_date ?? addDays(todayYmd(), -1);
+    const from = start_date ?? addDays(to, -29);
+    if (from > to || (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 + 1 > AUDIT_MAX_DAYS) {
+      res.status(400).json({ success: false, message: `Choose a period of 1 to ${AUDIT_MAX_DAYS} days.` }); return;
+    }
+    const deck = await ppcAuditDeckForUser(userId, marketplace_id, { from, to });
+    if (!deck) { res.status(404).json({ success: false, message: 'No data found for the selected filters.' }); return; }
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+    res.setHeader('Content-Disposition', `attachment; filename="ppc-audit_${from}_to_${to}.pptx"`);
+    res.send(deck);
+  } catch (err) {
+    console.error('[report-export] PPC audit deck failed:', err instanceof Error ? err.message : err);
+    if (!res.headersSent) res.status(500).json({ success: false, message: clientErrorMessage(err, 'The slides could not be built. Please try again.') });
+  }
+});
+
+// Harvesting review sheet (Excel): search terms that sold, whether a keyword for them exists, what to
+// do. Built by B Mate's export_report. Defaults to the last 30 days ending yesterday, at most 90 days.
+router.get('/harvest-review-export', async (req: Request, res: Response) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) { res.status(401).json({ success: false, message: 'Unauthorized' }); return; }
+    const { start_date, end_date, marketplace_id } = req.query as Record<string, string | undefined>;
+    if (!marketplace_id) { res.status(400).json({ success: false, message: 'Missing required parameter: marketplace_id' }); return; }
+    const isDay = (v?: string): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v);
+    if ((start_date && !isDay(start_date)) || (end_date && !isDay(end_date))) {
+      res.status(400).json({ success: false, message: 'Dates must be YYYY-MM-DD.' }); return;
+    }
+    const to = end_date ?? addDays(todayYmd(), -1);
+    const from = start_date ?? addDays(to, -29);
+    if (from > to || (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 + 1 > 90) {
+      res.status(400).json({ success: false, message: 'Choose a period of 1 to 90 days.' }); return;
+    }
+    const file = await harvestReviewService.xlsxForUser(userId, marketplace_id, { from, to });
+    if (!file) { res.status(404).json({ success: false, message: 'No search term sold twice or more in that period.' }); return; }
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="harvest-review_${from}_to_${to}.xlsx"`);
+    res.send(file);
+  } catch (err) {
+    console.error('[report-export] harvest review failed:', err instanceof Error ? err.message : err);
+    if (!res.headersSent) res.status(500).json({ success: false, message: clientErrorMessage(err, 'The file could not be built. Please try again.') });
   }
 });
 

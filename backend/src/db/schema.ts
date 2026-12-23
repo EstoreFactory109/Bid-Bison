@@ -735,6 +735,55 @@ export const accountManagerInvites = mysqlTable('account_manager_invites', {
 ]);
 
 /**
+ * Reports sent to an inbox on a schedule (services/scheduled-report.service.ts, list #93): the
+ * PPC audit of one account and marketplace as a PDF or a slide deck, every week or month.
+ * `slot_at` / `slot_attempts` / `claimed_at` make one send per slot even with two sweeps at once.
+ */
+export const scheduledReports = mysqlTable('scheduled_reports', {
+  id:             int('id').primaryKey().autoincrement(),
+  user_id:        int('user_id').notNull(),
+  marketplace_id: varchar('marketplace_id', { length: 20 }).notNull(),
+  name:           varchar('name', { length: 80 }).notNull().default(''),
+  kind:           varchar('kind', { length: 8 }).notNull().default('pdf'),
+  cadence:        varchar('cadence', { length: 8 }).notNull().default('weekly'),
+  weekday:        int('weekday'),
+  day_of_month:   int('day_of_month'),
+  send_hour:      int('send_hour').notNull().default(8),
+  timezone:       varchar('timezone', { length: 64 }).notNull().default('UTC'),
+  period_days:    int('period_days').notNull().default(7),
+  recipients:     text('recipients').notNull(),
+  enabled:        int('enabled').notNull().default(1),
+  created_by:     int('created_by'),
+  created_at:     bigint('created_at', { mode: 'number' }).notNull(),
+  updated_at:     bigint('updated_at', { mode: 'number' }).notNull(),
+  deleted_at:     bigint('deleted_at', { mode: 'number' }),
+  last_sent_at:   bigint('last_sent_at', { mode: 'number' }),
+  last_status:    varchar('last_status', { length: 16 }),
+  last_error:     varchar('last_error', { length: 300 }),
+  slot_at:        bigint('slot_at', { mode: 'number' }),
+  slot_attempts:  int('slot_attempts').notNull().default(0),
+  claimed_at:     bigint('claimed_at', { mode: 'number' }),
+}, (t) => [
+  index('idx-scheduled_reports-user').on(t.user_id, t.deleted_at),
+  index('idx-scheduled_reports-due').on(t.enabled, t.deleted_at),
+]);
+
+/**
+ * An agency's look on the reports its clients receive (services/agency-branding.service.ts, list
+ * #94): the name, two colours and a small logo (a PNG / JPEG data URL, at most 250 KB).
+ * One row per agency; `version` changes on every save so cached reports are rebuilt.
+ */
+export const agencyBranding = mysqlTable('agency_branding', {
+  user_id:    int('user_id').primaryKey(),
+  name:       varchar('name', { length: 80 }).notNull(),
+  primary:    varchar('primary_color', { length: 7 }).notNull(),
+  accent:     varchar('accent_color', { length: 7 }).notNull(),
+  logo:       mediumtext('logo_data'),
+  version:    bigint('version', { mode: 'number' }).notNull(),
+  updated_at: bigint('updated_at', { mode: 'number' }).notNull(),
+});
+
+/**
  * Reports eStore Factory (SellerQI) already fetched from Amazon and shares (POST /internal/v1/data/documents), waiting for ts_pipeline
  * (`crons/sharedDocuments.ts`), which, by BIDBISON_SHARED_ORDERS, compares them with what Bid Bison fetched or saves them instead.
  * `token` is a 3-day download token for `<ESF_BASE_URL><path>`; rows are deleted 7 days after they expire.

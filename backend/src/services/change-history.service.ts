@@ -617,11 +617,9 @@ export async function sendRestore(
       const out: UpdateResp = [];
       for (const c of batch) {
         try {
-          await client.updatePortfolio({
-            portfolioId: c.entity_id,
-            budget: { amount: budget(c), currencyCode: undefined, policy: 'dateRange' },
-          });
-          out.push({ code: 'SUCCESS', campaignId: c.entity_id });
+          // Policy, dates and currency are read from the portfolio on Amazon: only the amount is put back.
+          const res = await client.updatePortfolioBudget(c.entity_id, { amount: budget(c) });
+          out.push({ code: res.ok ? 'SUCCESS' : 'FAILED', campaignId: c.entity_id });
         } catch {
           out.push({ code: 'FAILED', campaignId: c.entity_id });
         }

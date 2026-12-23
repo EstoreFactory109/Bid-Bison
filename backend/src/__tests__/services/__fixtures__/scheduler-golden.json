@@ -918,6 +918,23 @@
             "tz": "Asia/Kolkata"
           }
         }
+      ],
+      [
+        "add",
+        "scheduled-reports-sweep",
+        {
+          "type": "scheduled-reports-sweep",
+          "userId": "0",
+          "email": "",
+          "name": ""
+        },
+        {
+          "jobId": "scheduled-reports-sweep",
+          "repeat": {
+            "pattern": "10 * * * *",
+            "tz": "UTC"
+          }
+        }
       ]
     ]
   },

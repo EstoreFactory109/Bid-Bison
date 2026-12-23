@@ -247,7 +247,7 @@ export async function liveTargetsByIds(dbName: string, marketplaceId: string, it
 }
 
 /** A campaign's on/off state and daily budget as Amazon has them now. */
-export interface LiveCampaign { id: string; state: string; budget: number | null }
+export interface LiveCampaign { id: string; state: string; budget: number | null; /** SP: dynamicBidding.strategy (LEGACY_FOR_SALES, AUTO_FOR_SALES, MANUAL), when Amazon gave one. */ bidStrategy?: string }
 
 /** Amazon puts the budget as a number (SB v4, SD) or as `{ budget, budgetType }` (SP v3). Pure, for the tests. */
 export function budgetOf(v: unknown): number | null {
@@ -265,7 +265,8 @@ export async function liveCampaignsByIds(dbName: string, marketplaceId: string, 
   const c = new AmazonAdvertisingClient(dbName, marketplaceId);
   const keep = (r: Record<string, unknown>): void => {
     const id = str(r['campaignId']);
-    if (id) out.set(id, { id, state: str(r['state']).toUpperCase(), budget: budgetOf(r['budget']) });
+    const strategy = str((r['dynamicBidding'] as Record<string, unknown> | undefined)?.['strategy']);
+    if (id) out.set(id, { id, state: str(r['state']).toUpperCase(), budget: budgetOf(r['budget']), ...(strategy ? { bidStrategy: strategy } : {}) });
   };
   for (const t of ['SP', 'SB', 'SD'] as const) {
     const ids = [...new Set(items.filter((i) => i.adType === t).map((i) => i.id))];

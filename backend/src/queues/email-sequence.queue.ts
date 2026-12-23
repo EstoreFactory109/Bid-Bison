@@ -45,7 +45,9 @@ export type EmailJobData = {
     // userId/email/name fields below are unused (and empty) for this type.
     | 'ops-daily-digest'
     // Weekly AI progress report (PDF) to the team (services/ai-progress-report.service.ts). Carries no user.
-    | 'ai-weekly-progress';
+    | 'ai-weekly-progress'
+    // Hourly: sends the saved PPC audit reports that are due (services/scheduled-report.service.ts). Carries no user.
+    | 'scheduled-reports-sweep';
   userId: string;
   email: string;
   name: string;

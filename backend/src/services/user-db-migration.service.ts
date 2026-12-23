@@ -6,7 +6,7 @@ import { pool } from '../config/db.js';
 import {
   users, subscriptionPlans, agencySellerMapping, emailClickEvents, agencyBroadcastStatus, subscriptionCancellations,
   subscriptionPauses, lifecycleFlowState, lifecycleEvents, lifecycleEmailLog, emailLogs, amsSubscriptions,
-  bmateConversations, bmateMessages, bmateActions, bmateTasks, bmateTaskSteps, bmateAdminSettings, keywordVolumeCache, accountNotices,
+  bmateConversations, bmateMessages, bmateActions, bmateTasks, bmateTaskSteps, bmateAdminSettings, keywordVolumeCache, accountNotices, scheduledReports, agencyBranding,
   accountManagerAccounts, accountManagerInvites, userPageViews, userActivityStatus, esfSharedDocuments, esfDataState,
 } from '../db/schema.js';
 import { spAdvertisedProductReport } from '../migration/user_migrations/advertising/sp_advertised_product_report.js';
@@ -26,6 +26,7 @@ import { dayPartingData } from '../migration/user_migrations/day_parting_data.js
 import { dayPartingBidState } from '../migration/user_migrations/day_parting_bid_state.js';
 import { advDayParting } from '../migration/user_migrations/adv_day_parting.js';
 import { advInventoryGuardState } from '../migration/user_migrations/adv_inventory_guard_state.js';
+import { fbaCustomerReturns } from '../migration/user_migrations/fba_customer_returns.js';
 import { fbaFulfilledInventory } from '../migration/user_migrations/fba_fulfilled_inventory.js';
 import { autopilotSettings } from '../migration/user_migrations/autopilot_settings.js';
 import { autopilotPlans } from '../migration/user_migrations/autopilot_plans.js';
@@ -1032,6 +1033,20 @@ export const productCostSchemaService = {
   },
 };
 
+/** Creates `fba_customer_returns` on one tenant that was provisioned before the returns report existed (list #63 / #64). */
+export const returnsSchemaService = {
+  async ensureForTenant(dbName: string): Promise<void> {
+    const mainDb = process.env['DB_NAME'] ?? 'bidbison';
+    const connection = await pool.getConnection();
+    try {
+      await connection.query(`USE ${quoteIdentifier(dbName)}`);
+      await applyTable(connection, fbaCustomerReturns as unknown as DrizzleTable);
+    } finally {
+      await releaseOnMainDb(connection, mainDb, 'returnsSchema');
+    }
+  },
+};
+
 export const mainDbMigrationService = {
   async syncSchema(): Promise<void> {
     const connection = await pool.getConnection();
@@ -1057,6 +1072,8 @@ export const mainDbMigrationService = {
         bmateAdminSettings as unknown as DrizzleTable,
         keywordVolumeCache as unknown as DrizzleTable,
         accountNotices as unknown as DrizzleTable,
+        scheduledReports as unknown as DrizzleTable,
+        agencyBranding as unknown as DrizzleTable,
         accountManagerAccounts as unknown as DrizzleTable,
         accountManagerInvites as unknown as DrizzleTable,
         userPageViews as unknown as DrizzleTable,

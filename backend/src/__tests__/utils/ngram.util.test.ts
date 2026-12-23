@@ -48,3 +48,31 @@ describe('isWastedGram', () => {
     expect(isWastedGram(g({ terms: 1 }), { minClicks: 15 })).toBe(false);
   });
 });
+
+import { termMatchesNegative, termsWithAnyGram } from '../../utils/ngram.util.js';
+
+describe('termsWithAnyGram', () => {
+  const rows = [t('red dog collar', 10), t('blue dog collar', 20), t('cat toy', 5), t('b0abcdefgh', 99)];
+  it('counts each term once however many grams it holds', () => {
+    const r = termsWithAnyGram(rows, [{ gram: 'dog', size: 1 }, { gram: 'collar', size: 1 }, { gram: 'dog collar', size: 2 }]);
+    expect(r).toEqual({ terms: 2, spend: 30, clicks: 20 });
+  });
+  it('leaves ASIN terms out and returns zero for no match', () => {
+    expect(termsWithAnyGram(rows, [{ gram: 'b0abcdefgh', size: 1 }])).toEqual({ terms: 0, spend: 0, clicks: 0 });
+  });
+});
+
+describe('termMatchesNegative', () => {
+  it('exact: the same words in the same order', () => {
+    expect(termMatchesNegative('dog collar', 'Dog Collar', 'NEGATIVE_EXACT')).toBe(true);
+    expect(termMatchesNegative('red dog collar', 'dog collar', 'NEGATIVE_EXACT')).toBe(false);
+  });
+  it('phrase: the words one after the other inside the term', () => {
+    expect(termMatchesNegative('red dog collar large', 'dog collar', 'NEGATIVE_PHRASE')).toBe(true);
+    expect(termMatchesNegative('collar for dog', 'dog collar', 'NEGATIVE_PHRASE')).toBe(false);
+    expect(termMatchesNegative('dog red collar', 'dog collar', 'NEGATIVE_PHRASE')).toBe(false);
+  });
+  it('an empty negative matches nothing', () => {
+    expect(termMatchesNegative('dog collar', '  ', 'NEGATIVE_PHRASE')).toBe(false);
+  });
+});

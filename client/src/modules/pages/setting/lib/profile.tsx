@@ -8,6 +8,8 @@ import {
   safeJsonParse,
 } from "../../../../config";
 import { Select } from "antd";
+import AgencyBrandingCard from "./agency-branding-card";
+import { isAdminSession } from "../../../../core/auth/adminSession";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 
 /* ─── Scoped styles ────────────────────────────────────────────────────────── */
@@ -348,6 +350,7 @@ const ProfileOuter = styled.div`
 
 /* ─── Component ────────────────────────────────────────────────────────────── */
 const Profile = () => {
+  const isAgencyUser = localStorage.getItem("user_type") === "2";
   const contextValue = useContext(GlobalContext);
   const userData = (safeJsonParse(contextValue?.data?.user_data) ?? {});
 
@@ -699,6 +702,8 @@ const Profile = () => {
         </form>
       </div>
 
+      {/* Staff only while the branded reports are (4.7f-0). */}
+      {isAgencyUser && isAdminSession() && <AgencyBrandingCard />}
       {/* Primary Marketplace card hidden */}
     </ProfileOuter>
   );

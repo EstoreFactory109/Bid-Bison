@@ -24,7 +24,7 @@ export const SP_TABLE_MAP: Record<string, string> = {
   get_fba_reimbursements_data:                               'get_fba_reimbursements_data',
   get_fba_storage_fee_charges_data:                          'fba_storage_fees_charges',
   get_fba_estimated_fba_fees_txt_data:                       'fba_fees_report_preview',
-  get_fba_fulfillment_customer_returns_data:                 'get_fba_fulfillment_customer_returns_data',
+  get_fba_fulfillment_customer_returns_data:                 'fba_customer_returns',
   get_fba_fulfillment_customer_shipment_promotion_data:      'fba_promotions_report',
   get_date_range_financial_transaction_data:                 'transaction_report_data',
   get_v2_settlement_report_data_flat_file:                   'settlement_report_data',
@@ -140,6 +140,10 @@ export async function saveTsv(
     // with an unparseable or missing purchase-date would drop purchase_date_n
     // for the whole batch — and a day of orders with no date is a day of sales
     // the dashboard cannot see.
+    // FBA returns: the return's day in the marketplace's own time zone (same rule as orders).
+    if (table === 'fba_customer_returns' && base.return_date_n === undefined) {
+      base.return_date_n = r.return_date ? marketplaceDate(r.return_date, marketplaceId) : null;
+    }
     if (table === 'order_report_data' && base.purchase_date_n === undefined) {
       base.purchase_date_n = r.purchase_date
         ? marketplaceDate(r.purchase_date, marketplaceId)

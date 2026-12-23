@@ -206,6 +206,35 @@ export const changeUndoService = {
   },
 
   /**
+   * Every change in a period, one row per change (not one card per thing), for B Mate: "all
+   * the budget changes this month". Names filled in as in `list`; no effect line and no undo
+   * check (those are per card, see `list`).
+   */
+  async listEvents(
+    dbName: string,
+    q: { marketplaceId: string; who: HistoryWho; since: number | null; until: number | null; kind: HistoryKind | null; page: number; pageSize: number },
+  ): Promise<{ items: ChangeEventRow[]; has_more: boolean; currency: string }> {
+    const owned = await autopilotRepository.listOwnMasterIds(dbName, q.marketplaceId).catch(() => new Set<number>());
+    const { rows, hasMore } = await changeEventRepository.list(dbName, {
+      autopilotRuleIds: [...owned],
+      marketplaceId: q.marketplaceId, who: q.who, since: q.since, until: q.until, search: '',
+      kind: q.kind, page: Math.max(1, q.page), pageSize: q.pageSize, order: 'newest',
+    });
+    const [rules, campaigns] = await Promise.all([
+      changeEventRepository.ruleNames(dbName, rows.filter((r) => r.source !== 'you' && !r.source_name && r.source_id).map((r) => Number(r.source_id))),
+      changeEventRepository.campaignNames(dbName, q.marketplaceId, rows.filter((r) => !r.campaign_name && r.campaign_id).map((r) => String(r.campaign_id))),
+    ]);
+    const items = rows.map((r): ChangeEventRow => ({
+      ...r,
+      source: (r.source === 'rule' || r.source === 'harvest') && r.source_id != null && owned.has(r.source_id) ? 'autopilot' : r.source,
+      campaign_name: r.campaign_name ?? (r.campaign_id ? campaigns.get(r.campaign_id) ?? null : null),
+      entity_label: r.entity_label ?? (r.entity_type === 'campaign' && r.campaign_id ? campaigns.get(r.campaign_id) ?? null : null),
+      source_name: r.source_name ?? (r.source_id ? rules.get(r.source_id) ?? null : null),
+    })).map(plainNames);
+    return { items, has_more: hasMore, currency: currencySymbolFor(q.marketplaceId) };
+  },
+
+  /**
    * "View older changes": every change of one thing and kind, newest first, each with what it
    * did. Each change's numbers run only up to the next change, so a later change's effect is
    * never credited to an earlier one. Only the newest can be undone.

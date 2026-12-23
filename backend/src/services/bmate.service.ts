@@ -62,7 +62,7 @@ const STALE_SWEEP_MS = 10 * 60_000;
  * no change runs on its own: a crafted search term or title could otherwise steer a small
  * change past the admin. The change still becomes a card for the admin to confirm.
  */
-export const THIRD_PARTY_TEXT_TOOLS = new Set(['list_search_terms', 'search_term_ngrams', 'branded_split', 'search_term_trend', 'list_listings', 'get_product', 'list_orders', 'keyword_ideas']);
+export const THIRD_PARTY_TEXT_TOOLS = new Set(['list_search_terms', 'search_term_ngrams', 'branded_split', 'search_term_trend', 'list_listings', 'get_product', 'listing_content', 'asin_market', 'list_orders', 'keyword_ideas']);
 
 /** Small changes run without Confirm unless BMATE_AUTO_SMALL_CHANGES=false. */
 const autoSmallChanges = (): boolean => process.env['BMATE_AUTO_SMALL_CHANGES'] !== 'false';
@@ -207,11 +207,15 @@ const PAGE_OF_TOOL: Record<string, { path: string; label: string }> = {
   budget_today: { path: '/campaign', label: 'Campaigns' },
   ppc_audit: { path: '/dashboard', label: 'Dashboard' },
   compare_periods: { path: '/dashboard', label: 'Dashboard' },
+  metric_trend: { path: '/dashboard', label: 'Dashboard' },
   profit_by_asin: { path: '/profit', label: 'Profit' },
   asin_sales_change: { path: '/product-list', label: 'Products' },
   hourly_performance: { path: '/automation/day-parting', label: 'Day parting' },
   list_products: { path: '/product-list', label: 'Products' },
   get_product: { path: '/product-list', label: 'Products' },
+  listing_content: { path: '/product-list', label: 'Products' },
+  asin_market: { path: '/product-list', label: 'Products' },
+  returns_report: { path: '/product-list', label: 'Products' },
   list_listings: { path: '/product-list', label: 'Products' },
   list_stock: { path: '/product-list', label: 'Products' },
   list_ad_groups: { path: '/ad-groups', label: 'Ad groups' },
@@ -738,7 +742,7 @@ export function fitToolResult(v: unknown, max = MAX_TOOL_RESULT_CHARS): string {
  * the call: their descriptions are about 1,900 tokens on every call. Pure, for the tests.
  */
 export function wantsChange(text: string): boolean {
-  return /\b(lower|raise|increase|decrease|reduce|boost|cut|set|change|update|edit|rename|pause|stop|enable|disable|turn (on|off)|switch|resume|start|create|make|build|add|launch|apply|remove|delete|archive|block|negate|exclude|undo|revert|approve|discard|throw (it )?away|scrap|reject|decline|cancel|get rid of|drop|set ?up|setup|choose|pick|generate|plan now|new plan|export|download|excel|file|refresh|fetch|sync|mark|move|put|double|halve|fix|optimi[sz]e|improve|do it|go ahead|proceed|yes|continue|carry on|go on|keep going|the rest|resume)\b/i.test(text);
+  return /\b(lower|raise|increase|decrease|reduce|boost|cut|set|change|update|edit|rename|pause|stop|enable|disable|turn (on|off)|switch|resume|start|create|make|build|add|launch|apply|remove|delete|archive|block|negate|exclude|undo|revert|approve|discard|throw (it )?away|scrap|reject|decline|cancel|get rid of|drop|set ?up|setup|choose|pick|generate|plan now|new plan|export|download|excel|sheet|spreadsheet|xlsx|csv|harvest\w*|file|refresh|fetch|sync|mark|move|put|double|halve|fix|optimi[sz]e|improve|do it|go ahead|proceed|yes|continue|carry on|go on|keep going|the rest|resume)\b/i.test(text);
 }
 
 async function accountContext(userId: number, marketplaceId: string): Promise<{ ctx: ToolContext; sellerName: string }> {
