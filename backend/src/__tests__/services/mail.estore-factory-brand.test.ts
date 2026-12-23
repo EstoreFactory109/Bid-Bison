@@ -1,6 +1,6 @@
 /**
  * Every Bid Bison email is an eStore Factory email (Dec 2026 decision):
- *  - From "eStore Factory" <support@estorefactory.com> (ESF_FROM_EMAIL), Reply-To the same
+ *  - From "eStore Factory" <no-reply@estorefactory.com> (ESF_FROM_EMAIL), Reply-To support@estorefactory.com (ESF_REPLY_TO)
  *    unless a caller chose another (the support mail to the team replies to the customer);
  *  - the eStore Factory logo in the header, sent as an inline (CID) attachment;
  *  - red and white eStore Factory look, no Bid Bison wordmark / byline / gold / serif;
@@ -30,12 +30,14 @@ process.env['NOTIFY_EMAILS'] = 'ops@bidbison.com';
 // The old product sender: must no longer be used for From.
 process.env['SUPPORT_EMAIL'] = 'no-reply@bidbison.com';
 delete process.env['ESF_FROM_EMAIL'];
+delete process.env['ESF_REPLY_TO'];
 process.env['APP_URL'] = 'https://members.bidbison.com/dashboard';
 
 const mail = await import('../../services/mail.service.js');
 
-const ESF = 'support@estorefactory.com';
-const FROM = `"eStore Factory" <${ESF}>`;
+const NO_REPLY = 'no-reply@estorefactory.com';
+const ESF = 'support@estorefactory.com'; // Reply-To and the contact address in emails
+const FROM = `"eStore Factory" <${NO_REPLY}>`;
 const PRODUCT = /bid ?bison|seller ?qi|refunzo/i;
 const LOGO = 'cid:esf-logo@estorefactory';
 /** Emoji (literal, or as a decimal / hex HTML entity) and the variation selector: mails stay plain and professional. */
@@ -108,13 +110,14 @@ const calls: Array<[string, () => Promise<unknown>]> = [
 ];
 
 describe('sender', () => {
-  it('From is eStore Factory on support@estorefactory.com, whatever SUPPORT_EMAIL says', () => {
+  it('From is eStore Factory on no-reply@estorefactory.com, whatever SUPPORT_EMAIL says', () => {
     expect(mail.FROM_NAME).toBe('eStore Factory');
-    expect(mail.ESF_FROM_EMAIL).toBe(ESF);
+    expect(mail.ESF_FROM_EMAIL).toBe(NO_REPLY);
+    expect(mail.ESF_REPLY_TO).toBe(ESF);
     expect(mail.fromAddress()).toBe(FROM);
-    expect(mail.fromAddress('Jimi from eStore Factory')).toBe(`"Jimi from eStore Factory" <${ESF}>`);
+    expect(mail.fromAddress('Jimi from eStore Factory')).toBe(`"Jimi from eStore Factory" <${NO_REPLY}>`);
     // A display name can never break out of the quotes.
-    expect(mail.fromAddress('A" <evil@x.com>\r\nBcc: z')).toBe(`"A <evil@x.com>Bcc: z" <${ESF}>`);
+    expect(mail.fromAddress('A" <evil@x.com>\r\nBcc: z')).toBe(`"A <evil@x.com>Bcc: z" <${NO_REPLY}>`);
   });
 
   it('every send in mail.service.ts takes its From from fromAddress()', () => {

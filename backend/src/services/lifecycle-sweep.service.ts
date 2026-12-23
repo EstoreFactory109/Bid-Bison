@@ -130,7 +130,7 @@ function precheck(user: User, email: LifecycleEmailDef): { kind: 'skipped' | 'he
 function senderFor(email: LifecycleEmailDef): { fromName: string; replyTo?: string } {
   if (email.sender === 'jimi') {
     // Signed by the founder: replies must reach a monitored inbox.
-    // Default (undefined): mail.service send() sets the eStore Factory support inbox (ESF_FROM_EMAIL).
+    // Default (undefined): mail.service send() sets the eStore Factory support inbox (ESF_REPLY_TO).
     const replyTo = process.env['LIFECYCLE_JIMI_REPLY_TO']?.trim() || undefined;
     return { fromName: 'Jimi from eStore Factory', replyTo };
   }

@@ -37,7 +37,7 @@ describe('email logging', () => {
     // The whole email is kept, code included, so View shows exactly what the user got.
     const call = record.mock.calls[0]![0];
     expect(call.text).toContain('123456');
-    expect(String(call.from)).toBe('"eStore Factory" <support@estorefactory.com>');
+    expect(String(call.from)).toBe('"eStore Factory" <no-reply@estorefactory.com>');
   });
 
   it('keeps the body of an ordinary user email, for the View button', async () => {

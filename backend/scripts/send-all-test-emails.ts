@@ -1,6 +1,6 @@
 /**
  * Sends EVERY Bid Bison email, one by one, to ONE test address, so the
- * eStore Factory look (logo, red and white theme, From support@estorefactory.com,
+ * eStore Factory look (logo, red and white theme, From no-reply@estorefactory.com,
  * no product name) can be checked in a real inbox.
  *
  * Usage (from backend/):

@@ -575,7 +575,7 @@ describe('flow 3', () => {
     repo.listRunLog.mockResolvedValue([logRow('flow1_email01'), logRow('flow1_email02')]);
     connectionState.mockResolvedValue({ spApi: false, advertisingApi: false, both: false });
     await lifecycleSweepService.processUser(state, SIGNUP + DAY);
-    // undefined here: send() then sets Reply-To to ESF_FROM_EMAIL (support@estorefactory.com).
+    // undefined here: send() then sets Reply-To to ESF_REPLY_TO (support@estorefactory.com).
     expect((sendLifecycle.mock.calls[0]![0] as { replyTo?: string }).replyTo).toBeUndefined();
   });
 

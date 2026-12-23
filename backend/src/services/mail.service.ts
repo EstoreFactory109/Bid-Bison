@@ -29,12 +29,18 @@ const apiUrl    = process.env['API_URL']  ?? 'https://api.bidbison.com';
 // anywhere a reader can see it (links may still point at the product's hosts).
 
 /**
- * Sender address of every email, and the Reply-To of every email that does not
- * set its own (the support mail to the team replies to the customer).
- * ESF_FROM_EMAIL overrides it; the old SUPPORT_EMAIL is no longer read here.
+ * Sender address of every email: eStore Factory's no-reply address (ESF_FROM_EMAIL overrides it; it must be a verified
+ * SES identity, the estorefactory.com domain with DKIM). The old SUPPORT_EMAIL is no longer read here.
  */
-export const ESF_FROM_EMAIL = process.env['ESF_FROM_EMAIL']?.trim() || 'support@estorefactory.com';
+export const ESF_FROM_EMAIL = process.env['ESF_FROM_EMAIL']?.trim() || 'no-reply@estorefactory.com';
 const fromEmail = ESF_FROM_EMAIL;
+
+/**
+ * Where replies go (the Reply-To of every email that does not set its own; the support mail to the team replies to the
+ * customer), and the contact address written in emails: eStore Factory's support inbox. ESF_REPLY_TO overrides it.
+ */
+export const ESF_REPLY_TO = process.env['ESF_REPLY_TO']?.trim() || 'support@estorefactory.com';
+const contactEmail = ESF_REPLY_TO;
 
 /** Display name on the From line of every email. */
 export const FROM_NAME = 'eStore Factory';
@@ -42,7 +48,7 @@ export const FROM_NAME = 'eStore Factory';
 /** The company line used in footers ("© eStore Factory"). */
 export const BRAND_NAME = 'eStore Factory';
 
-/** `"eStore Factory" <support@estorefactory.com>`; a caller may pass another display name (the founder notes). */
+/** `"eStore Factory" <no-reply@estorefactory.com>`; a caller may pass another display name (the founder notes). */
 export function fromAddress(displayName: string = FROM_NAME): string {
   return `"${displayName.replace(/["\\\r\n]/g, '')}" <${fromEmail}>`;
 }
@@ -181,13 +187,13 @@ async function send(opts: MailOptions): Promise<nodemailer.SentMessageInfo> {
   if (listUnsubUrl) {
     base.headers = {
       ...(base.headers as Record<string, string> | undefined ?? {}),
-      'List-Unsubscribe':      `<${listUnsubUrl}>, <mailto:${fromEmail}?subject=unsubscribe>`,
+      'List-Unsubscribe':      `<${listUnsubUrl}>, <mailto:${contactEmail}?subject=unsubscribe>`,
       'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
     };
   }
 
   // Replies go to the eStore Factory support inbox unless the caller chose otherwise.
-  if (!base.replyTo) base.replyTo = fromEmail;
+  if (!base.replyTo) base.replyTo = contactEmail;
 
   // The logo rides along as an inline attachment whenever the HTML shows it. The
   // Email Logs row and the Drive copy below keep the caller's own attachments only.
@@ -418,7 +424,7 @@ function welcomeEmailHtml(name: string): string {
           <td style="padding:24px 40px;text-align:center;">
             <p style="margin:0 0 6px;font-size:12px;color:#6B7280;line-height:1.6;">
               You received this because you signed up for eStore Factory.<br>
-              Questions? Contact us at <a href="mailto:${fromEmail}" style="color:#B3261E;text-decoration:none;">${fromEmail}</a>
+              Questions? Contact us at <a href="mailto:${contactEmail}" style="color:#B3261E;text-decoration:none;">${contactEmail}</a>
             </p>
             <p style="margin:0;font-size:11px;color:#9CA3AF;">&#169; ${BRAND_NAME} &#183; Amazon Advertising Intelligence</p>
           </td>
@@ -689,7 +695,7 @@ export async function sendSupportEmail(fromUserEmail: string, subject: string, m
           <td style="padding:24px 40px;text-align:center;">
             <p style="margin:0 0 6px;font-size:12px;color:#6B7280;line-height:1.6;">
               You received this because you submitted a support request on eStore Factory.<br>
-              Questions? Contact us at <a href="mailto:${fromEmail}" style="color:#B3261E;text-decoration:none;">${fromEmail}</a>
+              Questions? Contact us at <a href="mailto:${contactEmail}" style="color:#B3261E;text-decoration:none;">${contactEmail}</a>
             </p>
             <p style="margin:0;font-size:11px;color:#9CA3AF;">&#169; ${BRAND_NAME} &#183; Amazon Advertising Intelligence</p>
           </td>
@@ -898,7 +904,7 @@ function sequenceBase(title: string, body: string, unsubUrl?: string): string {
         <tr>
           <td style="padding:20px 40px;text-align:center;">
             <p style="margin:0 0 4px;font-size:12px;color:#6B7280;line-height:1.6;">
-              Questions? Reply to this email or contact us at <a href="mailto:${fromEmail}" style="color:#B3261E;text-decoration:none;">${fromEmail}</a>
+              Questions? Reply to this email or contact us at <a href="mailto:${contactEmail}" style="color:#B3261E;text-decoration:none;">${contactEmail}</a>
             </p>
             <p style="margin:0;font-size:11px;color:#9CA3AF;">&#169; ${BRAND_NAME} &#183; Amazon Advertising Intelligence</p>
           </td>
