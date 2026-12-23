@@ -31,6 +31,7 @@
  */
 
 import { userRepository } from '../repositories/user.repository.js';
+import { subscriptionRepository } from '../repositories/subscription.repository.js';
 import {
   eventSeederRepository,
   type EventDateSkipMode,
@@ -48,7 +49,7 @@ import { ymdInZone, zoneMidnightMs } from '../utils/zone-time.util.js';
 import { TIMEZONE_BY_MARKETPLACE } from '../utils/marketplace.data.js';
 import {
   dataFetchGate,
-  isFetchAllowedRow,
+  isReportFetchAllowedRow,
   NO_CARD_FETCH_DAYS,
   RESUME_BACKFILL_DAYS,
 } from './data-fetch-gate.service.js';
@@ -78,9 +79,19 @@ const SP_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: string
   { event_type: SP_REPORT, event_name: 'get_fba_myi_all_inventory_data' },
   { event_type: SP_REPORT, event_name: 'get_merchant_listings_all_data' },
   { event_type: SP_REPORT, event_name: 'get_afn_inventory_data' },
-  // FBA customer returns (Aakaar list #63 / #64): one request per day, by the return's own date.
-  { event_type: SP_REPORT, event_name: 'get_fba_fulfillment_customer_returns_data' },
 ];
+
+/**
+ * FBA customer returns (Aakaar list #63 / #64): one request per day, by the return's own date.
+ * Off unless RETURNS_REPORT_ENABLED=true: new connections share the SP-API client with Refunzo,
+ * which fetches returns itself, so turning it on spends the seller's report quota twice.
+ */
+export const RETURNS_REPORT = 'get_fba_fulfillment_customer_returns_data';
+export const returnsReportEnabled = (): boolean => process.env['RETURNS_REPORT_ENABLED'] === 'true';
+
+function spDefaultConfigs(): ReadonlyArray<{ event_type: string; event_name: string }> {
+  return returnsReportEnabled() ? [...SP_DEFAULT_CONFIGS, { event_type: SP_REPORT, event_name: RETURNS_REPORT }] : SP_DEFAULT_CONFIGS;
+}
 
 /**
  * SP-API reports whose already-downloaded days keep changing at Amazon's end.
@@ -107,6 +118,26 @@ const SP_DEFAULT_CONFIGS: ReadonlyArray<{ event_type: string; event_name: string
  */
 /** Tenants whose queued events of retired reports were already switched off by this process. */
 const retiredClosed = new Set<string>();
+
+/**
+ * SP-API reports that are point-in-time snapshots (listings, FBA inventory): asking Amazon for
+ * a past date returns today's file again, so seeding 30 past days asked for the same file 31
+ * times per marketplace (central-fetch plan, Phase 3 step 2). With BIDBISON_SNAPSHOT_LATEST_ONLY=true
+ * they are seeded for yesterday only, on a new account and on every catch-up; nothing else changes.
+ * Unset = as before.
+ */
+export const SNAPSHOT_SP_REPORTS: ReadonlySet<string> = new Set([
+  'get_merchant_listings_all_data',
+  'get_afn_inventory_data',
+  'get_fba_myi_all_inventory_data',
+]);
+
+export const snapshotLatestOnly = (): boolean => (process.env.BIDBISON_SNAPSHOT_LATEST_ONLY ?? '').trim().toLowerCase() === 'true';
+
+const isLatestOnlySnapshot = (cfg: SchedulerConfig): boolean =>
+  snapshotLatestOnly()
+  && (cfg.event_type ?? '').trim() === SP_REPORT
+  && SNAPSHOT_SP_REPORTS.has((cfg.event_name ?? '').trim());
 
 const REFRESHABLE_SP_REPORTS: ReadonlySet<string> = new Set([
   'get_flat_file_all_orders_data_by_order_date_general',
@@ -476,6 +507,9 @@ export function seedClock(
  * there is always at least one event row for the scheduler to drain.
  */
 export function buildDateRange(cfg: SchedulerConfig, today: string = utcToday(), weeklyKey?: string): string[] {
+  // A snapshot report says nothing about past days: yesterday only (see SNAPSHOT_SP_REPORTS).
+  if (isLatestOnlySnapshot(cfg)) return [isoDateDaysAgo(1, today)];
+
   const dates = new Set<string>();
 
   const prevActive  = (cfg.previous_status    ?? '').toLowerCase() === 'active';
@@ -560,9 +594,9 @@ export const eventSeederService = {
     region:         string | null,
     profileId?:     string | null,
   ): Promise<void> {
-    const templates = credentialType === 'SP-API' ? SP_DEFAULT_CONFIGS : ADV_DEFAULT_CONFIGS;
+    const templates = credentialType === 'SP-API' ? spDefaultConfigs() : ADV_DEFAULT_CONFIGS;
     // The returns report needs its table; a tenant provisioned before it existed does not have it yet.
-    if (credentialType === 'SP-API') {
+    if (credentialType === 'SP-API' && returnsReportEnabled()) {
       await returnsSchemaService.ensureForTenant(dbName)
         .catch((err: Error) => logger.warn(`eventSeeder: returns table for ${dbName} failed: ${err.message}`));
     }
@@ -644,6 +678,9 @@ export const eventSeederService = {
    * @returns Total new event rows created across all users.
    */
   async seedAll(): Promise<number> {
+    await this.repairManagedPlans().catch((err: Error) =>
+      logger.warn(`eventSeeder: ESF Pro plan repair failed: ${err.message}`),
+    );
     const users = await userRepository.findActiveWithDb().catch(() => []);
     logger.info(`eventSeeder: seedAll starting for ${users.length} active users`);
 
@@ -675,6 +712,22 @@ export const eventSeederService = {
   },
 
   /**
+   * ESF Pro plan accounts whose stripe_status was moved off 'active' by a leftover Stripe write are put back, and their
+   * data fetching is reopened (reconcileFetchState clears the cut-off and back-fills the gap). Runs at boot and nightly.
+   * -> the repaired user ids.
+   */
+  async repairManagedPlans(): Promise<number[]> {
+    const ids = await subscriptionRepository.repairManagedPlanStatus();
+    for (const id of ids) {
+      logger.warn(`eventSeeder: ESF Pro plan account userId=${id} was not active, set back to active`);
+      await this.reconcileFetchState(String(id)).catch((err: Error) =>
+        logger.warn(`eventSeeder: reconcileFetchState after plan repair failed userId=${id}: ${err.message}`),
+      );
+    }
+    return ids;
+  },
+
+  /**
    * Seed `system_event_processes` for a single user.
    *
    * Called by:
@@ -695,7 +748,8 @@ export const eventSeederService = {
     // Checked here rather than only in seedAll so a credential (re)connect —
     // user-setting routes stay reachable on a locked account — cannot restart
     // fetching for a seller who is past the no-card window.
-    if (!(await dataFetchGate.isAllowed(userId))) {
+    // Reports only: an account linked to eStore Factory is seeded whatever its Bid Bison plan (isReportFetchAllowedRow).
+    if (!(await dataFetchGate.isReportFetchAllowed(userId))) {
       logger.info(`eventSeeder: seedForUser skipped userId=${userId}, no card, data fetching paused`);
       return 0;
     }
@@ -723,6 +777,9 @@ export const eventSeederService = {
     // An empty Set means all_campaign_list has no rows yet (first onboarding),
     // so the gate is skipped and all ad types are allowed during the initial run.
     const adTypeCache = new Map<string, Set<string>>();
+    // An account linked to eStore Factory (users.sf_user_id) is never gated by ad type: SellerQI reads all its Ads days from
+    // here (central fetch), and an empty Sponsored Brands report is a measured zero for it, not a day to fetch again itself.
+    const esfLinked = !!(await userRepository.findFetchGateRow(userId).catch(() => undefined))?.sf_user_id;
     for (const cfg of configs) {
       if (cfg.event_type === ADV_REPORT && cfg.marketplace_id && !adTypeCache.has(cfg.marketplace_id)) {
         adTypeCache.set(
@@ -754,7 +811,7 @@ export const eventSeederService = {
       // Gate is bypassed when all_campaign_list is empty (first onboarding).
       if (cfg.event_type === ADV_REPORT) {
         const activeAdTypes = adTypeCache.get(cfg.marketplace_id) ?? new Set<string>();
-        if (activeAdTypes.size > 0) {
+        if (activeAdTypes.size > 0 && !esfLinked) {
           const details      = resolveAdvDetails(cfg.event_name, '', '');
           const campaignType = normAdType(String(details['campaign_type'] ?? ''));
           if (GATEABLE_CAMPAIGN_TYPES.has(campaignType) && !activeAdTypes.has(campaignType)) {
@@ -866,7 +923,7 @@ export const eventSeederService = {
     const row = await userRepository.findFetchGateRow(userId);
     if (!row) return true;
 
-    if (!isFetchAllowedRow(row)) {
+    if (!isReportFetchAllowedRow(row)) {
       if (row.data_fetch_paused_at == null && (await userRepository.markDataFetchPaused(userId))) {
         logger.info(`eventSeeder: data fetching paused userId=${userId}, no card after ${NO_CARD_FETCH_DAYS} days`);
       }
@@ -1002,16 +1059,14 @@ export const aiStrategyReportBackfillService = {
 
 /**
  * Gives already-onboarded tenants the FBA customer-returns report (list #63 / #64). New and
- * reconnecting accounts get it through SP_DEFAULT_CONFIGS; this is the same thing for the
+ * reconnecting accounts get it through spDefaultConfigs(); this is the same thing for the
  * accounts connected before. It adds one SP report request per day per marketplace (about 30 on
- * the first pass, then one a day), so it is OFF until RETURNS_REPORT_BACKFILL=true is set.
+ * the first pass, then one a day), so, like new connections, it is OFF until RETURNS_REPORT_ENABLED=true.
  * Idempotent (insertDefaultSchedulerConfigs skips existing rows); per-tenant failures are logged.
  */
-export const RETURNS_REPORT = 'get_fba_fulfillment_customer_returns_data';
-
 export const returnsReportBackfillService = {
   async ensureForAllTenants(): Promise<void> {
-    if (process.env['RETURNS_REPORT_BACKFILL'] !== 'true') return;
+    if (!returnsReportEnabled()) return;
     const tenants = await userRepository.findActiveWithDb().catch(() => []);
     let added = 0;
     let failed = 0;

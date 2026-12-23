@@ -260,7 +260,7 @@ async function exampleAudit(user: User, now: number): Promise<MergeFields> {
  */
 export const REASON_REPLIES: Partial<Record<CancelReason, string>> = {
   price:
-    'BidBison is one flat fee from $49 a month, with no cut of your ad spend or sales. Plans are priced only by how many marketplaces you connect, and an annual plan gets you 2 months free.',
+    'eStore Factory is one flat fee from $49 a month, with no cut of your ad spend or sales. Plans are priced only by how many marketplaces you connect, and an annual plan gets you 2 months free.',
   results:
     "Results usually come down to setup: a target ACoS that doesn't fit the product, or campaigns left without a strategy. Book 30 minutes and our team will go through your account and tell you honestly what to change.",
   complex:

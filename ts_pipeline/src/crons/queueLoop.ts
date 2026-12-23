@@ -30,6 +30,7 @@ import { sleep } from '../utils/retry';
 import { closeQuietly } from '../utils/sql';
 import { Semaphore, mapLimited } from '../utils/semaphore';
 import { UserQueue, ProfileBackoff, QueueUser } from '../utils/userQueue';
+import { isEsfLinked } from '../utils/esfLinked';
 import { userIdList, multiDayEnabledFor, planAdvChunks, multiDayLog, ADV_MAX_REPORT_DAYS } from '../utils/advMultiDay';
 import { requestEvent, spAccessStore, RequestCtx } from './reportRequester';
 import { downloadEvent, runAfterEvents, AfterEvents, newDownloadTally, onePerReport, type DownloadTally } from './reportDownloader';
@@ -257,7 +258,7 @@ async function requestNew(conn: mysql.Connection, userId: number, s: Shared): Pr
   });
 
   // SP: one at a time with the cron's gap; the SP limiter holds back what the quota cannot take.
-  const spEvents = await getPhase1Events(conn, SP_REPORT, s.cfg.spPerVisit);
+  const spEvents = await getPhase1Events(conn, SP_REPORT, s.cfg.spPerVisit, undefined, await isEsfLinked(userId));
   if (spEvents.length) {
     const ctx = ctxFor();
     for (const event of spEvents) {

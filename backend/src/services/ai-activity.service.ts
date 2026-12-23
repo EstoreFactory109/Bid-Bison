@@ -281,7 +281,11 @@ export const aiActivityService = {
     const nextAt = nextAiCheckAt(anchor ?? null, nowS);
     // A missed or failed check must be visible, not a quiet gap (That Mouse, 26 Oct). The
     // cycle retries by itself: an unfinished check leaves the account due on the next daily run.
-    const overdue = active > 0 && !!anchor && nowS - anchor > (CHECK_EVERY_DAYS + 1) * 86_400;
+    // A full manual check (Check now, or one that looked at keywords) also proves the AI is
+    // running: after a gated stretch the cycle anchor stays old until the next scheduled run,
+    // and the header stayed amber although the AI had just checked (That Mouse, 21 Dec).
+    const lastRanAt = Math.max(anchor ?? 0, lastCheck?.at ?? 0);
+    const overdue = active > 0 && !!anchor && nowS - lastRanAt > (CHECK_EVERY_DAYS + 1) * 86_400;
     const [failedRows] = await pool.query<RowDataPacket[]>(
       `SELECT MAX(created_at) AS at FROM ai_check_runs WHERE marketplace_id = ? AND status = 'failed'`, [marketplaceId],
     ).catch(() => [[] as RowDataPacket[]] as unknown as [RowDataPacket[]]);

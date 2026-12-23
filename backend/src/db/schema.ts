@@ -179,6 +179,15 @@ export const users = mysqlTable('users', {
   sf_user_id: varchar('sf_user_id', { length: 36 }),
   billing_owner: varchar('billing_owner', { length: 16 }),
   esf_billing_seq: bigint('esf_billing_seq', { mode: 'number' }),
+  // eStore Factory's central fetch: 1 = held only so Bid Bison fetches this person's Ads data for eStore Factory. Fetched
+  // like a customer, but not one: no e-mails, no Amazon changes, no sign-in, not listed. Cleared (and the time kept in
+  // data_only_converted_at) when a live plan arrives for them.
+  data_only: int('data_only').notNull().default(0),
+  data_only_converted_at: bigint('data_only_converted_at', { mode: 'number' }),
+  // eStore Factory serves this linked account (Unix seconds, null = not served): its SellerQI user is Pro with a working
+  // Ads connection, so SellerQI reads its Ads from Bid Bison and its reports are fetched whatever its Bid Bison plan says.
+  // Set and cleared by POST /internal/v1/accounts/served (one-time cleanup of existing accounts, Dec 2026).
+  esf_served_at: bigint('esf_served_at', { mode: 'number' }),
 }, (t) => ({
   // Covers the most common admin-list query: WHERE deleted_at IS NULL ORDER BY updated_at
   idxDeletedUpdated: index('idx_users_deleted_updated').on(t.deleted_at, t.updated_at),
@@ -773,3 +782,48 @@ export const agencyBranding = mysqlTable('agency_branding', {
   version:    bigint('version', { mode: 'number' }).notNull(),
   updated_at: bigint('updated_at', { mode: 'number' }).notNull(),
 });
+
+/**
+ * Reports eStore Factory (SellerQI) already fetched from Amazon and shares (POST /internal/v1/data/documents), waiting for ts_pipeline
+ * (`crons/sharedDocuments.ts`), which, by BIDBISON_SHARED_ORDERS, compares them with what Bid Bison fetched or saves them instead.
+ * `token` is a 3-day download token for `<ESF_BASE_URL><path>`; rows are deleted 7 days after they expire.
+ */
+export const esfSharedDocuments = mysqlTable('esf_shared_documents', {
+  id:             int('id').primaryKey().autoincrement(),
+  user_id:        int('user_id').notNull(),
+  document_id:    varchar('document_id', { length: 24 }).notNull(),
+  type:           varchar('type', { length: 32 }).notNull(),
+  marketplace_id: varchar('marketplace_id', { length: 20 }).notNull(),
+  range_from:     varchar('range_from', { length: 40 }).notNull(),
+  range_to:       varchar('range_to', { length: 40 }).notNull(),
+  rows_count:     int('rows_count').notNull().default(0),
+  path:           varchar('path', { length: 255 }).notNull(),
+  token:          text('token').notNull(),
+  gzip:           boolean('gzip').notNull().default(true),
+  expires_at:     bigint('expires_at', { mode: 'number' }).notNull(),
+  /** pending | done | skipped | failed */
+  status:         varchar('status', { length: 16 }).notNull().default('pending'),
+  attempts:       int('attempts').notNull().default(0),
+  note:           text('note'),
+  created_at:     bigint('created_at', { mode: 'number' }).notNull(),
+  processed_at:   bigint('processed_at', { mode: 'number' }),
+}, (t) => [
+  uniqueIndex('uq-esf_shared_documents-user-doc').on(t.user_id, t.document_id),
+  index('idx-esf_shared_documents-status').on(t.status, t.created_at),
+]);
+
+/**
+ * Central fetch: the last day all of a seller's data is complete for one marketplace, and the data windows, sent by eStore Factory
+ * (POST /internal/v1/data/state, `services/esf-data-state.service.ts`). One row per user and marketplace; read by `getDataThrough`.
+ */
+export const esfDataState = mysqlTable('esf_data_state', {
+  id:             int('id').primaryKey().autoincrement(),
+  user_id:        int('user_id').notNull(),
+  marketplace_id: varchar('marketplace_id', { length: 20 }).notNull(),
+  country:        varchar('country', { length: 8 }).notNull(),
+  through:        varchar('through', { length: 10 }).notNull(),
+  windows:        text('windows'),
+  updated_at:     bigint('updated_at', { mode: 'number' }).notNull(),
+}, (t) => [
+  uniqueIndex('uq-esf_data_state-user-mkt').on(t.user_id, t.marketplace_id),
+]);

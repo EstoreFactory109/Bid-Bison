@@ -6,6 +6,7 @@ import mysql from 'mysql2/promise';
 import { runReportRequester }  from './crons/reportRequester';
 import { runReportDownloader } from './crons/reportDownloader';
 import { runImageSyncer }      from './crons/imageSyncer';
+import { runSharedDocuments }  from './crons/sharedDocuments';
 import { startQueueLoop, QueueLoopHandle } from './crons/queueLoop';
 import { getMasterPool, closeMasterPool } from './db/masterDb';
 import { connectUserDb }       from './db/userDb';
@@ -52,6 +53,8 @@ const jobs: CronJob[] = [
   { name: 'Requester',   cycle: 'requester',    run: runReportRequester,  startedAt: null },
   { name: 'Downloader',  cycle: 'downloader',   run: runReportDownloader, startedAt: null },
   { name: 'ImageSyncer', cycle: 'image-syncer', run: runImageSyncer,      startedAt: null },
+  // orders files eStore Factory shares (BIDBISON_SHARED_ORDERS; own = returns at once)
+  { name: 'SharedDocs',  cycle: 'shared-documents', run: () => runSharedDocuments(), startedAt: null },
 ];
 
 function scheduleGuarded(schedule: string, job: CronJob): void {
@@ -187,5 +190,6 @@ recoverStuckEvents().catch(err =>
     scheduleGuarded(DOWNLOADER_SCHEDULE,   jobs[1]!);
   }
   scheduleGuarded(IMAGE_SYNCER_SCHEDULE, jobs[2]!);
+  scheduleGuarded(process.env.SHARED_DOCS_CRON || '*/10 * * * *', jobs[3]!);
   logger.info('All crons scheduled — pipeline running', { mode: PIPELINE_MODE });
 });

@@ -209,7 +209,7 @@ const UnadvertisedProductsModal = () => {
             : <div className="fs-8 text-muted">and {more} more</div>)}
         </div>
       </div>
-      <div className="d-flex justify-content-end gap-2 px-5 py-3" style={{ borderTop: "1px solid var(--color-border)" }}>
+      <div className="d-flex justify-content-end gap-5 px-5 py-3" style={{ borderTop: "1px solid var(--color-border)" }}>
         <button type="button" className="btn btn-sm btn-light" onClick={hideForToday}>Dismiss</button>
         <button type="button" className="btn btn-sm btn-primary" onClick={addCampaign}>Add campaign</button>
       </div>

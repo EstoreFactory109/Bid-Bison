@@ -4,7 +4,7 @@ import React, { useContext, useEffect, useState } from "react";
 import { MakeApiCall } from "../../../apis/make-api-call";
 import { GlobalContext } from "../../../commonContext";
 import NoData from "../../../component/no-data";
-import RangePickerESF, { readSharedRange, saveSharedRange } from "../../../component/range-picker";
+import RangePickerESF, { loadDataStartDate, readSharedRange, saveSharedRange, settleRange, sharedPresetKey } from "../../../component/range-picker";
 import ReportPreview, { PreviewRequest } from "./lib/report-preview";
 import { getAuthToken } from "../../../core/auth/tokenStorage";
 import {
@@ -162,6 +162,18 @@ const AdvertisementReport = () => {
       ? { start_date: shared[0], end_date: shared[1] }
       : { start_date: dayjs().subtract(30, "d"), end_date: dayjs().subtract(1, "d") };
   });
+  // Once the account's data range is known, the range ends on the last day whose reports have landed.
+  useEffect(() => {
+    let live = true;
+    loadDataStartDate().then(() => {
+      if (!live) return;
+      setDateRange((r) => {
+        const [start, end] = settleRange([dayjs(r.start_date), dayjs(r.end_date)], sharedPresetKey());
+        return start.isSame(dayjs(r.start_date), "day") && end.isSame(dayjs(r.end_date), "day") ? r : { start_date: start, end_date: end };
+      });
+    });
+    return () => { live = false; };
+  }, []);
   const [isFileDownload, setIsFileDownload] = useState(false);
   const [selectedReport, setSelectedReport] = useState(null);
   const [selectedMarketplace, setSelectedMarketplace] = useState(null);

@@ -167,8 +167,8 @@ describe('flow 1', () => {
     const mail = sendLifecycle.mock.calls[0]![0] as Record<string, string>;
     expect(mail['emailKey']).toBe('flow1_email01');
     expect(mail['to']).toBe('asha@example.com');
-    expect(mail['subject']).toBe('Welcome to BidBison, one step left');
-    expect(mail['fromName']).toBe('Bid Bison');
+    expect(mail['subject']).toBe('Welcome to eStore Factory, one step left');
+    expect(mail['fromName']).toBe('eStore Factory');
     expect(mail['listUnsubUrl']).toBe('https://api.bidbison.com/api/v1/unsubscribe?token=u7');
     expect(mail['html']).toContain('Welcome, Asha.');
     expect(mail['html']).toContain('token=7-connect-flow1_email01');
@@ -176,12 +176,13 @@ describe('flow 1', () => {
     expect(repo.markSent).toHaveBeenCalledWith(555, '<msg-1@ses>', SIGNUP);
   });
 
-  it('puts the configured logo in the header instead of the text wordmark', async () => {
+  it('puts the eStore Factory logo in the header, whatever LIFECYCLE_LOGO_URL says', async () => {
     vi.stubEnv('LIFECYCLE_LOGO_URL', 'https://members.bidbison.com/assets/media/email-logo.png');
     await lifecycleSweepService.processUser(state, SIGNUP);
     const html = (sendLifecycle.mock.calls[0]![0] as { html: string }).html;
-    expect(html).toContain('<img src="https://members.bidbison.com/assets/media/email-logo.png"');
-    expect(html).not.toContain('Bid<span style="color:#E8A33D;">Bison</span>');
+    expect(html).toContain('<img src="cid:esf-logo@estorefactory"');
+    expect(html).not.toContain('email-logo.png');
+    expect(html).not.toContain('Bison</span>');
   });
 
   it('ends the flow instead of sending once both APIs are connected', async () => {
@@ -224,7 +225,7 @@ describe('flow 1', () => {
 
     const mail = sendLifecycle.mock.calls[0]![0] as Record<string, string>;
     expect(mail['emailKey']).toBe('flow1_email03');
-    expect(mail['fromName']).toBe('Jimi from BidBison');
+    expect(mail['fromName']).toBe('Jimi from eStore Factory');
     expect(mail['replyTo']).toBe('jimi@bidbison.com');
   });
 
@@ -501,7 +502,7 @@ describe('flow 2', () => {
     await lifecycleSweepService.processUser(flow2State({}), AUDIT + 11 * DAY);
     const mail = sendLifecycle.mock.calls[0]![0] as Record<string, string>;
     expect(mail['emailKey']).toBe('flow2_email06');
-    expect(mail['fromName']).toBe('Jimi from BidBison');
+    expect(mail['fromName']).toBe('Jimi from eStore Factory');
   });
 });
 
@@ -528,7 +529,7 @@ describe('flow 3', () => {
     await lifecycleSweepService.processUser(flow3State, CARD);
     const mail = sendLifecycle.mock.calls[0]![0] as Record<string, string>;
     expect(mail['emailKey']).toBe('flow3_email01');
-    expect(mail['subject']).toBe('BidBison is now managing your bids');
+    expect(mail['subject']).toBe('eStore Factory is now managing your bids');
   });
 
   it('ends when the user cancels or the subscription ends', async () => {
@@ -566,7 +567,7 @@ describe('flow 3', () => {
     expect(html).not.toMatch(/>Growth<|>Balanced<|>Profit</);
   });
 
-  it('signs Jimi\'s emails with the support inbox as reply-to by default', async () => {
+  it('leaves Jimi\'s reply-to to mail.service (the eStore Factory inbox) by default', async () => {
     vi.stubEnv('LIFECYCLE_JIMI_REPLY_TO', '');
     vi.stubEnv('SUPPORT_EMAIL', 'support@bidbison.com');
     // F3-09 is held for its own reasons, so this checks through flow 1's Jimi email (03).
@@ -574,7 +575,8 @@ describe('flow 3', () => {
     repo.listRunLog.mockResolvedValue([logRow('flow1_email01'), logRow('flow1_email02')]);
     connectionState.mockResolvedValue({ spApi: false, advertisingApi: false, both: false });
     await lifecycleSweepService.processUser(state, SIGNUP + DAY);
-    expect((sendLifecycle.mock.calls[0]![0] as { replyTo?: string }).replyTo).toBe('support@bidbison.com');
+    // undefined here: send() then sets Reply-To to ESF_REPLY_TO (support@estorefactory.com).
+    expect((sendLifecycle.mock.calls[0]![0] as { replyTo?: string }).replyTo).toBeUndefined();
   });
 
   it('03 quotes the first week against the week before', async () => {
@@ -597,7 +599,7 @@ describe('flow 3', () => {
     await lifecycleSweepService.processUser(flow3State, CARD + 7 * DAY);
 
     const html = (sendLifecycle.mock.calls[0]![0] as { html: string }).html;
-    expect(html).toContain('Week one was mostly clean up. BidBison made 46 adjustments');
+    expect(html).toContain('Week one was mostly clean up. eStore Factory made 46 adjustments');
     expect(html).not.toContain('spend cut from keywords');
   });
 
@@ -691,7 +693,7 @@ describe('flow 4', () => {
     await lifecycleSweepService.processUser(run(), REQ);
     const m = mail();
     expect(m['emailKey']).toBe('flow4_email01');
-    expect(m['subject']).toBe("Before you go, here's what BidBison did for you");
+    expect(m['subject']).toBe("Before you go, here's what eStore Factory did for you");
     expect(m['html']).toContain('It goes through on 20 Oct.');
     expect(m['html']).not.toContain('Pause for a month');
     expect(m['html']).not.toContain('bid adjustments made');
@@ -745,7 +747,7 @@ describe('flow 4', () => {
     repo.listRunLog.mockResolvedValue([...sentAt('01', '02'), logRow('flow4_email03a', { status: 'skipped' })]);
     await lifecycleSweepService.processUser(run({ reason: 'results', reason_at: reasonAt }), REQ + DAY);
     expect(mail()['emailKey']).toBe('flow4_email03b');
-    expect(mail()['fromName']).toBe('Jimi from BidBison');
+    expect(mail()['fromName']).toBe('Jimi from eStore Factory');
   });
 
   it('05 answers the reason they gave, and is skipped for "something else"', async () => {

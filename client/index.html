@@ -90,15 +90,12 @@
       src="https://www.facebook.com/tr?id=1512950013707209&ev=PageView&noscript=1" /></noscript>
   <!-- The start-up splash: the first thing drawn, above the app (outside #root, so React does not replace it). It
        stays until the stylesheets are in, the app has started and no loading splash of the app is up (BrandSplash in
-       src/modules/pages/style.tsx holds it). Then, as on SellerQI, it waits for the moment the logo is in its colours,
+       src/modules/pages/style.tsx holds it). Then, as on SellerQI, it waits for the moment the logo is drawn and filled,
        holds it there and fades out, showing the page. Same look and keyframes as BrandSplash: keep them in step.
        window.__splashT0 lets a later BrandSplash carry on from where this one is instead of starting again. -->
   <script>window.__splashT0 = performance.now();</script>
   <div id="boot-loader" role="status" aria-label="Bid Bison is loading" style="position:fixed;inset:0;z-index:2100;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;padding:24px 16px;box-sizing:border-box;background:#0f1117;font-family:Inter,Helvetica,sans-serif;">
-    <div class="bb-boot-logo" aria-hidden="true">
-      <img class="bb-boot-outline" src="/assets/media/bidbison_logo.png" alt="" />
-      <img class="bb-boot-colour" src="/assets/media/bidbison_logo.png" alt="" />
-    </div>
+    <div class="bb-boot-logo" aria-hidden="true"><svg viewBox="0 0 958 663" fill-rule="evenodd" xmlns="http://www.w3.org/2000/svg"><path class="bb-logo-shade" pathLength="1" d="M402,272 348,272 257,356 255,355 255,295 211,295 211,414 254,414 402,274Z"/><path class="bb-logo-shade" pathLength="1" d="M398,122 374,144 376,150 589,413 623,414 623,201 617,205 582,245 581,333 403,123Z"/><path class="bb-logo-shade" pathLength="1" d="M50,601 50,620 62,621 62,601Z"/><path class="bb-logo-shade" pathLength="1" d="M50,558 50,577 62,577 62,558Z"/><path class="bb-logo-shade" pathLength="1" d="M86,535 86,537 91,539 99,547 103,555 103,573 100,579 92,586 92,589 102,596 107,606 106,624 101,633 96,638 88,642 88,644 92,644 104,640 114,631 118,623 119,608 115,598 102,588 114,575 114,553 105,541 95,536Z"/><path class="bb-logo-shade" pathLength="1" d="M176,535 176,644 190,644 190,535Z"/><path class="bb-logo-shade" pathLength="1" d="M246,561 246,618 256,618 256,561Z"/><path class="bb-logo-shade" pathLength="1" d="M281,535 281,537 296,545 307,557 313,569 316,582 315,602 308,620 293,636 280,642 280,644 283,644 300,638 306,634 318,621 326,600 326,578 320,561 310,548 292,537Z"/><path class="bb-logo-shade" pathLength="1" d="M431,601 431,620 440,621 440,601Z"/><path class="bb-logo-shade" pathLength="1" d="M431,558 431,577 440,577 440,558Z"/><path class="bb-logo-shade" pathLength="1" d="M469,536 469,538 480,547 485,561 483,575 473,586 473,589 485,599 488,607 488,619 484,630 471,641 471,643 474,643 485,638 492,631 496,622 497,609 493,598 480,588 488,581 492,574 492,554 484,542 475,537Z"/><path class="bb-logo-shade" pathLength="1" d="M555,535 555,644 565,644 565,535Z"/><path class="bb-logo-shade" pathLength="1" d="M621,615 622,619 628,622 636,623 636,621 627,613Z"/><path class="bb-logo-shade" pathLength="1" d="M633,556 627,560 627,568 638,575 662,585 671,593 675,600 677,607 675,624 672,630 662,640 655,643 655,645 668,642 682,631 686,623 686,601 683,595 672,585 642,572 637,567 637,561 640,556Z"/><path class="bb-logo-shade" pathLength="1" d="M655,534 655,536 665,541 677,554 668,561 669,566 673,565 687,555 684,549 672,539 663,535Z"/><path class="bb-logo-shade" pathLength="1" d="M763,558 754,562 749,570 746,582 746,597 752,614 760,620 767,620 762,613 757,600 757,579 760,569 766,561 766,559Z"/><path class="bb-logo-shade" pathLength="1" d="M783,534 783,536 793,541 806,556 811,568 814,587 813,603 809,617 804,626 794,637 782,643 782,645 785,645 803,638 816,624 823,606 824,580 820,563 811,548 800,539 791,535Z"/><path class="bb-logo-shade" pathLength="1" d="M874,535 874,538 909,589 911,589 911,577 883,536Z"/><path class="bb-logo-shade" pathLength="1" d="M877,590 877,644 886,644 886,600 879,590Z"/><path class="bb-logo-shade" pathLength="1" d="M940,535 940,644 949,644 949,535Z"/><path class="bb-logo-main" pathLength="1" d="M849,210 833,196 735,196 568,17 427,17 126,292 126,294 175,295 175,443 266,443 421,298 423,293 409,275 405,273 254,415 210,414 209,295 175,294 428,64 499,64 624,198 623,415 590,415 373,147 370,147 350,165 350,168 569,443 656,443 656,294 657,293 710,348 713,348 799,283 799,213 849,212Z"/><path class="bb-logo-main" pathLength="1" d="M706,142 706,144 746,185 798,185 798,142Z"/><path class="bb-logo-main" pathLength="1" d="M20,535 13,560 23,561 23,644 78,644 94,638 102,630 106,619 106,607 103,599 95,591 89,588 98,580 102,572 103,562 98,547 92,541 77,535ZM49,600 73,600 79,605 80,614 75,620 70,622 50,622ZM49,558 71,558 76,563 76,572 68,578 50,578Z"/><path class="bb-logo-main" pathLength="1" d="M145,535 139,560 149,561 149,644 175,644 175,535Z"/><path class="bb-logo-main" pathLength="1" d="M214,535 208,560 217,561 217,644 270,644 284,640 294,634 304,624 309,616 315,594 313,573 307,559 301,551 290,542 272,535ZM245,560 268,560 278,565 285,573 289,584 288,599 282,610 275,616 267,619 244,618Z"/><path class="bb-logo-main" pathLength="1" d="M400,535 394,560 404,561 404,644 459,644 475,638 482,631 487,618 487,608 483,598 470,588 478,581 483,572 483,557 478,546 471,540 458,535ZM430,600 454,600 460,605 461,613 456,620 451,622 431,622ZM430,558 452,558 457,564 457,572 449,578 431,578Z"/><path class="bb-logo-main" pathLength="1" d="M524,535 518,560 528,561 528,644 554,644 554,535Z"/><path class="bb-logo-main" pathLength="1" d="M627,534 618,537 606,546 599,560 599,575 603,584 610,591 624,599 643,606 649,612 649,618 641,624 630,624 623,621 615,613 612,613 597,623 597,626 604,634 617,642 628,645 645,645 660,640 670,631 675,620 675,604 671,595 663,587 630,572 625,567 625,561 630,556 639,554 648,557 660,566 675,555 675,553 666,543 651,535Z"/><path class="bb-logo-main" pathLength="1" d="M754,534 737,541 724,555 719,566 716,581 717,605 723,622 736,637 751,644 772,645 781,643 791,638 803,626 811,607 812,578 808,563 803,553 794,543 784,537 774,534ZM761,557 767,557 777,564 781,571 784,585 783,601 779,612 774,618 765,622 757,620 750,613 745,599 745,580 747,572 752,563Z"/><path class="bb-logo-main" pathLength="1" d="M846,535 840,560 850,561 850,644 876,644 877,586 917,644 938,644 938,535 912,535 911,593 871,535Z"/></svg></div>
     <div class="bb-boot-powered" aria-hidden="true">
       <span>Powered by</span>
       <img src="/assets/media/estore_factory_logo.svg" alt="" />
@@ -108,23 +105,23 @@
   </div>
   <style>
     #boot-loader .bb-boot-logo { position: relative; width: min(62vw, 240px); aspect-ratio: 958 / 663; }
-    #boot-loader .bb-boot-logo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; animation-duration: 3000ms; animation-iteration-count: infinite; }
-    #boot-loader .bb-boot-outline { filter: brightness(0) drop-shadow(1px 0 0 #E5484D) drop-shadow(-1px 0 0 #E5484D) drop-shadow(0 1px 0 #E5484D) drop-shadow(0 -1px 0 #E5484D); animation-name: bb-splash-outline; }
-    #boot-loader .bb-boot-colour { filter: drop-shadow(1px 0 0 #E5484D) drop-shadow(-1px 0 0 #E5484D) drop-shadow(0 1px 0 #E5484D) drop-shadow(0 -1px 0 #E5484D); animation-name: bb-splash-colour; }
+    #boot-loader .bb-boot-logo svg { display: block; width: 100%; height: 100%; overflow: visible; }
+    #boot-loader .bb-boot-logo path { stroke: #E5484D; stroke-width: 3; stroke-linejoin: round; stroke-dasharray: 1; vector-effect: non-scaling-stroke; animation: bb-logo-draw 3000ms ease-in-out infinite; }
+    #boot-loader .bb-logo-main { fill: #ffffff; }
+    #boot-loader .bb-logo-shade { fill: rgba(255, 255, 255, 0.55); }
     #boot-loader .bb-boot-powered { display: flex; flex-direction: column; align-items: center; gap: 8px; animation: bb-splash-powered 3000ms infinite; }
     #boot-loader .bb-boot-powered span { font-size: 10px; line-height: 1; letter-spacing: 0.18em; text-transform: uppercase; color: #9a9cae; }
     #boot-loader .bb-boot-powered img { width: 108px; height: auto; }
-    @keyframes bb-splash-outline { 0% { opacity: 0; transform: scale(0.92); } 15% { opacity: 1; transform: scale(1); } 40% { opacity: 1; transform: scale(1); } 60% { opacity: 0; transform: scale(1); } 100% { opacity: 0; transform: scale(1); } }
-    @keyframes bb-splash-colour { 0%, 40% { opacity: 0; } 65% { opacity: 1; } 90% { opacity: 1; } 100% { opacity: 0; } }
+    @keyframes bb-logo-draw { 0% { stroke-dashoffset: 1; fill-opacity: 0; stroke-opacity: 1; opacity: 1; } 45% { stroke-dashoffset: 0; fill-opacity: 0; stroke-opacity: 1; } 65% { stroke-dashoffset: 0; fill-opacity: 1; stroke-opacity: 0; } 90% { stroke-dashoffset: 0; fill-opacity: 1; stroke-opacity: 0; opacity: 1; } 100% { stroke-dashoffset: 0; fill-opacity: 1; stroke-opacity: 0; opacity: 0; } }
     @keyframes bb-splash-powered { 0%, 50% { opacity: 0; transform: translateY(8px); } 70% { opacity: 1; transform: translateY(0); } 90% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; transform: translateY(0); } }
-    @media (prefers-reduced-motion: reduce) { #boot-loader .bb-boot-logo img, #boot-loader .bb-boot-powered { animation: none; } #boot-loader .bb-boot-outline { opacity: 0; } }
+    /* Reduced motion: the logo still draws (a slow, calm line, as on eStore Factory, so the page never looks stuck); only the sliding text stops. */
+    @media (prefers-reduced-motion: reduce) { #boot-loader .bb-boot-powered { animation: none; } }
   </style>
   <style>
     #boot-loader { transition: opacity .4s ease; }
-    #boot-loader.bb-boot--done .bb-boot-logo img,
+    #boot-loader.bb-boot--done .bb-boot-logo path,
     #boot-loader.bb-boot--done .bb-boot-powered { animation: none; }
-    #boot-loader.bb-boot--done .bb-boot-outline { opacity: 0; }
-    #boot-loader.bb-boot--done .bb-boot-colour,
+    #boot-loader.bb-boot--done .bb-boot-logo path { stroke-opacity: 0; fill-opacity: 1; opacity: 1; }
     #boot-loader.bb-boot--done .bb-boot-powered { opacity: 1; transform: none; }
     #boot-loader.bb-boot--out { opacity: 0; pointer-events: none; }
   </style>
@@ -134,7 +131,7 @@
     window.__bbBoot = (function () {
       var el = document.getElementById('boot-loader');
       var t0 = window.__splashT0 || performance.now();
-      var CYCLE = 3000, COLOUR_FROM = 1950, COLOUR_TO = 2600; // the logo is fully in colour 65% to 90% of a cycle
+      var CYCLE = 3000, COLOUR_FROM = 1950, COLOUR_TO = 2600; // the logo is drawn and filled 65% to 90% of a cycle
       var MIN_MS = 1500, HOLD_MS = 500, FADE_MS = 400, CSS_WAIT_MS = 8000;
       var started = false, holds = 0, gone = false;
       function cssIn() { return window.__bbCssLeft <= 0 || performance.now() - t0 > CSS_WAIT_MS; }

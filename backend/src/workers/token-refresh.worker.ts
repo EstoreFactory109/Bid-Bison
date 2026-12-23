@@ -161,6 +161,8 @@ async function markReconnectRequired(
     );
 
     const user = await userRepository.findById(data.userId).catch(() => undefined);
+    // A data-only account (eStore Factory's central fetch) is not a Bid Bison customer: eStore Factory asks them to reconnect.
+    if (Number((user as { data_only?: number } | undefined)?.data_only ?? 0) === 1) return;
     if (user?.email) {
       await emailSequenceQueue.add(
         'reconnect-required',

@@ -70,7 +70,7 @@ export function getMarketplacesByRegion(region: string): Record<string, string> 
 export const TIMEZONE_BY_MARKETPLACE: Record<string, string> = {
   'A2EUQ1WTGCTBG2': 'America/Los_Angeles',
   'ATVPDKIKX0DER':  'America/Los_Angeles',
-  'A1AM78C64UM0Y8': 'America/Chicago',
+  'A1AM78C64UM0Y8': 'America/Los_Angeles', // same as eStore Factory (SellerQI), so days match across the apps
   'A2Q3Y263D00KWC': 'America/Sao_Paulo',
   'A1RKKUPIHCS9HS': 'Europe/Berlin',
   // Europe/London, not Etc/GMT: Etc/GMT is fixed at UTC+0 all year, so a UK schedule ran an

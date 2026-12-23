@@ -642,8 +642,9 @@ async function revokeManagedPlan(userId: string): Promise<void> {
   if (dbName) {
     await subscriptionRepository.setSubscriptionRowStatus(dbName, `managed_pro_${userId}`, 'canceled');
   }
-  await subscriptionRepository.updateUserStripeStatus(userId, 'canceled', null);
+  // The latch goes first: a status write on an account that still has it is refused (updateUserStripeStatus).
   await subscriptionRepository.setManagedPlanAt(userId, null);
+  await subscriptionRepository.updateUserStripeStatus(userId, 'canceled', null);
   void eventSeederService.reconcileFetchState(userId).catch((err: unknown) => {
     logger.warn(`managed-plan: reconcileFetchState failed userId=${userId}: ${err instanceof Error ? err.message : String(err)}`);
   });
@@ -880,6 +881,9 @@ async function getMarketplaceAllowance(
  * — reconnecting an existing one is always allowed.
  */
 async function assertCanConnectMarketplace(userId: string, dbName: string): Promise<void> {
+  // A data-only account (eStore Factory's central fetch) has no plan: every marketplace is fetched for eStore Factory.
+  const { esfAccountRepository } = await import('../repositories/esf-account.repository.js');
+  if (await esfAccountRepository.isDataOnly(userId).catch(() => false)) return;
   // Agency-managed clients are billed outside Stripe, so a per-tier cap is
   // meaningless for them — exactly as they are exempt from the subscription
   // lockout. Checked structurally rather than via their provisioned plan, so it

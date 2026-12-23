@@ -9,6 +9,7 @@ import {
 } from "../../../../config";
 import { Select } from "antd";
 import AgencyBrandingCard from "./agency-branding-card";
+import { isAdminSession } from "../../../../core/auth/adminSession";
 import { MakeApiCall } from "../../../../apis/make-api-call";
 
 /* ─── Scoped styles ────────────────────────────────────────────────────────── */
@@ -701,7 +702,8 @@ const Profile = () => {
         </form>
       </div>
 
-      {isAgencyUser && <AgencyBrandingCard />}
+      {/* Staff only while the branded reports are (4.7f-0). */}
+      {isAgencyUser && isAdminSession() && <AgencyBrandingCard />}
       {/* Primary Marketplace card hidden */}
     </ProfileOuter>
   );

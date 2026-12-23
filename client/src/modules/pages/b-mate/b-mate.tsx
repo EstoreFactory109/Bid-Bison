@@ -260,8 +260,9 @@ function BMateChat() {
     })();
   }, []);
 
-  // ?prompt=... (the "products with no campaign" popup): sent once, as a new chat, as soon as
-  // the account's marketplace is known. B Mate then builds the campaign card as usual.
+  // ?prompt=... (the "products with no campaign" popup): put in the message box once, NOT sent, as soon as
+  // the account's marketplace is known. The person reads it and presses Send themselves (a click on
+  // "Add campaign" made by mistake used to start B Mate work at once, Dec 2026).
   const promptSent = useRef(false);
   useEffect(() => {
     if (!marketId || promptSent.current) return;
@@ -270,7 +271,7 @@ function BMateChat() {
     if (!prompt) return;
     promptSent.current = true;
     window.history.replaceState(null, "", window.location.pathname);
-    void send(prompt);
+    setText(prompt);
   }, [marketId]);
 
   // The account at a glance for an empty chat, from the app's own numbers (no AI call).

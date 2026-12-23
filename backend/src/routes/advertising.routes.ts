@@ -1,3 +1,4 @@
+import { esfDataThroughMiddleware } from '../middleware/esf-data-through.middleware.js';
 import { Router } from "express";
 import { authMiddleware } from "../middleware/auth.middleware.js";
 import { adminMiddleware } from "../middleware/admin.middleware.js";
@@ -34,33 +35,33 @@ router.get("/advertising/dashboard/filters", authMiddleware, (req, res) =>
 );
 
 // Dashboard analytics endpoints
-router.get("/advertising/dashboard/cards", authMiddleware, (req, res) =>
+router.get("/advertising/dashboard/cards", authMiddleware, esfDataThroughMiddleware, (req, res) =>
   advertisingController.getDashboardCards(req, res),
 );
 router.get(
   "/advertising/dashboard/performance-metrics",
-  authMiddleware,
+  authMiddleware, esfDataThroughMiddleware,
   (req, res) => advertisingController.getPerformanceMetrics(req, res),
 );
-router.get("/advertising/dashboard/daily-trend", authMiddleware, (req, res) =>
+router.get("/advertising/dashboard/daily-trend", authMiddleware, esfDataThroughMiddleware, (req, res) =>
   advertisingController.getDailyTrend(req, res),
 );
 router.get(
   "/advertising/dashboard/active-campaigns",
-  authMiddleware,
+  authMiddleware, esfDataThroughMiddleware,
   (req, res) => advertisingController.getActiveCampaigns(req, res),
 );
-router.get("/advertising/dashboard/targeting", authMiddleware, (req, res) =>
+router.get("/advertising/dashboard/targeting", authMiddleware, esfDataThroughMiddleware, (req, res) =>
   advertisingController.getTargetingData(req, res),
 );
 router.get(
   "/advertising/dashboard/top-search-term",
-  authMiddleware,
+  authMiddleware, esfDataThroughMiddleware,
   (req, res) => advertisingController.getTopSearchTerms(req, res),
 );
 router.get(
   "/advertising/dashboard/active-keywords",
-  authMiddleware,
+  authMiddleware, esfDataThroughMiddleware,
   (req, res) => advertisingController.getActiveKeywords(req, res),
 );
 

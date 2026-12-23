@@ -22,9 +22,16 @@ router.post('/accounts/check', requireEsf('accounts:read'), internalController.c
 router.post('/accounts/data-status', requireEsf('accounts:read'), internalController.dataStatus);
 router.post('/accounts/export', requireEsf('accounts:export'), internalController.exportAccounts);
 router.post('/accounts/link', requireEsf('accounts:write'), internalController.linkAccount);
+router.post('/accounts/close', requireEsf('accounts:write'), internalController.closeAccount);
+router.post('/accounts/served', requireEsf('accounts:write'), internalController.setServed);
 router.post('/accounts/connections', requireEsf('accounts:export'), internalController.exportConnections);
 router.post('/accounts', requireEsf('accounts:write'), internalController.provisionAccount);
 router.post('/billing-state', requireEsf('billing:write'), internalController.billingState);
+router.post('/data/ads-reports', requireEsf('data:read'), internalController.adsReports);
+router.post('/data/ads-rows', requireEsf('data:read'), internalController.adsRows);
+router.post('/data/ads-product-groups', requireEsf('data:read'), internalController.adsProductGroups);
+router.post('/data/documents', requireEsf('data:write'), internalController.sharedDocument);
+router.post('/data/state', requireEsf('data:write'), internalController.dataState);
 router.post('/ping', requireEsf('system:ping'), internalController.ping);
 
 export default router;

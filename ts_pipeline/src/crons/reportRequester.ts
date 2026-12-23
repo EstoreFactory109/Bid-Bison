@@ -11,6 +11,7 @@ import { createSpReport } from '../api/spApi';
 import { createAdvReport, buildAdvReportBody } from '../api/advApi';
 import { evictLwaToken } from '../api/lwaAuth';
 import { SP_REPORT, ADVERTISING_REPORT, EventRow, ParsedEventDetails, SpCredentials } from '../types';
+import { isEsfLinked } from '../utils/esfLinked';
 import { advRetentionDays, beyondAdvRetention } from '../utils/advRetention';
 import { logger } from '../utils/logger';
 import { sleep } from '../utils/retry';
@@ -543,7 +544,8 @@ async function processUserRequester(
       // and Traffic: 3 per 5 minutes). Other report types can still go.
       const throttledSpReportTypes = new Set<string>();
 
-      const events = await eventsForTick(conn, eventType, limit, getPhase1Events);
+      const holdShared = eventType === SP_REPORT && await isEsfLinked(userId);
+      const events = await eventsForTick(conn, eventType, limit, (c, t, l, p) => getPhase1Events(c, t, l, p, holdShared));
       if (!events.length) continue;
 
       const ctx: RequestCtx = {

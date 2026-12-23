@@ -290,7 +290,7 @@ export function honestFirstWeek(html: string): string {
   if (start === -1 || end === -1) return html;
   const sentence =
     '<p style="margin:0 0 16px;font-family:Helvetica, Arial, sans-serif;font-size:16px;line-height:1.6;color:#1E2A32;">' +
-    'Week one was mostly clean up. BidBison made {{bid_changes_week1}} adjustments, and results usually show in ' +
+    'Week one was mostly clean up. eStore Factory made {{bid_changes_week1}} adjustments, and results usually show in ' +
     'weeks two to four as budget moves to what converts.</p>';
   return html.slice(0, start) + sentence + html.slice(end + '</table>'.length);
 }
@@ -441,7 +441,7 @@ export function beforeYouGoVariant(showStats: boolean): (html: string) => string
     let out = removeTableContaining(html, '{{pause_url}}');
     if (!showStats) {
       out = removeTableContaining(out, '{{saved_to_date}}').replace(
-        "Before it goes through on {{cancel_date}}, here's what BidBison has done in your account since you started.",
+        "Before it goes through on {{cancel_date}}, here's what eStore Factory has done in your account since you started.",
         'It goes through on {{cancel_date}}.',
       );
     }
