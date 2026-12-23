@@ -32,7 +32,7 @@ const apiUrl    = process.env['API_URL']  ?? 'https://api.bidbison.com';
  * Sender address of every email: eStore Factory's no-reply address (ESF_FROM_EMAIL overrides it; it must be a verified
  * SES identity, the estorefactory.com domain with DKIM). The old SUPPORT_EMAIL is no longer read here.
  */
-export const ESF_FROM_EMAIL = process.env['ESF_FROM_EMAIL']?.trim() || 'no-reply@estorefactory.com';
+export const ESF_FROM_EMAIL = process.env['ESF_FROM_EMAIL']?.trim() || 'support@estorefactory.com';
 const fromEmail = ESF_FROM_EMAIL;
 
 /**
@@ -48,7 +48,7 @@ export const FROM_NAME = 'eStore Factory';
 /** The company line used in footers ("© eStore Factory"). */
 export const BRAND_NAME = 'eStore Factory';
 
-/** `"eStore Factory" <no-reply@estorefactory.com>`; a caller may pass another display name (the founder notes). */
+/** `"eStore Factory" <support@estorefactory.com>`; a caller may pass another display name (the founder notes). */
 export function fromAddress(displayName: string = FROM_NAME): string {
   return `"${displayName.replace(/["\\\r\n]/g, '')}" <${fromEmail}>`;
 }
