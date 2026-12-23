@@ -652,25 +652,6 @@ const Dashboard = () => {
                 <div className="d-flex align-items-center" style={{ minHeight: 40 }}>
                   <AttributionToggle />
                 </div>
-                {/* Staff only while it is tested (an admin's "Login as user"). */}
-                {isAdminSession() && <div className="d-flex align-items-center" style={{ minHeight: 40 }}>
-                  <PpcAuditButton
-                    marketplaceId={all_filter?.marketplace_id}
-                    startDate={all_filter?.start_date ? dayjs(all_filter.start_date).format("YYYY-MM-DD") : undefined}
-                    endDate={all_filter?.end_date ? dayjs(all_filter.end_date).format("YYYY-MM-DD") : undefined}
-                  />
-                  <span className="ms-2">
-                    <PpcAuditButton
-                      format="deck"
-                      marketplaceId={all_filter?.marketplace_id}
-                      startDate={all_filter?.start_date ? dayjs(all_filter.start_date).format("YYYY-MM-DD") : undefined}
-                      endDate={all_filter?.end_date ? dayjs(all_filter.end_date).format("YYYY-MM-DD") : undefined}
-                    />
-                  </span>
-                  <span className="ms-2">
-                    <ScheduledReportsButton marketplaceId={all_filter?.marketplace_id} />
-                  </span>
-                </div>}
                 <div className="position-relative">
                   {" "}
                   <label className="fw-bold">Current Date</label>
@@ -756,6 +737,25 @@ const Dashboard = () => {
                     suffixIcon={null}
                     style={{ pointerEvents: 'none' }}
                   />
+                </div>
+                {/* PPC audit downloads for everyone; scheduled reports stay staff only while tested. */}
+                <div className="d-flex align-items-center" style={{ minHeight: 40 }}>
+                  <PpcAuditButton
+                    marketplaceId={all_filter?.marketplace_id}
+                    startDate={all_filter?.start_date ? dayjs(all_filter.start_date).format("YYYY-MM-DD") : undefined}
+                    endDate={all_filter?.end_date ? dayjs(all_filter.end_date).format("YYYY-MM-DD") : undefined}
+                  />
+                  <span className="ms-2">
+                    <PpcAuditButton
+                      format="deck"
+                      marketplaceId={all_filter?.marketplace_id}
+                      startDate={all_filter?.start_date ? dayjs(all_filter.start_date).format("YYYY-MM-DD") : undefined}
+                      endDate={all_filter?.end_date ? dayjs(all_filter.end_date).format("YYYY-MM-DD") : undefined}
+                    />
+                  </span>
+                  {isAdminSession() && <span className="ms-2">
+                    <ScheduledReportsButton marketplaceId={all_filter?.marketplace_id} />
+                  </span>}
                 </div>
                 <div className="position-relative w-250px">
                   {" "}

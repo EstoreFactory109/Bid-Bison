@@ -2,7 +2,6 @@ import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { isReportSlug, reportExportService } from '../services/report-export.service.js';
 import { authMiddleware } from '../middleware/auth.middleware.js';
-import { switchedAdminMiddleware } from '../middleware/switched-admin.middleware.js';
 import { AUDIT_MAX_DAYS, ppcAuditPdfForUser } from '../services/ppc-audit.service.js';
 import { ppcAuditDeckForUser } from '../services/ppc-audit-deck.service.js';
 import { addDays, todayYmd } from '../utils/time.util.js';
@@ -58,36 +57,15 @@ async function handleExport(req: Request, res: Response, slug: string): Promise<
   }
 }
 
-// PPC audit (PDF). Defaults to the last 30 days ending yesterday. Staff only while it is tested
-// (an admin's "Login as user"); a seller's own login is refused.
-router.get('/ppc-audit-export', switchedAdminMiddleware, async (req: Request, res: Response) => {
-  try {
-    const userId = req.user?.id;
-    if (!userId) { res.status(401).json({ success: false, message: 'Unauthorized' }); return; }
-    const { start_date, end_date, marketplace_id } = req.query as Record<string, string | undefined>;
-    if (!marketplace_id) { res.status(400).json({ success: false, message: 'Missing required parameter: marketplace_id' }); return; }
-    const isDay = (v?: string): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v);
-    if ((start_date && !isDay(start_date)) || (end_date && !isDay(end_date))) {
-      res.status(400).json({ success: false, message: 'Dates must be YYYY-MM-DD.' }); return;
-    }
-    const to = end_date ?? addDays(todayYmd(), -1);
-    const from = start_date ?? addDays(to, -29);
-    if (from > to || (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 + 1 > AUDIT_MAX_DAYS) {
-      res.status(400).json({ success: false, message: `Choose a period of 1 to ${AUDIT_MAX_DAYS} days.` }); return;
-    }
-    const pdf = await ppcAuditPdfForUser(userId, marketplace_id, { from, to });
-    if (!pdf) { res.status(404).json({ success: false, message: 'No data found for the selected filters.' }); return; }
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="ppc-audit_${from}_to_${to}.pdf"`);
-    res.send(pdf);
-  } catch (err) {
-    console.error('[report-export] PPC audit failed:', err instanceof Error ? err.message : err);
-    if (!res.headersSent) res.status(500).json({ success: false, message: clientErrorMessage(err, 'The audit could not be built. Please try again.') });
-  }
-});
+// PPC audit as a PDF or a PowerPoint deck, for every account that can open the dashboard. Defaults to
+// the last 30 days ending yesterday, at most AUDIT_MAX_DAYS days.
+const PPC_AUDIT_FILES = {
+  pdf: { build: ppcAuditPdfForUser, ext: 'pdf', type: 'application/pdf', failed: 'The audit could not be built. Please try again.' },
+  deck: { build: ppcAuditDeckForUser, ext: 'pptx', type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', failed: 'The slides could not be built. Please try again.' },
+} as const;
 
-// PPC audit as a PowerPoint deck (same audit, same period rules and guard as the PDF above).
-router.get('/ppc-audit-deck-export', switchedAdminMiddleware, async (req: Request, res: Response) => {
+async function sendPpcAudit(req: Request, res: Response, kind: keyof typeof PPC_AUDIT_FILES): Promise<void> {
+  const file = PPC_AUDIT_FILES[kind];
   try {
     const userId = req.user?.id;
     if (!userId) { res.status(401).json({ success: false, message: 'Unauthorized' }); return; }
@@ -102,16 +80,19 @@ router.get('/ppc-audit-deck-export', switchedAdminMiddleware, async (req: Reques
     if (from > to || (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 + 1 > AUDIT_MAX_DAYS) {
       res.status(400).json({ success: false, message: `Choose a period of 1 to ${AUDIT_MAX_DAYS} days.` }); return;
     }
-    const deck = await ppcAuditDeckForUser(userId, marketplace_id, { from, to });
-    if (!deck) { res.status(404).json({ success: false, message: 'No data found for the selected filters.' }); return; }
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
-    res.setHeader('Content-Disposition', `attachment; filename="ppc-audit_${from}_to_${to}.pptx"`);
-    res.send(deck);
+    const out = await file.build(userId, marketplace_id, { from, to });
+    if (!out) { res.status(404).json({ success: false, message: 'No data found for the selected filters.' }); return; }
+    res.setHeader('Content-Type', file.type);
+    res.setHeader('Content-Disposition', `attachment; filename="ppc-audit_${from}_to_${to}.${file.ext}"`);
+    res.send(out);
   } catch (err) {
-    console.error('[report-export] PPC audit deck failed:', err instanceof Error ? err.message : err);
-    if (!res.headersSent) res.status(500).json({ success: false, message: clientErrorMessage(err, 'The slides could not be built. Please try again.') });
+    console.error(`[report-export] PPC audit ${kind} failed:`, err instanceof Error ? err.message : err);
+    if (!res.headersSent) res.status(500).json({ success: false, message: clientErrorMessage(err, file.failed) });
   }
-});
+}
+
+router.get('/ppc-audit-export', (req, res) => sendPpcAudit(req, res, 'pdf'));
+router.get('/ppc-audit-deck-export', (req, res) => sendPpcAudit(req, res, 'deck'));
 
 // Harvesting review sheet (Excel): search terms that sold, whether a keyword for them exists, what to
 // do. Built by B Mate's export_report. Defaults to the last 30 days ending yesterday, at most 90 days.
