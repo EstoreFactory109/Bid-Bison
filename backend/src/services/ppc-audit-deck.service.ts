@@ -9,6 +9,7 @@ import { userRepository } from '../repositories/user.repository.js';
 import { TtlCache, noteIncomplete } from '../utils/memory-cache.util.js';
 import { bare, type Branding } from '../utils/branding.util.js';
 import { agencyBrandingService } from './agency-branding.service.js';
+import { BIDBISON_REPORT_LOGO, ESF_REPORT_LOGO, POWERED_BY } from '../lib/report-logos.js';
 import { getMarketplaceById } from '../utils/marketplace.data.js';
 import { deckModel, type DeckSlide } from '../utils/ppc-audit-deck.util.js';
 import { cachedPpcAudit, type AuditPeriod, type PpcAudit } from './ppc-audit.service.js';
@@ -24,10 +25,20 @@ const INK = '0F1923';
 const MUTED = '64748B';
 const ACCENT = 'F59E0B';
 const SEVERITY_COLOR: Record<string, string> = { high: 'B91C1C', medium: 'B45309', info: '475569' };
-interface DeckLook { ink: string; accent: string; name: string; logo: string | null }
+interface DeckLook { ink: string; accent: string; name: string; logo: string | null; lockup: boolean }
 const FONT = 'Calibri';
 const W = 13.33;
 const MARGIN = 0.6;
+
+/** No agency branding: the Bid Bison logo, "Powered by" and the eStore Factory logo on a white card. */
+function drawLockup(pptx: PptxGenJS, slide: ReturnType<PptxGenJS['addSlide']>): void {
+  const x = MARGIN;
+  const w = 2.4;
+  slide.addShape(pptx.ShapeType.roundRect, { x, y: 5.45, w, h: 1.75, rectRadius: 0.08, fill: { color: 'FFFFFF' }, line: { color: 'FFFFFF' } });
+  slide.addImage({ data: BIDBISON_REPORT_LOGO, x: x + (w - 1.23) / 2, y: 5.55, w: 1.23, h: 0.85 });
+  slide.addText(POWERED_BY, { x, y: 6.45, w, h: 0.22, fontFace: FONT, fontSize: 8, charSpacing: 2, color: MUTED, align: 'center' });
+  slide.addImage({ data: ESF_REPORT_LOGO, x: x + (w - 1.7) / 2, y: 6.72, w: 1.7, h: 1.7 * 175 / 1200 });
+}
 
 function drawSlide(pptx: PptxGenJS, s: DeckSlide, page: number, footer: string, look: DeckLook): void {
   const { ink, accent } = look;
@@ -39,6 +50,7 @@ function drawSlide(pptx: PptxGenJS, s: DeckSlide, page: number, footer: string, 
     slide.addText(s.title, { x: MARGIN, y: 2.8, w: W - 2 * MARGIN, h: 1.0, fontFace: FONT, fontSize: 44, bold: true, color: 'FFFFFF' });
     slide.addText(s.subtitle, { x: MARGIN, y: 3.9, w: W - 2 * MARGIN, h: 1.4, fontFace: FONT, fontSize: 18, color: 'CBD5E1', valign: 'top' });
     if (look.logo) slide.addImage({ data: look.logo, x: MARGIN, y: 6.2, w: 2.4, h: 0.9, sizing: { type: 'contain', w: 2.4, h: 0.9 } });
+    else if (look.lockup) drawLockup(pptx, slide);
     else slide.addText(look.name, { x: MARGIN, y: 6.6, w: 6, h: 0.4, fontFace: FONT, fontSize: 14, bold: true, color: accent });
     return;
   }
@@ -86,8 +98,8 @@ function drawSlide(pptx: PptxGenJS, s: DeckSlide, page: number, footer: string, 
 
 /** The deck as a .pptx file. */
 export async function renderPpcAuditDeck(audit: PpcAudit, accountName: string, brand: Branding | null = null): Promise<Buffer> {
-  const look: DeckLook = brand ? { ink: bare(brand.primary), accent: bare(brand.accent), name: brand.name, logo: brand.logo }
-    : { ink: INK, accent: ACCENT, name: 'Bid Bison', logo: null };
+  const look: DeckLook = brand ? { ink: bare(brand.primary), accent: bare(brand.accent), name: brand.name, logo: brand.logo, lockup: false }
+    : { ink: INK, accent: ACCENT, name: 'Bid Bison', logo: null, lockup: Boolean(BIDBISON_REPORT_LOGO && ESF_REPORT_LOGO) };
   const money = makeCurrencyFmt(audit.currency, getMarketplaceById(audit.marketplace_id)?.currency_code ?? '');
   const slides = deckModel(audit, accountName, money);
   const pptx = new PptxClass();

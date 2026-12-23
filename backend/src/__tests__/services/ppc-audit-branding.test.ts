@@ -23,6 +23,12 @@ describe('branded PPC audit files', () => {
     }
   });
 
+  it('without an agency look the PDF carries the Bid Bison logo and the eStore Factory logo (Powered by)', async () => {
+    const pdf = (await renderPpcAuditPdf(audit, 'Client', null)).toString('latin1');
+    expect(pdf).toContain('/Width 958');
+    expect(pdf).toContain('/Width 1200');
+  });
+
   it('renders the deck with and without an agency look, and the brand name lands in the file', async () => {
     const plain = await renderPpcAuditDeck(audit, 'Client', null);
     expect(plain.subarray(0, 2).toString()).toBe('PK');

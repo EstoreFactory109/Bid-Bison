@@ -17,6 +17,7 @@ import { logger } from '../utils/logger.js';
 import { TtlCache, noteIncomplete } from '../utils/memory-cache.util.js';
 import { DEFAULT_BRANDING, type Branding } from '../utils/branding.util.js';
 import { agencyBrandingService } from './agency-branding.service.js';
+import { BIDBISON_REPORT_LOGO, ESF_REPORT_LOGO, POWERED_BY } from '../lib/report-logos.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { adTotals } from './autopilot-insights.service.js';
 import { flattenBuckets, sumKpi } from './autopilot.service.js';
@@ -24,7 +25,7 @@ import { brandedSplit, matchTypeCompare, searchTermTotals, type MatchTypeRow } f
 import { organicVsPaid } from './product-insights.service.js';
 import { budgetToday } from './budget-today.service.js';
 import {
-  BIDBISON_LOGO, dataLayout, makeCurrencyFmt, metricCard, metricLayout, renderPdfDoc, sectionTitle, td, th,
+  dataLayout, makeCurrencyFmt, metricCard, metricLayout, renderPdfDoc, sectionTitle, td, th,
 } from './weekly-report-pdf.service.js';
 
 export interface AuditPeriod { from: string; to: string }
@@ -173,6 +174,17 @@ const SEVERITY_LABEL: Record<AuditFinding['severity'], string> = { high: 'HIGH',
 const SEVERITY_COLOR: Record<AuditFinding['severity'], string> = { high: '#B91C1C', medium: '#B45309', info: '#475569' };
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+/** No agency branding: the Bid Bison logo, "Powered by" and the eStore Factory logo, as the app's sidebar. */
+function defaultLockup(): any[] {
+  const parts: any[] = [];
+  if (BIDBISON_REPORT_LOGO) parts.push({ image: BIDBISON_REPORT_LOGO, width: 72 });
+  if (ESF_REPORT_LOGO) {
+    parts.push({ text: POWERED_BY, fontSize: 6.5, characterSpacing: 1.2, color: '#64748B', margin: [0, 5, 0, 3] });
+    parts.push({ image: ESF_REPORT_LOGO, width: 92 });
+  }
+  return parts.length ? [{ stack: parts, margin: [0, 0, 0, 12] }] : [];
+}
+
 function pdfDoc(a: PpcAudit, accountName: string, brand: Branding | null = null): any {
   const look = brand ?? { ...DEFAULT_BRANDING, version: 0 };
   const sec = (text: string): any[] => {
@@ -197,7 +209,7 @@ function pdfDoc(a: PpcAudit, accountName: string, brand: Branding | null = null)
     content: [
       ...(brand
         ? (brand.logo ? [{ image: brand.logo, fit: [160, 50], margin: [0, 0, 0, 10] }] : [{ text: brand.name, fontSize: 16, bold: true, color: brand.accent, margin: [0, 0, 0, 10] }])
-        : (BIDBISON_LOGO ? [{ image: BIDBISON_LOGO, width: 110, margin: [0, 0, 0, 10] }] : [])),
+        : defaultLockup()),
       { text: 'PPC audit', fontSize: 20, bold: true, color: look.primary },
       { text: `${accountName ? `${accountName}, ` : ''}${a.period.from} to ${a.period.to}, compared with ${a.prior_period.from} to ${a.prior_period.to}.`, fontSize: 9, color: '#64748B', margin: [0, 2, 0, 12] },
       {
