@@ -47,6 +47,7 @@ import { round2 } from '../utils/number.util.js';
 import { NEWEST_REPORT_DAY_SQL } from '../utils/report-day-sql.util.js';
 import { queueAutopilotNotice } from '../queues/email-sequence.queue.js';
 import { isBreakerPause } from '../utils/autopilot-guard.util.js';
+import { budgetWaitingOf } from '../utils/autopilot-approval.util.js';
 import {
   planDay, planTopUps, stockFactorOf, TOPUP_RESERVE_PCT, TOPUP_LOCAL_HOURS,
   type DayCampaign, type TopUpCandidate,
@@ -274,8 +275,7 @@ export const budgetPacerService = {
       last_message: lastDetail?.message ?? null,
       asks,
       pause_at_cap: settings?.pause_at_cap === true,
-      waiting: asks && lastDetail?.asks && lastDetail.action && lastDetail.month === month
-        ? { action: lastDetail.action, message: lastDetail.message ?? '' } : null,
+      waiting: budgetWaitingOf(asks, lastDetail, month),
     };
     if (cap == null || !managed.length) return base;
     const { spentThisMonth, dataThrough, newestDay } = await this.measure(dbName, marketplaceId, managed, today);

@@ -33,12 +33,16 @@ vi.mock('../../repositories/change-history.repository.js', async () => {
 vi.mock('../../repositories/advertising.repository.js', () => ({
   advertisingRepository: { getCampaignMetricsSnapshot: vi.fn() },
 }));
+vi.mock('../../services/autopilot-approval.service.js', () => ({
+  autopilotApprovalService: { planWaiting: vi.fn() },
+}));
 
 const { aiWeeklyDigestService } = await import('../../services/ai-weekly-digest.service.js');
 const { autopilotRepository } = await import('../../repositories/autopilot.repository.js');
 const { changeHistoryRepository } = await import('../../repositories/change-history.repository.js');
 const { advertisingRepository } = await import('../../repositories/advertising.repository.js');
 const { getTenantPool } = await import('../../lib/tenant-db.js');
+const { autopilotApprovalService } = await import('../../services/autopilot-approval.service.js');
 
 const DB = 'esf_db_test';
 const MKT = 'ATVPDKIKX0DER';
@@ -65,6 +69,7 @@ const poolReturning = (handler: (sql: string) => unknown) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(autopilotApprovalService.planWaiting).mockResolvedValue(null);
   vi.mocked(changeHistoryRepository.rollupWeek).mockResolvedValue(0);
   vi.mocked(changeHistoryRepository.listSummaries).mockResolvedValue({ rows: [], weeks: 0 });
   vi.mocked(autopilotRepository.getAutomationSummary).mockResolvedValue({
@@ -132,6 +137,14 @@ describe('build, a quiet week', () => {
       harvest: null, stock: null, strategies: { active: 9 },
     } as never);
     expect(await aiWeeklyDigestService.build(DB, MKT)).toBeNull();
+  });
+
+  it('an Ask me first plan waiting for approval is news on its own', async () => {
+    // Nothing changed because the plan was never approved: that is exactly what to tell them.
+    vi.mocked(autopilotApprovalService.planWaiting).mockResolvedValueOnce({ id: 9, campaigns: 14, since: 0 });
+    const d = await aiWeeklyDigestService.build(DB, MKT);
+    expect(d?.approval_waiting).toEqual({ campaigns: 14 });
+    expect(d?.bid_changes).toBe(0);
   });
 
   it('a harvest campaign Autopilot created is news on its own, named from the diary', async () => {

@@ -33,10 +33,11 @@ import {
   weekStartOf,
 } from '../repositories/change-history.repository.js';
 import { advertisingRepository } from '../repositories/advertising.repository.js';
-import { currencySymbolFor, getMarketplaceById } from '../utils/marketplace.data.js';
+import { currencySymbolFor, marketplaceNameOf } from '../utils/marketplace.data.js';
 import { logger } from '../utils/logger.js';
 import { ymd } from '../utils/time.util.js';
 import { HARVEST_CAMPAIGN_CREATED_KIND } from '../utils/harvest-campaign.util.js';
+import { autopilotApprovalService } from './autopilot-approval.service.js';
 
 /** How far back a negated term's wasted spend is counted. */
 const WASTE_LOOKBACK_DAYS = 30;
@@ -74,6 +75,9 @@ export interface AiWeeklyDigest {
   /** Only populated when sales actually grew. Null otherwise — see the note above. */
   sales_growth: { this_week: number; last_week: number; pct: number } | null;
   acos: { this_week: number | null; last_week: number | null } | null;
+
+  /** An Ask me first plan waiting for the seller's OK (campaign count, null = unknown); null = none. */
+  approval_waiting: { campaigns: number | null } | null;
 }
 
 export const aiWeeklyDigestService = {
@@ -160,8 +164,12 @@ export const aiWeeklyDigestService = {
 
     const harvestCampaigns = await harvestCampaignsCreated(dbName, marketplaceId, lastWeekStart, lastWeekEnd);
 
+    // A plan waiting for an Ask me first seller's OK. With it, a quiet week still gets an email:
+    // nothing happened BECAUSE the plan was not approved, and that is the news.
+    const waitingPlan = await autopilotApprovalService.planWaiting(dbName, marketplaceId).catch(() => null);
+
     // Nothing happened at all. Said once here rather than by sending an empty page.
-    if (!bidChanges && !keywordsAdded && !keywordsNegated && !productsPaused && !productsResumed && !harvestCampaigns.length) {
+    if (!bidChanges && !keywordsAdded && !keywordsNegated && !productsPaused && !productsResumed && !harvestCampaigns.length && !waitingPlan) {
       return null;
     }
 
@@ -196,6 +204,7 @@ export const aiWeeklyDigestService = {
       // Growth only. See the note at the top of this file.
       sales_growth: sales && sales.pct > 0 ? sales : null,
       acos: sales ? { this_week: sales.acos_this, last_week: sales.acos_last } : null,
+      approval_waiting: waitingPlan ? { campaigns: waitingPlan.campaigns } : null,
     };
   },
 };
@@ -362,7 +371,3 @@ function shiftWeek(weekStart: string, weeks: number): string {
   return ymd(d);
 }
 
-/** What the rest of the product calls this marketplace; the id itself if it is unknown. */
-function marketplaceNameOf(marketplaceId: string): string {
-  return getMarketplaceById(marketplaceId)?.name ?? marketplaceId;
-}

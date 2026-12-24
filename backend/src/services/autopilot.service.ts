@@ -1322,6 +1322,12 @@ export const autopilotService = {
       detail: { campaigns: validated.plan.assignments.length },
       message: `Autopilot made a plan for ${validated.plan.assignments.length} campaign(s). It is waiting for your approval.`,
     });
+    // Tell the seller by email: a staged plan used to wait unseen for weeks (Dec 2026). Imported at
+    // call time: the approval service reads budget-pacer, which imports this file.
+    const planCampaigns = validated.plan.assignments.length;
+    await import('./autopilot-approval.service.js')
+      .then(({ autopilotApprovalService }) => autopilotApprovalService.notifyReady(userId, marketplaceId, planId, planCampaigns))
+      .catch((err: unknown) => logger.warn(`autopilot: plan-ready email not queued userId=${userId} plan=${planId}: ${err instanceof Error ? err.message : String(err)}`));
     return { planId, source, status: 'staged', rejections: validated.rejections };
   },
 

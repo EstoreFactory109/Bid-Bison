@@ -3084,6 +3084,8 @@ export async function sendAiWeeklySummaryEmail(
     harvest_campaigns?: Array<{ name: string; budget: number; keywords: number }>;
     sales_growth: { this_week: number; last_week: number; pct: number } | null;
     acos: { this_week: number | null; last_week: number | null } | null;
+    /** Optional: an Ask me first plan waiting for approval (older digests have none). */
+    approval_waiting?: { campaigns: number | null } | null;
   },
   userId?: string | number,
 ): Promise<void> {
@@ -3178,27 +3180,45 @@ export async function sendAiWeeklySummaryEmail(
     : '';
 
   const totalChanges = digest.bid_changes + digest.keywords_added + digest.keywords_negated;
+  const waiting = digest.approval_waiting ?? null;
+  const waitingCampaigns = waiting?.campaigns != null
+    ? `${num(waiting.campaigns)} campaign${waiting.campaigns === 1 ? '' : 's'}`
+    : 'your campaigns';
+  // Shown first: an Ask me first seller whose plan is not approved has nothing else happening.
+  const approvalBlock = waiting
+    ? `<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#FEF2F2;border:1px solid #FECACA;border-radius:10px;margin:0 0 22px;">
+         <tr><td style="padding:18px 24px;">
+           <div style="font-size:11px;font-weight:700;color:#B3261E;text-transform:uppercase;letter-spacing:1px;">Waiting for your approval</div>
+           <p style="margin:8px 0 0;font-size:14px;color:#374151;line-height:1.6;">
+             Autopilot has a plan for ${waitingCampaigns}. You chose &ldquo;Ask me first&rdquo;, so nothing changes on Amazon
+             until you approve it on the Autopilot page.
+           </p>
+         </td></tr>
+       </table>`
+    : '';
 
   const body = `
     <h1 style="margin:0 0 6px;font-size:22px;font-weight:700;color:#1F2937;">What your automation did this week</h1>
     <p style="margin:0 0 4px;font-size:13px;color:#6B7280;">${range} &middot; ${escapeHtml(digest.marketplace_name)}</p>
     <p style="margin:16px 0 22px;font-size:15px;color:#4B5563;line-height:1.7;">
-      Hi ${escapeHtml(firstName)}, here is everything eStore Factory changed on your account this week${
-        digest.strategies_running > 0
+      Hi ${escapeHtml(firstName)}, ${waiting && totalChanges === 0 ? 'Autopilot did not change anything on your account this week: it is waiting for your approval' : 'here is everything eStore Factory changed on your account this week'}${
+        digest.strategies_running > 0 && !(waiting && totalChanges === 0)
           ? `, across ${num(digest.strategies_running)} running ${digest.strategies_running === 1 ? 'strategy' : 'strategies'}`
           : ''
       }.
     </p>
 
-    <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:8px;">
+    ${approvalBlock}
+
+    ${lines.length ? `<table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:8px;">
       ${lines.join('')}
-    </table>
+    </table>` : ''}
 
     ${wasteBlock}
     ${growthBlock}
     ${acosLine}
 
-    ${ctaButton('See every change &#8594;', `${appUrl.replace('/dashboard', '')}/automation/autopilot`)}
+    ${ctaButton(waiting ? 'Review the plan &#8594;' : 'See every change &#8594;', `${appUrl.replace('/dashboard', '')}/automation/autopilot`)}
 
     <p style="margin:22px 0 0;font-size:12px;color:#6B7280;line-height:1.6;">
       Every change above can be reviewed &mdash; and undone &mdash; from the Autopilot page.
@@ -3209,7 +3229,9 @@ export async function sendAiWeeklySummaryEmail(
       from: fromAddress(),
       to: email,
       logAs: AI_WEEKLY_SUMMARY_EMAIL_NAME,
-      subject: `eStore Factory made ${num(totalChanges)} changes for you this week`,
+      subject: waiting && totalChanges === 0
+        ? 'Your Autopilot plan is waiting for your approval'
+        : `eStore Factory made ${num(totalChanges)} changes for you this week`,
       html: sequenceBase('Your weekly automation summary', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
     });

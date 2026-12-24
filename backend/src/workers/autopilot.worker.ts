@@ -22,6 +22,7 @@ import { QUEUE_NAMES } from '../lib/queue.js';
 import { autopilotService } from '../services/autopilot.service.js';
 import { daypartingAutopilotService } from '../services/dayparting-autopilot.service.js';
 import { budgetPacerService } from '../services/budget-pacer.service.js';
+import { autopilotApprovalService } from '../services/autopilot-approval.service.js';
 import { autopilotRepository } from '../repositories/autopilot.repository.js';
 import { appSettingsRepository } from '../repositories/app-settings.repository.js';
 import { logger } from '../utils/logger.js';
@@ -74,6 +75,11 @@ async function runAutopilot(data: AutopilotJobData): Promise<void> {
     const safety = await autopilotService.safetyCheck(userId, dbName, marketplaceId)
       .catch((err: Error) => { logger.warn(`autopilot: safety check failed userId=${userId} mkt=${marketplaceId}: ${err.message}`); return 'failed'; });
     if (safety !== 'none' && safety !== 'off') logger.info(`autopilot: safety check ${safety} userId=${userId} mkt=${marketplaceId}`);
+    // And the one reminder email for a plan still waiting for the seller's OK (Ask me first). Not for
+    // an account whose data fetch is cut off: its plan was made from numbers that stopped coming.
+    const reminded = !(await dataFetchGate.shouldSkip(userId, 'autopilot-approval-reminder')) && await autopilotApprovalService.remindIfWaiting(userId, dbName, marketplaceId)
+      .catch((err: Error) => { logger.warn(`autopilot: approval reminder failed userId=${userId} mkt=${marketplaceId}: ${err.message}`); return false; });
+    if (reminded) logger.info(`autopilot: approval reminder sent userId=${userId} mkt=${marketplaceId}`);
     return;
   }
 

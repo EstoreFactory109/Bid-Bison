@@ -3,7 +3,8 @@ import { useContext, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { GlobalContext } from "../../commonContext";
 import CheckDetailsModal from "./check-details-modal";
-import { agoText, inText, useAiSummary, type AiSummary } from "./use-ai-summary";
+import { agoText, inText, sellerMarketplaceOf, useAiSummary, type AiSummary } from "./use-ai-summary";
+import { AUTOPILOT_PATH, approvalLines } from "./approval-notice";
 
 /**
  * The small "AI is working" pill in the header, on every page. Green dot, when the AI last
@@ -22,21 +23,14 @@ const PULSE_CSS = `
 .ai-pill-dot--live { animation: ai-pill-pulse 1.6s infinite; }
 `;
 
-function marketplaceOf(raw: unknown): string | null {
-  try {
-    const acc = JSON.parse(String(raw ?? "null"));
-    return acc?.marketplace_id ? String(acc.marketplace_id) : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * The pill's one status. `active`: an AI strategy is switched on (it is checked every 48 hours,
  * Autopilot or not). `inactive`: no AI strategy and no Autopilot running. `hidden`: Autopilot is
  * on with nothing running yet (the Autopilot page says why). Pure.
  */
-export function aiPillState(s: Pick<AiSummary, "active" | "autopilot_on">): "active" | "inactive" | "hidden" {
+export function aiPillState(s: Pick<AiSummary, "active" | "autopilot_on" | "approval">): "approval" | "active" | "inactive" | "hidden" {
+  // Ask me first with something waiting comes first: it is the one state the seller must act on.
+  if (s.approval) return "approval";
   if (s.active) return "active";
   // An older server that does not send the flag: nothing, as before.
   return s.autopilot_on === false ? "inactive" : "hidden";
@@ -56,9 +50,7 @@ export function pillTooltip(s: Pick<AiSummary, "autopilot_on" | "last_check" | "
 
 export default function AiPill() {
   const ctx = useContext(GlobalContext) as any;
-  const userType = String(ctx?.data?.user_type ?? localStorage.getItem("user_type") ?? "");
-  const isSeller = userType === "3" || userType === "4";
-  const marketplaceId = isSeller ? marketplaceOf(ctx?.data?.selected_account ?? localStorage.getItem("selected_account")) : null;
+  const marketplaceId = sellerMarketplaceOf(ctx?.data);
   const { summary } = useAiSummary(marketplaceId);
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
@@ -66,6 +58,22 @@ export default function AiPill() {
   if (!marketplaceId || !summary) return null;
   const state = aiPillState(summary);
   if (state === "hidden") return null;
+  // Waiting for the seller's OK (Ask me first): amber, and a click opens the Autopilot page.
+  if (state === "approval") {
+    return (
+      <Tooltip title={`${approvalLines(summary.approval).join(" ")} Click to review it on the Autopilot page.`} placement="bottom">
+        <button
+          type="button"
+          onClick={() => navigate(AUTOPILOT_PATH)}
+          className="d-flex align-items-center gap-2 border-0 rounded-pill px-4 py-2 bg-light-warning text-gray-800 fs-7 fw-semibold"
+          style={{ cursor: "pointer", whiteSpace: "nowrap" }}
+        >
+          <span className="rounded-circle flex-shrink-0" style={{ width: 9, height: 9, background: "#f6c000" }} />
+          <span>Autopilot: approval needed</span>
+        </button>
+      </Tooltip>
+    );
+  }
   // Nothing running: grey dot, and a click opens the Autopilot page to start it.
   if (state === "inactive") {
     return (

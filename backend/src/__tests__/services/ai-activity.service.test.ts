@@ -19,6 +19,8 @@ vi.mock('../../services/autopilot-insights.service.js', () => ({ autopilotInsigh
 
 const getSettings = vi.fn();
 vi.mock('../../repositories/autopilot.repository.js', () => ({ autopilotRepository: { getSettings } }));
+// What waits for an Ask me first seller is read by its own service (tested in autopilot-approval.util.test).
+vi.mock('../../services/autopilot-approval.service.js', () => ({ autopilotApprovalService: { waiting: async () => null } }));
 
 const { aiActivityService } = await import('../../services/ai-activity.service.js');
 
