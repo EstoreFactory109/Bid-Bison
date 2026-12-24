@@ -4,7 +4,6 @@ import { httpClient } from "../../../core/api/httpClient";
 import { isAdminSession } from "../../../core/auth/adminSession";
 import { isDemoMode } from "../../../core/demo/demo-mode";
 import { DEMO_MARKETPLACE } from "./lib/demo";
-import BetaBadge from "../../../component/beta-badge";
 import { GlobalContext } from "../../../commonContext";
 import {
   DisplayNotification,
@@ -330,7 +329,7 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
         <div className="card">
           <div className="card-header align-items-center">
             <div className="card-title flex-column">
-              <h3 className="fw-bold mb-1" id="autopilot-setup">Autopilot<BetaBadge /></h3>
+              <h3 className="fw-bold mb-1" id="autopilot-setup">Autopilot</h3>
               <span className="text-muted fs-7">
                 Bid Bison looks after your ads for you: it moves bids, finds new keywords and blocks
                 wasteful search terms, towards the goal you set.

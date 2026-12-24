@@ -3,7 +3,6 @@ import ProductMultiSelect from "../../../../component/product-multi-select";
 import { useEffect, useMemo, useState } from "react";
 import { httpClient } from "../../../../core/api/httpClient";
 import { DisplayNotification } from "../../../../config";
-import BetaBadge from "../../../../component/beta-badge";
 import {
   AUTOMATION_DISCLAIMER,
   emptyAutomationValue,
@@ -706,7 +705,7 @@ export default function AutopilotSetupModal({
       onCancel={onClose}
       maskClosable={false}
       width={760}
-      title={<span className="d-flex align-items-center gap-2">{editing ? "Change Autopilot settings" : "Set up AI Autopilot"} <BetaBadge /></span>}
+      title={<span className="d-flex align-items-center gap-2">{editing ? "Change Autopilot settings" : "Set up AI Autopilot"}</span>}
       footer={
         <div className="d-flex align-items-center justify-content-between gap-3">
           <span className="text-warning fs-7 text-start">{step === 4 ? saveProblem : problem}</span>

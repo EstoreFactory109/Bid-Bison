@@ -1,6 +1,5 @@
 ﻿// import Icons from "../../../../components/icons";
 import { GetLinks } from "../../../../core";
-import BetaBadge from "../../../../component/beta-badge";
 import { ApprovalDot } from "../../../../component/ai-activity/approval-notice";
 
 /**
@@ -73,7 +72,7 @@ const ruleManagementMenu = () => [
         // Same marker the Stock Rules and Manage Negatives tabs carry. Autopilot changes
         // live bids on its own, so it is the entry that most needs saying so.
         // The dot: an Ask me first plan waiting for the seller's OK.
-        label: GetLinks("/automation/autopilot", <>Autopilot<BetaBadge /><ApprovalDot /></>),
+        label: GetLinks("/automation/autopilot", <>Autopilot<ApprovalDot /></>),
       }] : []),
       {
         key: "/automation/day-parting",
