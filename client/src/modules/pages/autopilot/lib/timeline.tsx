@@ -16,7 +16,7 @@ interface Item { at: number; kind: string; message: string; plan_id: number | nu
 
 const ICON: Record<string, string> = {
   started: "🚀", stopped: "⏹️", paused: "⏸️", resumed: "▶️", settings_changed: "⚙️",
-  waiting_for_data: "⏳", plan_ready: "📝", approval_reminder: "✉️", applied: "✅", nothing_to_do: "👀", discarded: "✋",
+  waiting_for_data: "⏳", plan_ready: "📝", approval_reminder: "✉️", mode_changed: "⚙️", applied: "✅", nothing_to_do: "👀", discarded: "✋",
   failed: "⚠️", changes: "🔧", budget_paced: "💷", budget_cap_reached: "🛑", budget_restored: "🔄", budget_waiting: "⏳",
   // A campaign selling well got more of the day's budget before it ran out (budget pacer top-up).
   budget_topup: "⬆️",

@@ -230,6 +230,25 @@ beforeEach(() => {
 
 // ── Tests ────────────────────────────────────────────────────────────────────
 
+describe('approvePlan: "Apply the next plans by themselves" (Dec 2026)', () => {
+  const applied = { id: 7, activated: 2, superseded: 0, expected: 2 };
+  it('ticked: switches Ask me first to Do it for me once the plan is live', async () => {
+    vi.spyOn(autopilotService, 'activatePlan').mockResolvedValue(applied);
+    const save = vi.spyOn(autopilotService, 'saveSettings').mockResolvedValue({} as never);
+    const r = await autopilotService.approvePlan(USER, 7, { autoNext: true });
+    expect(save).toHaveBeenCalledWith(USER, MKT, { mode: 'auto' });
+    expect(r.mode_changed).toBe(true);
+  });
+  it('unticked, or a failed activation: the mode stays', async () => {
+    vi.spyOn(autopilotService, 'activatePlan').mockResolvedValue(applied);
+    const save = vi.spyOn(autopilotService, 'saveSettings').mockResolvedValue({} as never);
+    await autopilotService.approvePlan(USER, 7);
+    vi.mocked(autopilotService.activatePlan).mockResolvedValue({ ...applied, activated: 0 });
+    await autopilotService.approvePlan(USER, 7, { autoNext: true });
+    expect(save).not.toHaveBeenCalled();
+  });
+});
+
 describe('Ask me first: wasted spend comes down while the plan waits (Dec 2026)', () => {
   it('a staged plan in suggest mode switches on the waste guard over its campaigns; the plan stays staged', async () => {
     const r = await autopilotService.generatePlan(USER, DB, MKT, 'weekly');

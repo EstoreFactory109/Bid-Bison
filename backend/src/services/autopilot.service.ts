@@ -1808,6 +1808,27 @@ export const autopilotService = {
   },
 
   /**
+   * The seller's Apply. With `autoNext` (the "Apply the next plans by themselves" box, Dec 2026)
+   * an Ask me first account moves to Do it for me once this plan is live, so later plans start
+   * on their own; Change settings switches it back. Only after a real activation: a failed one
+   * changes no mode.
+   */
+  async approvePlan(userId: string, planId: number, opts: { autoNext?: boolean } = {}): Promise<Awaited<ReturnType<typeof this.activatePlan>> & { mode_changed?: boolean }> {
+    const { dbName } = await requireDb(userId);
+    const result = await this.activatePlan(userId, planId, dbName);
+    if (!opts.autoNext || (result.activated === 0 && result.expected > 0)) return result;
+    const row = await autopilotRepository.getPlanById(dbName, planId);
+    const settings = row ? await autopilotRepository.getSettings(dbName, row.marketplace_id) : null;
+    if (!row || settings?.mode !== 'suggest') return result;
+    await this.saveSettings(userId, row.marketplace_id, { mode: 'auto' });
+    await autopilotRepository.addEvent(dbName, {
+      marketplace_id: row.marketplace_id, kind: 'mode_changed', plan_id: planId,
+      message: 'You chose to let Autopilot apply its next plans by itself (Do it for me). Change it back any time in Change settings.',
+    }).catch((err: Error) => logger.warn(`autopilot: mode diary line failed plan=${planId}: ${err.message}`));
+    return { ...result, mode_changed: true };
+  },
+
+  /**
    * Prompt v2 Phase 2: creates proposed campaign `index` of a plan, after the seller's click.
    * The start bid is the account's own 30-day cost per click (inside the bid limits).
    */

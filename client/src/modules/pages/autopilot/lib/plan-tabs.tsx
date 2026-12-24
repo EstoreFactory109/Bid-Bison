@@ -1,5 +1,6 @@
 import type React from "react";
-import { Button, Empty, Popconfirm, Table, Tabs, Tag, Tooltip } from "antd";
+import { Button, Empty, Table, Tabs, Tag, Tooltip } from "antd";
+import { ApplyPlanConfirm } from "./apply-plan-confirm";
 import dayjs from "dayjs";
 
 /**
@@ -115,7 +116,7 @@ const PlanTabs = ({
   generating: boolean;
   onGenerate: () => void;
   onReview: (id: number) => void;
-  onApply: (id: number) => void;
+  onApply: (id: number, autoNext?: boolean) => void;
   applyingId: number | null;
   onAddStock: () => void;
   /** The day-parting plans panel. Absent for accounts without the hourly data feed. */
@@ -131,14 +132,9 @@ const PlanTabs = ({
       return (
         <div className="d-flex align-items-center gap-2">
           <Button size="small" onClick={() => onReview(row.id)}>Review</Button>
-          <Popconfirm
-            title="Apply this plan?"
-            description="The strategies in it start managing bids on your campaigns."
-            okText="Apply"
-            onConfirm={() => onApply(row.id)}
-          >
+          <ApplyPlanConfirm onApply={(autoNext) => onApply(row.id, autoNext)}>
             <Button size="small" type="primary" loading={applyingId === row.id}>Apply</Button>
-          </Popconfirm>
+          </ApplyPlanConfirm>
         </div>
       );
     }
@@ -287,18 +283,13 @@ const PlanTabs = ({
                 ? "A plan is waiting for your approval"
                 : `${staged.length} plans are waiting for your approval`}
             </div>
-            <div className="fs-8 mt-1">Nothing changes on your campaigns until you apply it.</div>
+            <div className="fs-8 mt-1">Until you apply it, Autopilot only cuts wasted spend and raises no bids.</div>
           </div>
           <div className="d-flex align-items-center gap-2 flex-shrink-0">
             <Button onClick={() => onReview(staged[0].id)}>Review</Button>
-            <Popconfirm
-              title="Apply this plan?"
-              description="The strategies in it start managing bids on your campaigns."
-              okText="Apply"
-              onConfirm={() => onApply(staged[0].id)}
-            >
+            <ApplyPlanConfirm onApply={(autoNext) => onApply(staged[0].id, autoNext)}>
               <Button type="primary" loading={applyingId === staged[0].id}>Apply</Button>
-            </Popconfirm>
+            </ApplyPlanConfirm>
           </div>
         </div>
       )}
