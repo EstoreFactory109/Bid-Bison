@@ -41,7 +41,7 @@ vi.mock('../../repositories/change-event.repository.js', () => ({
   },
 }));
 
-import { budgetPacerService, reportsTooOld } from '../../services/budget-pacer.service.js';
+import { budgetPacerService, capReachedNotice, reportsTooOld } from '../../services/budget-pacer.service.js';
 import { autopilotRepository } from '../../repositories/autopilot.repository.js';
 import { queueAutopilotNotice } from '../../queues/email-sequence.queue.js';
 import { changeEventRepository } from '../../repositories/change-event.repository.js';
@@ -117,11 +117,22 @@ describe('monthly budget in "Ask me first"', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
-  it('"Do it for me" acts on its own as before', async () => {
+  it('"Do it for me" acts on its own and tells the seller once a month that spend goes down', async () => {
     const send = setup('auto', 300, true);
     await budgetPacerService.run('9', 'db', 'A1F83G8C2ARO7P', TODAY);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(queueAutopilotNotice).not.toHaveBeenCalled();
+    expect(queueAutopilotNotice).toHaveBeenCalledWith('9', expect.objectContaining({ subject: expect.stringMatching(/ad spend will go down/) }), 'autopilot-budget-cap-9-A1F83G8C2ARO7P-2026-11');
+  });
+
+  it('the cap email says spend goes down, it resets on the 1st, and where to change it', () => {
+    const floor = capReachedNotice('£298.08', '£300.00', 'floor', '£1.00');
+    const text = floor.paragraphs.join(' ');
+    expect(text).toMatch(/£298.08 of your £300.00/);
+    expect(text).toMatch(/minimum budget of £1.00 a day until the 1st/);
+    expect(text).toMatch(/resets/);
+    expect(text).toMatch(/Autopilot page/);
+    expect(capReachedNotice('£1', '£2', 'pause', null).paragraphs[1]).toMatch(/paused until the 1st/);
+    expect(JSON.stringify(floor)).not.toContain('—');
   });
 
   it('reports too old: changes nothing and says it is on hold (account 668, Dec 2026)', async () => {

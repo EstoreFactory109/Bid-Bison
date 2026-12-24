@@ -45,7 +45,7 @@ import { ymd, addDays } from '../utils/time.util.js';
 import { DATA_STALE_DAYS } from '../utils/ai-check.util.js';
 import { round2 } from '../utils/number.util.js';
 import { NEWEST_REPORT_DAY_SQL } from '../utils/report-day-sql.util.js';
-import { queueAutopilotNotice } from '../queues/email-sequence.queue.js';
+import { queueAutopilotNotice, type AutopilotNotice } from '../queues/email-sequence.queue.js';
 import { isBreakerPause } from '../utils/autopilot-guard.util.js';
 import {
   planDay, planTopUps, stockFactorOf, TOPUP_RESERVE_PCT, TOPUP_LOCAL_HOURS,
@@ -159,6 +159,26 @@ export function capAction(pace: Pick<MonthPace, 'status' | 'tight'>, pauseAtCap:
  * on Amazon, and the pacer would hand out money that is already gone (account 668, Dec 2026:
  * data fetch stopped on 30 Nov, "Spent $0.00 of $40000", 567 budgets about to change). Pure.
  */
+/**
+ * The email when the monthly budget is used up (Dec 2026 wording): spend goes down until the 1st,
+ * the budget resets then, and the Autopilot page is where to change it. Pure, for the tests.
+ */
+export function capReachedNotice(spent: string, cap: string, step: 'floor' | 'pause', minBudget: string | null): AutopilotNotice {
+  return {
+    logAs: 'Autopilot monthly budget reached',
+    subject: 'Your monthly ad budget is used up, so your ad spend will go down',
+    heading: 'Your monthly ad budget is used up',
+    paragraphs: [
+      `Autopilot's campaigns have spent ${spent} of your ${cap} monthly budget.`,
+      step === 'pause'
+        ? 'To keep within it, the campaigns Autopilot manages are paused until the 1st, so your ad spend will go down until then.'
+        : `To keep within it, every campaign Autopilot manages now runs on the minimum budget of ${minBudget} a day until the 1st, so your ad spend will go down until then. They keep a little visibility instead of stopping.`,
+      'The AI is not raising any bids until then. Your other campaigns are not affected.',
+      'On the 1st your budget resets and Autopilot shares it out again for the new month. To change your monthly budget or anything else, go to the Autopilot page.',
+    ],
+  };
+}
+
 export function reportsTooOld(newestDay: string | null, today: Date): boolean {
   if (!newestDay) return true;
   return newestDay < addDays(ymd(today), -1 - DATA_STALE_DAYS);
@@ -376,6 +396,8 @@ export const budgetPacerService = {
         marketplace_id: marketplaceId, kind: 'budget_cap_reached',
         detail: { ...pace, action: 'pause', message: msg }, message: msg,
       });
+      // Once a month: the day the campaigns were paused (later runs find nothing left to pause).
+      if (act && paused > 0) await this.capReachedEmail(userId, marketplaceId, capReachedNotice(money(pace.spent), money(cap), 'pause', null), pace.month);
       return 'cap reached';
     }
 
@@ -418,18 +440,7 @@ export const budgetPacerService = {
         marketplace_id: marketplaceId, kind: 'budget_cap_reached',
         detail: { ...pace, floor: true, action: 'floor', message: msg }, message: msg,
       });
-      if (act && firstThisMonth) {
-        await queueAutopilotNotice(userId, {
-          logAs: 'Autopilot monthly budget reached',
-          subject: 'Your monthly ad budget is used up',
-          heading: 'Your monthly ad budget is used up',
-          paragraphs: [
-            `Autopilot's campaigns have spent ${money(pace.spent)} of your ${money(cap)} monthly budget.`,
-            `To keep within it, every campaign Autopilot manages now runs on the minimum budget of ${money(minBudget)} a day until the 1st, so they keep a little visibility instead of stopping. The AI is not raising any bids until then.`,
-            'On the 1st, the budgets are shared out again for the new month. To spend more this month, raise the monthly budget on the Autopilot page.',
-          ],
-        }, `autopilot-budget-floor-${userId}-${marketplaceId}-${pace.month}`);
-      }
+      if (act && firstThisMonth) await this.capReachedEmail(userId, marketplaceId, capReachedNotice(money(pace.spent), money(cap), 'floor', money(minBudget)), pace.month);
       logger.info(`budget-pacer: ${act ? 'live' : 'practice'} floor userId=${userId} mkt=${marketplaceId} spent=${pace.spent}/${cap} changes=${changes.length}`);
       return 'cap reached (minimum budgets)';
     }
@@ -628,6 +639,12 @@ export const budgetPacerService = {
     });
     logger.info(`budget-pacer: top-up userId=${userId} mkt=${marketplaceId} room=${round2(room)} campaigns=${sent} extra=${round2(extra)}`);
     return 'topped up';
+  },
+
+  /** The cap-reached email, one per account, marketplace and month (job id). Best-effort. */
+  async capReachedEmail(userId: string, marketplaceId: string, notice: AutopilotNotice, month: string): Promise<void> {
+    await queueAutopilotNotice(userId, notice, `autopilot-budget-cap-${userId}-${marketplaceId}-${month}`)
+      .catch((err: unknown) => logger.warn(`budget-pacer: cap email failed userId=${userId} mkt=${marketplaceId}: ${err instanceof Error ? err.message : String(err)}`));
   },
 
   /**
