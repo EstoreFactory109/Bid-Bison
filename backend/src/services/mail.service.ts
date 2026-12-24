@@ -3231,7 +3231,9 @@ export async function sendAiWeeklySummaryEmail(
       logAs: AI_WEEKLY_SUMMARY_EMAIL_NAME,
       // A plan waiting always leads: the waste cuts made meanwhile must not read as the AI being at work.
       subject: waiting
-        ? 'Approval needed: your Autopilot plan is still waiting for you'
+        ? (totalChanges > 0
+          ? `Autopilot cut wasted spend with ${num(totalChanges)} changes this week. Your plan still needs your approval`
+          : 'Approval needed: your Autopilot plan is still waiting for you')
         : `eStore Factory made ${num(totalChanges)} changes for you this week`,
       html: sequenceBase('Your weekly automation summary', body, userId != null ? unsubscribeUrl(userId) : undefined),
       listUnsubUrl: userId != null ? unsubscribeUrl(userId) : undefined,
