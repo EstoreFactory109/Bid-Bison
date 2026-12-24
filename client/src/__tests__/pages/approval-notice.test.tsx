@@ -14,7 +14,7 @@ vi.mock("../../core/api/httpClient", () => ({ httpClient: { get: (...a: unknown[
 import { GlobalContext } from "../../commonContext";
 import { ApprovalPanel, approvalLines } from "../../component/ai-activity/approval-notice";
 
-const waiting = { plan: { id: 3, campaigns: 1, since: 0 }, budget: { action: "floor", message: "x" } };
+const waiting = { plan: { id: 3, campaigns: 1, since: 0 } };
 const reply = (approval: unknown) => ({
   status: true,
   data: { data: { active: false, active_strategies: 0, autopilot_on: true, running: false, last_check: null, next_check_at: null, total_checks: 0, outcomes: { worked: 0, flat: 0, worse: 0 }, approval } },
@@ -35,8 +35,8 @@ describe("approvalLines", () => {
     expect(approvalLines(null)).toEqual([]);
     const lines = approvalLines(waiting as never);
     expect(lines[0]).toBe("Autopilot has a plan for 1 campaign waiting for your approval.");
-    expect(lines[1]).toMatch(/monthly budget/);
-    expect(approvalLines({ plan: { id: 1, campaigns: null, since: 0 }, budget: null })[0]).toMatch(/your campaigns/);
+    expect(lines).toHaveLength(1);
+    expect(approvalLines({ plan: { id: 1, campaigns: null, since: 0 } })[0]).toMatch(/your campaigns/);
   });
 });
 

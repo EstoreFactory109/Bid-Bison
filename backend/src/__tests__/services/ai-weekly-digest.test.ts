@@ -34,7 +34,7 @@ vi.mock('../../repositories/advertising.repository.js', () => ({
   advertisingRepository: { getCampaignMetricsSnapshot: vi.fn() },
 }));
 vi.mock('../../services/autopilot-approval.service.js', () => ({
-  autopilotApprovalService: { planWaiting: vi.fn() },
+  autopilotApprovalService: { planWaiting: vi.fn(), whileWaiting: vi.fn(async () => ({ guarded: 14, blocks: true, cap: false })) },
 }));
 
 const { aiWeeklyDigestService } = await import('../../services/ai-weekly-digest.service.js');
@@ -143,7 +143,9 @@ describe('build, a quiet week', () => {
     // Nothing changed because the plan was never approved: that is exactly what to tell them.
     vi.mocked(autopilotApprovalService.planWaiting).mockResolvedValueOnce({ id: 9, campaigns: 14, since: 0 });
     const d = await aiWeeklyDigestService.build(DB, MKT);
-    expect(d?.approval_waiting).toEqual({ campaigns: 14 });
+    expect(d?.approval_waiting?.campaigns).toBe(14);
+    // And what Autopilot does meanwhile: cuts waste, raises nothing.
+    expect(d?.approval_waiting?.meanwhile).toMatch(/clicks but no sales.*raises no bids/);
     expect(d?.bid_changes).toBe(0);
   });
 

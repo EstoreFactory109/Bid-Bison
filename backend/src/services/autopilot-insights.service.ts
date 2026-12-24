@@ -21,7 +21,8 @@ import { appSettingsRepository } from '../repositories/app-settings.repository.j
 import { changeHistoryService } from './change-history.service.js';
 import { flattenBuckets, sumKpi, NO_DATA_ERROR } from './autopilot.service.js';
 import { budgetPacerService } from './budget-pacer.service.js';
-import { planAwaitsApproval } from '../utils/autopilot-approval.util.js';
+import { planAwaitsApproval, whileWaitingText, type WhileWaiting } from '../utils/autopilot-approval.util.js';
+import { autopilotApprovalService } from './autopilot-approval.service.js';
 import { daysWithData, hasCoverage, latestReportDate } from './strategy-insights.service.js';
 import { jitterDay, jitterMinute } from './scheduler.service.js';
 import { currencySymbolFor } from '../utils/marketplace.data.js';
@@ -53,6 +54,8 @@ export interface StatusInput {
   nextCheckAt: number | null;
   /** The account's next 48-hour AI bid check (nextAiCheckAt). */
   nextAiCheckAt?: number | null;
+  /** Ask me first: what Autopilot does while the plan waits (autopilotApprovalService.whileWaiting). */
+  whileWaiting?: WhileWaiting | null;
   now: number;
 }
 
@@ -167,7 +170,7 @@ export function statusOf(i: StatusInput): AutopilotStatus {
     };
   }
   if (planAwaitsApproval(s, p)) {
-    return { ...base, state: 'needs_approval', tone: 'orange', title: 'Your plan is ready. Approve it to start.', detail: 'Nothing changes on Amazon until you say yes.' };
+    return { ...base, state: 'needs_approval', tone: 'orange', title: 'Your plan is ready. Approve it to start.', detail: whileWaitingText(i.whileWaiting ?? null) };
   }
   if (p.status === 'failed' && i.activeStrategies === 0) {
     return { ...base, state: 'failed', tone: 'red', title: 'Autopilot could not start its plan.', detail: p.error ?? 'Press "Check now" to try again.' };
@@ -275,6 +278,8 @@ export const autopilotInsightsService = {
         ? nextWeeklyCheck(userId, marketplaceId, now) : null,
       nextAiCheckAt: settings && settings.mode !== 'off' && settings.paused_at == null && activeStrategies > 0
         ? nextAiCheckAt((await lastScheduledCheckAt(getTenantPool(dbName), marketplaceId)) ?? null, now) : null,
+      whileWaiting: planAwaitsApproval(settings, latestPlan)
+        ? await autopilotApprovalService.whileWaiting(dbName, marketplaceId).catch(() => null) : null,
       now,
     });
   },

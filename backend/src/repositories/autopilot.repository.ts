@@ -758,7 +758,62 @@ export const autopilotRepository = {
         if (Number.isFinite(n)) owned.add(n);
       }
     }
+    // The waste guard's strategies (Ask me first, before approval) are Autopilot's too: pause and
+    // switching off stop them, the weekly summary counts their changes, activating a plan replaces them.
+    for (const id of await this.wasteGuardIds(dbName, marketplaceId)) owned.add(id);
     return owned;
+  },
+
+  /** Ids of Autopilot's harvesting rule of a marketplace (one, or none). */
+  async harvestRuleIds(dbName: string, marketplaceId: string): Promise<number[]> {
+    const names = nameInClause(HARVEST_RULE_NAMES);
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT id FROM master_rule_data
+        WHERE rule_type = 'search_term' AND marketplace_id = ? AND ${names.sql} AND deleted_at IS NULL`,
+      [marketplaceId, ...names.params],
+    );
+    return (rows as RowDataPacket[]).map((r) => Number(r['id'])).filter((n) => n > 0);
+  },
+
+  /** Master ids of the waste guard (settings.waste_guard_ids). Empty when unset or unreadable (column not added yet). */
+  async wasteGuardIds(dbName: string, marketplaceId?: string): Promise<number[]> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT waste_guard_ids FROM autopilot_settings ${marketplaceId ? 'WHERE marketplace_id = ?' : ''}`,
+      marketplaceId ? [marketplaceId] : [],
+    ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+    const out: number[] = [];
+    for (const r of rows as RowDataPacket[]) {
+      for (const id of safeJsonArray(r['waste_guard_ids'])) {
+        const n = Number(id);
+        if (Number.isFinite(n) && n > 0) out.push(n);
+      }
+    }
+    return out;
+  },
+
+  /** Campaigns the switched-on waste guard strategies run on (0 when none). */
+  async wasteGuardCampaigns(dbName: string, marketplaceId: string): Promise<number> {
+    const ids = await this.wasteGuardIds(dbName, marketplaceId);
+    if (!ids.length) return 0;
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT campaign_list FROM master_rule_data
+        WHERE id IN (${ids.map(() => '?').join(',')}) AND rule_status = 'ACTIVE' AND deleted_at IS NULL`,
+      ids,
+    );
+    const campaigns = new Set<string>();
+    for (const r of rows as RowDataPacket[]) {
+      let list: unknown = r['campaign_list'];
+      if (typeof list === 'string') { try { list = JSON.parse(list); } catch { list = null; } }
+      if (list && typeof list === 'object') for (const id of Object.keys(list)) campaigns.add(id);
+    }
+    return campaigns.size;
+  },
+
+  async setWasteGuardIds(dbName: string, marketplaceId: string, ids: number[]): Promise<void> {
+    await getTenantPool(dbName).query(
+      `UPDATE autopilot_settings SET waste_guard_ids = ? WHERE marketplace_id = ?`,
+      [ids.length ? JSON.stringify(ids) : null, marketplaceId],
+    );
   },
 
   /**
@@ -858,6 +913,23 @@ export const autopilotRepository = {
     let detail: unknown = null;
     try { detail = r['detail'] ? JSON.parse(String(r['detail'])) : null; } catch { detail = null; }
     return { kind: String(r['kind']), created_at: Number(r['created_at']), detail };
+  },
+
+  /**
+   * When the seller's current run of unapproved plans began: the first plan_ready line after
+   * the last applied one (Ask me first). Null when no plan has been made since an approval, or
+   * the diary cannot be read.
+   */
+  async waitingStreakSince(dbName: string, marketplaceId: string): Promise<number | null> {
+    const [rows] = await getTenantPool(dbName).query<RowDataPacket[]>(
+      `SELECT MIN(created_at) AS since FROM autopilot_events
+        WHERE marketplace_id = ? AND kind = 'plan_ready'
+          AND created_at > COALESCE((SELECT MAX(created_at) FROM autopilot_events
+                                      WHERE marketplace_id = ? AND kind = 'applied'), 0)`,
+      [marketplaceId, marketplaceId],
+    ).catch(() => [[] as RowDataPacket[], null] as [RowDataPacket[], null]);
+    const since = (rows as RowDataPacket[])[0]?.['since'];
+    return since == null ? null : Number(since);
   },
 
   /** The newest plan for a marketplace, for the status banner. */

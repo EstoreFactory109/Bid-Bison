@@ -617,6 +617,72 @@ export const RULE_PRESETS: RulePreset[] = [
 ];
 
 /** Default hard guardrails (PDF: floor $0.20, ceiling $2.50). */
+/**
+ * Autopilot "Ask me first" before the seller approves a plan: only the no-sale cut of each ad
+ * type (the same tier the full strategies carry: maintain_acos M4, sb_protect_profit Kill waste,
+ * sd_contextual Cut waste), so wasted spend comes down from the start and nothing is raised.
+ * Created by autopilotWasteGuardService only: NOT in RULE_PRESETS, so the planner, the AI
+ * Strategies catalog and the prompt never offer them. Found by key and name like any preset.
+ */
+export const WASTE_GUARD_PRESETS: RulePreset[] = [
+  {
+    key: 'waste_guard_sp',
+    name: 'Cut Wasted Spend (Autopilot)',
+    tagline: 'Lowers bids on keywords that spend with no sales. Raises nothing.',
+    description: 'Runs while an Autopilot plan waits for your approval.',
+    runEveryDays: 2,
+    lookbackDays: 30,
+    tiers: [{
+      code: 'W1', label: 'No-convert waste',
+      criteria: [
+        { attribute: 'clicks', operator: '>=', value: 20 },
+        { attribute: 'unit_ordered', operator: '=', value: 0 },
+      ],
+      action: { type: 'DECREASE', value: 20, valueType: 'PERCENTAGE' },
+    }],
+  },
+  {
+    key: 'waste_guard_sb',
+    name: 'SB · Cut Wasted Spend (Autopilot)',
+    adType: 'SPONSORED_BRANDS',
+    tagline: 'Lowers bids on keywords that spend with no sales. Raises nothing.',
+    description: 'Runs while an Autopilot plan waits for your approval.',
+    runEveryDays: 2,
+    lookbackDays: 30,
+    tiers: [{
+      code: 'W1', label: 'Kill waste',
+      criteria: [
+        { attribute: 'clicks', operator: '>=', value: 12 },
+        { attribute: 'unit_ordered', operator: '=', value: 0 },
+      ],
+      action: { type: 'DECREASE', value: 20, valueType: 'PERCENTAGE' },
+    }],
+  },
+  {
+    key: 'waste_guard_sd',
+    name: 'SD · Cut Wasted Spend (Autopilot)',
+    adType: 'SPONSORED_DISPLAY',
+    tagline: 'Lowers bids on targets that spend with no sales. Raises nothing.',
+    description: 'Runs while an Autopilot plan waits for your approval.',
+    runEveryDays: 2,
+    lookbackDays: 30,
+    tiers: [{
+      code: 'W1', label: 'Cut waste',
+      criteria: [
+        { attribute: 'clicks', operator: '>=', value: 15 },
+        { attribute: 'unit_ordered', operator: '=', value: 0 },
+      ],
+      action: { type: 'DECREASE', value: 20, valueType: 'PERCENTAGE' },
+    }],
+  },
+];
+
+/** The guard preset for an ad type (SP when unknown). */
+export function wasteGuardPresetFor(adType: string | null | undefined): RulePreset {
+  const t = String(adType ?? '').toUpperCase();
+  return WASTE_GUARD_PRESETS.find((p) => (p.adType ?? 'SPONSORED_PRODUCTS') === t) ?? WASTE_GUARD_PRESETS[0]!;
+}
+
 export const PRESET_DEFAULT_BID_FLOOR = 0.2;
 export const PRESET_DEFAULT_BID_CEILING = 2.5;
 
@@ -628,11 +694,11 @@ export const PRESET_DEFAULT_BID_CEILING = 2.5;
 export function getPresetByName(name: string | null | undefined): RulePreset | undefined {
   if (!name) return undefined;
   const want = strategyNameKey(name);
-  return RULE_PRESETS.find((p) => strategyNameKey(p.name) === want);
+  return [...RULE_PRESETS, ...WASTE_GUARD_PRESETS].find((p) => strategyNameKey(p.name) === want);
 }
 
 export function getPresetByKey(key: string): RulePreset | undefined {
-  return RULE_PRESETS.find((p) => p.key === key);
+  return RULE_PRESETS.find((p) => p.key === key) ?? WASTE_GUARD_PRESETS.find((p) => p.key === key);
 }
 
 /** Catalog shape sent to the dashboard (no internal threshold encoding leaked as logic). */

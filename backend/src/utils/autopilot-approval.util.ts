@@ -7,16 +7,19 @@
  * for weeks, nothing running). One rule decides "waiting" for every surface: the page banner
  * (statusOf), the header pill and corner panel (ai-activity summary), the emails and the
  * weekly summary.
+ *
+ * While a plan waits Autopilot is not idle (Dec 2026): it cuts wasted spend (the waste guard,
+ * blocking wasted search terms) and keeps the monthly budget, and raises nothing. The words
+ * below say only what is really switched on (whileWaitingText).
  */
 import type { AutopilotNotice } from '../queues/email-sequence.queue.js';
 
-/** A staged plan nobody has looked at gets one reminder email this many days after it was staged. */
-export const REMIND_AFTER_DAYS = 3;
-
-/** Diary kind written when the reminder is sent: the latch that keeps it to one per plan. */
-export const APPROVAL_REMINDER_KIND = 'approval_reminder';
-
-export type PacerAction = 'pace' | 'floor' | 'pause';
+/**
+ * Each new plan is emailed while the seller's run of unapproved plans is younger than this.
+ * After it the emails stop; the weekly AI summary keeps reminding them, with what the waste
+ * cuts did.
+ */
+export const APPROVAL_EMAIL_STOP_DAYS = 14;
 
 export interface PlanWaiting {
   id: number;
@@ -26,14 +29,18 @@ export interface PlanWaiting {
   since: number;
 }
 
-export interface BudgetWaiting {
-  action: PacerAction;
-  message: string;
+export interface ApprovalWaiting {
+  plan: PlanWaiting;
 }
 
-export interface ApprovalWaiting {
-  plan: PlanWaiting | null;
-  budget: BudgetWaiting | null;
+/** What Autopilot does on its own while a plan waits; each part only when it is switched on. */
+export interface WhileWaiting {
+  /** Campaigns the waste guard cuts wasted spend on. */
+  guarded: number;
+  /** Search terms that waste money are blocked (the seller's "block" switch). */
+  blocks: boolean;
+  /** A monthly budget is set, so it is kept. */
+  cap: boolean;
 }
 
 /** The plan banner's rule: Autopilot on "Ask me first", not paused, newest plan staged. */
@@ -44,58 +51,38 @@ export function planAwaitsApproval(
   return !!settings && settings.mode === 'suggest' && settings.paused_at == null && plan?.status === 'staged';
 }
 
-/**
- * The monthly budget pacer's open question, read from its last diary line: only while the
- * pacer asks ("Ask me first" and live), the line asked something, and it is this month's.
- */
-export function budgetWaitingOf(
-  asks: boolean,
-  lastDetail: { message?: string; asks?: boolean; action?: PacerAction; month?: string } | null,
-  month: string,
-): BudgetWaiting | null {
-  return asks && lastDetail?.asks && lastDetail.action && lastDetail.month === month
-    ? { action: lastDetail.action, message: lastDetail.message ?? '' }
-    : null;
-}
-
-/** Nothing waiting is null, so a caller can test the whole thing at once. */
-export function approvalOf(plan: PlanWaiting | null, budget: BudgetWaiting | null): ApprovalWaiting | null {
-  return plan || budget ? { plan, budget } : null;
-}
-
-/** The reminder is due once, REMIND_AFTER_DAYS after staging. */
-export function reminderDue(plan: PlanWaiting, nowSec: number, alreadyReminded: boolean): boolean {
-  return !alreadyReminded && nowSec - plan.since >= REMIND_AFTER_DAYS * 86_400;
+/** A new plan is emailed while the waiting run started under APPROVAL_EMAIL_STOP_DAYS ago (unknown start = now). */
+export function approvalEmailDue(streakSince: number | null, nowSec: number): boolean {
+  return streakSince == null || nowSec - streakSince < APPROVAL_EMAIL_STOP_DAYS * 86_400;
 }
 
 const campaignsText = (n: number | null): string =>
   n == null ? 'your campaigns' : `${n.toLocaleString('en-US')} campaign${n === 1 ? '' : 's'}`;
 
-/** The email sent when a plan is staged ('ready') and the one reminder after it ('reminder'). */
-export function planApprovalNotice(
-  kind: 'ready' | 'reminder', campaigns: number | null, marketplaceName: string, nowSec: number, since: number,
-): AutopilotNotice {
-  const days = Math.max(1, Math.floor((nowSec - since) / 86_400));
-  const where = campaignsText(campaigns);
-  return kind === 'ready'
-    ? {
-      logAs: 'Autopilot plan, approval needed',
-      subject: `Your Autopilot plan for ${marketplaceName} is ready: approve it to start`,
-      heading: 'Your Autopilot plan is ready',
-      paragraphs: [
-        `Autopilot has a plan for ${where} on ${marketplaceName}.`,
-        'You chose "Ask me first", so nothing changes on Amazon until you approve it. Until then Autopilot is not managing these campaigns.',
-        'Open the Autopilot page to review the plan, then approve or discard it.',
-      ],
-    }
-    : {
-      logAs: 'Autopilot plan, approval reminder',
-      subject: `Reminder: your Autopilot plan for ${marketplaceName} is still waiting`,
-      heading: 'Your Autopilot plan is still waiting',
-      paragraphs: [
-        `The plan Autopilot made for ${where} on ${marketplaceName} has been waiting for your approval for ${days} day${days === 1 ? '' : 's'}.`,
-        'Nothing has changed on Amazon, and Autopilot is not managing these campaigns until you approve it.',
-        'Open the Autopilot page to review it. If you would rather Autopilot acted without asking, switch it to "Do it for me" in Change settings.',
-      ],
-    };
+/**
+ * One sentence: what Autopilot does until the seller approves. Shared by the email, the weekly
+ * summary box and the page banner, so they never disagree.
+ */
+export function whileWaitingText(w: WhileWaiting | null): string {
+  const parts: string[] = [];
+  if (w?.guarded) parts.push(`lowers bids on keywords that get clicks but no sales (${campaignsText(w.guarded)})`);
+  if (w?.blocks) parts.push('blocks search terms that waste money');
+  if (w?.cap) parts.push('keeps your monthly budget');
+  if (!parts.length) return 'Nothing changes on Amazon until you approve it.';
+  const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
+  return `Until you approve it, Autopilot only ${list}. It raises no bids.`;
+}
+
+/** The email sent when a plan is staged. */
+export function planApprovalNotice(campaigns: number | null, marketplaceName: string, w: WhileWaiting | null): AutopilotNotice {
+  return {
+    logAs: 'Autopilot plan, approval needed',
+    subject: `Your Autopilot plan for ${marketplaceName} is ready: approve it to start`,
+    heading: 'Your Autopilot plan is ready',
+    paragraphs: [
+      `Autopilot has a plan for ${campaignsText(campaigns)} on ${marketplaceName}. You chose "Ask me first", so it waits for your OK.`,
+      whileWaitingText(w),
+      'Open the Autopilot page to review the plan, then approve or discard it. If you would rather Autopilot acted without asking, switch it to "Do it for me" in Change settings.',
+    ],
+  };
 }

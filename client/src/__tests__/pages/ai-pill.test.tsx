@@ -75,7 +75,7 @@ describe("AiPill", () => {
   });
 
   it("Ask me first with a plan waiting: amber approval pill that opens the Autopilot page, even with nothing running", async () => {
-    get.mockResolvedValue(summary({ active: false, active_strategies: 0, approval: { plan: { id: 4, campaigns: 12, since: 0 }, budget: null } }));
+    get.mockResolvedValue(summary({ active: false, active_strategies: 0, approval: { plan: { id: 4, campaigns: 12, since: 0 } } }));
     draw();
     const btn = await screen.findByRole("button", { name: /approval needed/ });
     expect(screen.queryByText("AI active")).not.toBeInTheDocument();

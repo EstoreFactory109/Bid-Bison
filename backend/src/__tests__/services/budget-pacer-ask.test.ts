@@ -1,6 +1,6 @@
 /**
- * "Ask me first" and the monthly budget (naturelanytime, Nov 2026): in suggest mode the pacer
- * changes nothing on Amazon on its own, records what it would do, and runs it once on approve().
+ * The monthly budget pacer. "Ask me first" keeps the cap like "Do it for me" since Dec 2026
+ * (it used to wait for the seller's OK); only the afternoon top-ups are "Do it for me" only.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -82,53 +82,30 @@ describe('monthly budget in "Ask me first"', () => {
   beforeEach(() => { process.env['AUTOPILOT_BUDGET_PACER_LIVE'] = 'true'; vi.clearAllMocks(); });
   afterEach(() => { delete process.env['AUTOPILOT_BUDGET_PACER_LIVE']; vi.restoreAllMocks(); });
 
-  it('at the cap with pause on: nothing paused, the step waits for the seller and one email asks', async () => {
+  it('at the cap with pause on: Ask me first pauses like Do it for me, no approval asked (Dec 2026)', async () => {
     const send = setup('suggest', 300, true);
     await budgetPacerService.run('9', 'db', 'A1F83G8C2ARO7P', TODAY);
-    expect(send).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
     const ev = lastEvent();
     expect(ev.kind).toBe('budget_cap_reached');
-    expect(ev.detail['asks']).toBe(true);
-    expect(ev.detail['action']).toBe('pause');
-    expect(ev.message).toMatch(/Waiting for your OK/);
-    expect(ev.message).toMatch(/would pause 2 campaign/);
-    expect(queueAutopilotNotice).toHaveBeenCalledWith('9', expect.anything(), expect.stringContaining('autopilot-budget-ask-9'));
+    expect(ev.detail['asks']).toBeUndefined();
+    expect(ev.message).toMatch(/Autopilot paused 2 campaign/);
+    expect(queueAutopilotNotice).not.toHaveBeenCalledWith('9', expect.anything(), expect.stringContaining('autopilot-budget-ask'));
   });
 
-  it('at the cap with pause off: no minimum budgets sent until approved', async () => {
+  it('at the cap with pause off: minimum budgets are sent in Ask me first too', async () => {
     const send = setup('suggest', 300, false);
     await budgetPacerService.run('9', 'db', 'A1F83G8C2ARO7P', TODAY);
-    expect(send).not.toHaveBeenCalled();
-    expect(lastEvent().detail['action']).toBe('floor');
-    expect(lastEvent().detail['floor']).toBe(false);
-  });
-
-  it('approved: the same step runs on Amazon', async () => {
-    const send = setup('suggest', 300, true);
-    await budgetPacerService.run('9', 'db', 'A1F83G8C2ARO7P', TODAY, { approved: true });
     expect(send).toHaveBeenCalledTimes(1);
-    expect(lastEvent().detail['asks']).toBe(false);
-    expect(lastEvent().message).toMatch(/Autopilot paused 2 campaign/);
+    expect(lastEvent().detail['action']).toBe('floor');
+    expect(lastEvent().detail['floor']).toBe(true);
   });
 
-  it('pacing mid-month waits for the OK too', async () => {
+  it('pacing mid-month runs in Ask me first without waiting', async () => {
     const send = setup('suggest', 100);
     await budgetPacerService.run('9', 'db', 'A1F83G8C2ARO7P', TODAY);
-    expect(send).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
     expect(lastEvent().kind).toBe('budget_paced');
-    expect(lastEvent().detail['asks']).toBe(true);
-  });
-
-  it('does not ask again once nothing is left to change (already on the minimum budget)', async () => {
-    const send = setup('suggest', 300, false);
-    (changeEventRepository.campaigns as ReturnType<typeof vi.fn>).mockResolvedValue(new Map([
-      ['c1', { state: 'ENABLED', budget: 1, ad_type: 'SP', name: 'One' }],
-      ['c2', { state: 'ENABLED', budget: 1, ad_type: 'SP', name: 'Two' }],
-    ]));
-    await budgetPacerService.run('9', 'db', 'A1F83G8C2ARO7P', TODAY);
-    expect(send).not.toHaveBeenCalled();
-    expect(lastEvent().detail['asks']).toBe(false);
-    expect(queueAutopilotNotice).not.toHaveBeenCalled();
   });
 
   it('a safety-check pause keeps the cap instead of handing every budget back', async () => {
@@ -171,14 +148,14 @@ describe('monthly budget in "Ask me first"', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('"Do it for me" keeps money back for the afternoon top-ups; an approved "Ask me first" does not', async () => {
+  it('"Do it for me" keeps money back for the afternoon top-ups; "Ask me first" does not', async () => {
     setup('auto', 100);
     await budgetPacerService.run('9', 'db', 'A1F83G8C2ARO7P', TODAY);
     expect(budgetPacerService.scheduleTopUps).toHaveBeenCalledTimes(1);
     expect(lastEvent().detail['top_ups']).toBe(true);
     vi.clearAllMocks();
     setup('suggest', 100);
-    await budgetPacerService.run('9', 'db', 'A1F83G8C2ARO7P', TODAY, { approved: true });
+    await budgetPacerService.run('9', 'db', 'A1F83G8C2ARO7P', TODAY);
     expect(budgetPacerService.scheduleTopUps).not.toHaveBeenCalled();
     expect(lastEvent().detail['top_ups']).toBe(false);
   });

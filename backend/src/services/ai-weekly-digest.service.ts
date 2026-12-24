@@ -38,6 +38,7 @@ import { logger } from '../utils/logger.js';
 import { ymd } from '../utils/time.util.js';
 import { HARVEST_CAMPAIGN_CREATED_KIND } from '../utils/harvest-campaign.util.js';
 import { autopilotApprovalService } from './autopilot-approval.service.js';
+import { whileWaitingText } from '../utils/autopilot-approval.util.js';
 
 /** How far back a negated term's wasted spend is counted. */
 const WASTE_LOOKBACK_DAYS = 30;
@@ -77,7 +78,8 @@ export interface AiWeeklyDigest {
   acos: { this_week: number | null; last_week: number | null } | null;
 
   /** An Ask me first plan waiting for the seller's OK (campaign count, null = unknown); null = none. */
-  approval_waiting: { campaigns: number | null } | null;
+  /** Ask me first: the plan waiting, and what Autopilot does meanwhile (whileWaitingText). */
+  approval_waiting: { campaigns: number | null; meanwhile: string } | null;
 }
 
 export const aiWeeklyDigestService = {
@@ -204,7 +206,9 @@ export const aiWeeklyDigestService = {
       // Growth only. See the note at the top of this file.
       sales_growth: sales && sales.pct > 0 ? sales : null,
       acos: sales ? { this_week: sales.acos_this, last_week: sales.acos_last } : null,
-      approval_waiting: waitingPlan ? { campaigns: waitingPlan.campaigns } : null,
+      approval_waiting: waitingPlan
+        ? { campaigns: waitingPlan.campaigns, meanwhile: whileWaitingText(await autopilotApprovalService.whileWaiting(dbName, marketplaceId).catch(() => null)) }
+        : null,
     };
   },
 };

@@ -21,7 +21,6 @@ export function approvalLines(a: AiApproval | null | undefined): string[] {
     const n = a.plan.campaigns;
     lines.push(`Autopilot has a plan for ${n == null ? "your campaigns" : `${n.toLocaleString("en-US")} campaign${n === 1 ? "" : "s"}`} waiting for your approval.`);
   }
-  if (a.budget) lines.push("Your monthly budget needs your OK before Autopilot changes campaign budgets.");
   return lines;
 }
 
@@ -93,7 +92,7 @@ export function ApprovalPanel() {
       </div>
       <div className="px-5 pb-2">
         {lines.map((l) => <p key={l} className="fs-7 text-gray-700 mb-2">{l}</p>)}
-        <p className="fs-8 text-muted mb-2">You chose "Ask me first", so nothing changes on Amazon until you approve.</p>
+        <p className="fs-8 text-muted mb-2">You chose "Ask me first". Until you approve, Autopilot only cuts wasted spend and raises no bids.</p>
       </div>
       <div className="d-flex justify-content-end gap-4 px-5 py-3" style={{ borderTop: "1px solid var(--color-border)" }}>
         <button type="button" className="btn btn-sm btn-light" onClick={hideForToday}>Later</button>

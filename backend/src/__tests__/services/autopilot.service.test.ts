@@ -43,6 +43,11 @@ vi.mock('../../repositories/autopilot.repository.js', () => ({
     addEvent: vi.fn(async () => undefined),
     lastEventOfKind: vi.fn(async () => null),
     campaignsAdvertising: vi.fn(async () => []),
+    wasteGuardIds: vi.fn(async () => []),
+    setWasteGuardIds: vi.fn(async () => undefined),
+    wasteGuardCampaigns: vi.fn(async () => 0),
+    harvestRuleIds: vi.fn(async () => []),
+    waitingStreakSince: vi.fn(async () => null),
   },
 }));
 
@@ -224,6 +229,32 @@ beforeEach(() => {
 });
 
 // ── Tests ────────────────────────────────────────────────────────────────────
+
+describe('Ask me first: wasted spend comes down while the plan waits (Dec 2026)', () => {
+  it('a staged plan in suggest mode switches on the waste guard over its campaigns; the plan stays staged', async () => {
+    const r = await autopilotService.generatePlan(USER, DB, MKT, 'weekly');
+    expect(r.status).toBe('staged');
+    const guard = vi.mocked(rulePresetService.bulkApplyPreset).mock.calls
+      .map((c) => c[1] as { preset_key: string; activate?: boolean; run_now?: boolean })
+      .filter((c) => c.preset_key.startsWith('waste_guard_'));
+    expect(guard.length).toBeGreaterThan(0);
+    for (const g of guard) { expect(g.activate).toBe(true); expect(g.run_now).toBe(false); }
+    // The plan's own strategies are still staged switched off.
+    const planStrategies = vi.mocked(rulePresetService.bulkApplyPreset).mock.calls
+      .map((c) => c[1] as { preset_key: string; activate?: boolean })
+      .filter((c) => !c.preset_key.startsWith('waste_guard_'));
+    expect(planStrategies.every((c) => c.activate !== true)).toBe(true);
+    expect(autopilotRepository.setWasteGuardIds).toHaveBeenCalled();
+  });
+
+  it('Do it for me never creates the guard', async () => {
+    vi.mocked(autopilotRepository.getSettings).mockResolvedValue(settings({ mode: 'auto' }));
+    // The harness's plan row never reads back as staged, so activation throws; the guard is never reached either way.
+    await autopilotService.generatePlan(USER, DB, MKT, 'weekly').catch(() => null);
+    const keys = vi.mocked(rulePresetService.bulkApplyPreset).mock.calls.map((c) => (c[1] as { preset_key: string }).preset_key);
+    expect(keys.some((k) => k.startsWith('waste_guard_'))).toBe(false);
+  });
+});
 
 describe('generatePlan, the fallback ladder always writes exactly one plan row', () => {
   it('uses the rule-based planner and makes NO network call when the provider is disabled', async () => {

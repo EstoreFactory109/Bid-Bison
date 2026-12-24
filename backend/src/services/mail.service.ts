@@ -3085,7 +3085,7 @@ export async function sendAiWeeklySummaryEmail(
     sales_growth: { this_week: number; last_week: number; pct: number } | null;
     acos: { this_week: number | null; last_week: number | null } | null;
     /** Optional: an Ask me first plan waiting for approval (older digests have none). */
-    approval_waiting?: { campaigns: number | null } | null;
+    approval_waiting?: { campaigns: number | null; meanwhile?: string } | null;
   },
   userId?: string | number,
 ): Promise<void> {
@@ -3184,14 +3184,14 @@ export async function sendAiWeeklySummaryEmail(
   const waitingCampaigns = waiting?.campaigns != null
     ? `${num(waiting.campaigns)} campaign${waiting.campaigns === 1 ? '' : 's'}`
     : 'your campaigns';
-  // Shown first: an Ask me first seller whose plan is not approved has nothing else happening.
+  // Shown first: the plan an Ask me first seller has not approved yet, and what runs meanwhile.
   const approvalBlock = waiting
     ? `<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#FEF2F2;border:1px solid #FECACA;border-radius:10px;margin:0 0 22px;">
          <tr><td style="padding:18px 24px;">
            <div style="font-size:11px;font-weight:700;color:#B3261E;text-transform:uppercase;letter-spacing:1px;">Waiting for your approval</div>
            <p style="margin:8px 0 0;font-size:14px;color:#374151;line-height:1.6;">
-             Autopilot has a plan for ${waitingCampaigns}. You chose &ldquo;Ask me first&rdquo;, so nothing changes on Amazon
-             until you approve it on the Autopilot page.
+             Autopilot has a plan for ${waitingCampaigns}. You chose &ldquo;Ask me first&rdquo;, so it waits for you to approve it
+             on the Autopilot page. ${escHtml(waiting.meanwhile ?? 'Nothing changes on Amazon until you approve it.')}
            </p>
          </td></tr>
        </table>`

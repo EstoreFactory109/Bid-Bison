@@ -100,6 +100,8 @@ export const NO_DATA_ERROR = 'NO_DATA: Waiting for your Amazon advertising data 
 // normalizeAsins lives in utils/autopilot-goal.util.ts (pure); re-exported here for existing importers.
 import { DEFAULT_MAX_STEP_PCT, goalProblems, normalizeAsins, normalizeGoalInput } from '../utils/autopilot-goal.util.js';
 import { buildV2Context } from './autopilot-context.service.js';
+import { autopilotWasteGuardService } from './autopilot-waste-guard.service.js';
+import { autopilotApprovalService } from './autopilot-approval.service.js';
 export { normalizeAsins };
 
 /** The account's last 30 days, for the default bid ceiling (autopilotService.bidStats). */
@@ -941,6 +943,9 @@ export const autopilotService = {
     // refuse to propose anything different for 14 days. One ignored plan would quietly
     // suspend planning for a fortnight, which is the opposite of what the guard is for.
     const ownMasterIds = await autopilotRepository.listOwnMasterIds(dbName, marketplaceId);
+    // The waste guard (Ask me first, before approval) is a stopgap, not a strategy the plan chose:
+    // counted as the campaign's current strategy, the churn guard would hold the real one off for 14 days.
+    const guardIds = new Set(await autopilotRepository.wasteGuardIds(dbName, marketplaceId));
 
     const currentByCampaign = new Map<string, { presetKey: string; appliedAt: number }>();
     // Campaigns an ACTIVE strategy covers that Autopilot did NOT create — i.e. ones the
@@ -951,6 +956,7 @@ export const autopilotService = {
 
     for (const s of strategies.records as Array<Record<string, unknown>>) {
       if (String(s['rule_status'] ?? '') !== 'ACTIVE') continue;
+      if (guardIds.has(Number(s['id']))) continue;
       const presetKey = s['preset_key'] ? String(s['preset_key']) : null;
       if (!presetKey) continue;
       const appliedAt = Number(s['updated_at'] ?? s['created_at'] ?? 0);
@@ -1317,16 +1323,20 @@ export const autopilotService = {
       };
     }
 
+    // Ask me first: while the plan waits, wasted spend still comes down on its campaigns.
+    const guarded = await autopilotWasteGuardService.sync(userId, dbName, marketplaceId, settings, validated.plan, snapshot)
+      .catch((err: Error) => { logger.warn(`autopilot: waste guard not synced userId=${userId} plan=${planId}: ${err.message}`); return 0; });
+
     await autopilotRepository.addEvent(dbName, {
       marketplace_id: marketplaceId, kind: 'plan_ready', plan_id: planId,
       detail: { campaigns: validated.plan.assignments.length },
-      message: `Autopilot made a plan for ${validated.plan.assignments.length} campaign(s). It is waiting for your approval.`,
+      message: `Autopilot made a plan for ${validated.plan.assignments.length} campaign(s). It is waiting for your approval.${guarded ? ` Until then it cuts wasted spend on ${guarded} campaign(s) and raises nothing.` : ''}`,
     });
-    // Tell the seller by email: a staged plan used to wait unseen for weeks (Dec 2026). Imported at
-    // call time: the approval service reads budget-pacer, which imports this file.
-    const planCampaigns = validated.plan.assignments.length;
-    await import('./autopilot-approval.service.js')
-      .then(({ autopilotApprovalService }) => autopilotApprovalService.notifyReady(userId, marketplaceId, planId, planCampaigns))
+    // Tell the seller by email: a staged plan used to wait unseen for weeks (Dec 2026). One email
+    // per plan for the first APPROVAL_EMAIL_STOP_DAYS of waiting, then the weekly summary reminds.
+    await autopilotApprovalService.notifyReady(userId, dbName, marketplaceId, planId, validated.plan.assignments.length, {
+      guarded, blocks: settings.negation_enabled === true, cap: settings.monthly_budget_cap != null,
+    })
       .catch((err: unknown) => logger.warn(`autopilot: plan-ready email not queued userId=${userId} plan=${planId}: ${err instanceof Error ? err.message : String(err)}`));
     return { planId, source, status: 'staged', rejections: validated.rejections };
   },
@@ -1427,13 +1437,16 @@ export const autopilotService = {
     settings: AutopilotSettings,
     plan: AutopilotPlan,
     activate: boolean,
+    opts: { blockOnly?: boolean } = {},
   ): Promise<number | null> {
     // The SELLER's switches decide (Autopilot setup, "Keywords" step; both on by default).
     // They used to be ANDed with the model's `enabled`, which the prompt told it to leave off
     // and the rule-based fallback always sets false: That Mouse ran Autopilot for 10+ days
     // with both switches on and not one term was harvested or blocked, while the page said it
     // would. The plan still picks the campaigns and the thresholds.
-    const harvestOn = settings.harvesting_enabled;
+    // blockOnly: Ask me first before any plan was approved. Blocking wasted terms cuts spend, so it
+    // runs from the start; adding keywords spends, so it waits for the seller's OK.
+    const harvestOn = settings.harvesting_enabled && !opts.blockOnly;
     const negateOn  = settings.negation_enabled;
     if (!harvestOn && !negateOn) return null;
 
@@ -1587,7 +1600,11 @@ export const autopilotService = {
     // Harvesting rides along in applied_master_ids on purpose: that is what "Pause
     // Autopilot" and switching the mode off read, so the harvester stops with everything
     // else rather than carrying on alone after the seller thought they had turned it off.
-    const harvestId = await this.syncHarvestingRule(dbName, row.marketplace_id, settings, plan, false)
+    // Ask me first: the rule runs while the plan waits (it used to be switched off by every new
+    // plan, even one the seller had approved before). Blocking only until a plan has been approved.
+    const suggest = settings.mode === 'suggest';
+    const approvedBefore = suggest && (await autopilotRepository.listPlans(dbName, { marketplace_id: row.marketplace_id, status: 'applied' }, 1, 0)).total > 0;
+    const harvestId = await this.syncHarvestingRule(dbName, row.marketplace_id, settings, plan, suggest, { blockOnly: suggest && !approvedBefore })
       .catch((err: Error) => {
         logger.warn(`autopilot: harvesting rule failed plan=${planId}: ${err.message}`);
         return null;
@@ -1634,10 +1651,16 @@ export const autopilotService = {
       .listPlans(dbName, { marketplace_id: marketplaceId, status: 'staged' }, 50, 0)
       .catch(() => ({ rows: [] as AutopilotPlanRow[], total: 0 }));
 
+    // The harvesting rule is one rule per marketplace that every plan points at, rewritten in
+    // place by the plan being staged now: deleting it here lost its history and, in Ask me
+    // first, the blocking it does while plans wait.
+    const shared = new Set(rows.length ? await autopilotRepository.harvestRuleIds(dbName, marketplaceId).catch(() => [] as number[]) : []);
+
     let removed = 0;
     for (const plan of rows) {
       if (plan.id === exceptPlanId) continue;
       for (const masterId of plan.applied_master_ids) {
+        if (shared.has(Number(masterId))) continue;
         await rulePresetService.deleteStrategy(userId, masterId)
           .then(() => { removed += 1; })
           .catch((err: Error) =>
@@ -1689,6 +1712,11 @@ export const autopilotService = {
       await autopilotRepository.updatePlan(dbName, planId, { status: 'applied', applied_at: nowSec() });
       return { id: planId, activated: 0, superseded: 0, expected: 0, levers };
     }
+
+    // Ask me first: the waste guard kept spend down while the plan waited. The plan's strategies
+    // carry the same cut, so it goes now (deleted, not superseded: a revert must not bring it back).
+    await autopilotWasteGuardService.remove(userId, dbName, row.marketplace_id)
+      .catch((err: Error) => logger.warn(`autopilot: waste guard not removed plan=${planId}: ${err.message}`));
 
     const superseded: number[] = [];
     const [existing, owned] = await Promise.all([
@@ -1757,6 +1785,13 @@ export const autopilotService = {
       superseded_master_ids: superseded,
       applied_at: nowSec(),
     });
+    // Ask me first: the harvesting rule only blocked while the plan waited. Approved, it adds
+    // winners too (same rule, rewritten in place).
+    const approvedSettings = await autopilotRepository.getSettings(dbName, row.marketplace_id).catch(() => null);
+    if (approvedSettings?.mode === 'suggest') {
+      await this.syncHarvestingRule(dbName, row.marketplace_id, approvedSettings, plan, true)
+        .catch((err: Error) => logger.warn(`autopilot: harvesting rule not widened plan=${planId}: ${err.message}`));
+    }
     logger.info(`autopilot: applied plan=${planId} masters=${activated}/${row.applied_master_ids.length} superseded=${superseded.length} userId=${userId}`);
     await autopilotRepository.addEvent(dbName, {
       marketplace_id: row.marketplace_id, kind: 'applied', plan_id: planId,
@@ -1790,8 +1825,16 @@ export const autopilotService = {
     const row = await autopilotRepository.getPlanById(dbName, planId);
     if (!row) throw new Error('Plan not found');
 
+    // The harvesting rule is one rule per marketplace, shared by every plan. In Ask me first it
+    // blocks wasted terms while plans wait, so saying no to a plan leaves it running.
+    const keep = new Set<number>();
+    if ((await autopilotRepository.getSettings(dbName, row.marketplace_id).catch(() => null))?.mode === 'suggest') {
+      for (const id of await autopilotRepository.harvestRuleIds(dbName, row.marketplace_id).catch(() => [] as number[])) keep.add(id);
+    }
+
     let removed = 0;
     for (const masterId of row.applied_master_ids) {
+      if (keep.has(Number(masterId))) continue;
       await rulePresetService.deleteStrategy(userId, masterId)
         .then(() => { removed += 1; })
         .catch((err: Error) => logger.warn(`autopilot: discard failed master=${masterId}: ${err.message}`));
@@ -1861,10 +1904,21 @@ export const autopilotService = {
     const { rows } = await autopilotRepository.listPlans(dbName, { marketplace_id: marketplaceId, status: 'applied' }, 1, 0)
       .catch(() => ({ rows: [] as AutopilotPlanRow[], total: 0 }));
     const plan = rows[0];
-    if (!plan) return 0;
+    // Ask me first: the waste guard of the plan still waiting goes back on with the rest.
+    const guard = await autopilotRepository.wasteGuardIds(dbName, marketplaceId);
+    let n = 0;
+    if (guard.length) {
+      const guardEmptied = await leaveRuleBookCampaignsOut(dbName, marketplaceId, guard, plan?.id ?? 0);
+      for (const masterId of guard) {
+        if (guardEmptied.has(masterId)) continue;
+        await setOwnMasterStatus(userId, dbName, masterId, 'ACTIVE')
+          .then(() => { n += 1; })
+          .catch((err: Error) => logger.warn(`autopilot: reactivate failed waste guard master=${masterId}: ${err.message}`));
+      }
+    }
+    if (!plan) return n;
     // Rule Book bid rules switched on while Autopilot was paused keep their campaigns.
     const emptied = await leaveRuleBookCampaignsOut(dbName, marketplaceId, plan.applied_master_ids, plan.id);
-    let n = 0;
     for (const masterId of plan.applied_master_ids) {
       if (emptied.has(Number(masterId))) continue;
       await setOwnMasterStatus(userId, dbName, Number(masterId), 'ACTIVE')

@@ -72,7 +72,7 @@ const ruleManagementMenu = () => [
         ),
         // Same marker the Stock Rules and Manage Negatives tabs carry. Autopilot changes
         // live bids on its own, so it is the entry that most needs saying so.
-        // The dot: an Ask me first plan or budget step waiting for the seller's OK.
+        // The dot: an Ask me first plan waiting for the seller's OK.
         label: GetLinks("/automation/autopilot", <>Autopilot<BetaBadge /><ApprovalDot /></>),
       }] : []),
       {

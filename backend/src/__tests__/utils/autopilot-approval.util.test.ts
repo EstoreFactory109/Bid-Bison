@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  REMIND_AFTER_DAYS, approvalOf, budgetWaitingOf, planAwaitsApproval, planApprovalNotice, reminderDue,
+  APPROVAL_EMAIL_STOP_DAYS, approvalEmailDue, planAwaitsApproval, planApprovalNotice, whileWaitingText,
 } from '../../utils/autopilot-approval.util.js';
 
 const DAY = 86_400;
@@ -16,44 +16,43 @@ describe('planAwaitsApproval', () => {
   });
 });
 
-describe('budgetWaitingOf', () => {
-  const detail = { asks: true, action: 'floor' as const, month: '2026-12', message: 'Waiting for your OK' };
-  it('reads this month\'s open question while the pacer asks', () => {
-    expect(budgetWaitingOf(true, detail, '2026-12')).toEqual({ action: 'floor', message: 'Waiting for your OK' });
+describe('approvalEmailDue', () => {
+  const start = 1_000_000;
+  it('emails every plan for the first two weeks of waiting, then stops', () => {
+    expect(approvalEmailDue(start, start)).toBe(true);
+    expect(approvalEmailDue(start, start + 7 * DAY)).toBe(true);
+    expect(approvalEmailDue(start, start + APPROVAL_EMAIL_STOP_DAYS * DAY - 1)).toBe(true);
+    expect(approvalEmailDue(start, start + APPROVAL_EMAIL_STOP_DAYS * DAY)).toBe(false);
+    expect(approvalEmailDue(start, start + 30 * DAY)).toBe(false);
   });
-  it('is null when the pacer does not ask, the line asked nothing, or it is an old month', () => {
-    expect(budgetWaitingOf(false, detail, '2026-12')).toBeNull();
-    expect(budgetWaitingOf(true, { ...detail, asks: false }, '2026-12')).toBeNull();
-    expect(budgetWaitingOf(true, detail, '2027-01')).toBeNull();
-    expect(budgetWaitingOf(true, null, '2026-12')).toBeNull();
-  });
-});
-
-describe('approvalOf', () => {
-  it('is null when nothing waits', () => {
-    expect(approvalOf(null, null)).toBeNull();
-    expect(approvalOf({ id: 1, campaigns: 3, since: 0 }, null)).toEqual({ plan: { id: 1, campaigns: 3, since: 0 }, budget: null });
+  it('an unknown start (first plan, unreadable diary) is emailed', () => {
+    expect(approvalEmailDue(null, start)).toBe(true);
   });
 });
 
-describe('reminderDue', () => {
-  const plan = { id: 7, campaigns: 4, since: 1_000_000 };
-  it('waits REMIND_AFTER_DAYS, then fires once', () => {
-    expect(reminderDue(plan, plan.since + (REMIND_AFTER_DAYS * DAY) - 1, false)).toBe(false);
-    expect(reminderDue(plan, plan.since + REMIND_AFTER_DAYS * DAY, false)).toBe(true);
-    expect(reminderDue(plan, plan.since + 10 * DAY, true)).toBe(false);
+describe('whileWaitingText', () => {
+  it('names only what is switched on, and says nothing is raised', () => {
+    const all = whileWaitingText({ guarded: 12, blocks: true, cap: true });
+    expect(all).toContain('12 campaigns');
+    expect(all).toContain('blocks search terms');
+    expect(all).toContain('monthly budget');
+    expect(all).toContain('raises no bids');
+    const one = whileWaitingText({ guarded: 0, blocks: false, cap: true });
+    expect(one).toBe('Until you approve it, Autopilot only keeps your monthly budget. It raises no bids.');
+  });
+  it('nothing switched on says nothing changes', () => {
+    expect(whileWaitingText({ guarded: 0, blocks: false, cap: false })).toBe('Nothing changes on Amazon until you approve it.');
+    expect(whileWaitingText(null)).toBe('Nothing changes on Amazon until you approve it.');
   });
 });
 
 describe('planApprovalNotice', () => {
-  it('names the campaigns, the marketplace and how long it waited, with no em dash', () => {
-    const ready = planApprovalNotice('ready', 12, 'Amazon.com', 0, 0);
-    const reminder = planApprovalNotice('reminder', 1, 'Amazon.co.uk', 5 * DAY, 0);
-    expect(ready.subject).toContain('Amazon.com');
-    expect(ready.paragraphs.join(' ')).toContain('12 campaigns');
-    expect(reminder.paragraphs.join(' ')).toContain('1 campaign on Amazon.co.uk');
-    expect(reminder.paragraphs.join(' ')).toContain('5 days');
-    expect(planApprovalNotice('ready', null, 'Amazon.de', 0, 0).paragraphs[0]).toContain('your campaigns');
-    for (const n of [ready, reminder]) expect(JSON.stringify(n)).not.toContain('—');
+  it('names the campaigns, the marketplace and what runs meanwhile, with no em dash', () => {
+    const n = planApprovalNotice(12, 'Amazon.com', { guarded: 10, blocks: true, cap: false });
+    expect(n.subject).toContain('Amazon.com');
+    expect(n.paragraphs.join(' ')).toContain('12 campaigns');
+    expect(n.paragraphs.join(' ')).toContain('10 campaigns');
+    expect(planApprovalNotice(null, 'Amazon.de', null).paragraphs[0]).toContain('your campaigns');
+    expect(JSON.stringify(n)).not.toContain('—');
   });
 });

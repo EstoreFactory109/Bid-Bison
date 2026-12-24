@@ -91,8 +91,7 @@ export interface AiSummary {
 
 /** Server utils/autopilot-approval.util.ts ApprovalWaiting. */
 export interface AiApproval {
-  plan: { id: number; campaigns: number | null; since: number } | null;
-  budget: { action: "pace" | "floor" | "pause"; message: string } | null;
+  plan: { id: number; campaigns: number | null; since: number };
 }
 
 /**
