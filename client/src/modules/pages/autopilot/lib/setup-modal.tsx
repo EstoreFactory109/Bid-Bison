@@ -670,7 +670,7 @@ export default function AutopilotSetupModal({
         <Field label="How should it work?">
           <div className="d-flex flex-wrap gap-3">
             <Choice active={v.mode === "suggest"} onClick={() => set("mode", "suggest")} badge="Best to start"
-              title="Ask me first" hint="It prepares each plan and waits for your OK. Nothing changes until you say yes." />
+              title="Ask me first" hint="It prepares each plan and waits for your OK. Until then it only cuts wasted spend and keeps your monthly budget, and raises no bids." />
             <Choice active={v.mode === "auto"} onClick={() => set("mode", "auto")}
               title="Do it for me" hint="It makes the changes itself and shows you what it did." />
           </div>

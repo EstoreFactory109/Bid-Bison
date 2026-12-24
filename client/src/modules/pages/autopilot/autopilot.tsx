@@ -260,9 +260,9 @@ const Autopilot = ({ embedded = false }: { embedded?: boolean }) => {
    * the two cannot drift. The list is reloaded rather than patched: activation also
    * supersedes earlier plans, and those rows have to stop reading "awaiting your approval".
    */
-  const applyPlan = async (planId: number) => {
+  const applyPlan = async (planId: number, autoNext = false) => {
     setApplyingId(planId);
-    const res = await httpClient.post<any>(`autopilot/plans/${planId}/activate`, {}, true);
+    const res = await httpClient.post<any>(`autopilot/plans/${planId}/activate`, { auto_next: autoNext }, true);
     setApplyingId(null);
     if (!res.status) {
       DisplayNotification("error", "Error", (res as any)?.message ?? "Could not apply the plan.");

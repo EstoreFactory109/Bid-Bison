@@ -41,6 +41,11 @@ export function getMarketplaceById(id: string): MarketplaceEntry | undefined {
   return byId.get(id);
 }
 
+/** What the rest of the product calls this marketplace; the id itself if it is unknown. */
+export function marketplaceNameOf(marketplaceId: string): string {
+  return getMarketplaceById(marketplaceId)?.name ?? marketplaceId;
+}
+
 export function getChannelName(marketplaceId: string): string | null {
   const m = byId.get(marketplaceId);
   return m?.sales_channel ?? null;

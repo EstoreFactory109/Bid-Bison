@@ -17,6 +17,8 @@ import {
 import { lastScheduledCheckAt, loadKeywordLocks } from './ai-check.service.js';
 import { autopilotInsightsService } from './autopilot-insights.service.js';
 import { autopilotRepository } from '../repositories/autopilot.repository.js';
+import { autopilotApprovalService } from './autopilot-approval.service.js';
+import type { ApprovalWaiting } from '../utils/autopilot-approval.util.js';
 import { autoSources, dayCountsOf, dayCountsSql, movedTermsLine } from '../utils/change-day-counts.util.js';
 import { aiImpactService } from './ai-impact.service.js';
 import { logger } from '../utils/logger.js';
@@ -88,6 +90,8 @@ export interface AiSummary {
   total_checks: number;
   /** Verdicts on earlier changes, all time. `worked` over the three is the seller's success rate. */
   outcomes: { worked: number; flat: number; worse: number };
+  /** What an "Ask me first" seller has waiting for their OK (plan, monthly budget step); null = nothing. */
+  approval: ApprovalWaiting | null;
 }
 
 export interface DecisionRow {
@@ -298,6 +302,7 @@ export const aiActivityService = {
     // strategy is on either); an unreadable setting reads as not set up.
     const ap = await autopilotRepository.getSettings(dbName, marketplaceId).catch(() => null);
     const autopilotOn = (ap?.mode === 'auto' || ap?.mode === 'suggest') && ap.paused_at == null;
+    const approval = ap?.mode === 'suggest' ? await autopilotApprovalService.waiting(dbName, marketplaceId) : null;
 
     return {
       active: active > 0,
@@ -310,6 +315,7 @@ export const aiActivityService = {
       last_failed_at: lastFailedAt,
       total_checks: Number(total[0][0]?.['n']) || 0,
       outcomes: { worked: by['worked'] ?? 0, flat: by['flat'] ?? 0, worse: by['worse'] ?? 0 },
+      approval,
     };
   },
 

@@ -127,28 +127,6 @@ export const autopilotController = {
     await pageRead(req, res, 'budget', (_u, db, m) => budgetPacerService.status(db, m));
   },
 
-  // POST /api/v1/autopilot/budget/approve { marketplace_id } — "Ask me first": the seller's OK
-  // for today's monthly-budget step (pace, minimum budgets or pause). Runs it once, now.
-  async approveBudget(req: Request, res: Response): Promise<void> {
-    try {
-      const marketplaceId = requireMarketplace(req);
-      // Same gates as the daily pacer job: the platform switch, then a paused subscription.
-      if (!(await resolvePlatformEnabled(req.user!.id))) {
-        res.status(409).json({ success: false, message: 'Autopilot is switched off for now, so nothing was changed.' });
-        return;
-      }
-      if (await subscriptionPauseGate.shouldSkip(req.user!.id, 'autopilot')) {
-        res.status(409).json({ success: false, message: 'Your subscription is paused, so Autopilot changes nothing until it resumes.' });
-        return;
-      }
-      const { dbName } = await autopilotService.resolveDb(req.user!.id);
-      const data = await budgetPacerService.approve(req.user!.id, dbName, marketplaceId);
-      res.status(200).json({ success: true, message: 'Done.', data });
-    } catch (err) {
-      fail(res, err, 'approveBudget', req.correlationId);
-    }
-  },
-
   // GET /api/v1/autopilot/settings?marketplace_id=
   async getSettings(req: Request, res: Response): Promise<void> {
     try {
@@ -328,7 +306,8 @@ export const autopilotController = {
   // POST /api/v1/autopilot/plans/:id/activate
   async activatePlan(req: Request, res: Response): Promise<void> {
     try {
-      const data = await autopilotService.activatePlan(req.user!.id, Number(req.params['id']));
+      // auto_next: the "Apply the next plans by themselves" box (Ask me first -> Do it for me).
+      const data = await autopilotService.approvePlan(req.user!.id, Number(req.params['id']), { autoNext: req.body?.auto_next === true });
       // Activation can partially or wholly fail (Amazon rejects, a master vanished). Saying
       // "Plan applied" regardless is the one thing a feature built on trust cannot do.
       if (data.activated === 0 && data.expected > 0) {
@@ -339,7 +318,11 @@ export const autopilotController = {
         });
         return;
       }
-      res.status(200).json({ success: true, message: 'Plan applied.', data });
+      res.status(200).json({
+        success: true,
+        message: data.mode_changed ? 'Plan applied. Autopilot will apply its next plans by itself.' : 'Plan applied.',
+        data,
+      });
     } catch (err) {
       fail(res, err, 'activatePlan', req.correlationId);
     }

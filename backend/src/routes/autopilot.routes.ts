@@ -112,9 +112,6 @@ router.get('/autopilot/kpis', authMiddleware, (req, res) => autopilotController.
 router.get('/autopilot/outcomes', authMiddleware, (req, res) => autopilotController.outcomes(req, res));
 router.get('/autopilot/timeline', authMiddleware, (req, res) => autopilotController.timeline(req, res));
 router.get('/autopilot/budget', authMiddleware, (req, res) => autopilotController.budget(req, res));
-router.post('/autopilot/budget/approve', authMiddleware, validate({ body: MarketplaceBodySchema }), (req, res) =>
-  autopilotController.approveBudget(req, res),
-);
 
 // Before '/autopilot/plans/:id' so "automation" is never read as a plan id.
 router.get(

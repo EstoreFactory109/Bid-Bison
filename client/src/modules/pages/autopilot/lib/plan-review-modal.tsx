@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { httpClient } from "../../../../core/api/httpClient";
 import { DisplayNotification } from "../../../../config";
 import PlanLevers from "./plan-levers";
+import { ApplyPlanConfirm } from "./apply-plan-confirm";
 
 /**
  * Plan review — what Autopilot proposes, and the two buttons that resolve it.
@@ -89,10 +90,10 @@ const PlanReviewModal = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [plan?.id]);
 
-  const act = async (path: string, successMessage: string) => {
+  const act = async (path: string, successMessage: string, body: Record<string, unknown> = {}) => {
     if (!planId) return;
     setActing(true);
-    const res = await httpClient.post<any>(`autopilot/plans/${planId}/${path}`, {}, true);
+    const res = await httpClient.post<any>(`autopilot/plans/${planId}/${path}`, body, true);
     if (res.status) {
       DisplayNotification("success", "Success", (res.data as any)?.message ?? successMessage);
       onChanged();
@@ -156,9 +157,9 @@ const PlanReviewModal = ({
               >
                 <Button danger loading={acting}>Discard</Button>
               </Popconfirm>,
-              <Button key="apply" type="primary" loading={acting} onClick={() => act("activate", "Plan applied.")}>
-                Apply this plan
-              </Button>,
+              <ApplyPlanConfirm key="apply" onApply={(autoNext) => act("activate", "Plan applied.", { auto_next: autoNext })}>
+                <Button type="primary" loading={acting}>Apply this plan</Button>
+              </ApplyPlanConfirm>,
             ]
           : [<Button key="close" onClick={onClose}>Close</Button>]
       }

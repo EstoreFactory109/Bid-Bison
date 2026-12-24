@@ -1,4 +1,4 @@
-import { App, Button, Skeleton, Tag, Tooltip } from "antd";
+import { Skeleton, Tag, Tooltip } from "antd";
 import { ArrowDownOutlined, ArrowUpOutlined } from "@ant-design/icons";
 import { useEffect, useState } from "react";
 import { httpClient } from "../../../../core/api/httpClient";
@@ -33,12 +33,8 @@ interface Budget {
   paused_by_pacer: number;
   /** The pacer's last diary line (e.g. why it is on hold). */
   last_message?: string | null;
-  /** "Ask me first": the pacer changes nothing until the seller approves. */
-  asks?: boolean;
   /** At the cap: pause the campaigns (true) or drop them to the minimum budget (false). */
   pause_at_cap?: boolean;
-  /** What the pacer is waiting to do this month, for the seller's OK. */
-  waiting?: { action: "pace" | "floor" | "pause"; message: string } | null;
 }
 
 
@@ -133,7 +129,7 @@ export default function KpiStrip({ marketplaceId, refreshKey }: { marketplaceId:
           Amazon's reports arrive about a day late.
         </div>
       )}
-      {budget?.enabled && <BudgetBar budget={budget} marketplaceId={marketplaceId} onChange={setBudget} />}
+      {budget?.enabled && <BudgetBar budget={budget} />}
     </div>
   );
 }
@@ -142,13 +138,11 @@ export default function KpiStrip({ marketplaceId, refreshKey }: { marketplaceId:
  * "Autopilot's campaigns this month: £1,240 of £3,000 spent · on track · £58 today". Only the campaigns
  * Autopilot manages count against the budget; the tile above shows the whole account.
  *
- * The text says what really happened: in practice mode nothing changes on Amazon, in
- * "Ask me first" nothing changes until the seller presses Approve, and at the cap the
- * campaigns are either paused or put on the minimum budget (the seller's choice).
+ * The text says what really happened: in practice mode nothing changes on Amazon, and at the
+ * cap the campaigns are either paused or put on the minimum budget (the seller's choice).
+ * "Ask me first" keeps the budget like "Do it for me" (Dec 2026), so there is nothing to approve.
  */
-function BudgetBar({ budget, marketplaceId, onChange }: { budget: Budget; marketplaceId: string; onChange: (b: Budget) => void }) {
-  const { message } = App.useApp();
-  const [busy, setBusy] = useState(false);
+function BudgetBar({ budget }: { budget: Budget }) {
   const c = budget.currency;
   if (!budget.pace || budget.cap == null) {
     return (
@@ -165,14 +159,13 @@ function BudgetBar({ budget, marketplaceId, onChange }: { budget: Budget; market
   const pct = Math.min(100, Math.round((p.spent / budget.cap) * 100));
   const reached = p.status === "reached";
   const pauses = budget.pause_at_cap === true;
-  const waiting = budget.live && budget.asks ? budget.waiting ?? null : null;
   const capStep = pauses
     ? "pause the campaigns it manages until the 1st"
     : "put the campaigns it manages on the minimum daily budget until the 1st";
 
   const tagText = !reached
     ? (p.status === "ahead" ? "Spending a bit fast, slowing down" : "On track")
-    : !budget.live || waiting
+    : !budget.live
       ? "Budget used up"
       : pauses ? "Budget used up, paused until the 1st" : "Budget used up, minimum budgets until the 1st";
   const look = reached
@@ -182,8 +175,6 @@ function BudgetBar({ budget, marketplaceId, onChange }: { budget: Budget; market
   let text: string;
   if (reached && !budget.live) {
     text = `To stay within the budget Autopilot would ${capStep}. This is practice mode, so nothing has been changed on Amazon.`;
-  } else if (reached && waiting) {
-    text = `You chose "Ask me first", so nothing has been changed. To stay within the budget Autopilot would ${capStep}. Approve it, or raise the monthly budget to keep spending.`;
   } else if (reached && pauses) {
     text = budget.paused_by_pacer > 0
       ? `${budget.paused_by_pacer} campaign(s) are paused so you don't go over. They switch back on by themselves on the 1st.`
@@ -192,22 +183,8 @@ function BudgetBar({ budget, marketplaceId, onChange }: { budget: Budget; market
     text = "Autopilot's campaigns run on the minimum daily budget so you don't go over, keeping a little visibility. Budgets are shared out again on the 1st.";
   } else {
     text = `${fmtMoney(p.allowedToday, c)} for today, shared across ${budget.managed_campaigns} campaign(s). ${p.daysLeft} day(s) left this month.`
-      + (waiting ? ' You chose "Ask me first": the new campaign budgets wait for your OK.' : "")
       + (!budget.live ? " Practice mode: budgets are not changed on Amazon yet." : "");
   }
-
-  const approve = async () => {
-    setBusy(true);
-    try {
-      const res = await httpClient.post<any>("autopilot/budget/approve", { marketplace_id: marketplaceId }, true);
-      if (res.status === false) { message.error(res.message || "Could not apply it, please try again."); return; }
-      const next = (res.data as any)?.data?.status;
-      if (next) onChange(next);
-      message.success("Done, Autopilot applied it.");
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     <div className="border border-gray-300 rounded px-4 py-3 mt-3">
@@ -217,7 +194,6 @@ function BudgetBar({ budget, marketplaceId, onChange }: { budget: Budget; market
         </div>
         <div className="d-flex gap-2 align-items-center">
           <Tag color={look.tag} bordered={false}>{tagText}</Tag>
-          {waiting && <Tag color="gold" bordered={false}>Waiting for your OK</Tag>}
           {!budget.live && (
             <Tooltip title="Autopilot is working out the budgets and writing down what it would do, but is not changing them on Amazon yet.">
               <Tag bordered={false}>Practice mode</Tag>
@@ -230,11 +206,6 @@ function BudgetBar({ budget, marketplaceId, onChange }: { budget: Budget; market
       </div>
       <div className="d-flex flex-wrap justify-content-between align-items-center gap-2">
         <div className="text-muted fs-7">{text}</div>
-        {waiting && (
-          <Button type="primary" size="small" loading={busy} onClick={approve}>
-            {waiting.action === "pace" ? "Apply today's budgets" : "Approve"}
-          </Button>
-        )}
       </div>
     </div>
   );

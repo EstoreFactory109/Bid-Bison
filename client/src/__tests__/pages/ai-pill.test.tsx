@@ -74,6 +74,17 @@ describe("AiPill", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it("Ask me first with a plan waiting: amber approval pill that opens the Autopilot page, even with nothing running", async () => {
+    get.mockResolvedValue(summary({ active: false, active_strategies: 0, approval: { plan: { id: 4, campaigns: 12, since: 0 } } }));
+    draw();
+    const btn = await screen.findByRole("button", { name: /approval needed/ });
+    expect(screen.queryByText("AI active")).not.toBeInTheDocument();
+    fireEvent.mouseEnter(btn);
+    expect(await screen.findByText(/plan for 12 campaigns waiting for your approval/)).toBeInTheDocument();
+    fireEvent.click(btn);
+    expect(navigate).toHaveBeenCalledWith("/automation/autopilot");
+  });
+
   it("a server that does not send the flag keeps the old behaviour", async () => {
     get.mockResolvedValue(summary({ autopilot_on: undefined }));
     draw();

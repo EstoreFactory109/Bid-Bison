@@ -85,6 +85,41 @@ export interface AiSummary {
   last_failed_at?: number | null;
   total_checks: number;
   outcomes: { worked: number; flat: number; worse: number };
+  /** What an "Ask me first" seller has waiting for their OK; null (or absent, older server) = nothing. */
+  approval?: AiApproval | null;
+}
+
+/** Server utils/autopilot-approval.util.ts ApprovalWaiting. */
+export interface AiApproval {
+  plan: { id: number; campaigns: number | null; since: number };
+}
+
+/**
+ * One request per marketplace at a time: the header pill, the sidebar dot and the approval panel
+ * mount together and would otherwise each ask. Only requests still in flight are shared.
+ */
+const inFlight = new Map<string, Promise<AiSummary | null>>();
+function fetchSummary(marketplaceId: string): Promise<AiSummary | null> {
+  const running = inFlight.get(marketplaceId);
+  if (running) return running;
+  const p = httpClient.get<any>("ai-activity/summary", { marketplace_id: marketplaceId }, true)
+    .then((res) => (res.status ? ((res.data as any)?.data ?? null) : null))
+    .catch(() => null)
+    .finally(() => inFlight.delete(marketplaceId));
+  inFlight.set(marketplaceId, p);
+  return p;
+}
+
+/** The marketplace of the header account, for seller sessions only (user_type 3 / 4); else null. */
+export function sellerMarketplaceOf(data: any): string | null {
+  const userType = String(data?.user_type ?? localStorage.getItem("user_type") ?? "");
+  if (userType !== "3" && userType !== "4") return null;
+  try {
+    const acc = JSON.parse(String(data?.selected_account ?? localStorage.getItem("selected_account") ?? "null"));
+    return acc?.marketplace_id ? String(acc.marketplace_id) : null;
+  } catch {
+    return null;
+  }
 }
 
 export interface AiDecision {
@@ -113,9 +148,9 @@ export function useAiSummary(marketplaceId: string | null | undefined, refreshKe
     let live = true;
     const load = async () => {
       setLoading(true);
-      const res = await httpClient.get<any>("ai-activity/summary", { marketplace_id: marketplaceId }, true);
+      const loaded = await fetchSummary(marketplaceId);
       if (!live) return;
-      setSummary(res.status ? ((res.data as any)?.data ?? null) : null);
+      setSummary(loaded);
       setLoading(false);
     };
     void load();

@@ -3,6 +3,7 @@ import PageRouter from "../../router";
 import ReconnectPromptModal from "../../component/reconnect-prompt/reconnect-prompt-modal";
 import ReportAccessNotice from "../../component/reconnect-prompt/report-access-notice";
 import UnadvertisedProductsModal from "../../component/unadvertised-products/unadvertised-products-modal";
+import { ApprovalPanel } from "../../component/ai-activity/approval-notice";
 import AccountNoticeModal from "../../component/account-notice/account-notice-modal";
 import Sidebar from "../layout/sidebar";
 import DemoBanner from "../../component/demo-banner";
@@ -386,6 +387,7 @@ const PageIndex = () => {
               <ReportAccessNotice />
               {/* Products with stock and no running campaign, once a day. */}
               <UnadvertisedProductsModal />
+              <ApprovalPanel />
               {/* A one-off message the team left for this account. */}
               <AccountNoticeModal />
               <SubscriptionPausedModal

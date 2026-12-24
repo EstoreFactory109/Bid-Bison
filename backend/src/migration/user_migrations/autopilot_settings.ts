@@ -133,6 +133,9 @@ export const autopilotSettings = mysqlTable(
     max_budget_step_pct:       float('max_budget_step_pct').default(20),
     max_placement_step_pct:    float('max_placement_step_pct').default(20),
     new_campaign_daily_budget: float('new_campaign_daily_budget'),
+    // JSON array of the master ids of the "Cut Wasted Spend (Autopilot)" strategies that run while an
+    // Ask me first plan waits (autopilotWasteGuardService). Owned by Autopilot like a plan's strategies.
+    waste_guard_ids:           text('waste_guard_ids'),
     created_at:          bigint('created_at', { mode: 'number' }),
     updated_at:          bigint('updated_at', { mode: 'number' }),
   },
