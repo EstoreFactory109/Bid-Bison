@@ -77,7 +77,6 @@ export interface AiWeeklyDigest {
   sales_growth: { this_week: number; last_week: number; pct: number } | null;
   acos: { this_week: number | null; last_week: number | null } | null;
 
-  /** An Ask me first plan waiting for the seller's OK (campaign count, null = unknown); null = none. */
   /** Ask me first: the plan waiting, and what Autopilot does meanwhile (whileWaitingText). */
   approval_waiting: { campaigns: number | null; meanwhile: string } | null;
 }
